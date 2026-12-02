@@ -1,0 +1,1097 @@
+fn signature_atom(checker: Checker&, span: Span) -> bool {
+    if span.start < 0 || span.start + 1 != span.end { return false; }
+    let syntax .= checker.type_members[span.start];
+    return syntax.kind == TypeSyntaxKind.Name && syntax.end == span.end && syntax.base_end == span.end && !syntax.keyof;
+}
+
+fn append_signature_atom(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) -> bool {
+    if !signature_atom(checker, span) { return false; }
+    let token = checker.type_members[span.start].token;
+    if token.kind == TokenKind.String { return append_jsx_string_literal(source, token, display); }
+    append_token(source, token, display.text);
+    return true;
+}
+
+fn callable_primitive_mismatch(checker: Checker&, source: const u8[:], actual: Span, expected: Span) -> bool {
+    if !signature_atom(checker, actual) || !signature_atom(checker, expected) { return false; }
+    let a = checker.type_members[actual.start].token;
+    let b = checker.type_members[expected.start].token;
+    let at = annotation_member_type(source, a);
+    let bt = annotation_member_type(source, b);
+    if at == TYPE_UNKNOWN || bt == TYPE_UNKNOWN || at == TYPE_NEVER || bt == TYPE_VOID { return false; }
+    if !checker.strict_null_checks && (at & TYPE_NULLISH) != 0 { return false; }
+    if !assignable(at, bt) { return true; }
+    // Widened primitives cannot implement a literal return contract.
+    return primitive_type(source, a) != TYPE_UNKNOWN &&
+           (b.kind == TokenKind.String || b.kind == TokenKind.Number || spells(source, b, "true") || spells(source, b, "false"));
+}
+
+fn append_callable_relation(checker: Checker&, source: const u8[:], actual: Span, expected: Span,
+                            indent: const u8[:], detail: Diagnostics&) -> bool {
+    detail.text.append(indent);
+    detail.text.append("Type '");
+    if !append_signature_atom(checker, source, actual, detail) { return false; }
+    detail.text.append("' is not assignable to type '");
+    if !append_signature_atom(checker, source, expected, detail) { return false; }
+    detail.text.append("'.\n");
+    return true;
+}
+
+fn callable_result_difference(checker: Checker&, source: const u8[:], actual: Span, expected: Span,
+                              detail: Diagnostics&) -> bool {
+    if callable_primitive_mismatch(checker, source, actual, expected) {
+        return append_callable_relation(checker, source, actual, expected, "  ", detail);
+    }
+    if !signature_atom(checker, actual) || !signature_atom(checker, expected) { return false; }
+    let left, left_end = object_member_span(checker, source, checker.declarations, actual.start, actual.end);
+    let right, right_end = object_member_span(checker, source, checker.declarations, expected.start, expected.end);
+    if left >= left_end || right >= right_end { return false; }
+    var index = right;
+    while index < right_end {
+        let member .= checker.type_members[index];
+        if member.kind != TypeSyntaxKind.ObjectProperty || member.optional { return false; }
+        let name = object_member_name(source, member.token);
+        let first, last = own_property_annotation(checker, source, name, left, left_end);
+        if first >= last || checker.type_members[first - 1].optional { return false; }
+        let property = Span { start: first, end: last };
+        let target = Span { start: index + 1, end: member.end };
+        if callable_primitive_mismatch(checker, source, property, target) {
+            if !append_callable_relation(checker, source, actual, expected, "  ", detail) { return false; }
+            detail.text.append("    Types of property '");
+            detail.text.append(name);
+            detail.text.append("' are incompatible.\n");
+            return append_callable_relation(checker, source, property, target, "      ", detail);
+        }
+        index = member.end;
+    }
+    return false;
+}
+
+// A required field carrying the type parameter supplies a covariant witness.
+// A phantom parameter or a callback consuming it provides no such relationship.
+fn callable_result_payload(checker: Checker&, source: const u8[:], outer: Span) -> Span {
+    if outer.start + 2 != outer.end { return outer; }
+    let outer_type .= checker.type_members[outer.start];
+    if outer_type.kind != TypeSyntaxKind.Generic || outer_type.end != outer.end || outer_type.base_end != outer.end ||
+       outer_type.arguments != 1 || outer_type.keyof { return outer; }
+    let token = outer_type.token;
+    let name = source[token.start..token.end];
+    let binding = get(checker.aliases, name);
+    if binding == null || contains(checker.imports, name) || local_type_alias(checker, name, token.start) >= 0 { return outer; }
+    let declaration .= checker.declarations[binding];
+    if declaration.generic_count != 1 { return outer; }
+    let parameter = checker.type_members[declaration.generic_start].token;
+    let first, last = object_member_span(checker, source, checker.declarations, outer.start, outer.end, true);
+    var index = first;
+    while index < last {
+        let field .= checker.type_members[index];
+        if field.kind == TypeSyntaxKind.ObjectProperty && !field.optional && field.end == index + 2 &&
+           spells(source, checker.type_members[index + 1].token, source[parameter.start..parameter.end]) {
+            return Span { start: outer.start + 1, end: outer.end };
+        }
+        index = field.end;
+    }
+    return outer;
+}
+
+fn append_callable_type(checker: Checker&, source: const u8[:], wrapper: Token, wrapped: bool,
+                        inner: Span, substitution: const u8[:], text: Diagnostics&) -> bool {
+    if wrapped {
+        append_token(source, wrapper, text.text);
+        text.text.push('<');
+    }
+    if substitution.len > 0 { text.text.append(substitution); }
+    else if !append_signature_atom(checker, source, inner, text) { return false; }
+    if wrapped { text.text.push('>'); }
+    return true;
+}
+
+// A primitive intersection needs every constituent. Check for a required field
+// absent from the primitive before emitting the constituent's incompatibility.
+fn primitive_intersection_failure(checker: Checker&, source: const u8[:], primitive: u8, annotation: Span) -> Token {
+    let empty = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    if !signature_atom(checker, annotation) || primitive != TYPE_STRING { return empty; }
+    let token = checker.type_members[annotation.start].token;
+    let name = source[token.start..token.end];
+    let entry = get(checker.aliases, name);
+    if entry == null || contains(checker.imports, name) || local_type_alias(checker, name, token.start) >= 0 { return empty; }
+    let alias .= checker.declarations[entry];
+    let start = alias.type_start;
+    if !alias.alias || alias.generic_count != 0 || start + 2 != alias.type_end { return empty; }
+    let part .= checker.type_members[start + 1];
+    if !part.intersection || part.kind != TypeSyntaxKind.Name ||
+       primitive_type(source, checker.type_members[start].token) != primitive { return empty; }
+    let first, last = object_member_span(checker, source, checker.declarations, start + 1, alias.type_end);
+    var index = first;
+    while index < last {
+        let field .= checker.type_members[index];
+        if field.kind == TypeSyntaxKind.ObjectProperty && !field.optional && index + 1 < field.end &&
+           spells(source, checker.type_members[index + 1].token, "symbol") { return part.token; }
+        index = field.end;
+    }
+    return empty;
+}
+
+// A variable used as the first inference candidate has already lost object-literal
+// freshness. Strict subtype inference counts missing optional properties in that
+// comparison, so the broader callback result cannot replace this candidate.
+fn callable_seed_expression(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            owner: i64, context: const ContextualTypeArguments&, result: Span, callback: i64) -> i64 {
+    if context.callable_source < 0 || !signature_atom(checker, result) { return -1; }
+    let function .= checker.declarations[context.callable_source];
+    let formal .= checker.parameters[function.parameter_start];
+    let generic = checker.type_members[function.generic_start].token;
+    let name = source[generic.start..generic.end];
+    if !spells(source, checker.type_members[result.start].token, name) { return -1; }
+    let first_argument .= expressions[context.callable_seed];
+    let second .= expressions[ungroup(expressions, expressions[first_argument.right].left)];
+    if second.kind != ExpressionKind.Object { return -1; }
+    let harness .= checker.parameters[function.parameter_start + 1];
+    var found = false;
+    var attribute = second.left;
+    while attribute >= 0 {
+        let member .= expressions[attribute];
+        if member.left < 0 || member.alternate >= 0 || spells(source, member.token, "...") { return -1; }
+        if member.left == callback { found = true; }
+        else {
+            let start, end = property_annotation(checker, source, checker.declarations, member.token,
+                                                 harness.type_start, harness.type_end);
+            if start >= end || possible_type_inferences(checker, source, expressions,
+                    Span { start: function.generic_start, end: function.generic_end },
+                    Span { start: start, end: end }, member.left, 12) != 0 { return -1; }
+        }
+        attribute = member.right;
+    }
+    if !found { return -1; }
+    var value = first_argument.left;
+    let first = formal.type_start;
+    let end = formal.type_end;
+    if first >= end { return -1; }
+    let shape .= checker.type_members[first];
+    if shape.kind == TypeSyntaxKind.Object && shape.end == end && expressions[value].kind == ExpressionKind.Object {
+        let field = first + 1;
+        if field + 2 != end || checker.type_members[field].kind != TypeSyntaxKind.ObjectProperty ||
+           !spells(source, checker.type_members[field + 1].token, name) { return -1; }
+        value = object_literal_property(source, expressions, expressions[value].left,
+                                        object_member_name(source, checker.type_members[field].token));
+    } else if first + 1 != end || !spells(source, shape.token, name) { return -1; }
+    if value < 0 { return -1; }
+    var initializer = prior_const_initializer(checker, source, expressions, owner, value, expressions[callback].token.start);
+    if initializer < 0 { return -1; }
+    if expressions[initializer].kind == ExpressionKind.Satisfies { initializer = ungroup(expressions, expressions[initializer].left); }
+    return if expressions[initializer].kind == ExpressionKind.Object { initializer } else { -1 };
+}
+
+fn callable_seed_difference(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            owner: i64, object: i64, actual: Span, seed: Diagnostics&, detail: Diagnostics&) -> bool {
+    let first, end = object_member_span(checker, source, checker.declarations, actual.start, actual.end);
+    if first >= end { return false; }
+    var field = first;
+    var missing_optional = false;
+    while field < end {
+        let declared .= checker.type_members[field];
+        if declared.kind != TypeSyntaxKind.ObjectProperty { return false; }
+        if object_literal_property(source, expressions, expressions[object].left, object_member_name(source, declared.token)) < 0 {
+            if !declared.optional { return false; }
+            missing_optional = true;
+        }
+        field = declared.end;
+    }
+    if !missing_optional { return false; }
+    var incompatible_key = Diagnostics {};
+    var actual_field = Diagnostics {};
+    var expected_field = Diagnostics {};
+    var constituent = Diagnostics {};
+    seed.text.push('{');
+    var next = expressions[object].left;
+    while next >= 0 {
+        let member .= expressions[next];
+        if member.left < 0 || member.alternate >= 0 || member.token.kind != TokenKind.Identifier { return false; }
+        let name = object_member_name(source, member.token);
+        let start, last = own_property_annotation(checker, source, name, first, end);
+        if start >= last || !signature_atom(checker, Span { start: start, end: last }) { return false; }
+        var index = ungroup(expressions, member.left);
+        let frozen = expressions[index].kind == ExpressionKind.ConstAssertion;
+        if frozen { index = ungroup(expressions, expressions[index].left); }
+        let value .= expressions[index];
+        if value.kind != ExpressionKind.Leaf { return false; }
+        let literal = literal_type(source, value.token);
+        let declared = checker.type_members[start].token;
+        let primitive = primitive_type(source, declared);
+        var narrowed = frozen;
+        var shown = Diagnostics {};
+        if literal != TYPE_UNKNOWN {
+            if primitive != literal { return false; }
+            if frozen && value.token.kind == TokenKind.String {
+                if !append_jsx_string_literal(source, value.token, shown) { return false; }
+            } else if frozen { append_token(source, value.token, shown.text); }
+            else { append_type(shown, literal); }
+        } else {
+            let binding = module_const_reference(checker, source, expressions, owner, index);
+            if binding < 0 || frozen { return false; }
+            let variable .= checker.declarations[binding];
+            let annotation = Span { start: variable.type_start, end: variable.type_end };
+            if !append_signature_atom(checker, source, annotation, shown) { return false; }
+            let part = primitive_intersection_failure(checker, source, primitive, annotation);
+            if part.kind == TokenKind.End {
+                if !spells(source, checker.type_members[annotation.start].token, source[declared.start..declared.end]) { return false; }
+            } else {
+                narrowed = true;
+                if incompatible_key.text.len == 0 { append_token(source, part, constituent.text); }
+            }
+        }
+        seed.text.push(' ');
+        seed.text.append(name);
+        seed.text.append(": ");
+        seed.text.append(shown.text);
+        seed.text.push(';');
+        if narrowed && incompatible_key.text.len == 0 {
+            incompatible_key.text.append(name);
+            append_token(source, declared, actual_field.text);
+            expected_field.text.append(shown.text);
+        }
+        next = member.right;
+    }
+    if incompatible_key.text.len == 0 { return false; }
+    seed.text.append(" }");
+    detail.text.append("  Type '");
+    if !append_signature_atom(checker, source, actual, detail) { return false; }
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(seed.text);
+    detail.text.append("'.\n    Types of property '");
+    detail.text.append(incompatible_key.text);
+    detail.text.append("' are incompatible.\n      Type '");
+    detail.text.append(actual_field.text);
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(expected_field.text);
+    detail.text.append("'.\n");
+    if constituent.text.len > 0 {
+        detail.text.append("        Type '");
+        detail.text.append(actual_field.text);
+        detail.text.append("' is not assignable to type '");
+        detail.text.append(constituent.text);
+        detail.text.append("'.\n");
+    }
+    return true;
+}
+
+fn append_callable_parameter(checker: Checker&, source: const u8[:], name: Token, input: Span,
+                             output: Diagnostics&) -> bool {
+    output.text.push('(');
+    append_token(source, name, output.text);
+    output.text.append(": ");
+    if !append_signature_atom(checker, source, input, output) { return false; }
+    output.text.append(") => ");
+    return true;
+}
+
+fn check_callable_result(checker: Checker&, source: const u8[:], path: const u8[:],
+                         expressions: const Expression[:], owner: i64, value: i64,
+                         property: Span, offset: i64, context: const ContextualTypeArguments&) {
+    if value < 0 || property.start >= property.end || expressions[value].kind != ExpressionKind.Leaf { return; }
+    let expected = callable_annotation(checker, source, property.start, property.end);
+    if expected.generic_count != 0 || expected.parameters.start >= expected.parameters.end { return; }
+    let parameter .= checker.type_members[expected.parameters.start];
+    if parameter.end != expected.parameters.end || parameter.optional || parameter.rest { return; }
+    let input = Span { start: expected.parameters.start + 1, end: parameter.end };
+    if !signature_atom(checker, input) || expected.returns.start >= expected.returns.end { return; }
+    let target = result_function_target(checker, source, expressions, owner, value);
+    if target < 0 || checker.values[target].first_overload >= 0 { return; }
+    let function .= checker.declarations[target];
+    if function.parameter_start + 1 != function.parameter_end || function.generic_count > 1 || function.rest_parameter { return; }
+    let argument .= checker.parameters[function.parameter_start];
+    if argument.optional || argument.default_value >= 0 || argument.binding >= 0 { return; }
+    let from = Span { start: argument.type_start, end: argument.type_end };
+    let result = Span { start: function.type_start, end: function.type_end };
+    if result.start >= result.end { return; }
+    let returned = callable_result_payload(checker, source, result);
+    let wanted = callable_result_payload(checker, source, expected.returns);
+    let wrapped = returned.start != result.start;
+    let wrapper = checker.type_members[result.start].token;
+    if wrapped != (wanted.start != expected.returns.start) ||
+       (wrapped && !spells(source, checker.type_members[expected.returns.start].token, source[wrapper.start..wrapper.end])) ||
+       !signature_atom(checker, from) || !signature_atom(checker, returned) || !signature_atom(checker, wanted) { return; }
+    let input_token = checker.type_members[input.start].token;
+    let from_token = checker.type_members[from.start].token;
+    let generic = function.generic_count == 1;
+    var actual = returned;
+    if generic {
+        if function.generic_start + 1 != function.generic_end { return; }
+        let name = checker.type_members[function.generic_start].token;
+        if !spells(source, from_token, source[name.start..name.end]) { return; }
+        if spells(source, checker.type_members[returned.start].token, source[name.start..name.end]) { actual = input; }
+    } else if !spells(source, from_token, source[input_token.start..input_token.end]) { return; }
+    var detail = Diagnostics {};
+    var seed = Diagnostics {};
+    let object = callable_seed_expression(checker, source, expressions, owner, context, wanted, value);
+    if object >= 0 {
+        if actual.start != input.start || !callable_seed_difference(checker, source, expressions, owner, object, actual, seed, detail) { return; }
+    } else if !callable_result_difference(checker, source, actual, wanted, detail) { return; }
+    var supplied = Diagnostics {};
+    if generic {
+        supplied.text.push('<');
+        append_token(source, from_token, supplied.text);
+        supplied.text.push('>');
+    }
+    if !append_callable_parameter(checker, source, argument.name, from, supplied) { return; }
+    if !append_callable_type(checker, source, wrapper, wrapped, returned, "", supplied) { return; }
+    var required = Diagnostics {};
+    if !append_callable_parameter(checker, source, parameter.token, input, required) { return; }
+    var required_result = Diagnostics {};
+    if !append_callable_type(checker, source, wrapper, wrapped, wanted, seed.text, required_result) { return; }
+    required.text.append(required_result.text);
+    var actual_result = Diagnostics {};
+    if wrapped && !append_callable_type(checker, source, wrapper, true, actual, "", actual_result) { return; }
+    seek_diagnostic(checker, source, offset);
+    report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, required.text);
+    if wrapped {
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(actual_result.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(required_result.text);
+        checker.diagnostics.text.append("'.\n");
+        var line = true;
+        for byte in detail.text {
+            if line { checker.diagnostics.text.append("  "); }
+            checker.diagnostics.text.push(byte);
+            line = byte == 10;
+        }
+    } else { checker.diagnostics.text.append(detail.text); }
+    checker.failed = true;
+}
+
+struct CallableResultTemplate {
+    sibling: DelegationContainer = DelegationContainer {},
+    destination: i32 = -1,
+    seed: Span,
+    callback: Span,
+    other_callback: Span,
+    input: Span,
+    parameter: Span,
+    container: DelegationContainer,
+    container_name: Span,
+    input_origin: i64,
+}
+
+fn callable_source_token(offset: i64, token: Token) -> Span {
+    return Span { start: offset + token.start, end: offset + token.end };
+}
+
+fn callable_object_view(checker: Checker&, source: const u8[:], input: TypeView,
+                        bindings: TypeViewBinding[>..<]&) -> TypeView {
+    var result = resolve_type_view(checker, source, input, bindings);
+    if result.generic >= 0 || result.syntax.start >= result.syntax.end { return result; }
+    let root .= checker.type_members[result.syntax.start];
+    if root.kind == TypeSyntaxKind.Object && root.end == result.syntax.end {
+        result.syntax.start += 1;
+        return result;
+    }
+    let target = type_view_declaration(checker, source, result);
+    if target >= 0 && checker.declarations[target].interface_type {
+        return bind_type_view(checker, result, target, bindings);
+    }
+    result.syntax.end = result.syntax.start;
+    return result;
+}
+
+fn inferred_result_occurs(checker: Checker&, source: const u8[:], fields: TypeView,
+                          bindings: TypeViewBinding[>..<]&, span: Span, generic: i32) -> bool {
+    for index in fields.bindings.start..fields.bindings.end {
+        let binding = bindings[index];
+        if type_parameter_uses(checker, source, span, binding.name) == 0 { continue; }
+        let value = resolve_type_view(checker, source, binding.value, bindings);
+        if value.generic == generic { return true; }
+        if value.generic < 0 && value.bindings.start < value.bindings.end { return true; }
+    }
+    return false;
+}
+
+fn independent_result_fields(checker: Checker&, source: const u8[:], offset: i64, fields: TypeView, selected: i64,
+                             bindings: TypeViewBinding[>..<]&, generic: i32, allow_callback: bool) -> bool, Span {
+    var passive = Span { start: 0, end: 0 };
+    var next = fields.syntax.start;
+    while next < fields.syntax.end {
+        let index = next;
+        let field .= checker.type_members[index];
+        next = field.end;
+        if selected == index || !inferred_result_occurs(checker, source, fields, bindings,
+                                                        Span { start: index, end: next }, generic) { continue; }
+        if !allow_callback || passive.start < passive.end || field.kind != TypeSyntaxKind.ObjectProperty { return false, passive; }
+        let signature = callable_annotation(checker, source, index + 1, next);
+        if signature.parameters.start >= signature.parameters.end || signature.returns.start >= signature.returns.end ||
+           inferred_result_occurs(checker, source, fields, bindings, signature.returns, generic) { return false, passive; }
+        passive = callable_source_token(offset, field.token);
+    }
+    return true, passive;
+}
+
+fn publish_callable_return_templates(program: Program&, checker: Checker&, source: const u8[:], owner: i64, origin: i64) {
+    let decl .= checker.declarations[owner];
+    if decl.generic_count == 0 || decl.parameter_start + 1 >= decl.parameter_end || decl.rest_parameter ||
+       contains(program.callable_return_ranges, origin) { return; }
+    let first .= checker.parameters[decl.parameter_start];
+    let second .= checker.parameters[decl.parameter_start + 1];
+    if first.type_start >= first.type_end || second.type_start >= second.type_end { return; }
+    let first_kind = checker.type_members[first.type_start].kind;
+    let second_kind = checker.type_members[second.type_start].kind;
+    if (first_kind != TypeSyntaxKind.Generic && first_kind != TypeSyntaxKind.Object) ||
+       (second_kind != TypeSyntaxKind.Generic && second_kind != TypeSyntaxKind.Object) { return; }
+    var bindings: TypeViewBinding[>..<] = [];
+    var at = decl.generic_start;
+    for ordinal in decl.generic_count {
+        let parameter .= checker.type_members[at];
+        bindings.push(TypeViewBinding { name: parameter.token,
+            value: TypeView { syntax: Span { start: 0, end: 0 }, owner: owner, generic: ordinal as i32 } });
+        at = parameter.end;
+    }
+    let env = Span { start: 0, end: bindings.len };
+    let first_fields = callable_object_view(checker, source, TypeView { owner: owner, bindings: env,
+        syntax: Span { start: first.type_start, end: first.type_end } }, bindings);
+    let second_fields = callable_object_view(checker, source, TypeView { owner: owner, bindings: env,
+        syntax: Span { start: second.type_start, end: second.type_end } }, bindings);
+    if first_fields.syntax.start >= first_fields.syntax.end || second_fields.syntax.start >= second_fields.syntax.end { return; }
+    let offset = program.parsed[checker.file_id].source.start;
+    let start = program.callable_return_templates.len;
+    var key = first_fields.syntax.start;
+    while key < first_fields.syntax.end {
+        let seed .= checker.type_members[key];
+        let index = key;
+        key = seed.end;
+        if seed.kind != TypeSyntaxKind.ObjectProperty || seed.optional || index + 2 != key { continue; }
+        var field = first_fields;
+        field.syntax = Span { start: index + 1, end: key };
+        let wanted = resolve_type_view(checker, source, field, bindings).generic;
+        if wanted < 0 { continue; }
+        let independent, _ = independent_result_fields(checker, source, offset, first_fields, index, bindings, wanted, false);
+        if !independent { continue; }
+        var competing = false;
+        for &other in checker.parameters[decl.parameter_start + 2..decl.parameter_end] {
+            if type_parameter_uses(checker, source, Span { start: other.type_start, end: other.type_end }, bindings[wanted].name) > 0 {
+                competing = true;
+                break;
+            }
+        }
+        if competing { continue; }
+        var attr = second_fields.syntax.start;
+        while attr < second_fields.syntax.end {
+            let property .= checker.type_members[attr];
+            let member = attr;
+            attr = property.end;
+            if property.kind != TypeSyntaxKind.ObjectProperty || member + 1 >= attr { continue; }
+            let target = callable_annotation(checker, source, member + 1, attr);
+            if target.generic_count != 0 || target.parameters.start >= target.parameters.end || target.returns.start >= target.returns.end { continue; }
+            let param .= checker.type_members[target.parameters.start];
+            if param.end != target.parameters.end || param.optional || param.rest || target.parameters.start + 2 != param.end { continue; }
+            var returned = second_fields;
+            returned.syntax = target.returns;
+            let container = delegation_container_origin(checker, source, returned);
+            if container < 0 { continue; }
+            let outer .= checker.type_members[returned.syntax.start];
+            for position in outer.arguments {
+                let item = resolve_type_view(checker, source, type_argument_view(checker, returned, position), bindings);
+                if item.generic != wanted { continue; }
+                let independent, passive = independent_result_fields(checker, source, offset, second_fields, member, bindings, wanted, true);
+                if !independent { continue; }
+                let input = Span { start: target.parameters.start + 1, end: param.end };
+                let local_input = type_view_declaration(checker, source, TypeView { syntax: input, owner: owner });
+                let input_origin = if local_input >= 0 { checker.declaration_base + local_input }
+                                   else { imported_type_reference(checker, source, input, true).origin };
+                let head = if outer.kind == TypeSyntaxKind.Qualified { checker.type_members[returned.syntax.start + 1].token }
+                           else { outer.token };
+                let sibling, destination = sibling_result_argument(checker, source, offset, decl, first_fields, second_fields, member,
+                    passive, returned, wanted, bindings);
+                program.callable_return_templates.push(CallableResultTemplate { sibling: sibling, destination: destination,
+                    seed: callable_source_token(offset, seed.token), callback: callable_source_token(offset, property.token),
+                    other_callback: passive, input: callable_source_token(offset, checker.type_members[input.start].token),
+                    parameter: callable_source_token(offset, param.token),
+                    container: DelegationContainer { origin: container, parameter: position as i32 },
+                    container_name: callable_source_token(offset, head), input_origin: input_origin,
+                });
+            }
+        }
+    }
+    if start < program.callable_return_templates.len {
+        insert(program.callable_return_ranges, origin, Span { start: start, end: program.callable_return_templates.len });
+    }
+}
+
+fn declared_symbol_key(checker: Checker&, origin: i64) -> bool {
+    if origin < 0 { return false; }
+    let file = callable_origin_file(checker, origin);
+    if file < 0 { return false; }
+    let declaration .= checker.all_declarations[origin];
+    let range = checker.parsed_files[file].source;
+    let source = checker.published_sources[range.start..range.end];
+    let colon = scan(source, declaration.name.end);
+    let modifier = scan(source, colon.end);
+    return spells(source, declaration.keyword, "const") && spells(source, colon, ":") &&
+           spells(source, modifier, "unique") && scan_spells(source, modifier.end, "symbol");
+}
+
+fn exact_optional_key(checker: Checker&, source: const u8[:], field: const TypeSyntax&) -> bool {
+    if field.kind == TypeSyntaxKind.ObjectProperty { return true; }
+    if field.kind != TypeSyntaxKind.ComputedProperty { return false; }
+    let token = field.token;
+    let name = source[token.start..token.end];
+    let next = scan(source, token.end);
+    let imported = get(checker.imports, name);
+    if spells(source, next, "]") {
+        if imported != null { return declared_symbol_key(checker, imported.member.value_origin); }
+        let local = get(checker.symbols, name);
+        return local != null && declared_symbol_key(checker, checker.declaration_base + local);
+    }
+    if !spells(source, next, ".") || imported == null || imported.namespace_start < 0 { return false; }
+    let child = scan(source, next.end);
+    if child.kind != TokenKind.Identifier || !scan_spells(source, child.end, "]") { return false; }
+    let member = bound_namespace_index(checker, Span { start: imported.namespace_start, end: imported.namespace_end }, source[child.start..child.end]);
+    return member >= 0 && declared_symbol_key(checker, checker.namespace_members[member].member.value_origin);
+}
+
+fn has_exact_optional_field(checker: Checker&, source: const u8[:], origin: i64) -> bool {
+    if !checker.exact_optional_property_types || !checker.strict_null_checks || origin < checker.declaration_base ||
+       origin >= checker.declaration_base + checker.declarations.len { return false; }
+    let declaration .= checker.all_declarations[origin];
+    if !declaration.interface_type { return false; }
+    let members = checker.type_members;
+    let range = declaration_type_shape(members, declaration);
+    var at = range.start;
+    while at < range.end {
+        let i = at;
+        let field .= members[at];
+        at = field.end;
+        if !field.optional || i + 1 >= at { continue; }
+        let value .= members[i + 1];
+        if value.end != at || value.base_end != at || value.keyof { continue; }
+        let types = if value.kind == TypeSyntaxKind.Name { annotation_member_type(source, value.token) } else { TYPE_UNKNOWN };
+        let defined = types != TYPE_UNKNOWN && types != TYPE_UNDEFINED;
+        if (defined || value.kind == TypeSyntaxKind.Object || value.kind == TypeSyntaxKind.Function) &&
+           exact_optional_key(checker, source, field) { return true; }
+    }
+    return false;
+}
+
+struct PublishedUnaryResult {
+    exact_optional: bool = false,
+    parameter: Span,
+    generic: Span,
+    container: DelegationContainer,
+    name: Span,
+}
+
+fn publish_unary_result(program: Program&, checker: Checker&, source: const u8[:], owner: i64, origin: i64) {
+    let decl .= checker.declarations[owner];
+    if decl.type_start >= decl.type_end { return; }
+    let declared = decl.function_declaration;
+    if declared && (decl.generic_count != 1 || decl.parameter_start + 1 != decl.parameter_end) { return; }
+    let signature = if declared { declared_generic_signature(decl) }
+                    else { callable_annotation(checker, source, decl.type_start, decl.type_end) };
+    if signature.generic_count != 1 || signature.generics.start + 1 != signature.generics.end ||
+       signature.parameters.start >= signature.parameters.end || signature.returns.start >= signature.returns.end { return; }
+    let first = signature.parameters.start;
+    var name = decl.name;
+    var value = Span { start: 0, end: 0 };
+    if declared {
+        let param .= checker.parameters[first];
+        if param.optional || param.rest || param.default_value >= 0 { return; }
+        name = param.name;
+        value = Span { start: param.type_start, end: param.type_end };
+    } else {
+        let param .= checker.type_members[first];
+        if param.end != signature.parameters.end || param.optional || param.rest { return; }
+        name = param.token;
+        value = Span { start: first + 1, end: param.end };
+    }
+    if !signature_atom(checker, value) { return; }
+    let generic = checker.type_members[signature.generics.start].token;
+    if !spells(source, checker.type_members[value.start].token, source[generic.start..generic.end]) { return; }
+    let view = TypeView { syntax: signature.returns, owner: owner };
+    let container = delegation_container_origin(checker, source, view);
+    let root .= checker.type_members[view.syntax.start];
+    if container < 0 || root.arguments != 1 { return; }
+    let argument = type_argument_view(checker, view, 0);
+    if !signature_atom(checker, argument.syntax) ||
+       !spells(source, checker.type_members[argument.syntax.start].token, source[generic.start..generic.end]) { return; }
+    let name_token = if root.kind == TypeSyntaxKind.Qualified { checker.type_members[view.syntax.start + 1].token } else { root.token };
+    let offset = program.parsed[checker.file_id].source.start;
+    insert(program.unary_result_types, origin, PublishedUnaryResult {
+        exact_optional: has_exact_optional_field(checker, source, container),
+        parameter: callable_source_token(offset, name), generic: callable_source_token(offset, generic),
+        container: DelegationContainer { origin: container, parameter: 0 }, name: callable_source_token(offset, name_token),
+    });
+}
+
+fn callable_origin_file(checker: Checker&, origin: i64) -> i64 {
+    var first = 0;
+    var last = checker.parsed_files.len;
+    while first < last {
+        let mid = first + (last - first) / 2;
+        let file .= checker.parsed_files[mid];
+        if file.declarations.end <= origin { first = mid + 1; } else { last = mid; }
+    }
+    return if first < checker.parsed_files.len && checker.parsed_files[first].declarations.start <= origin { first } else { -1 };
+}
+
+fn container_exposes_result(checker: Checker&, origin: i64) -> bool {
+    let file_id = callable_origin_file(checker, origin);
+    if file_id < 0 { return false; }
+    let file .= checker.parsed_files[file_id];
+    let declaration .= checker.all_declarations[origin];
+    if declaration.generic_count == 0 { return false; }
+    let members = checker.all_type_members[file.members.start..file.members.end];
+    let source = checker.published_sources[file.source.start..file.source.end];
+    let opening = scan(source, declaration.name.end);
+    let modifier = scan(source, opening.end);
+    if spells(source, opening, "<") && spells(source, modifier, "out") { return true; }
+    let parameter = members[declaration.generic_start].token;
+    let range = declaration_type_shape(members, declaration);
+    var index = range.start;
+    if !declaration.interface_type && index < range.end && members[index].kind == TypeSyntaxKind.Object { index += 1; }
+    while index < range.end {
+        let field .= members[index];
+        if field.kind == TypeSyntaxKind.ObjectProperty && !field.optional && field.end == index + 2 &&
+           spells(source, members[index + 1].token, source[parameter.start..parameter.end]) { return true; }
+        index = field.end;
+    }
+    return false;
+}
+
+fn append_published_container(checker: Checker&, result: PublishedUnaryResult, value: const u8[:], text: Diagnostics&, replacement: Span = Span { start: 0, end: 0 }, slot: i32 = -1) -> bool {
+    let origin = result.container.origin;
+    let file_id = callable_origin_file(checker, origin);
+    if file_id < 0 { return false; }
+    let file .= checker.parsed_files[file_id];
+    let members = checker.all_type_members[file.members.start..file.members.end];
+    let declaration .= checker.all_declarations[origin];
+    if declaration.generic_count < 1 { return false; }
+    text.text.append(checker.published_sources[result.name.start..result.name.end]);
+    text.text.push('<');
+    text.text.append(value);
+    let syntax = checker.published_sources[file.source.start..file.source.end];
+    var at = members[declaration.generic_start].end;
+    var i: i32 = 1;
+    while at < declaration.generic_end {
+        let parameter .= members[at];
+        if parameter.base_end + 1 != parameter.end || members[parameter.base_end].kind != TypeSyntaxKind.Name { return false; }
+        text.text.append(", ");
+        if i == slot && replacement.start < replacement.end {
+            if !spells(syntax, members[parameter.base_end].token, "never") { return false; }
+            text.text.append(checker.published_sources[replacement.start..replacement.end]);
+        } else { append_token(syntax, members[parameter.base_end].token, text.text); }
+        i += 1;
+        at = parameter.end;
+    }
+    text.text.push('>');
+    return true;
+}
+
+fn published_seed_expression(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+                             first: i64, callback: i64, template: CallableResultTemplate) -> i64, i64 {
+    let scenario .= expressions[ungroup(expressions, expressions[first].left)];
+    let harness .= expressions[ungroup(expressions, expressions[expressions[first].right].left)];
+    if scenario.kind != ExpressionKind.Object || harness.kind != ExpressionKind.Object { return -1, -1; }
+    let text = checker.published_sources;
+    if object_literal_property(source, expressions, harness.left, text[template.callback.start..template.callback.end]) != callback {
+        return -1, -1;
+    }
+    if template.other_callback.start < template.other_callback.end {
+        let sibling = object_literal_property(source, expressions, harness.left, text[template.other_callback.start..template.other_callback.end]);
+        if sibling < 0 { return -1, -1; }
+        let factory .= expressions[ungroup(expressions, sibling)];
+        if factory.kind != ExpressionKind.Arrow || factory.right >= 0 { return -1, -1; }
+    }
+    let seed = object_literal_property(source, expressions, scenario.left, text[template.seed.start..template.seed.end]);
+    if seed < 0 { return -1, -1; }
+    var initializer = prior_const_initializer(checker, source, expressions, owner, seed, expression_start(expressions, callback));
+    if initializer < 0 { return -1, -1; }
+    if expressions[initializer].kind == ExpressionKind.Satisfies { initializer = ungroup(expressions, expressions[initializer].left); }
+    if expressions[initializer].kind != ExpressionKind.Object { return -1, -1; }
+    return seed, initializer;
+}
+
+fn imported_scalar_intersection(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+                               index: i64, display: Diagnostics&) -> bool {
+    let item .= expressions[ungroup(expressions, index)];
+    if item.kind != ExpressionKind.Leaf || item.token.kind != TokenKind.Identifier { return false; }
+    let name = source[item.token.start..item.token.end];
+    let binding = get(checker.imports, name);
+    if binding == null || binding.type_only || local_reference(checker, index) >= 0 ||
+       arrow_parameter(checker, source, expressions, owner, name) >= 0 || find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return false; }
+    let value .= binding.member;
+    let recipe = find_value_property_recipe(checker.value_property_ranges, checker.value_property_projections,
+        checker.published_sources, value.value_origin, "", false);
+    if recipe == null || recipe.intersection_origin < 0 || recipe.types != TYPE_STRING || recipe.literal.text.start >= recipe.literal.text.end { return false; }
+    let origin = recipe.intersection_origin as i64;
+    let file_id = callable_origin_file(checker, origin);
+    if file_id < 0 { return false; }
+    let file .= checker.parsed_files[file_id];
+    let text = checker.published_sources[file.source.start..file.source.end];
+    let nodes = checker.all_type_members[file.members.start..file.members.end];
+    let declarations = checker.all_declarations[file.declarations.start..file.declarations.end];
+    let marker .= checker.all_declarations[origin];
+    let shape = declaration_type_shape(nodes, marker);
+    var field = shape.start;
+    while field < shape.end {
+        let member .= nodes[field];
+        if member.kind == TypeSyntaxKind.ComputedProperty && !member.optional {
+            for &decl in declarations {
+                if !spells(text, decl.keyword, "const") || !spells(text, decl.name, text[member.token.start..member.token.end]) { continue; }
+                let eq = scan(text, decl.name.end);
+                let key = scan(text, eq.end);
+                let symbol = scan(text, key.end);
+                let unique = spells(text, eq, ":") && spells(text, key, "unique") && spells(text, symbol, "symbol");
+                // Built-in string member names are identifiers or numeric indices.
+                let first = if key.kind == TokenKind.String && key.end > key.start + 2 { text[key.start + 1] } else { 'a' };
+                let punctuation = first > 32 && first < 127 && !identifier_start(first) && !(first >= '0' && first <= '9') &&
+                    first != '+' && first != '-' && first != '.';
+                if !unique && (!spells(text, eq, "=") || !plain_projection_literal(text, key) || !punctuation ||
+                    !spells(text, symbol, ";")) { continue; }
+                let augmented = get(checker.global_bindings, "String");
+                if augmented != null && augmented.has_type { return false; }
+                append_token(text, marker.name, display.text);
+                display.text.append("<\"");
+                display.text.append(checker.published_sources[recipe.literal.text.start..recipe.literal.text.end]);
+                display.text.append("\">");
+                return true;
+            }
+        }
+        field = member.end;
+    }
+    return false;
+}
+
+fn published_seed_mismatch(checker: Checker&, source: const u8[:], expressions: const Expression[:], object: i64,
+                            fields: Span, owner: i64, constituent: Diagnostics&) -> i64 {
+    var omitted_optional = false;
+    var mismatch = -1;
+    for index in fields.start..fields.end {
+        let field .= checker.published_binding_properties[index];
+        if field.name.start < 0 { return -1; }
+        let name = checker.published_sources[field.name.start..field.name.end];
+        let property = object_literal_property(source, expressions, expressions[object].left, name);
+        if property < 0 {
+            if !field.optional { return -1; }
+            omitted_optional = true;
+        } else if mismatch < 0 && !field.optional && field.parameter.types == TYPE_STRING &&
+                  imported_scalar_intersection(checker, source, expressions, owner, property, constituent) {
+            mismatch = index;
+        } else if mismatch < 0 && field.parameter.array &&
+                  ((field.parameter.array_element != TYPE_UNKNOWN && field.parameter.array_element != TYPE_NEVER) ||
+                   field.parameter.array_element_properties.start < field.parameter.array_element_properties.end) {
+            let value .= expressions[ungroup(expressions, property)];
+            if value.kind == ExpressionKind.Array && value.left < 0 { mismatch = index; }
+        }
+    }
+    return if omitted_optional { mismatch } else { -1 };
+}
+
+fn seed_scalar_type(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64, index: i64) -> u8 {
+    if index < 0 { return TYPE_UNKNOWN; }
+    let value .= expressions[ungroup(expressions, index)];
+    if value.kind == ExpressionKind.Property && !value.optional {
+        let receiver = imported_expression_property(checker, source, checker.declarations, expressions, owner, value.left);
+        let field = named_binding_property(checker.published_binding_properties, checker.published_sources, receiver.properties,
+                                           object_member_name(source, value.token));
+        if field >= 0 && checker.published_binding_properties[field].plain_string { return TYPE_STRING; }
+        return TYPE_UNKNOWN;
+    }
+    if value.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    let scalar = literal_type(source, value.token);
+    if scalar != TYPE_UNKNOWN || value.token.kind != TokenKind.Identifier { return scalar; }
+    let local = local_reference(checker, index);
+    if local >= 0 {
+        let binding .= checker.locals[local];
+        if binding.mutable || binding.type_start < binding.type_end || binding.initializer < 0 { return TYPE_UNKNOWN; }
+        let init .= expressions[ungroup(expressions, binding.initializer)];
+        if init.kind != ExpressionKind.Yield || !init.delegated_yield || init.left < 0 { return TYPE_UNKNOWN; }
+        let result = inferred_delegated_value(checker, source, expressions, owner, init.left, 20);
+        if result.expression < 0 { return TYPE_UNKNOWN; }
+        let call .= expressions[ungroup(expressions, result.expression)];
+        if call.kind != ExpressionKind.Call || call.construct || call.optional || call.type_arguments > 0 || call.alternate != 0 { return TYPE_UNKNOWN; }
+        let accessed .= expressions[ungroup(expressions, call.left)];
+        if accessed.kind != ExpressionKind.Property || accessed.optional || !nullary_string_result(source[accessed.token.start..accessed.token.end]) { return TYPE_UNKNOWN; }
+        let scoped = open_delegated_callback(checker, expressions, result);
+        let primitive = (checker.libraries & LIB_ES5) != 0 && !global_binding(checker, "String").has_type &&
+            string_receiver(checker, source, checker.declarations, expressions, result.owner, accessed.left);
+        if scoped { checker.arrow_scopes.pop(); }
+        return if primitive { TYPE_STRING } else { TYPE_UNKNOWN };
+    }
+    let imported .= imported_value_member(checker, source, checker.declarations, expressions, owner, index);
+    let origin = imported.value_origin;
+    if origin < 0 { return TYPE_UNKNOWN; }
+    let file_id = callable_origin_file(checker, origin);
+    if file_id < 0 { return TYPE_UNKNOWN; }
+    let decl .= checker.all_declarations[origin];
+    let file .= checker.parsed_files[file_id];
+    let remote = checker.published_sources[file.source.start..file.source.end];
+    if !spells(remote, decl.keyword, "const") || decl.type_start < decl.type_end || decl.initializer < 0 || decl.binding_leaf { return TYPE_UNKNOWN; }
+    let nodes = checker.all_expressions[file.expressions.start..file.expressions.end];
+    if decl.initializer >= nodes.len { return TYPE_UNKNOWN; }
+    let initial .= nodes[ungroup(nodes, decl.initializer)];
+    return if initial.kind == ExpressionKind.Leaf { literal_type(remote, initial.token) } else { TYPE_UNKNOWN };
+}
+
+fn append_inferred_seed_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                             seed: i64, object: i64, owner: i64, values: i64, text: Diagnostics&) {
+    text.text.push('{');
+    var i = values;
+    var next = expressions[object].left;
+    while next >= 0 {
+        let property .= expressions[next];
+        if property.left < 0 || property.alternate >= 0 || property.token.kind != TokenKind.Identifier { break; }
+        let value .= expressions[ungroup(expressions, property.left)];
+        let empty_array = value.kind == ExpressionKind.Array && value.left < 0;
+        let types = checker.seed_value_types[i];
+        i += 1;
+        var constituent = Diagnostics {};
+        let tagged = types == TYPE_UNKNOWN && imported_scalar_intersection(checker, source, expressions, owner, property.left, constituent);
+        if !empty_array && !tagged && types == TYPE_UNKNOWN { break; }
+        text.text.push(' ');
+        append_token(source, property.token, text.text);
+        text.text.append(": ");
+        if tagged { text.text.append("string & "); text.text.append(constituent.text); }
+        else if empty_array { text.text.append("never[]"); }
+        else { append_type(text, types); }
+        text.text.push(';');
+        next = property.right;
+    }
+    if next < 0 { text.text.append(" }"); }
+    else {
+        text.text.resize(0, 0);
+        text.text.append("typeof ");
+        append_token(source, expressions[seed].token, text.text);
+    }
+}
+
+fn published_array_field_type(checker: Checker&, template: CallableResultTemplate, key: const u8[:],
+                              element: u8, display: Diagnostics&) -> bool {
+    if template.input_origin < 0 || element == TYPE_UNKNOWN { return false; }
+    let file_id = callable_origin_file(checker, template.input_origin);
+    if file_id < 0 { return false; }
+    let file .= checker.parsed_files[file_id];
+    let members = checker.all_type_members[file.members.start..file.members.end];
+    let source = checker.published_sources[file.source.start..file.source.end];
+    let declaration .= checker.all_declarations[template.input_origin];
+    let range = declaration_type_shape(members, declaration);
+    var index = range.start;
+    while index < range.end {
+        let field .= members[index];
+        if field.kind == TypeSyntaxKind.ObjectProperty && object_member_name(source, field.token) == key && index + 1 < field.end {
+            let annotation .= members[index + 1];
+            let readonly = annotation.readonly_start >= 0 ||
+                           (annotation.kind == TypeSyntaxKind.Generic && spells(source, annotation.token, "ReadonlyArray"));
+            if readonly { display.text.append("readonly "); }
+            append_type(display, element);
+            display.text.append("[]");
+            return readonly;
+        }
+        index = field.end;
+    }
+    return false;
+}
+
+recursive fn append_projected_elements(checker: Checker&, fields: Span, display: Diagnostics&, depth: i64, cost: i64&, detailed: bool) -> bool {
+    let alternatives = checker.published_binding_properties[fields.start..fields.end];
+    if alternatives.len > 1 && alternatives[0].name.start == BINDING_UNION_ALTERNATIVE {
+        display.text.push('(');
+        let abbreviated = !detailed && display.text.len > 160;
+        for &alternative, index in alternatives {
+            if alternative.name.start != BINDING_UNION_ALTERNATIVE || alternative.parameter.properties.start >= alternative.parameter.properties.end { return false; }
+            if index > 0 { display.text.append(" | "); }
+            cost += 2;
+            if abbreviated || (detailed && cost > 160) { display.text.append("..."); }
+            else if !append_projected_fields(checker, alternative.parameter.properties, display, depth, cost, detailed) { return false; }
+        }
+        display.text.push(')');
+    } else if !append_projected_fields(checker, fields, display, depth, cost, detailed) { return false; }
+    return true;
+}
+
+recursive fn append_projected_fields(checker: Checker&, fields: Span, display: Diagnostics&, depth: i64, cost: i64&, detailed: bool) -> bool {
+    if depth == 0 || fields.start >= fields.end { return false; }
+    display.text.append("{ ");
+    for &field in checker.published_binding_properties[fields.start..fields.end] {
+        if field.readonly_property { display.text.append("readonly "); }
+        if field.name.start == BINDING_STRING_INDEX { display.text.append("[x: string]"); }
+        else if field.name.start == BINDING_NUMBER_INDEX { display.text.append("[x: number]"); }
+        else if field.name.start < 0 { return false; }
+        else { display.text.append(checker.published_sources[field.name.start..field.name.end]); }
+        if field.optional && field.name.start >= 0 { display.text.push('?'); }
+        display.text.append(": ");
+        if field.name.start >= 0 { cost += field.name.end - field.name.start + 1; }
+        else { cost += 11; }
+        let shape .= field.parameter;
+        if shape.array {
+            if shape.readonly_array { display.text.append("readonly "); }
+            if shape.array_element_properties.start < shape.array_element_properties.end {
+                if !append_projected_elements(checker, shape.array_element_properties, display, depth - 1, cost, detailed) { return false; }
+            } else if shape.array_element != TYPE_UNKNOWN { append_type(display, shape.array_element); }
+            else { return false; }
+            display.text.append("[]");
+        } else if shape.properties.start < shape.properties.end {
+            if !append_projected_fields(checker, shape.properties, display, depth - 1, cost, detailed) { return false; }
+        } else if field.literals.end == field.literals.start + 1 {
+            let literal = checker.published_property_literals[field.literals.start];
+            if literal.kind != TokenKind.String || literal.end <= literal.start + 1 { return false; }
+            cost += literal.end - literal.start;
+            display.text.push('"'); display.text.append(checker.published_sources[literal.start + 1..literal.end - 1]); display.text.push('"');
+        } else if shape.unknown_type { display.text.append("unknown"); }
+        else if shape.types != TYPE_UNKNOWN {
+            let before = display.text.len;
+            append_type(display, shape.types);
+            cost += display.text.len - before;
+        }
+        else { return false; }
+        if (shape.array || shape.properties.start < shape.properties.end) &&
+           (shape.exact_nullish || (field.optional && !checker.exact_optional_property_types)) { display.text.append(" | undefined"); cost += 11; }
+        if field.readonly_property && field.name.start >= 0 { cost += 9; }
+        display.text.append("; ");
+    }
+    cost += 2;
+    display.text.push('}');
+    return true;
+}
+
+fn projected_callable_input(checker: Checker&, origin: i64, fields: Span, display: Diagnostics&) -> bool {
+    let file_id = callable_origin_file(checker, origin);
+    if file_id < 0 { return false; }
+    let declaration .= checker.all_declarations[origin];
+    if !declaration.alias || declaration.interface_type || declaration.type_end != declaration.type_start + 2 { return false; }
+    let file .= checker.parsed_files[file_id];
+    let nodes = checker.all_type_members[file.members.start..file.members.end];
+    if nodes[declaration.type_start].kind != TypeSyntaxKind.Query ||
+       nodes[declaration.type_start + 1].kind != TypeSyntaxKind.QueryProperty { return false; }
+    var cost = 0;
+    return append_projected_fields(checker, fields, display, 6, cost, false);
+}
+
+// TypeScript bounds each independently rendered diagnostic type at twice its 160-character display budget.
+fn append_diagnostic_type(text: Diagnostics&, data: const u8[:]) {
+    if data.len <= 320 { text.text.append(data); return; }
+    var end = 317;
+    while end > 0 && (data[end] & 192) == 128 { end -= 1; }
+    text.text.append(data[..end]);
+    text.text.append("...");
+}
+
+fn check_published_callable_result(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   expressions: const Expression[:], owner: i64, member: const Expression&,
+                                   remote: Span, context: const ContextualTypeArguments&) {
+    if !checker.strict_null_checks || member.left < 0 || member.alternate >= 0 { return; }
+    let published = get(checker.callable_return_ranges, -2 - context.callable_source);
+    if published == null { return; }
+    let range: Span = published;
+    let name = object_member_name(source, member.token);
+    let text = checker.published_sources;
+    for template in checker.callable_return_templates[range.start..range.end] {
+        if text[template.callback.start..template.callback.end] != name { continue; }
+        let seed, object = published_seed_expression(checker, source, expressions, owner, context.callable_seed, member.left, template);
+        if object < 0 { return; }
+        let field = imported_object_property(checker, name, remote);
+        if field.parameters.start < 0 || field.parameters.start + 1 != field.parameters.end { return; }
+        let fields = checker.published_callback_types[field.parameters.start].properties;
+        let value = imported_value_member(checker, source, checker.declarations, expressions, owner, member.left);
+        let supplied = get(checker.unary_result_types, value.value_origin);
+        if supplied == null || supplied.container != template.container || !container_exposes_result(checker, template.container.origin) { return; }
+        let values = checker.seed_value_count;
+        var next = expressions[object].left;
+        while next >= 0 {
+            let shape = seed_scalar_type(checker, source, expressions, owner, expressions[next].left);
+            if checker.seed_value_count == checker.seed_value_types.len { checker.seed_value_types.push(shape); }
+            else { checker.seed_value_types[checker.seed_value_count] = shape; }
+            checker.seed_value_count += 1;
+            next = expressions[next].right;
+        }
+        let sibling = supplied_sibling_type(checker, source, expressions, owner, context.callable_seed, template);
+        var constituent = Diagnostics {};
+        let mismatch = published_seed_mismatch(checker, source, expressions, object, fields, owner, constituent);
+        if mismatch < 0 { checker.seed_value_count = values; return; }
+        let generic = text[supplied.generic.start..supplied.generic.end];
+        let input = text[template.input.start..template.input.end];
+        var actual = Diagnostics {};
+        actual.text.push('<'); actual.text.append(generic); actual.text.append(">(");
+        actual.text.append(text[supplied.parameter.start..supplied.parameter.end]);
+        actual.text.append(": "); actual.text.append(generic); actual.text.append(") => ");
+        if !append_published_container(checker, supplied, generic, actual) { checker.seed_value_count = values; return; }
+        var inferred = Diagnostics {};
+        append_inferred_seed_type(checker, source, expressions, seed, object, owner, values, inferred);
+        checker.seed_value_count = values;
+        var expected = Diagnostics {};
+        expected.text.push('('); expected.text.append(text[template.parameter.start..template.parameter.end]);
+        expected.text.append(": ");
+        var expanded = Diagnostics {};
+        let projected = projected_callable_input(checker, template.input_origin, fields, expanded);
+        if projected { expected.text.append(expanded.text); }
+        else { expected.text.append(input); }
+        expected.text.append(") => ");
+        var returned = Diagnostics {};
+        let has_sibling = sibling.start < sibling.end &&
+            append_published_container(checker, supplied, inferred.text, returned, sibling, template.destination);
+        if !has_sibling {
+            returned.text.resize(0, 0);
+            returned.text.append(text[template.container_name.start..template.container_name.end]);
+            returned.text.push('<');
+            if checker.all_declarations[template.container.origin].generic_count == 1 { returned.text.append(inferred.text); }
+            else { returned.text.append("..."); }
+            returned.text.push('>');
+        }
+        let abbreviated_result = projected && expanded.text.len > 160 && (has_sibling || checker.all_declarations[template.container.origin].generic_count == 1);
+        if abbreviated_result { expected.text.append(text[template.container_name.start..template.container_name.end]); expected.text.append("<...>"); }
+        else { expected.text.append(returned.text); }
+        seek_diagnostic(checker, source, member.token.start);
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, actual.text, expected.text);
+        checker.diagnostics.text.append("  Type '");
+        var detail = Diagnostics {};
+        var cost = 0;
+        if projected && expanded.text.len > 160 && !append_projected_fields(checker, fields, detail, 6, cost, true) { detail.text.resize(0, 0); }
+        let detailed_input: const u8[:] = if detail.text.len > 0 { detail.text[..] }
+                                          else if projected { expanded.text[..] } else { input };
+        var detail_container = Diagnostics {};
+        append_published_container(checker, supplied, detailed_input, detail_container);
+        append_diagnostic_type(checker.diagnostics, detail_container.text[..]);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(returned.text);
+        if supplied.exact_optional {
+            checker.diagnostics.text.append("' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.");
+        } else { checker.diagnostics.text.append("'."); }
+        checker.diagnostics.text.append("\n    Type '");
+        append_diagnostic_type(checker.diagnostics, detailed_input);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(inferred.text);
+        checker.diagnostics.text.append("'.\n      Types of property '");
+        let key = checker.published_binding_properties[mismatch].name;
+        let property = text[key.start..key.end];
+        checker.diagnostics.text.append(property);
+        checker.diagnostics.text.append("' are incompatible.\n        ");
+        if constituent.text.len > 0 {
+            checker.diagnostics.text.append("Type 'string' is not assignable to type 'string & ");
+            checker.diagnostics.text.append(constituent.text);
+            checker.diagnostics.text.append("'.\n          Type 'string' is not assignable to type '");
+            checker.diagnostics.text.append(constituent.text);
+            checker.diagnostics.text.append("'.\n");
+            checker.failed = true;
+            return;
+        }
+        var array = Diagnostics {};
+        let element .= checker.published_binding_properties[mismatch].parameter;
+        var readonly = published_array_field_type(checker, template, property, element.array_element, array);
+        if projected && array.text.len == 0 {
+            readonly = element.readonly_array;
+            if readonly { array.text.append("readonly "); }
+            if element.array_element != TYPE_UNKNOWN { append_type(array, element.array_element); }
+            else {
+                var element_cost = 0;
+                if !append_projected_elements(checker, element.array_element_properties, array, 4, element_cost, true) { array.text.resize(0, 0); }
+            }
+            if array.text.len > 0 { array.text.append("[]"); }
+        }
+        if array.text.len == 0 {
+            array.text.append(input); array.text.append("[\""); array.text.append(property); array.text.append("\"]");
+        }
+        checker.diagnostics.text.append(if readonly { "The type '" } else { "Type '" });
+        checker.diagnostics.text.append(array.text);
+        checker.diagnostics.text.append(if readonly { "' is 'readonly' and cannot be assigned to the mutable type 'never[]'.\n" }
+                                        else { "' is not assignable to type 'never[]'.\n" });
+        checker.failed = true;
+        return;
+    }
+}

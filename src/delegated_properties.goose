@@ -1,0 +1,531 @@
+// Return the annotation of a member assigned from a typed local inside a delegated generator.
+fn delegated_property_annotation(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                  owner: i64, receiver: i64, key: Token) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if key.kind == TokenKind.End || (checker.delegation_signatures.len == 0 && checker.callback_wrappers.count == 0) { return empty; }
+    var i = ungroup(expressions, receiver);
+    for level in 12 {
+        let value .= expressions[i];
+        if value.kind != ExpressionKind.Leaf { break; }
+        let origin = prior_const_initializer(checker, source, expressions, owner, i, value.token.start);
+        if origin < 0 { return empty; }
+        i = origin;
+    }
+    let value .= expressions[i];
+    if value.kind != ExpressionKind.Yield || !value.delegated_yield || value.left < 0 { return empty; }
+    var operand = ungroup(expressions, value.left);
+    for level in 12 {
+        let expression .= expressions[operand];
+        if expression.kind != ExpressionKind.Leaf { break; }
+        let origin = prior_const_initializer(checker, source, expressions, owner, operand, expression.token.start);
+        if origin < 0 { return empty; }
+        operand = origin;
+    }
+    let call .= expressions[operand];
+    var wrapper = -1;
+    var scope = owner;
+    if call.kind == ExpressionKind.Call && !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 {
+        let callee = ungroup(expressions, call.left);
+        if expressions[callee].kind == ExpressionKind.Leaf {
+            let found = prior_const_initializer(checker, source, expressions, owner, callee, call.token.start);
+            if found >= 0 && expressions[found].kind == ExpressionKind.Arrow {
+                let arrow .= expressions[found];
+                let returned = forwarded_arrow_result(checker, expressions, arrow);
+                if returned < 0 || arrow.async_function || expressions[ungroup(expressions, returned)].kind != ExpressionKind.Call { return empty; }
+                let declared = module_const_reference(checker, source, expressions, owner, callee);
+                scope = if declared >= 0 { declared } else { owner };
+                let signature = arrow_call_signature(checker, source, checker.declarations, expressions, arrow);
+                if !signature.known || call.alternate < signature.minimum || (!signature.rest && call.alternate > signature.count) { return empty; }
+                wrapper = found;
+                operand = returned;
+            }
+        }
+    }
+    let entered = open_delegated_callback(checker, expressions, DelegatedValue { owner: scope, callback: wrapper });
+    let result = inferred_delegated_value(checker, source, expressions, scope, operand, 16);
+    var annotation = empty;
+    if result.expression >= 0 && !result.array {
+        let object .= expressions[ungroup(expressions, result.expression)];
+        if object.kind == ExpressionKind.Object {
+            let member = object_literal_property(source, expressions, object.left, object_member_name(source, key));
+            if member >= 0 {
+                let index = ungroup(expressions, member);
+                let scoped = open_delegated_callback(checker, expressions, result);
+                if expressions[index].kind == ExpressionKind.Leaf {
+                    let local = local_reference(checker, index);
+                    if local >= 0 {
+                        let declaration .= checker.locals[local];
+                        annotation = Span { start: declaration.type_start, end: declaration.type_end };
+                    }
+                }
+                if scoped { checker.arrow_scopes.pop(); }
+            }
+        }
+    }
+    if entered { checker.arrow_scopes.pop(); }
+    return annotation;
+}
+
+fn instance_iterator_key(origin: i64) -> i64 { return -origin - 2; }
+
+fn constructed_delegated_return(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                               owner: i64, call: const Expression&) -> CallbackParameter {
+    if call.type_arguments != 0 || call.spread_arguments { return CallbackParameter {}; }
+    let origin = class_value_origin(checker, source, expressions, owner, call.left);
+    if origin < 0 { return CallbackParameter {}; }
+    let shape = get(checker.delegated_return_shapes, instance_iterator_key(origin));
+    return if shape != null && shape < checker.published_callback_types.len { checker.published_callback_types[shape] }
+           else { CallbackParameter {} };
+}
+
+fn yields_never(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+    let expressions = checker.expressions;
+    let value .= expressions[ungroup(expressions, index)];
+    if value.kind != ExpressionKind.Yield || !value.delegated_yield || value.left < 0 { return false; }
+    let call .= expressions[ungroup(expressions, value.left)];
+    if call.kind != ExpressionKind.Call || call.optional || call.spread_arguments || call.type_arguments > 0 {
+        return false;
+    }
+    if call.construct {
+        return constructed_delegated_return(checker, source, expressions, owner, call).types == TYPE_NEVER;
+    }
+    let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+    if !member.has_value || member.parameter_start < 0 || member.generic_count != 0 ||
+       contains(checker.call_overload_ranges, member.value_origin) || call.alternate < member.minimum_arguments ||
+       (!member.rest_parameter && call.alternate > member.parameter_end - member.parameter_start) { return false; }
+    let shape = get(checker.delegated_return_shapes, member.value_origin);
+    return shape != null && shape < checker.published_callback_types.len && checker.published_callback_types[shape].types == TYPE_NEVER;
+}
+
+fn successful_generator_return(checker: Checker&, source: const u8[:], owner: i64, arrow: const Expression&) -> i64 {
+    if arrow.body < 0 || checker.delegated_return_shapes.count == 0 { return -1; }
+    let body .= checker.statements[arrow.body];
+    if body.kind != StatementKind.Block || body.child < 0 { return -1; }
+    var last = body.child;
+    while checker.statements[last].next >= 0 { last = checker.statements[last].next; }
+    if checker.statements[last].kind != StatementKind.Return { return -1; }
+    var result = -1;
+    single_value_return(checker, arrow.body, result, false, source, owner);
+    return result;
+}
+
+fn record_delegated_property(program: Program&, source: const u8[:], expressions: const Expression[:], expression: const Expression&) {
+    if !expression.delegated_yield || expression.left < 0 { return; }
+    let key = member_key(expressions, ungroup(expressions, expression.left), true);
+    if key.kind != TokenKind.End { insert(program.delegated_value_names, table_hash(object_member_name(source, key)), true); }
+}
+
+recursive fn yielded_object_properties(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                      owner: i64, operand: i64, selected: const u8[:]) -> CallbackParameter {
+    var result = imported_delegated_return(checker, source, expressions, owner, operand, selected);
+    if result.properties.start < result.properties.end || result.array || result.types != TYPE_UNKNOWN { return result; }
+    let target .= expressions[ungroup(expressions, operand)];
+    if target.kind == ExpressionKind.Leaf || target.kind == ExpressionKind.TypeAssertion {
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, operand);
+        let view = delegated_return_view(checker, source, Span { start: start, end: end }, owner);
+        if !view.array {
+            result.properties = imported_type_reference(checker, source, view.syntax, true).properties;
+        }
+    }
+    if target.kind == ExpressionKind.Call && !target.construct && expressions[ungroup(expressions, target.left)].kind == ExpressionKind.Leaf {
+        let inferred = inferred_delegated_value(checker, source, expressions, owner, operand, 20);
+        if !inferred.array && inferred.annotation.start < inferred.annotation.end {
+            result.properties = imported_type_reference(checker, source, inferred.annotation, true).properties;
+        }
+    }
+    return result;
+}
+
+fn generator_call_argument(expressions: const Expression[:], call: const Expression&) -> bool {
+    var item = call.right;
+    while item >= 0 {
+        let argument .= expressions[ungroup(expressions, expressions[item].left)];
+        if argument.kind == ExpressionKind.Arrow && argument.generator && !argument.async_function { return true; }
+        item = expressions[item].right;
+    }
+    return false;
+}
+
+recursive fn generator_call_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+                                    call: const Expression&, member: const ModuleExport&, remaining: i64) -> CallbackParameter {
+    let empty = CallbackParameter {};
+    let slot = call_delegation_signature(checker, source, expressions, call, member);
+    if slot < 0 || slot >= checker.delegation_signatures.len { return empty; }
+    let signature .= checker.delegation_signatures[slot];
+    if signature.inference != DelegationInference.GeneratorReturn || signature.array || signature.input_container.origin >= 0 ||
+       signature.output_container.origin >= 0 || signature.input < 0 || signature.input >= call.alternate { return empty; }
+    let input = pipeline_argument(expressions, call, signature.input);
+    let arrow .= expressions[input];
+    if arrow.kind != ExpressionKind.Arrow || !arrow.generator || arrow.async_function ||
+       arrow.type_start < arrow.type_end || arrow.generic_start < arrow.generic_end { return empty; }
+    for scope in checker.arrow_scopes { if scope.expression == input { return empty; } }
+    var terminal = forwarded_arrow_result(checker, expressions, arrow, true);
+    if terminal < 0 { terminal = successful_generator_return(checker, source, owner, arrow); }
+    if terminal < 0 { return empty; }
+    let index = ungroup(expressions, terminal);
+    let returned .= expressions[index];
+    open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: input });
+    var result = if returned.kind == ExpressionKind.Yield && returned.delegated_yield && returned.left >= 0 {
+        wrapping_operand(checker, source, expressions, owner, returned.left, remaining - 1).payload
+    } else {
+        declared_generator_payload(checker, source, expressions, owner, index)
+    };
+    checker.arrow_scopes.pop();
+    if result.types == TYPE_UNKNOWN && !result.array && result.properties.start == result.properties.end { return empty; }
+    result.pipe_origin = signature.pipe_origin;
+    return result;
+}
+
+fn declared_generator_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                              owner: i64, index: i64) -> CallbackParameter {
+    let value .= expressions[index];
+    var annotation = Span { start: 0, end: 0 };
+    if value.kind == ExpressionKind.TypeAssertion {
+        annotation = Span { start: value.type_start, end: value.type_end };
+    } else if value.kind == ExpressionKind.Leaf {
+        let local = local_reference(checker, index);
+        if local >= 0 {
+            let declaration .= checker.locals[local];
+            if declaration.binding_source < 0 {
+                annotation = Span { start: declaration.type_start, end: declaration.type_end };
+            }
+        }
+    } else if value.kind == ExpressionKind.Call && !value.construct && !value.optional &&
+              !value.spread_arguments && value.type_arguments == 0 {
+        let target .= imported_value_member(checker, source, checker.declarations, expressions, owner, value.left);
+        if target.has_value && target.parameter_start >= 0 && target.generic_count == 0 && !target.generator &&
+           !target.async_function && !target.awaited_object && !contains(checker.call_overload_ranges, target.value_origin) &&
+           value.alternate >= target.minimum_arguments &&
+           (target.rest_parameter || value.alternate <= target.parameter_end - target.parameter_start) {
+            return CallbackParameter { properties: target.object_properties };
+        }
+    }
+    var shape = CallbackParameter {};
+    if annotation.start < annotation.end { set_callback_annotation(checker, source, annotation, shape); }
+    return shape;
+}
+
+struct PendingValueDelegate {
+    payload: TypeView,
+    key: CallArgumentKey,
+    carrier: i32,
+    slot: i32,
+}
+
+fn defer_value_delegate(program: Program&, checker: Checker&, source: const u8[:], owner: i64, span: Span) -> i32 {
+    let key = CallArgumentKey { start: span.start, owner: owner, generics: Span { start: checker.generic_start, end: checker.generic_end } };
+    let saved = get(checker.value_delegate_slots, key);
+    if saved != null { return saved; }
+    let returned = delegated_return_view(checker, source, span, owner);
+    if returned.syntax.start >= returned.syntax.end { insert(checker.value_delegate_slots, key, -1 as i32); return -1; }
+    let slot = program.value_delegate_types.len as i32;
+    program.value_delegate_types.push(CallbackParameter {});
+    checker.pending_value_delegates.push(PendingValueDelegate { payload: returned, key: key,
+        carrier: published_pipe_carrier(checker, source, span, owner), slot: slot });
+    insert(checker.value_delegate_slots, key, slot);
+    return slot;
+}
+
+fn publish_value_delegates(program: Program&, checker: Checker&, source: const u8[:], offset: i64) {
+    let owner = checker.type_owner;
+    let generics = Span { start: checker.generic_start, end: checker.generic_end };
+    var active: i64[>..<] = [];
+    var properties: BindingProperty[>..<] = [];
+    while checker.published_value_delegates < checker.pending_value_delegates.len {
+        let entry = checker.pending_value_delegates[checker.published_value_delegates];
+        checker.published_value_delegates += 1;
+        checker.type_owner = entry.key.owner;
+        checker.generic_start = entry.key.generics.start;
+        checker.generic_end = entry.key.generics.end;
+        var value = publish_delegated_payload(program, checker, source, checker.declarations, offset, entry.payload, active, properties);
+        value.pipe_origin = entry.carrier;
+        program.value_delegate_types[entry.slot] = value;
+    }
+    checker.type_owner = owner;
+    checker.generic_start = generics.start;
+    checker.generic_end = generics.end;
+    checker.value_delegate_types = program.value_delegate_types[..];
+}
+
+fn publish_generator_object(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
+                            callback: i64, offset: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let expressions = checker.expressions;
+    let arrow .= expressions[callback];
+    var result = forwarded_arrow_result(checker, expressions, arrow, true);
+    if result < 0 { result = successful_generator_return(checker, source, owner, arrow); }
+    if result < 0 { return empty; }
+    var object = ungroup(expressions, result);
+    while expressions[object].kind == ExpressionKind.Satisfies || expressions[object].kind == ExpressionKind.ConstAssertion {
+        object = ungroup(expressions, expressions[object].left);
+    }
+    if expressions[object].kind != ExpressionKind.Object { return empty; }
+    var fields: BindingProperty[>..<] = [];
+    var active: i64[>..<] = [];
+    var scratch: BindingProperty[>..<] = [];
+    var index = expressions[object].left;
+    while index >= 0 {
+        let field .= expressions[index];
+        index = field.right;
+        let name = object_member_name(source, field.token);
+        if field.alternate >= 0 || field.left < 0 || name == "..." || name == "__proto__" ||
+           object_literal_property(source, expressions, expressions[object].left, name) != field.left { continue; }
+        let value = ungroup(expressions, field.left);
+        if expressions[value].kind != ExpressionKind.Leaf { continue; }
+        open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: callback });
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, value);
+        checker.arrow_scopes.pop();
+        if first >= last { continue; }
+        var span = Span { start: first, end: last };
+        let head .= checker.type_members[first];
+        if head.end == last && head.base_end < last && !head.keyof {
+            let selected, optional = local_indexed_type(checker, source, checker.declarations, first, last);
+            if optional { continue; }
+            if selected.start < selected.end { span = selected; }
+        }
+        var parameter = publish_binding_parameter(program, checker, source, checker.declarations, offset, span, active, scratch, name);
+        if parameter.value_delegate < 0 {
+            parameter.value_delegate = defer_value_delegate(program, checker, source, owner, span);
+        }
+        if parameter.value_delegate >= 0 {
+            insert(program.delegated_value_names, table_hash(name), true);
+        }
+        if parameter != (CallbackParameter {}) {
+            fields.push(BindingProperty { name: projected_member_span(offset, field.token), parameter: parameter });
+        }
+    }
+    let start = program.binding_properties.len;
+    program.binding_properties.append(fields);
+    return Span { start: start, end: program.binding_properties.len };
+}
+
+// Result type of a callback supplies the delegated return of a generic factory.
+// Both application arities matter for a factory that returns another function.
+struct IteratorCallbackFactory {
+    argument: i32,
+    array: bool,
+    minimum: i32,
+    maximum: i32,
+    inner_minimum: i32,
+    inner_maximum: i32,
+}
+
+fn publish_iterator_callback_factory(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
+                                     signature: const CallableAnnotation&, declared: bool, payload: TypeView,
+                                     bindings: TypeViewBinding[>..<]&, inner_minimum: i32, inner_maximum: i32) {
+    var first = signature.parameters.start;
+    var argument: i32 = -1;
+    var minimum: i32 = 0;
+    var count: i32 = 0;
+    let generic = bindings[payload.generic].name;
+    let environment = Span { start: 0, end: signature.generic_count };
+    while first < signature.parameters.end {
+        var annotation = Span { start: 0, end: 0 };
+        var optional = false;
+        var token = generic;
+        if declared {
+            let item .= checker.parameters[first];
+            if item.rest { return; }
+            token = item.name;
+            optional = item.optional || item.default_value >= 0;
+            annotation = Span { start: item.type_start, end: item.type_end };
+            first += 1;
+        } else {
+            let item .= checker.type_members[first];
+            if item.rest { return; }
+            token = item.token;
+            optional = item.optional;
+            annotation = Span { start: first + 1, end: item.end };
+            first = item.end;
+        }
+        if spells(source, token, "this") { continue; }
+        if type_parameter_uses(checker, source, annotation, generic) > 0 {
+            if argument >= 0 || annotation.start >= annotation.end || checker.type_members[annotation.start].kind != TypeSyntaxKind.Function { return; }
+            let callback = callable_annotation(checker, source, annotation.start, annotation.end);
+            if callback.generic_count != 0 || callback.returns.start >= callback.returns.end ||
+               type_parameter_uses(checker, source, callback.parameters, generic) > 0 { return; }
+            let inner = project_iterator_return(checker, source, TypeView {
+                syntax: callback.returns, owner: owner, bindings: environment }, bindings, false, 20);
+            if inner.generic != payload.generic || inner.array { return; }
+            argument = count;
+        }
+        count += 1;
+        if !optional { minimum = count; }
+    }
+    if argument >= 0 {
+        insert(program.iterator_callback_factories, checker.declaration_base + owner, IteratorCallbackFactory {
+            argument: argument, array: payload.array, minimum: minimum, maximum: count,
+            inner_minimum: inner_minimum, inner_maximum: inner_maximum });
+    }
+}
+
+fn callable_value_origin(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64, index: i64) -> i64 {
+    let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, index);
+    if member.has_value { return if member.parameter_start >= 0 && member.generic_count == 0 { member.value_origin } else { -1 }; }
+    let symbol = module_value_reference(checker, source, expressions, owner, index);
+    return if symbol >= 0 { checker.declaration_base + symbol } else { -1 };
+}
+
+fn iterator_callback_result(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            owner: i64, call: const Expression&) -> CallbackParameter {
+    let callee .= expressions[ungroup(expressions, call.left)];
+    if callee.kind == ExpressionKind.Call { return applied_iterator_callback(checker, source, expressions, owner, callee, call.alternate); }
+    return applied_iterator_callback(checker, source, expressions, owner, call, -1);
+}
+
+fn applied_iterator_callback(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                             owner: i64, applied: const Expression&, outer_arguments: i64) -> CallbackParameter {
+    let empty = CallbackParameter {};
+    let curried = outer_arguments >= 0;
+    if applied.optional || applied.construct || applied.spread_arguments || applied.type_arguments > 0 { return empty; }
+    let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, applied.left);
+    var origin = member.value_origin;
+    if !member.has_value {
+        let local = module_value_reference(checker, source, expressions, owner, applied.left);
+        if local < 0 { return empty; }
+        origin = checker.declaration_base + local;
+    }
+    let recipe = get(checker.iterator_callback_factories, origin);
+    if recipe == null || curried != (recipe.inner_minimum >= 0) || applied.alternate < recipe.minimum ||
+       applied.alternate > recipe.maximum || recipe.argument >= applied.alternate ||
+       (curried && (outer_arguments < recipe.inner_minimum || (recipe.inner_maximum >= 0 && outer_arguments > recipe.inner_maximum))) ||
+       contains(checker.call_overload_ranges, origin) { return empty; }
+    let input = pipeline_argument(expressions, applied, recipe.argument);
+    let actual = callable_value_origin(checker, source, expressions, owner, input);
+    if actual < 0 { return empty; }
+    let stored = get(checker.delegated_return_shapes, actual);
+    if stored == null || stored >= checker.published_callback_types.len { return empty; }
+    let element .= checker.published_callback_types[stored];
+    if !recipe.array { return element; }
+    if element.array { return empty; }
+    return CallbackParameter { array_element_properties: element.properties, array: true, array_element: element.types };
+}
+
+struct IndexedDelegateFactory {
+    argument: i32,
+    member: Span,
+    minimum: i32,
+    maximum: i32,
+}
+
+struct AppliedDelegate {
+    result: i32,
+    minimum: i32,
+    maximum: i32,
+}
+
+fn collect_indexed_delegate_names(program: Program&, source: const u8[:], offset: i64,
+                                  nodes: const TypeSyntax[:], declaration: const Declaration&) {
+    let start = declaration.type_start;
+    let end = declaration.type_end;
+    if !declaration.function_declaration || declaration.generic_count == 0 ||
+       start >= end || nodes[start].kind != TypeSyntaxKind.Function { return; }
+    for index in start + 1..end {
+        let head .= nodes[index];
+        if head.kind != TypeSyntaxKind.Name || head.base_end + 2 != head.end || head.end > end ||
+           nodes[head.base_end].kind != TypeSyntaxKind.IndexSuffix { continue; }
+        let token = nodes[head.base_end + 1].token;
+        if token.kind != TokenKind.String || !plain_projection_literal(source, token) { continue; }
+        let parameter = source[head.token.start..head.token.end];
+        var slot = declaration.generic_start;
+        while slot < declaration.generic_end {
+            if spells(source, nodes[slot].token, parameter) {
+                let key = object_member_name(source, token);
+                if !contains(program.value_query_names, key) {
+                    insert(program.value_query_names, key, projected_member_span(offset, token));
+                }
+                if !contains(program.extracted_member_names, key) { insert(program.extracted_member_names, key, true); }
+                break;
+            }
+            slot = nodes[slot].end;
+        }
+    }
+}
+
+fn publish_indexed_delegate_factory(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
+                                    outer: const CallableAnnotation&, inner: const CallableAnnotation&, declared: bool,
+                                    view: TypeView, payload: TypeView, bindings: TypeViewBinding[>..<]&) {
+    if payload.array { return; }
+    let offset = checker.parsed_files[checker.file_id].source.start;
+    let generic, key = projected_index_operand(checker, source, offset, payload, bindings);
+    if generic < 0 || key.start >= key.end || type_parameter_uses(checker, source, inner.parameters, bindings[generic].name) > 0 { return; }
+    let argument = projection_argument(checker, source, outer, declared, view, bindings, generic);
+    if argument < 0 { return; }
+    let low, high = factory_call_arity(checker.type_members, source, inner.parameters);
+    let origin = checker.declaration_base + owner;
+    program.import_features[origin] |= IMPORT_INDEXED_DELEGATE;
+    insert(program.indexed_delegate_factories, origin, IndexedDelegateFactory {
+        argument: argument, member: key, minimum: low, maximum: high });
+}
+
+fn prepare_indexed_delegate(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
+                            initializer: i64, origin: i64, scratch: BindingProperty[>..<]&) -> bool {
+    if initializer < 0 { return false; }
+    let nodes = checker.expressions;
+    let call .= nodes[ungroup(nodes, initializer)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments > 0 || call.right < 0 { return false; }
+    let member .= imported_value_member(checker, source, checker.declarations, nodes, owner, call.left);
+    if !member.has_value || call.alternate < member.minimum_arguments ||
+       (!member.rest_parameter && call.alternate > member.parameter_end - member.parameter_start) { return false; }
+    let factory = get(program.indexed_delegate_factories, member.value_origin);
+    if factory == null || factory.argument >= call.alternate || contains(checker.call_overload_ranges, member.value_origin) { return false; }
+    let argument = pipeline_argument(nodes, call, factory.argument);
+    let shape, _ = projected_expression_member(program, checker, source, checker.parsed_files[checker.file_id].source.start,
+        owner, argument, program.sources[factory.member.start..factory.member.end], 20, scratch);
+    if !shape.array && shape.properties.start >= shape.properties.end && shape.types == TYPE_UNKNOWN { return false; }
+    let saved = AppliedDelegate { result: program.callback_types.len as i32, minimum: factory.minimum, maximum: factory.maximum };
+    program.callback_types.push(shape);
+    insert(program.indexed_delegate_results, origin, saved);
+    if origin >= 0 { program.import_features[origin] |= IMPORT_INDEXED_DELEGATE; }
+    return true;
+}
+
+fn prepare_indexed_delegates(program: Program&, checker: Checker&, source: const u8[:], file: i64) {
+    var scratch: BindingProperty[>..<] = [];
+    var changed = false;
+    let previous = checker.type_owner;
+    let local_base = program.parsed[file].locals.start;
+    for &declaration, owner in checker.declarations {
+        checker.type_owner = owner;
+        if declaration.initializer >= 0 && declaration.type_start == declaration.type_end &&
+           declaration.binding_pattern < 0 && !declaration.binding_leaf &&
+           spells(source, declaration.keyword, "const") {
+            if prepare_indexed_delegate(program, checker, source, owner, declaration.initializer, checker.declaration_base + owner, scratch) {
+                changed = true;
+            }
+        }
+        for index in declaration.local_start..declaration.local_end {
+            let local .= checker.locals[index];
+            if !local.mutable && local.binding_root < 0 && local.type_start == local.type_end && local.initializer >= 0 &&
+               prepare_indexed_delegate(program, checker, source, owner, local.initializer, -1 - local_base - index, scratch) { changed = true; }
+        }
+    }
+    checker.type_owner = previous;
+    if changed {
+        checker.has_indexed_delegate_result = true;
+        refresh_class_callback_types(program, checker);
+    }
+}
+
+fn applied_delegate_result(checker: Checker&, source: const u8[:], nodes: const Expression[:], owner: i64,
+                           call: const Expression&) -> i32 {
+    let callee = ungroup(nodes, call.left);
+    let target .= nodes[callee];
+    var origin = -1;
+    if target.kind == ExpressionKind.Leaf && local_reference(checker, callee) >= 0 {
+        origin = -1 - checker.parsed_files[checker.file_id].locals.start - local_reference(checker, callee);
+    } else {
+        let imported .= imported_value_member(checker, source, checker.declarations, nodes, owner, callee);
+        if imported.has_value { origin = imported.value_origin; }
+        else {
+            let local = module_value_reference(checker, source, nodes, owner, callee);
+            if local < 0 { return -1; }
+            origin = checker.declaration_base + local;
+        }
+    }
+    let entry = get(checker.indexed_delegate_results, origin);
+    if entry == null || entry.result >= checker.published_callback_types.len || call.alternate < entry.minimum ||
+       (entry.maximum >= 0 && call.alternate > entry.maximum) { return -1; }
+    return entry.result;
+}

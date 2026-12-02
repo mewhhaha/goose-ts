@@ -1,0 +1,217 @@
+// Keep the declaration identity so unrelated generic types cannot supply the payload.
+fn single_carrier(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> i32, Span {
+    let empty = Span { start: 0, end: 0 };
+    if span.start >= span.end { return -1, empty; }
+    if checker.type_members[span.start].arguments != 1 { return -1, empty; }
+    let view = TypeView { syntax: span, owner: owner };
+    let origin = delegation_container_origin(checker, source, view);
+    if origin < 0 || !checker.all_declarations[origin].interface_type { return -1, empty; }
+    return origin as i32, type_argument_view(checker, view, 0).syntax;
+}
+
+fn signature_reader_carrier(checker: Checker&, source: const u8[:], owner: i64, syntax: Span) -> i32 {
+    if syntax.start >= syntax.end || checker.type_members[syntax.start].kind != TypeSyntaxKind.GenericFunction { return -1; }
+    let call = callable_annotation(checker, source, syntax.start, syntax.end);
+    let first = call.parameters.start;
+    if call.generic_count != 1 || first >= call.parameters.end ||
+       type_parameter_index(source, checker.type_members, call.generics, call.returns) != 0 { return -1; }
+    let param .= checker.type_members[first];
+    if param.end != call.parameters.end || param.optional || param.rest { return -1; }
+    let carrier, payload = single_carrier(checker, source, owner, Span { start: first + 1, end: param.end });
+    return if carrier >= 0 && type_parameter_index(source, checker.type_members, call.generics, payload) == 0 { carrier } else { -1 };
+}
+
+fn annotated_reader_carrier(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> i32 {
+    if span.start >= span.end { return -1; }
+    let head .= checker.type_members[span.start];
+    if head.kind == TypeSyntaxKind.GenericFunction { return signature_reader_carrier(checker, source, owner, span); }
+    if (head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Qualified) || head.keyof ||
+       head.base_end != span.end || head.end != span.end || head.arguments > 0 { return -1; }
+    let name = source[head.token.start..head.token.end];
+    if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, head.token.start) >= 0 { return -1; }
+    let local = type_view_declaration(checker, source, TypeView { syntax: span, owner: owner });
+    if local < 0 { return imported_type_reference(checker, source, span).reader_carrier; }
+    let declaration .= checker.declarations[local];
+    if !declaration.alias || declaration.generic_count > 0 { return -1; }
+    let shape = declaration_type_shape(checker.type_members, declaration);
+    let signature = if declaration.interface_type { single_object_call_signature(checker, source, shape) } else { shape };
+    return signature_reader_carrier(checker, source, local, signature);
+}
+
+// Record how a unary generic function relates its argument to the wrapped value.
+fn record_generic_carrier(checker: Checker&, source: const u8[:], owner: i64, result: GenericCallResult&) {
+    if owner < 0 || owner >= checker.declarations.len { return; }
+    let declaration .= checker.declarations[owner];
+    if declaration.generic_count != 1 || declaration.async_function || declaration.generator ||
+       declaration.parameter_end != declaration.parameter_start + 1 || declaration.rest_parameter { return; }
+    if checker.values[owner].first_overload >= 0 || declaration.overload_signature { return; }
+    let parameter .= checker.parameters[declaration.parameter_start];
+    if parameter.optional || parameter.default_value >= 0 || spells(source, parameter.name, "this") { return; }
+    let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    let returns = Span { start: declaration.type_start, end: declaration.type_end };
+    let input = Span { start: parameter.type_start, end: parameter.type_end };
+    let read = type_parameter_index(source, checker.type_members, generics, returns) == 0;
+    let carrier = if read { input } else { returns };
+    let origin, payload = single_carrier(checker, source, owner, carrier);
+    if origin < 0 || type_parameter_index(source, checker.type_members, generics, payload) != 0 { return; }
+    result.carrier = origin;
+    if !read {
+        result.carrier_value = type_parameter_index(source, checker.type_members, generics, input) == 0;
+        let callback = callable_annotation(checker, source, input.start, input.end);
+        result.carrier_callback = callback.generic_count == 0 &&
+            type_parameter_index(source, checker.type_members, generics, callback.returns) == 0;
+    }
+    result.reads_carrier = read;
+}
+
+struct PublishedCarrierArray {
+    carrier: i32,
+    element: u8,
+    fields: Span,
+    untyped: UntypedKind,
+    unknown_element: bool,
+}
+
+struct CarrierPayload {
+    published: i64 = -1,
+    annotation: Span = Span { start: 0, end: 0 },
+    expression: i64 = -1,
+    owner: i64 = -1,
+    callback: bool = false,
+    local_context: i64 = -1,
+    context: Span = Span { start: -1, end: -1 },
+}
+
+fn reader_carrier(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+                  call: const Expression&, reader: const ModuleExport&, annotated: Span) -> i32 {
+    if reader.has_value { return if reader.generic_result.reads_carrier { reader.generic_result.carrier } else { -1 }; }
+    let callee = ungroup(expressions, call.left);
+    let name .= expressions[callee];
+    if name.kind != ExpressionKind.Leaf || name.token.kind != TokenKind.Identifier { return -1; }
+    var span = annotated;
+    if span.start < 0 {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, callee);
+        span = Span { start: first, end: last };
+    }
+    if span.start < span.end { return annotated_reader_carrier(checker, source, owner, span); }
+    let param = arrow_parameter(checker, source, expressions, owner, source[name.token.start..name.token.end]);
+    if param >= 0 {
+        return if expressions[param].binding < 0 { imported_callback_parameter(checker, expressions, param).reader_carrier } else { -1 };
+    }
+    let local = result_function_target(checker, source, expressions, owner, callee);
+    var shape = GenericCallResult {};
+    record_generic_carrier(checker, source, local, shape);
+    return if shape.reads_carrier { shape.carrier } else { -1 };
+}
+
+fn read_carrier_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+                        call: const Expression&, reader: const ModuleExport&,
+                        annotated: Span = Span { start: -1, end: -1 }) -> CarrierPayload {
+    if call.construct || call.optional || call.spread_arguments || call.alternate != 1 || call.type_arguments > 1 {
+        return CarrierPayload {};
+    }
+    let carrier = reader_carrier(checker, source, expressions, owner, call, reader, annotated);
+    if carrier < 0 { return CarrierPayload {}; }
+    if call.type_arguments == 1 { return CarrierPayload { annotation: explicit_call_type_argument(checker.type_members, call, 0) }; }
+    var index = pipeline_argument(expressions, call, 0);
+    var scope = owner;
+    loop {
+        let value .= expressions[index];
+        if value.kind == ExpressionKind.Call { break; }
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, scope, index);
+        if first < last {
+            let origin, payload = single_carrier(checker, source, scope, Span { start: first, end: last });
+            return if origin == carrier { CarrierPayload { annotation: payload } } else { CarrierPayload {} };
+        }
+        if checker.carrier_arrays.count > 0 {
+            let member .= imported_value_member(checker, source, checker.declarations, expressions, scope, index);
+            let stored = get(checker.carrier_arrays, member.value_origin);
+            if stored != null && member.parameter_start < 0 && stored.carrier == carrier {
+                return CarrierPayload { published: member.value_origin };
+            }
+        }
+        let prior = prior_const_initializer(checker, source, expressions, scope, index, value.token.start);
+        if prior < 0 { return CarrierPayload {}; }
+        if local_reference(checker, index) < 0 {
+            let symbol = get(checker.symbols, source[value.token.start..value.token.end]);
+            if symbol != null { scope = symbol; }
+        }
+        index = prior;
+    }
+    return factory_carrier_payload(checker, source, expressions, scope, expressions[index], carrier);
+}
+
+fn factory_carrier_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:], scope: i64,
+                           created: const Expression&, carrier: i32) -> CarrierPayload {
+    if created.construct || created.optional || created.spread_arguments || created.type_arguments > 1 {
+        return CarrierPayload {};
+    }
+    let factory .= imported_value_member(checker, source, checker.declarations, expressions, scope, created.left);
+    if factory.has_value && factory.parameter_start >= 0 && checker.carrier_arrays.count > 0 {
+        let stored = get(checker.carrier_arrays, factory.value_origin);
+        if stored != null && stored.carrier == carrier { return CarrierPayload { published: factory.value_origin }; }
+    }
+    let local = if factory.has_value { -1 } else { result_function_target(checker, source, expressions, scope, created.left) };
+    var shape = factory.generic_result;
+    if local >= 0 { record_generic_carrier(checker, source, local, shape); }
+    if shape.reads_carrier || shape.carrier != carrier {
+        let callee = ungroup(expressions, created.left);
+        if local >= 0 && checker.declarations[local].generic_count == 0 && !checker.declarations[local].async_function &&
+           !checker.declarations[local].generator && checker.values[local].first_overload < 0 &&
+           !checker.declarations[local].overload_signature {
+            let function .= checker.declarations[local];
+            let origin, payload = single_carrier(checker, source, local, Span { start: function.type_start, end: function.type_end });
+            if origin == carrier { return CarrierPayload { annotation: payload }; }
+        }
+        if expressions[callee].kind == ExpressionKind.Property && !factory.has_value && created.type_arguments == 0 {
+            let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, scope, callee);
+            let signature = callable_annotation(checker, source, start, end);
+            if signature.generic_count == 0 {
+                let origin, payload = single_carrier(checker, source, scope, signature.returns);
+                if origin == carrier { return CarrierPayload { annotation: payload }; }
+            }
+        }
+        return CarrierPayload {};
+    }
+    if created.alternate != 1 { return CarrierPayload {}; }
+    if created.type_arguments == 1 {
+        return CarrierPayload { annotation: explicit_call_type_argument(checker.type_members, created, 0) };
+    }
+    if !shape.carrier_value && !shape.carrier_callback { return CarrierPayload {}; }
+    let context = if shape.carrier_callback && factory.parameter_start >= 0 &&
+                     factory.parameter_start < checker.published_signature_callbacks.len {
+        checker.published_signature_callbacks[factory.parameter_start]
+    } else { Span { start: -1, end: -1 } };
+    var local_context = -1;
+    if shape.carrier_callback && local >= 0 {
+        let param .= checker.parameters[checker.declarations[local].parameter_start];
+        local_context = contextual_signature(checker, source, param.type_start, param.type_end);
+    }
+    return CarrierPayload { expression: pipeline_argument(expressions, created, 0), owner: scope, callback: shape.carrier_callback,
+                            local_context: local_context, context: context };
+}
+
+fn publish_carrier_array(program: Program&, checker: Checker&, file_id: i64,
+                        source: const u8[:], member: const ModuleExport&) {
+    let owner = member.value_origin - checker.declaration_base;
+    if !member.has_value || owner < 0 || owner >= checker.declarations.len || contains(program.carrier_arrays, member.value_origin) { return; }
+    let declaration .= checker.declarations[owner];
+    if declaration.generic_count > 0 || declaration.async_function || declaration.generator ||
+       checker.values[owner].first_overload >= 0 || declaration.overload_signature { return; }
+    let declared = Span { start: declaration.type_start, end: declaration.type_end };
+    let carrier, payload = single_carrier(checker, source, owner, declared);
+    if carrier < 0 || payload.start >= payload.end { return; }
+    let annotation = array_element_annotation(checker, source, payload.start, payload.end);
+    if annotation.start >= annotation.end { return; }
+    var active: i64[>..<] = [];
+    var scratch: BindingProperty[>..<] = [];
+    let properties, tuple = publish_binding_properties(program, checker, source, checker.declarations,
+        program.parsed[file_id].source.start, annotation, active, scratch);
+    let known, types = array_receiver_annotation(checker, source, checker.declarations, payload.start, payload.end, 0);
+    if !known { return; }
+    insert(program.carrier_arrays, member.value_origin, PublishedCarrierArray {
+        carrier: carrier, element: types, fields: if tuple { Span { start: 0, end: 0 } } else { properties },
+        untyped: exported_annotation_kind(checker, source, annotation.start, annotation.end),
+        unknown_element: annotation_is_unknown(checker, source, annotation),
+    });
+}
