@@ -779,6 +779,22 @@ type Invalid = any[[]];
 type UnknownKey = any[unknown];
 type Valid = any[string | number];
 """),
+    "computed_index_callback_context": strict_project("""\
+interface Handlers {
+    [name: string]: (value: string) => number;
+    [index: number]: (value: any) => number;
+}
+declare const key: string;
+const handlers: Handlers = {
+    ["" + 1](value) { const wrong: number = value; return value.length; },
+    [+"2"]: value => { const allowed: number = value; return value; },
+    [key]: value => { const wrong: boolean = value; return value.length; }
+};
+const records: Record<string, (item: string) => number> = {
+    [key]: item => { const wrong: number = item; return 0; }
+};
+const unmatched: { [k: number]: (x: string) => number } = { [key]: x => x.length };
+"""),
     "computed_binding_key_types": strict_project("""\
 declare let key: unknown;
 declare let flag: boolean;

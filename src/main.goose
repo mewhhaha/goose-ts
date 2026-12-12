@@ -21803,7 +21803,7 @@ fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: con
 }
 
 fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
-                      expressions: const Expression[:], owner: i64, token: Token, key: i64, report: bool) {
+                      expressions: const Expression[:], owner: i64, token: Token, key: i64, report: bool) -> u8 {
     checker.computed_key_depth += 1;
     let types = check_expression(checker, source, path, declarations, expressions, owner, key, report);
     checker.computed_key_depth -= 1;
@@ -21812,6 +21812,7 @@ fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:],
         report_computed_property_key(checker.diagnostics, path, checker.position);
         checker.failed = true;
     }
+    return types;
 }
 
 fn computed_context_span(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64, key: i64) -> Span {
@@ -22013,12 +22014,13 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 tuple.start = entry.end;
             }
         }
+        var computed_type = TYPE_UNKNOWN;
         if member.alternate >= 0 {
             let previous = checker.checking_member_key;
             if member.left >= 0 && expressions[member.left].kind == ExpressionKind.ObjectMethod {
                 checker.checking_member_key = true;
             }
-            check_computed_key(checker, source, path, declarations, expressions, owner, member.token, member.alternate, report);
+            computed_type = check_computed_key(checker, source, path, declarations, expressions, owner, member.token, member.alternate, report);
             checker.checking_member_key = previous;
         }
         if member.left >= 0 {
@@ -22048,11 +22050,17 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                (object_annotation.start < object_annotation.end || remote.start < remote.end) {
                            computed_context_name(checker, source, expressions, owner, member.alternate)
                        } else { "" };
-            if report && expression.kind == ExpressionKind.Object && (simple || name.len > 0) {
+            let named = simple || name.len > 0;
+            if report && expression.kind == ExpressionKind.Object &&
+               (named || computed_type == TYPE_STRING || computed_type == TYPE_NUMBER) {
                 if object_annotation.start < object_annotation.end {
-                    var first, last = property_annotation_named(checker, source, declarations, name,
-                                                          object_annotation.start, object_annotation.end);
-                    if first == last && checker.namespace_declarations.count > 0 {
+                    var first = 0;
+                    var last = 0;
+                    if named {
+                        first, last = property_annotation_named(checker, source, declarations, name,
+                                                                object_annotation.start, object_annotation.end);
+                    }
+                    if named && first == last && checker.namespace_declarations.count > 0 {
                         let record = annotated_record(checker, source, owner, object_annotation.start, object_annotation.end);
                         if record.fields.start < record.fields.end && record.parameters.start == record.parameters.end {
                             first, last = property_annotation_named(checker, source, declarations, name,
@@ -22062,15 +22070,15 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     property_context = Span { start: first, end: last };
                     if first == last {
                         let token = member.token;
-                        let key = if token.kind == TokenKind.Number { TYPE_NUMBER } else { TYPE_STRING };
+                        let key = if !named { computed_type } else if token.kind == TokenKind.Number { TYPE_NUMBER } else { TYPE_STRING };
                         let value, indexed = record_property_annotation(checker, source, object_annotation.start,
-                                                                       object_annotation.end, key, true,
+                                                                       object_annotation.end, key, named,
                                                                        name);
                         property_context = value;
                         if !indexed && property_context.start == property_context.end {
                             let begin, limit = object_member_span(checker, source, declarations, object_annotation.start, object_annotation.end);
                             let selected = select_object_index(checker, source, declarations, checker.type_members,
-                                                               key, true, name, begin, limit);
+                                                               key, named, name, begin, limit);
                             if selected >= 0 && checker.type_members[selected].kind == TypeSyntaxKind.IndexSignature {
                                 let signature .= checker.type_members[selected];
                                 property_context = Span { start: signature.base_end, end: signature.end };
@@ -22081,7 +22089,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         }
                     }
                 }
-                if property_context.start == property_context.end {
+                if named && property_context.start == property_context.end {
                     if remote.start < remote.end {
                         let property = imported_object_property(checker, name, remote, source, expression.left, owner);
                         callback_context = materialize_call_callback(checker, source, property.parameters, contextual_types);
