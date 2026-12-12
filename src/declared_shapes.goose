@@ -818,6 +818,64 @@ fn infer_constructor_argument(checker: Checker&, source: const u8[:], expression
     return result;
 }
 
+// Compare the declarations behind Box<T> and ns.Box<Value> before using
+// their argument positions. Different imports can spell the same name.
+fn declared_generic_reference(checker: Checker&, view: DeclaredType) -> i64, i64 {
+    let at = view.syntax.start;
+    if view.file < 0 || view.nominal || at >= view.syntax.end { return -1, -1; }
+    let nodes = declared_type_members(checker, view.file);
+    let head .= nodes[at];
+    if head.keyof || head.base_end != view.syntax.end || head.arguments < 1 { return -1, -1; }
+    let text = declared_type_source(checker, view.file);
+    let name = text[head.token.start..head.token.end];
+    if head.kind == TypeSyntaxKind.Generic {
+        return declared_type_origin(checker, view.file, at, name), at + 1;
+    }
+    if head.kind == TypeSyntaxKind.Qualified && at + 2 < view.syntax.end &&
+       nodes[at + 2].kind != TypeSyntaxKind.QueryProperty {
+        let property = nodes[at + 1].token;
+        return declared_type_origin(checker, view.file, at, name, text[property.start..property.end]), at + 2;
+    }
+    return -1, -1;
+}
+
+recursive fn infer_wrapped_result(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                                 target: i64, remaining: i64) -> DeclaredType {
+    let empty = DeclaredType {};
+    if target < 0 || remaining <= 0 { return empty; }
+    let function .= checker.declarations[target];
+    if function.generic_count == 0 || function.async_function || function.generator ||
+       function.parameter_start + 1 != function.parameter_end || checker.values[target].first_overload >= 0 { return empty; }
+    let generics = Span { start: function.generic_start, end: function.generic_end };
+    let result = type_parameter_index(source, checker.type_members, generics,
+                                      Span { start: function.type_start, end: function.type_end });
+    if result < 0 { return empty; }
+    let parameter .= checker.parameters[function.parameter_start];
+    let input = DeclaredType { file: checker.file_id, syntax: Span { start: parameter.type_start, end: parameter.type_end },
+                               owner: checker.declaration_base + target };
+    let origin, first = declared_generic_reference(checker, input);
+    if origin < 0 { return empty; }
+    let actual = declared_value_type(checker, source, owner, checker.expressions[call.right].left, remaining - 1);
+    let other, start = declared_generic_reference(checker, actual);
+    if other != origin { return empty; }
+    let members = declared_type_members(checker, actual.file);
+    var formal = first;
+    var argument = start;
+    var selected = empty;
+    while formal < input.syntax.end && argument < actual.syntax.end {
+        let next = checker.type_members[formal].argument_end;
+        let end = members[argument].argument_end;
+        if next <= formal || next > input.syntax.end || end <= argument || end > actual.syntax.end { return empty; }
+        if type_parameter_index(source, checker.type_members, generics, Span { start: formal, end: next }) == result {
+            if selected.file >= 0 { return empty; }
+            selected = declared_type_slice(actual, argument, end);
+        }
+        formal = next;
+        argument = end;
+    }
+    return selected;
+}
+
 fn explicit_factory_result(checker: Checker&, owner: i64, origin: i64, call: const Expression&) -> DeclaredType {
     if origin < 0 || origin >= checker.all_declarations.len || contains(checker.call_overload_ranges, origin) {
         return DeclaredType {};
@@ -985,6 +1043,11 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
     if imported.file >= 0 { return imported; }
     if callee.kind != ExpressionKind.Leaf || callee.token.kind != TokenKind.Identifier ||
        !contains(checker.symbols, source[callee.token.start..callee.token.end]) { return DeclaredType {}; }
+    if node.type_arguments == 0 && node.alternate == 1 && node.right >= 0 {
+        let target = result_function_target(checker, source, expressions, owner, callee_index);
+        let result = infer_wrapped_result(checker, source, owner, node, target, remaining);
+        if result.file >= 0 { return result; }
+    }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     return if first < last { DeclaredType { file: checker.file_id, syntax: Span { start: first, end: last },
                                               owner: checker.declaration_base + owner } } else { DeclaredType {} };

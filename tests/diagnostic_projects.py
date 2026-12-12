@@ -2413,6 +2413,33 @@ async function done(): Promise<void> { return; }
 async function load(): Promise<Box<string>> { return null; }
 item = undefined;
 """),
+    "generic_result_array_callbacks": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "result.ts": "export interface Result<E, S> { value: S; error?: E }",
+            "model.ts": """\
+import * as R from "./result";
+export interface Item { id: number; name: string }
+export interface Page { items: readonly Item[] }
+export declare function list(): R.Result<Error, ReadonlyArray<Item>>;
+export declare function names(): R.Result<Error, string[]>;
+export declare function page(): R.Result<Error, Page>;
+""",
+            "main.ts": """\
+import * as Result from "./result";
+import { list, names, page } from "./model";
+function unwrap<T>(result: Result.Result<unknown, T>): T { return result.value; }
+const items = unwrap(list());
+items.map(x => { const wrong: string = x.id; });
+unwrap(names()).map(name => { const wrong: number = name; });
+const p = unwrap(page());
+p.items.filter(x => { const wrong: boolean = x.id; return true; });
+unwrap(page()).items.some(x => { const wrong: number = x.name; return false; });
+""",
+        },
+    ),
     "imported_factory_callback_parameters": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
