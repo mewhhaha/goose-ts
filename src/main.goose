@@ -936,6 +936,15 @@ struct UntypedCallArgument {
     callee: i64,
 }
 
+struct InferenceArgument {
+    ordinal: i64,
+    value: i64,
+    offset: i64,
+    types: u8,
+    rejected_by: u8 = TYPE_UNKNOWN,
+    preserve: bool,
+}
+
 struct ContextualTypeArguments {
     pipeline_element: Span = Span { start: 0, end: 0 },
     constraint: Span = Span { start: 0, end: 0 },
@@ -1728,6 +1737,7 @@ root struct Checker {
     carrier_arrays: HashTable<i64, PublishedCarrierArray>&,
     indexed_type_displays: const u8[:],
     untyped_call_arguments: UntypedCallArgument[>..<] = [],
+    inference_arguments: InferenceArgument[>..<] = [],
     module_property_guard_count: i64 = 0,
     module_property_guards: ModulePropertyGuard[>..] = [],
     published_sources: const u8[:],
@@ -2564,6 +2574,11 @@ fn argument_literal_display(checker: Checker&, source: const u8[:], owner: i64, 
     if target == 0 || value < 0 { return; }
     let rest = target & (target - 1);
     if rest == 0 || ((target & TYPE_BOOLEAN) == 0 && (rest & (rest - 1)) == 0) { return; }
+    append_argument_literal(checker, source, owner, value, actual, display);
+}
+
+fn append_argument_literal(checker: Checker&, source: const u8[:], owner: i64, value: i64,
+                           actual: u8, display: Diagnostics&) {
     let input = overload_literal_input(checker, source, owner, value);
     let node .= checker.expressions[input];
     if node.kind == ExpressionKind.Leaf && literal_type(source, node.token) == actual {
@@ -16039,10 +16054,35 @@ fn arrow_argument_context(checker: Checker&, source: const u8[:], annotation: Sp
     return annotation;
 }
 
-fn arrow_return_annotation(source: const u8[:], expressions: const Expression[:], arrow: Expression) -> Span {
+recursive fn returned_type_parameter(checker: Checker&, source: const u8[:], function: const Declaration&,
+                                     generics: Span, value: i64, depth: i64) -> i64 {
+    if value < 0 || depth == 0 { return -1; }
+    let node .= checker.expressions[ungroup(checker.expressions, value)];
+    if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        let index = find_parameter(checker, source, function, source[node.token.start..node.token.end]);
+        if index < 0 { return -1; }
+        let parameter .= checker.parameters[index];
+        return type_parameter_index(source, checker.type_members, generics,
+                                    Span { start: parameter.type_start, end: parameter.type_end });
+    }
+    let conditional = node.kind == ExpressionKind.Conditional;
+    if conditional || (node.kind == ExpressionKind.Binary &&
+       (spells(source, node.token, "||") || spells(source, node.token, "??"))) {
+        let left = returned_type_parameter(checker, source, function, generics,
+                                           if conditional { node.alternate } else { node.left }, depth - 1);
+        if left >= 0 && returned_type_parameter(checker, source, function, generics, node.right, depth - 1) == left {
+            return left;
+        }
+    }
+    return -1;
+}
+
+fn arrow_return_annotation(checker: Checker&, source: const u8[:], expressions: const Expression[:], arrow: Expression) -> Span {
     let explicit = Span { start: arrow.type_start, end: arrow.type_end };
-    if explicit.start < explicit.end || arrow.left < 0 { return explicit; }
-    let body = expressions[ungroup(expressions, arrow.left)];
+    if explicit.start < explicit.end { return explicit; }
+    let value = sole_return_expression(checker, arrow);
+    if value < 0 { return explicit; }
+    let body = expressions[ungroup(expressions, value)];
     if body.kind != ExpressionKind.Leaf || body.token.kind != TokenKind.Identifier { return explicit; }
     let name = source[body.token.start..body.token.end];
     var next = arrow.right;
@@ -17472,6 +17512,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var minimum_arguments = 0;
     var local_signature = false;
     var local_generics = Span { start: 0, end: 0 };
+    var returned_generic = -1;
     var handled_callee = false;
     var async_function = false;
     var generator = false;
@@ -17594,6 +17635,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if mismatch.offset < 0 && ((call.construct && function.class_declaration) ||
                        (!call.construct && function.function_declaration)) && function.generic_count > 0 {
                         local_generics = Span { start: function.generic_start, end: function.generic_end };
+                        if report && !call.construct && call.alternate >= 2 && call.type_arguments == 0 {
+                            returned_generic = type_parameter_index(source, checker.type_members, local_generics,
+                                Span { start: function.type_start, end: function.type_end });
+                            if function.type_start == function.type_end && function.body >= 0 {
+                                returned_generic = returned_type_parameter(checker, source, function, local_generics,
+                                                                           sole_block_return(checker, function.body), 16);
+                            }
+                        }
                     }
                     if mismatch.offset >= 0 {
                         if report { report_overload_mismatch(checker, source, path, mismatch); }
@@ -17887,8 +17936,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 rest_element = inferred.rest_element;
                 async_function = arrow.async_function;
                 generator = arrow.generator;
-                let returned = if generic_count > 0 { arrow_return_annotation(source, expressions, arrow) }
+                let returned = if generic_count > 0 { arrow_return_annotation(checker, source, expressions, arrow) }
                                else { Span { start: arrow.type_start, end: arrow.type_end } };
+                if report && generic_count > 0 && call.alternate >= 2 && call.type_arguments == 0 {
+                    returned_generic = type_parameter_index(source, checker.type_members, arrow_generic, returned);
+                }
                 result = arrow_call_type(checker, source, declarations, arrow_generic, call, returned.start, returned.end);
                 if generic_count == 0 && !generator && !async_function && returned.start == returned.end {
                     result = inferred_local_call_type(checker, source, owner, callee_index, target);
@@ -18056,6 +18108,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         (imported_parameter_start >= 0 && imported_declared_function_result(checker, imported_origin))) {
         return if generator || (async_function && !awaited) { TYPE_UNKNOWN } else { result };
     }
+    let inference_start = checker.inference_arguments.len;
     var next = call.right;
     var index = 0;
     var argument_contexts = if context_overload >= 0 { checker.call_overloads[context_overload].parameters }
@@ -18529,6 +18582,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     annotation = Span { start: parameter.left, end: parameter.alternate };
                 }
                 let bound = call_parameter_bound(checker, source, arrow_generic, call, annotation);
+                if call.type_arguments == 0 && !call.construct && call.alternate >= 2 && !rest_parameter &&
+                   (bound.start == bound.end || primitive_constraint(source, checker.type_members, bound.start, bound.end)) {
+                    let ordinal = type_parameter_index(source, checker.type_members, arrow_generic, annotation);
+                    if ordinal >= 0 {
+                        checker.inference_arguments.push(InferenceArgument {
+                            ordinal: ordinal, value: argument.left, types: actual, offset: argument.token.start,
+                            preserve: returned_generic == ordinal || bound.start < bound.end,
+                        });
+                    }
+                }
                 if bound.start < bound.end && (primitive_constraint(source, checker.type_members, bound.start, bound.end) ||
                    discriminant_literals(checker, source, bound) || (bound.start + 1 == bound.end &&
                    (checker.type_members[bound.start].kind == TypeSyntaxKind.Object ||
@@ -18547,11 +18610,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let literal_error = !rest_argument && !(actual == TYPE_UNDEFINED && (accepted & TYPE_UNDEFINED) != 0) &&
                 check_literal_target(checker, source, path, owner, context, argument.left, actual, argument.token.start, true);
             if !literal_error && expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, accepted, checker.strict_null_checks) {
-                seek_diagnostic(checker, source, argument.token.start);
-                var display = Diagnostics {};
-                argument_literal_display(checker, source, owner, argument.left, actual, expected, display);
-                report_argument_type(checker.diagnostics, path, checker.position, actual, expected, display.text[..]);
-                checker.failed = true;
+                let last = checker.inference_arguments.len - 1;
+                if last >= inference_start && checker.inference_arguments[last].value == argument.left {
+                    checker.inference_arguments[last].rejected_by = expected;
+                } else {
+                    seek_diagnostic(checker, source, argument.token.start);
+                    var display = Diagnostics {};
+                    argument_literal_display(checker, source, owner, argument.left, actual, expected, display);
+                    report_argument_type(checker.diagnostics, path, checker.position, actual, expected, display.text[..]);
+                    checker.failed = true;
+                }
             } else if expected == TYPE_UNKNOWN && !rest_argument && actual != TYPE_UNDEFINED {
                 check_object_requirement(checker, source, path, context.start, context.end, actual, argument.token.start, true);
             } else if expected == TYPE_UNKNOWN && actual == TYPE_UNDEFINED && !rest_argument &&
@@ -18569,6 +18637,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         next = argument.right;
         index += 1;
+    }
+    if checker.inference_arguments.len > inference_start {
+        check_inference_arguments(checker, source, path, owner, inference_start);
+        while checker.inference_arguments.len > inference_start { checker.inference_arguments.pop(); }
     }
     if receiver >= 0 { checker.call_pipeline_depth -= 1; }
     if construct_arrow {

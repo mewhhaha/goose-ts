@@ -1399,6 +1399,87 @@ fn report_assignment_difference(checker: Checker&, source: const u8[:], path: co
     checker.failed = true;
 }
 
+fn inference_literal(checker: Checker&, source: const u8[:], owner: i64, item: InferenceArgument,
+                     display: Diagnostics&) {
+    var input = ungroup(checker.expressions, item.value);
+    if checker.expressions[input].kind == ExpressionKind.ConstAssertion { input = checker.expressions[input].left; }
+    append_argument_literal(checker, source, owner, input, item.types, display);
+}
+
+// Direct occurrences of T share a candidate set. Different literals of
+// one primitive form a union, but mixing primitive kinds makes inference
+// fall back to the first non-nullish primitive candidate.
+fn check_inference_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
+    let end = checker.inference_arguments.len;
+    var rejected = end;
+    for at in base..end {
+        if checker.inference_arguments[at].rejected_by != TYPE_UNKNOWN { rejected = at; break; }
+    }
+    for seed in base..end {
+        if seed >= rejected || end == base + 1 { break; }
+        let first = checker.inference_arguments[seed];
+        if first.types != TYPE_NUMBER && first.types != TYPE_STRING &&
+           first.types != TYPE_BOOLEAN && first.types != TYPE_BIGINT { continue; }
+        var mismatch = -1;
+        var valid = true;
+        var wide = !first.preserve;
+        for at in base..end {
+            let item = checker.inference_arguments[at];
+            if item.ordinal != first.ordinal || item.types == TYPE_NEVER { continue; }
+            if item.types == TYPE_UNKNOWN {
+                let kind = checker.expressions[ungroup(checker.expressions, item.value)].kind;
+                if kind != ExpressionKind.Object && kind != ExpressionKind.Array { valid = false; break; }
+                if mismatch < 0 { mismatch = at; }
+                continue;
+            }
+            if (item.types & ~TYPE_NULLISH) == 0 { continue; }
+            if at < seed || (item.types & (item.types - 1)) != 0 { valid = false; break; }
+            if item.types != first.types {
+                if mismatch < 0 { mismatch = at; }
+            } else if !wide {
+                var literal = Diagnostics {};
+                inference_literal(checker, source, owner, item, literal);
+                if literal.text.len == 0 { wide = true; }
+            }
+        }
+        if !valid || mismatch < 0 || mismatch > rejected { continue; }
+        var wanted = Diagnostics {};
+        if wide { append_type(wanted, first.types); }
+        else {
+            inference_literal(checker, source, owner, first, wanted);
+            if wanted.text.len == 0 { continue; }
+            for at in seed + 1..mismatch {
+                let item = checker.inference_arguments[at];
+                if item.ordinal != first.ordinal || item.types != first.types { continue; }
+                var other = Diagnostics {};
+                inference_literal(checker, source, owner, item, other);
+                if wanted.text[..] != other.text[..] {
+                    mismatch = at;
+                    break;
+                }
+            }
+        }
+        let wrong = checker.inference_arguments[mismatch];
+        var supplied = Diagnostics {};
+        if wrong.types == TYPE_UNKNOWN {
+            if !append_collection_source(checker, source, ungroup(checker.expressions, wrong.value), supplied) { continue; }
+        } else {
+            if !wide { inference_literal(checker, source, owner, wrong, supplied); }
+            if supplied.text.len == 0 { append_type(supplied, wrong.types); }
+        }
+        report_assignment_difference(checker, source, path, wrong.offset, supplied.text, wanted.text, true);
+        return;
+    }
+    if rejected < end {
+        let item = checker.inference_arguments[rejected];
+        var display = Diagnostics {};
+        argument_literal_display(checker, source, owner, item.value, item.types, item.rejected_by, display);
+        seek_diagnostic(checker, source, item.offset);
+        report_argument_type(checker.diagnostics, path, checker.position, item.types, item.rejected_by, display.text[..]);
+        checker.failed = true;
+    }
+}
+
 fn boxed_primitive(name: const u8[:]) -> const u8[:] {
     if name == "String" { return "string"; }
     if name == "Number" { return "number"; }

@@ -779,6 +779,31 @@ type Invalid = any[[]];
 type UnknownKey = any[unknown];
 type Valid = any[string | number];
 """),
+    "repeated_generic_argument_inference": strict_project("""\
+declare function choose<T>(a: T, b: T): T;
+function consume<T>(a: T, b: T) {}
+function collect<T>(a: T, b: T) { return [a, b]; }
+function either<T>(a: T, b: T) { return a || b; }
+function bounded<T extends string | number>(a: T, b: T) {}
+const select = <T>(a: T, b: T) => a;
+declare function triple<T>(a: T, b: T, c: T): T;
+declare function pair<T, U>(a: T, b: U, c: T, d: U): void;
+declare let n: number;
+choose(1, 2);
+choose(-1, "text");
+choose(true, false);
+choose(n, "bad");
+choose(null, 2);
+choose({ a: 1 }, 2);
+consume("text", 3);
+collect(1, "bad");
+either(1, "bad");
+bounded(1, "text");
+bounded(true, 1);
+select(1, false);
+triple("one", "two", false);
+pair(1, true, 2, "text");
+"""),
     "callback_alias_assignments_and_yields": strict_project("""\
 type Callback = (value: string) => number;
 type Wrong = (item: number) => boolean;
