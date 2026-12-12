@@ -13,6 +13,16 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "default_array_callback_context": strict_project("""\
+function render(values = ["a"], rows = [{ id: 1 }], untyped: any = [1]) {
+    values.map(value => { const wrong: number = value; });
+    rows.filter(row => { const wrong: string = row.id; return true; });
+    untyped.map(x => x);
+    const projected = values.map(id => ({ id }));
+    return projected.find(row => row.id === "a");
+}
+const arrow = (values = [1]) => values.map(value => { const wrong: string = value; });
+"""),
     "class_static_field_predicates": strict_project("""\
 class Failure {
     detail!: string;

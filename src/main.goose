@@ -10232,6 +10232,34 @@ fn published_array_property(checker: Checker&, source: const u8[:], declarations
     return property.array, property.array_element;
 }
 
+// Default parameter expressions provide the element type of an unannotated
+// array, including the shape of object rows. They do not make a parameter const.
+fn inferred_array_initializer(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                              owner: i64, index: i64, limit: i64) -> i64 {
+    let variable = prior_variable_initializer(checker, source, expressions, owner, index, limit, false);
+    let value .= expressions[index];
+    if variable >= 0 || value.token.kind != TokenKind.Identifier || local_reference(checker, index) >= 0 { return variable; }
+    let name = source[value.token.start..value.token.end];
+    let arrow = arrow_parameter(checker, source, expressions, owner, name);
+    var initial = -1;
+    if arrow >= 0 {
+        let parameter .= expressions[arrow];
+        if parameter.kind != ExpressionKind.ArrowParameter || parameter.binding >= 0 ||
+           parameter.left != parameter.alternate || contextual_parameter(checker, expressions, arrow) >= 0 { return -1; }
+        initial = parameter.default_value;
+    } else {
+        let formal = find_parameter(checker, source, checker.declarations[owner], name);
+        if formal < 0 { return -1; }
+        let parameter .= checker.parameters[formal];
+        if parameter.binding >= 0 || parameter.type_start != parameter.type_end { return -1; }
+        initial = parameter.default_value;
+    }
+    if initial < 0 { return -1; }
+    let root = ungroup(expressions, initial);
+    if expressions[root].kind != ExpressionKind.Array || expressions[root].token.start >= min(value.token.start, limit) { return -1; }
+    return root;
+}
+
 recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                      expressions: const Expression[:], owner: i64, receiver: i64,
                                      initializer_limit: i64 = 9223372036854775807, skip_nullish: bool = false, merged_array: MergedSpreadArray? = null) -> bool, u8 {
@@ -10506,7 +10534,7 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
     // A mutable binding still has the array type inferred from its initializer.
     // Limit this lookup to unannotated variables so explicit any wins.
     if first == last && initializer < 0 && expression.kind == ExpressionKind.Leaf {
-        initializer = prior_variable_initializer(checker, source, expressions, owner, index, initializer_limit, false);
+        initializer = inferred_array_initializer(checker, source, expressions, owner, index, initializer_limit);
     }
     if checker.has_member_array_guards && (expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element) &&
        guarded_member_array(checker, source, declarations[owner], expressions, index) {
@@ -16524,7 +16552,7 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
                 if expressions[base].kind == ExpressionKind.Leaf && array_context.element_annotation.start == array_context.element_annotation.end {
                     let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, base);
                     if start == end {
-                        let init = prior_variable_initializer(checker, source, expressions, owner, base, callee.token.start, false);
+                        let init = inferred_array_initializer(checker, source, expressions, owner, base, callee.token.start);
                         if init >= 0 { base = init; }
                     }
                 }
