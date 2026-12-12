@@ -12956,9 +12956,11 @@ recursive fn flow_type(checker: Checker&, source: const u8[:], declarations: con
         var expected = if evolving { TYPE_UNKNOWN }
                        else if annotation != TYPE_UNKNOWN { annotation }
                        else { flow_baseline(checker, source, declarations, expressions, owner, slot) };
+        // A null initializer narrows the initial read of a nullable object.
+        // It does not constrain subsequent writes to null.
         if (expected & TYPE_NULLISH) != 0 && annotation == TYPE_UNKNOWN && slot < checker.locals.len && checker.locals[slot].mutable &&
-           checker.locals[slot].type_start == checker.locals[slot].type_end &&
-           evolving_nullish_initializer(checker, source, expressions, checker.locals[slot].initializer, expected) {
+           (checker.locals[slot].type_start < checker.locals[slot].type_end ||
+            evolving_nullish_initializer(checker, source, expressions, checker.locals[slot].initializer, expected)) {
             expected = TYPE_UNKNOWN;
         }
         // Assignments cannot narrow a single primitive type. Check the RHS
@@ -20048,8 +20050,11 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
         let expected = resolve_annotation(checker, source, declarations, checker.type_members,
                                           channels.yielded.start, channels.yielded.end);
         let actual = if checker.strict_null_checks { yielded } else { yielded & ~TYPE_NULLISH };
-        if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
-            let offset = if operand < 0 { expression.token.start } else { expression_start(expressions, operand) };
+        let offset = if operand < 0 { expression.token.start } else { expression_start(expressions, operand) };
+        if expected == TYPE_UNKNOWN && !expression.delegated_yield && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
+            check_annotated_assignment(checker, source, path, owner, channels.yielded.start, channels.yielded.end,
+                                       operand, actual, offset);
+        } else if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
             seek_diagnostic(checker, source, offset);
             report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
             checker.failed = true;
@@ -21173,11 +21178,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 } else {
                     resolve_annotation(checker, source, declarations, checker.type_members, property_context.start, property_context.end)
                 };
+                let optional = (partial && !checker.exact_optional_property_types) || (property_context.start > 0 &&
+                    checker.type_members[property_context.start - 1].optional &&
+                    (checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.ObjectProperty ||
+                     checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.TupleElement));
                 if expected != TYPE_UNKNOWN {
-                    let optional = (partial && !checker.exact_optional_property_types) || (property_context.start > 0 &&
-                        checker.type_members[property_context.start - 1].optional &&
-                        (checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.ObjectProperty ||
-                         checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.TupleElement));
                     let accepted = if optional { expected | TYPE_UNDEFINED } else { expected };
                     if !assignable(actual, accepted, checker.strict_null_checks) {
                         incompatible = true;
@@ -21185,6 +21190,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                         checker.failed = true;
                     }
+                } else if check_nullish_structure(checker, source, path, owner, property_context, actual, member.token.start, optional) {
+                    incompatible = true;
                 } else if actual != TYPE_UNDEFINED &&
                           check_object_requirement(checker, source, path, property_context.start, property_context.end,
                                                    actual, member.token.start) {
@@ -24135,7 +24142,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context)
             };
             return_types = actual;
-            if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+            if report && expected == TYPE_UNKNOWN && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
+                check_annotated_assignment(checker, source, path, owner, result.start, result.end, expression.left,
+                                           actual, expression_start(expressions, expression.left));
+            } else if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, expression_start(expressions, expression.left));
                 report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
@@ -25845,7 +25855,7 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
         var expected = annotation;
         if expected == TYPE_UNKNOWN {
             expected = infer_local(checker, source, declarations, expressions, owner, local);
-            if binding.type_start == binding.type_end &&
+            if (binding.type_start < binding.type_end && (expected & TYPE_NULLISH) != 0) ||
                evolving_nullish_initializer(checker, source, expressions, binding.initializer, expected) {
                 expected = TYPE_UNKNOWN;
             }
@@ -28457,10 +28467,16 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                            else { checker.values[owner].annotation };
             let checked = if generator && !checker.strict_null_checks { actual & ~TYPE_NULLISH } else { actual };
             var result = Span { start: declarations[owner].type_start, end: declarations[owner].type_end };
-            if !arrow && declarations[owner].async_function {
+            if generator { result = generator_return; }
+            else if arrow {
+                let function .= expressions[checker.arrow_scopes[checker.arrow_scopes.len - 1].expression];
+                result = Span { start: function.type_start, end: function.type_end };
+                if function.async_function { result = awaited_return_annotation(checker, source, result); }
+            } else if declarations[owner].async_function {
                 result = awaited_return_annotation(checker, source, result);
             }
-            let annotation_error = !arrow && !generator && check_annotated_assignment(checker, source, path, owner,
+            let annotation_error = ((!arrow && !generator) || checked == TYPE_NULL || checked == TYPE_UNDEFINED) &&
+                check_annotated_assignment(checker, source, path, owner,
                 result.start, result.end, statement.expression, checked, statement.token.start);
             if !annotation_error && expected != TYPE_UNKNOWN && checked != TYPE_UNKNOWN && !assignable(checked, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, statement.token.start);

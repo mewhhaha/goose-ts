@@ -622,7 +622,7 @@ fn structural_target(checker: Checker&, source: const u8[:], span: Span) -> bool
     if syntax.end != span.end || syntax.keyof || syntax.intersection { return false; }
     if syntax.base_end < span.end { return checker.type_members[span.end - 1].kind == TypeSyntaxKind.ArraySuffix; }
     if syntax.kind == TypeSyntaxKind.Object || syntax.kind == TypeSyntaxKind.Tuple ||
-       syntax.kind == TypeSyntaxKind.Function { return true; }
+       syntax.kind == TypeSyntaxKind.Function || syntax.kind == TypeSyntaxKind.GenericFunction { return true; }
     if syntax.kind != TypeSyntaxKind.Name && syntax.kind != TypeSyntaxKind.Generic &&
        syntax.kind != TypeSyntaxKind.Qualified { return false; }
     let name = source[syntax.token.start..syntax.token.end];
@@ -641,7 +641,9 @@ fn structural_target(checker: Checker&, source: const u8[:], span: Span) -> bool
         return (name == "Array" || name == "ReadonlyArray" || name == "Promise" || name == "PromiseLike" ||
                 name == "Map" || name == "Set" || name == "Record") && standard_type(checker.libraries, name);
     }
-    return name == "object" || (name == "Date" && standard_type(checker.libraries, name));
+    return name == "object" || ((name == "Date" || name == "RegExp" || name == "Error" || name == "Function" ||
+           name == "Object" || name == "String" || name == "Number" || name == "Boolean") &&
+           standard_type(checker.libraries, name));
 }
 
 // Diagnostics for a local nominal type use the declaration's name, even
@@ -1403,22 +1405,27 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
             }
         }
     }
-    if checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
-        let span = Span { start: first, end: last };
-        if structural_target(checker, source, span) {
-            var display = Diagnostics {};
-            if append_assignment_reference(checker, source, TypeView { syntax: span, owner: owner }, display) ||
-               append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) {
-                var supplied = Diagnostics {};
-                append_type(supplied, actual);
-                seek_diagnostic(checker, source, offset);
-                report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, display.text);
-                checker.failed = true;
-                return true;
-            }
-        }
-    }
+    if check_nullish_structure(checker, source, path, owner, Span { start: first, end: last }, actual, offset) { return true; }
     return check_parameter_assignment(checker, source, path, owner, first, last, value, actual, offset);
+}
+
+fn check_nullish_structure(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           span: Span, actual: u8, offset: i64, optional: bool = false) -> bool {
+    if !checker.strict_null_checks || (actual != TYPE_NULL && actual != TYPE_UNDEFINED) ||
+       (optional && actual == TYPE_UNDEFINED) || span.start >= span.end || !structural_target(checker, source, span) { return false; }
+    var display = Diagnostics {};
+    let view = TypeView { syntax: span, owner: owner };
+    if checker.type_members[span.start].kind == TypeSyntaxKind.GenericFunction {
+        if !append_identity_type(checker, source, view, display) { return false; }
+    } else if !append_assignment_reference(checker, source, view, display) &&
+              !append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) { return false; }
+    if optional { display.text.append(" | undefined"); }
+    var supplied = Diagnostics {};
+    append_type(supplied, actual);
+    seek_diagnostic(checker, source, offset);
+    report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, display.text);
+    checker.failed = true;
+    return true;
 }
 
 fn assignment_type_parameter(checker: Checker&, source: const u8[:], start: i64, end: i64) -> i64 {
@@ -1518,21 +1525,22 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
 // ordinary primitive assignments and preserve the type parameter's name.
 fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64) -> bool {
-    if first < 0 || last != first + 1 || value < 0 || actual == TYPE_NEVER ||
+    if first < 0 || last != first + 1 || (value < 0 && (actual != TYPE_UNDEFINED || !checker.strict_null_checks)) || actual == TYPE_NEVER ||
        (checker.generic_start == checker.generic_end && checker.arrow_scopes.len == 0) { return false; }
     let parameter = assignment_type_parameter(checker, source, first, last);
     if checker.static_block_depth >= 0 {
         let parent = static_block_class(checker);
         if parameter >= parent.generic_start && parameter < parent.generic_end { return false; }
     }
-    let index = ungroup(checker.expressions, value);
-    let expression .= checker.expressions[index];
-    if expression.kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN &&
+    let index = if value < 0 { -1 } else { ungroup(checker.expressions, value) };
+    if index >= 0 && checker.expressions[index].kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN &&
        check_parameter_source(checker, source, path, owner, parameter, first, index, offset) { return true; }
     if parameter < 0 { return false; }
-    let empty = expression.kind == ExpressionKind.Object && expression.left < 0;
-    let constructed = expression.kind == ExpressionKind.Call && expression.construct && expression.type_arguments == 0;
-    if !empty && !constructed {
+    let empty = index >= 0 && checker.expressions[index].kind == ExpressionKind.Object && checker.expressions[index].left < 0;
+    let constructed = index >= 0 && checker.expressions[index].kind == ExpressionKind.Call &&
+                      checker.expressions[index].construct && checker.expressions[index].type_arguments == 0;
+    if index >= 0 && !empty && !constructed {
+        let expression .= checker.expressions[index];
         if actual == TYPE_UNKNOWN || (actual & (actual - 1)) != 0 ||
            (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
         // An expression of type T retains its identity when its constraint or
@@ -1551,6 +1559,7 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
     var supplied = Diagnostics {};
     var constraint = Diagnostics {};
     if constructed {
+        let expression .= checker.expressions[index];
         let callee .= checker.expressions[ungroup(checker.expressions, expression.left)];
         if callee.kind != ExpressionKind.Leaf || formal.base_end != parameter + 2 { return false; }
         let bound .= checker.type_members[parameter + 1];
@@ -1586,7 +1595,8 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
                     return false;
                 }
             }
-            if literal {
+            if literal && index >= 0 {
+                let expression .= checker.expressions[index];
                 if expression.kind != ExpressionKind.Leaf || literal_type(source, expression.token) == TYPE_UNKNOWN { return false; }
                 var matched = false;
                 for part in start..formal.base_end {

@@ -13,6 +13,46 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nullable_object_reassignment": strict_project("""\
+interface Task { value: string }
+declare function make(): Task;
+function update(): Task {
+    let task: Task | null = null;
+    const unsafe: { task: Task } = { task };
+    task = make();
+    const safe: { task: Task } = { task };
+    task = null;
+    const again: { task: Task } = { task };
+    task = { value: "ok" };
+    return task;
+}
+function lazy() {
+    let task: Task | null = null;
+    return (): Task => { task = make(); return task; };
+}
+"""),
+    "nullish_return_and_yield": strict_project("""\
+class Row { id!: number }
+function* bad(): Generator<Row, Row> { yield; yield null; yield new Row(); return null; }
+function* good(): Generator<Row | undefined, Row | null> { yield; yield new Row(); return null; }
+function empty<T>(): T { return; }
+function constrained<T extends string>(): T { return; }
+const invalid = <T>(x: T): T => { return null; };
+const invalidShort = <T>(x: T): T => null;
+const valid = <T>(x: T): T | null => null;
+const callback: <T>(item: T) => T = null;
+const regexp: RegExp = null;
+"""),
+    "nullish_nested_fields": strict_project("""\
+interface Tree { value: number; children?: Tree[] }
+const roots: Tree[] = [{ value: 1, children: null }, { value: 2, children: undefined }];
+type A = { type: "a", data: { a: string } };
+type B = { type: "b", data: null };
+type C = { type: "c", payload: string };
+type Choice = A | B | C;
+const bad: Choice = { type: "a", data: null };
+const good: Choice = { type: "b", data: null };
+"""),
     "discriminated_assignment_errors": strict_project("""\
 type Left = { kind: "left", value: number };
 type Right = { kind?: "right", name: string };
