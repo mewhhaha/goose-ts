@@ -13,6 +13,33 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "non_iterable_array_patterns": strict_project("""\
+const [a, b] = { 0: "", 1: true };
+let name1: string, flag: boolean;
+[name1, flag] = { 0: "", 1: true };
+function read([item] = 123) {
+    const [value] = false;
+}
+for (const [first] of [1, 2]) {}
+for (const [valid] of [[1], [2]]) {}
+"""),
+    "non_iterable_spreads": strict_project("""\
+declare const source: string | number;
+declare const untyped: unknown;
+const copy = [...source, ...123, ...untyped, ...{ a: 1 }];
+const ok = [..."text", ...new Set([true])];
+if (typeof source === "string") { const narrowed = [...source]; }
+if (Array.isArray(untyped)) { const narrowed = [...untyped]; }
+declare const optional: number[] | null;
+const bad = [...optional];
+if (optional) { const narrowed = [...optional]; }
+declare const mixed: string | string[] | number | symbol;
+for (const item of mixed) {}
+function read(value: string | null) {
+    for (const letter of value) {}
+    if (value) { for (const letter of value) {} }
+}
+"""),
     "inferred_set_iteration": strict_project("""\
 const items = new Set(["abc"]);
 items.forEach((value, key) => {
