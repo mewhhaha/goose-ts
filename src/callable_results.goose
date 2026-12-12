@@ -117,6 +117,209 @@ fn signature_parameter_difference(checker: Checker&, source: const u8[:], signat
     return false;
 }
 
+fn callback_arity_mismatch(checker: Checker&, source: const u8[:], arrow: const Expression&,
+                           expected: const CallableAnnotation&) -> bool {
+    if expected.generic_count != 0 || expected.returns.start >= expected.returns.end { return false; }
+    let _, maximum = factory_call_arity(checker.type_members, source, expected.parameters);
+    if maximum < 0 { return false; }
+    let signature = arrow_call_signature(checker, source, checker.declarations, checker.expressions, arrow);
+    return signature.known && signature.minimum > maximum;
+}
+
+recursive fn callback_return_literals(checker: Checker&, source: const u8[:], index: i64, literals: Token[>..<]&) -> bool {
+    if !checker.controls[index].reachable_return { return true; }
+    let node .= checker.statements[index];
+    if node.kind == StatementKind.Return {
+        if node.expression < 0 { return false; }
+        let value .= checker.expressions[ungroup(checker.expressions, node.expression)];
+        if value.kind != ExpressionKind.Leaf ||
+           (!plain_discriminant_literal(source, value.token) && !spells(source, value.token, "undefined")) { return false; }
+        literals.push(value.token);
+        return true;
+    }
+    if node.kind == StatementKind.If {
+        return callback_return_literals(checker, source, node.child, literals) &&
+               (node.alternate < 0 || callback_return_literals(checker, source, node.alternate, literals));
+    }
+    if node.kind != StatementKind.Block && node.kind != StatementKind.Switch && node.kind != StatementKind.Case { return false; }
+    var child = node.child;
+    while child >= 0 {
+        if !callback_return_literals(checker, source, child, literals) { return false; }
+        child = checker.statements[child].next;
+    }
+    return true;
+}
+
+// The signature retains a union of fresh literals even when the nested
+// diagnostic widens each member to its primitive type.
+fn callback_literal_union(checker: Checker&, source: const u8[:], body: i64, actual: u8, display: Diagnostics&) -> bool {
+    var literals: Token[>..<] = [];
+    if !callback_return_literals(checker, source, body, literals) || literals.len < 2 { return false; }
+    var types = TYPE_UNKNOWN;
+    var count = 0;
+    let members: u8[5] = [TYPE_STRING, TYPE_NUMBER, TYPE_BOOLEAN, TYPE_NULL, TYPE_UNDEFINED];
+    for member in members {
+        if (actual & member) == 0 { continue; }
+        var group: Token[>..<] = [];
+        for token in literals {
+            if annotation_member_type(source, token) == member { group.push(token); }
+        }
+        if group.len == 0 { return false; }
+        types |= member;
+        sort(group) { a, b =>
+            if member == TYPE_NUMBER && a.end - a.start != b.end - b.start { a.end - a.start < b.end - b.start }
+            else { compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
+        }
+        if member == TYPE_BOOLEAN && !spells(source, group[0], source[group[group.len - 1].start..group[group.len - 1].end]) {
+            if count > 0 { display.text.append(" | "); }
+            display.text.append("boolean");
+            count += 1;
+            continue;
+        }
+        for i in group.len {
+            let token = group[i];
+            if i > 0 && object_member_name(source, token) == object_member_name(source, group[i - 1]) { continue; }
+            if count > 0 { display.text.append(" | "); }
+            if member == TYPE_UNDEFINED { display.text.append("undefined"); }
+            else if !append_assignment_literal(source, token, display) { return false; }
+            count += 1;
+        }
+    }
+    return types == actual && count > 1;
+}
+
+// Concise callbacks report a bad result on the expression. For a block body
+// or incompatible parameters, compare the two signatures at the assignment.
+fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          index: i64, expected: CallableAnnotation, context: const ContextualTypeArguments&,
+                          arity: bool, inferred: u8) {
+    if expected.generic_count != 0 || !signature_atom(checker, expected.returns) { return; }
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    let result = primitive_type(source, nodes[expected.returns.start].token);
+    if result == TYPE_UNKNOWN || result == TYPE_NEVER { return; }
+    var actual = inferred;
+    if arrow.type_start != arrow.type_end {
+        if arrow.type_start + 1 != arrow.type_end || arrow.async_function { return; }
+        actual = primitive_type(source, nodes[arrow.type_start].token);
+    }
+    let mismatch = result != TYPE_VOID && actual != TYPE_UNKNOWN && actual != TYPE_NEVER &&
+                     (arrow.async_function || !assignable(actual, result, checker.strict_null_checks));
+    var next = arrow.right;
+    var at = expected.parameters.start;
+    var incompatible = -1;
+    var formal = -1;
+    var count = 0;
+    while next >= 0 {
+        let item .= expressions[next];
+        if item.rest || item.binding >= 0 || item.default_value >= 0 || item.optional ||
+           spells(source, item.token, "this") { return; }
+        if !arity {
+            if at >= expected.parameters.end || nodes[at].optional || nodes[at].rest ||
+               nodes[at].end != at + 2 || spells(source, nodes[at].token, "this") { return; }
+            if item.left < item.alternate {
+                if item.left + 1 != item.alternate { return; }
+                let supplied = primitive_type(source, nodes[item.left].token);
+                let required = primitive_type(source, nodes[at + 1].token);
+                if supplied == TYPE_UNKNOWN || required == TYPE_UNKNOWN { return; }
+                if incompatible < 0 && !assignable(required, supplied, checker.strict_null_checks) &&
+                   (checker.strict_function_types || !assignable(supplied, required, checker.strict_null_checks)) {
+                    incompatible = next;
+                    formal = at;
+                }
+            }
+            at = nodes[at].end;
+        }
+        count += 1;
+        next = item.right;
+    }
+    if !arity && incompatible < 0 && !mismatch { return; }
+    var returned = Diagnostics {};
+    if arrow.async_function { returned.text.append("Promise<"); }
+    if actual == TYPE_UNKNOWN {
+        if !arity || arrow.body >= 0 { return; }
+        let body .= expressions[ungroup(expressions, arrow.left)];
+        if body.kind != ExpressionKind.Leaf { return; }
+        let name = source[body.token.start..body.token.end];
+        let parameter = arrow_parameter(checker, source, expressions, owner, name);
+        if parameter < 0 || expressions[parameter].left != expressions[parameter].alternate { return; }
+        returned.text.append("any");
+    } else { append_type(returned, actual); }
+    if arrow.async_function { returned.text.push('>'); }
+    if !arity && incompatible < 0 && arrow.body < 0 && arrow.type_start == arrow.type_end {
+        report_assignment_difference(checker, source, path, expression_start(expressions, arrow.left),
+                                     returned.text, primitive_name(result), false);
+        if !arrow.async_function { append_union_mismatch(checker.diagnostics, actual, result); }
+        return;
+    }
+    let argument = context.callback_argument == index;
+    var offset = expression_start(expressions, index);
+    if !argument {
+        if context.callback_local >= 0 {
+            let local .= checker.locals[context.callback_local];
+            if ungroup(expressions, local.initializer) != index { return; }
+            offset = local.name.start;
+        } else {
+            let declaration .= checker.declarations[owner];
+            if declaration.initializer < 0 || ungroup(expressions, declaration.initializer) != index { return; }
+            offset = declaration.name.start;
+        }
+    }
+    var wanted = Diagnostics {};
+    let _, maximum = append_simple_signature(checker, source, expected, wanted);
+    if maximum < 0 { return; }
+    var supplied = Diagnostics {};
+    supplied.text.push('(');
+    next = arrow.right;
+    at = expected.parameters.start;
+    while next >= 0 {
+        let item .= expressions[next];
+        if next != arrow.right { supplied.text.append(", "); }
+        append_token(source, item.token, supplied.text);
+        supplied.text.append(": ");
+        if item.left < item.alternate {
+            if !append_signature_atom(checker, source, Span { start: item.left, end: item.alternate }, supplied) { return; }
+        } else if arity { supplied.text.append("any"); }
+        else { append_token(source, nodes[at + 1].token, supplied.text); }
+        if !arity { at = nodes[at].end; }
+        next = item.right;
+    }
+    supplied.text.append(") => ");
+    var literals = Diagnostics {};
+    let distinct = arrow.body >= 0 && !arrow.async_function && arrow.type_start == arrow.type_end &&
+                   callback_literal_union(checker, source, arrow.body, actual, literals);
+    if distinct { supplied.text.append(literals.text); }
+    else { supplied.text.append(returned.text); }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    let message = checker.diagnostics;
+    if arity {
+        message.text.append("  Target signature provides too few arguments. Expected ");
+        format(message.text, count);
+        message.text.append(" or more, but got ");
+        format(message.text, maximum);
+        message.text.append(".\n");
+    } else if incompatible >= 0 {
+        let parameter .= expressions[incompatible];
+        message.text.append("  Types of parameters '");
+        append_token(source, parameter.token, message.text);
+        message.text.append("' and '");
+        append_token(source, nodes[formal].token, message.text);
+        message.text.append("' are incompatible.\n    Type '");
+        append_token(source, nodes[formal + 1].token, message.text);
+        message.text.append("' is not assignable to type '");
+        append_token(source, nodes[parameter.left].token, message.text);
+        message.text.append("'.\n");
+    } else {
+        message.text.append("  Type '");
+        message.text.append(returned.text);
+        message.text.append("' is not assignable to type '");
+        message.text.append(primitive_name(result));
+        message.text.append("'.\n");
+        if !arrow.async_function { append_union_mismatch(message, actual, result, distinct, "", "  "); }
+    }
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64) -> bool {
     if value < 0 || target.start >= target.end || checker.type_members[target.start].kind != TypeSyntaxKind.Function { return false; }

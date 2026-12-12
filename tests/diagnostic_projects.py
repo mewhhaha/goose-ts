@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "contextual_callback_mismatches": strict_project("""\
+function check<T extends (n: number) => number>(callback: T) {}
+check(x => "wrong");
+check(x => { return "wrong"; });
+check((x: string) => 1);
+check((x, y) => x);
+check(async x => 1);
+check(() => 1);
+check(() => { throw new Error(); });
+check(x => { if (x) return 1; return "wrong"; });
+check(x => { if (x) return "a"; return "b"; });
+check(x => x ? 1 : "wrong");
+function local() {
+    const block: (value: number) => number = x => { return "wrong"; };
+    const narrow: (value: number) => number = (s: string) => 1;
+    const diverges: () => number = () => { while (true) {} };
+}
+const concise: (value: number) => number = x => "wrong";
+const block: (value: number) => number = x => { return "wrong"; };
+const allowed: (value: number) => void = x => 1;
+"""),
     "generic_callback_constraints": strict_project("""\
 function single<T extends (item: number) => number>(fn: T) { return fn; }
 function tuple<T extends [(item: number) => number]>(args: T) { return args; }

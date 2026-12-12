@@ -95,12 +95,13 @@ fn append_type(message: Diagnostics&, types: u8) {
 }
 
 fn append_union_mismatch(message: Diagnostics&, actual: u8, expected: u8, distinct_literals: bool = false,
-                         named_target: const u8[:] = "") {
+                         named_target: const u8[:] = "", indent: const u8[:] = "") {
     if distinct_literals || (actual & (actual - 1)) != 0 {
         let members: u8[8] = [TYPE_UNDEFINED, TYPE_NULL, TYPE_VOID, TYPE_STRING,
                                 TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN, TYPE_NEVER];
         for member in members {
             if (actual & member) != 0 && !assignable(member, expected) {
+                message.text.append(indent);
                 message.text.append("  Type '");
                 append_type(message, member);
                 message.text.append("' is not assignable to type '");

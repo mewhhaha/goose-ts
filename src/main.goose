@@ -932,6 +932,8 @@ struct UntypedCallArgument {
 struct ContextualTypeArguments {
     pipeline_element: Span = Span { start: 0, end: 0 },
     constraint: Span = Span { start: 0, end: 0 },
+    callback_argument: i64 = -1,
+    callback_local: i64 = -1,
     callable_source: i64 = -1,
     callable_seed: i64 = -1,
     parameters: Span = Span { start: 0, end: 0 },
@@ -15766,7 +15768,7 @@ recursive fn inferred_local_call_type(checker: Checker&, source: const u8[:], ow
     let flow = check_statement(checker, source, "", checker.declarations, checker.expressions, owner, arrow.body, false);
     restore_flow(checker, checkpoint);
     checker.arrow_scopes.pop();
-    let result = inferred_return(flow);
+    let result = inferred_arrow_return(flow);
     checker.arrow_return_types[target].types = result;
     return result;
 }
@@ -18234,6 +18236,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
             var input_context = context;
             var input_types = contextual_types;
+            if report && overload < 0 && !call.spread_arguments {
+                input_types.callback_argument = ungroup(expressions, argument.left);
+            }
             if report && arrow_generic.start < arrow_generic.end && !call.spread_arguments && !invalid_arrow_types {
                 let kind = expressions[ungroup(expressions, argument.left)].kind;
                 if kind == ExpressionKind.Arrow || kind == ExpressionKind.Object || kind == ExpressionKind.Array {
@@ -24748,12 +24753,17 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     if expression.kind == ExpressionKind.Arrow {
         if !report { return TYPE_UNKNOWN; }
         let signature = contextual_signature_start(checker, source, context.start, context.end);
-        let contextual_start = if signature >= 0 { first_contextual_parameter(checker, source, signature) } else { -1 };
-        var callback_context = if contextual_start < 0 && imported_context.start < 0 && context.start < context.end {
+        let callback = if signature >= 0 && !expression.generator && !contextual_types.overload_context &&
+                          expression.generic_start == expression.generic_end && !array_context.compare_elements {
+            callable_annotation(checker, source, context.start, context.end)
+        } else { CallableAnnotation {} };
+        let arity = callback_arity_mismatch(checker, source, expression, callback);
+        let contextual_start = if signature >= 0 && !arity { first_contextual_parameter(checker, source, signature) } else { -1 };
+        var callback_context = if !arity && contextual_start < 0 && imported_context.start < 0 && context.start < context.end {
             materialize_annotated_callback(checker, source, context)
         } else { imported_context };
         var declared_context = array_context.declared_element >= 0 || contextual_types.declared_callback;
-        if callback_context.start < 0 && contextual_start < 0 && context.start < context.end {
+        if !arity && callback_context.start < 0 && contextual_start < 0 && context.start < context.end {
             callback_context = annotated_declared_callback(checker, owner, context, declared_context);
         }
         var query_result = QueryCallbackResult {};
@@ -24912,7 +24922,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             prepare_statement(checker, source, declarations[owner], expressions, expression.body, true);
             restore_flow(checker, body_start);
             let flow = check_statement(checker, source, path, declarations, expressions, owner, expression.body, false);
-            return_types = inferred_return(flow);
+            return_types = inferred_arrow_return(flow);
             check_return_end(checker, source, path, expression.type_start, result.start, result.end, expected, flow);
             check_statement(checker, source, path, declarations, expressions, owner, expression.body, report);
         } else {
@@ -24933,6 +24943,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
             }
+        }
+        if callback.returns.start < callback.returns.end && array_context.mapped_element == TYPE_UNKNOWN &&
+           array_context.typed_from_result == TYPE_UNKNOWN {
+            check_contextual_arrow(checker, source, path, owner, index, callback,
+                                   contextual_types, arity, return_types);
         }
         if array_context.typed_from_result != TYPE_UNKNOWN && !expression.generator && !expression.async_function &&
            expression.type_start == expression.type_end {
@@ -26186,7 +26201,10 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
         let context = Span { start: declaration.type_start, end: declaration.type_end };
         check_pick_literal(checker, source, path, declarations, expressions, owner, declaration.initializer,
                            context, name.start);
-        let actual = check_expression(checker, source, path, declarations, expressions, owner, declaration.initializer, true, context);
+        let types = ContextualTypeArguments { callback_local: index };
+        let actual = check_expression(checker, source, path, declarations, expressions, owner, declaration.initializer, true,
+                                      context, EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 },
+                                      Span { start: 0, end: 0 }, types);
         if declaration.binding_pattern >= 0 && expressions[declaration.binding_pattern].kind == ExpressionKind.Array &&
            context.start == context.end {
             check_iterator_operand(checker, source, path, expressions, owner, declaration.initializer, actual,
@@ -29554,6 +29572,11 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         checker.failed = true;
     }
     return flow;
+}
+
+fn inferred_arrow_return(flow: ReturnFlow) -> u8 {
+    if !flow.falls_through && !flow.reachable_return { return TYPE_NEVER; }
+    return inferred_return(flow);
 }
 
 fn inferred_return(flow: ReturnFlow) -> u8 {
