@@ -818,6 +818,9 @@ struct FlowFact {
     assigned: bool = false,
     array: bool = false,
     element_mask: u8 = TYPE_ALL,
+    boolean_values: u8 = BOOLEAN_BOTH,
+    literal_start: i32 = 0,
+    literal_end: i32 = 0,
     guarded_members: bool = false,
     discriminant: i32 = -1,
     class_origin: i32 = -1,
@@ -1794,6 +1797,7 @@ root struct Checker {
     has_module_discriminants: bool = false,
     arrow_flow_unknown: bool[>..] = [],
     flow_values: FlowValue[>..] = [],
+    literal_guards: Token[>..] = [],
     has_member_array_guards: bool = false,
     guarded_member_writes: i64 = 0,
     flow_epoch: i64 = 0,
@@ -11582,6 +11586,13 @@ fn discriminant_alternative(checker: Checker&, source: const u8[:], function: co
     return slot, access, key, literal.token;
 }
 
+fn remember_literal_choices(checker: Checker&, slot: i64, start: i64) {
+    var fact = checker.flow_facts[slot];
+    fact.literal_start = start as i32;
+    fact.literal_end = checker.literal_guards.len as i32;
+    write_flow(checker, slot, fact);
+}
+
 fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], function: const Declaration&,
                                     expressions: const Expression[:], expression: const Expression&, truthy: bool,
                                     aliased: bool = false) {
@@ -11598,6 +11609,7 @@ fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], func
         var selected = -1;
         var reference = -1;
         var mask = TYPE_UNKNOWN;
+        let literals = checker.literal_guards.len;
         while checker.binary_chain.len > base {
             let branch = ungroup(expressions, checker.binary_chain.pop());
             let test .= expressions[branch];
@@ -11613,10 +11625,12 @@ fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], func
             }
             selected = slot;
             reference = access;
+            checker.literal_guards.push(literal);
             mask |= literal_type(source, literal);
         }
         if expressions[reference].kind == ExpressionKind.Leaf {
             narrow_reference(checker, source, function, expressions, reference, mask);
+            if mask == TYPE_STRING { remember_literal_choices(checker, selected, literals); }
         } else if checker.strict_null_checks {
             narrow_member_reference(checker, source, function, expressions, reference, mask);
         }
@@ -11628,6 +11642,12 @@ fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], func
     if key.kind == TokenKind.End || other_key.kind == TokenKind.End {
         if slot == other && key.kind == other_key.kind {
             narrow_reference(checker, source, function, expressions, access, literal_type(source, first) | literal_type(source, second));
+            if first.kind == TokenKind.String && second.kind == TokenKind.String {
+                let start = checker.literal_guards.len;
+                checker.literal_guards.push(first);
+                checker.literal_guards.push(second);
+                remember_literal_choices(checker, slot, start);
+            }
         }
         return;
     }
@@ -12506,6 +12526,12 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
         }
     }
     if expression.kind == ExpressionKind.Leaf {
+        let slot = flow_slot(checker, source, function, expressions, root);
+        if slot >= 0 {
+            var fact = checker.flow_facts[slot];
+            fact.boolean_values = if truthy { BOOLEAN_TRUE } else { BOOLEAN_FALSE };
+            write_flow(checker, slot, fact);
+        }
         narrow_const_guard(checker, source, function, expressions, root, truthy, 5);
     }
 }
@@ -12795,6 +12821,8 @@ fn write_flow(checker: Checker&, slot: i64, fact: FlowFact) {
     let previous = checker.flow_facts[slot];
     if previous.assigned == fact.assigned && previous.value == fact.value && previous.array == fact.array &&
        previous.guarded_members == fact.guarded_members && previous.element_mask == fact.element_mask &&
+       previous.boolean_values == fact.boolean_values && previous.literal_start == fact.literal_start &&
+       previous.literal_end == fact.literal_end &&
        previous.discriminant == fact.discriminant && previous.class_origin == fact.class_origin { return; }
     checker.flow_changes.push(FlowChange { slot: slot, previous: previous });
     checker.flow_facts[slot] = fact;
@@ -13030,6 +13058,9 @@ fn join_fact(checker: Checker&, left: FlowFact, right: FlowFact, switch_clause: 
                        else { common_discriminant_guard(checker, left.discriminant, right.discriminant) };
     return FlowFact { value: value, assigned: left.assigned && right.assigned, array: left.array && right.array,
                       element_mask: left.element_mask | right.element_mask,
+                      boolean_values: left.boolean_values | right.boolean_values,
+                      literal_start: if left.literal_start == right.literal_start && left.literal_end == right.literal_end { left.literal_start } else { 0 },
+                      literal_end: if left.literal_start == right.literal_start && left.literal_end == right.literal_end { left.literal_end } else { 0 },
                       guarded_members: left.guarded_members && right.guarded_members,
                       discriminant: discriminant,
                       class_origin: if left.class_origin == right.class_origin { left.class_origin } else { -1 } };
@@ -14688,6 +14719,9 @@ struct OverloadMismatch {
     nested: bool = false,
     literal: i64 = -1,
     argument: i64 = -1,
+    binding_owner: i64 = -1,
+    binding_type: Span = Span { start: 0, end: 0 },
+    literal_end: i64 = -1,
 }
 
 // Reject a candidate only when the argument gives us definite evidence.
@@ -14746,6 +14780,29 @@ fn report_overload_mismatch(checker: Checker&, source: const u8[:], path: const 
     append_diagnostic_position(checker.diagnostics, path, checker.position);
     checker.diagnostics.text.append("TS2769: No overload matches this call.\n  The last overload gave the following error.\n    ");
     checker.diagnostics.text.append(if mismatch.nested { "Type '" } else { "Argument of type '" });
+    if mismatch.binding_owner >= 0 {
+        let target = Span { start: mismatch.literal, end: mismatch.literal_end };
+        var supplied = Diagnostics {};
+        var detail = Diagnostics {};
+        var expected = Diagnostics {};
+        incompatible_literal_source(checker, source, mismatch.binding_owner, mismatch.argument, mismatch.actual,
+                                    mismatch.binding_type, target, supplied, detail);
+        if target.end == target.start + 1 { comparison_token(source, checker.type_members[target.start].token, expected); }
+        else { append_jsx_union_literals(checker, source, target, expected); }
+        checker.diagnostics.text.append(supplied.text);
+        checker.diagnostics.text.append("' is not assignable to parameter of type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+        if detail.text.len > 0 {
+            checker.diagnostics.text.append("      Type '");
+            checker.diagnostics.text.append(detail.text);
+            checker.diagnostics.text.append("' is not assignable to type '");
+            checker.diagnostics.text.append(expected.text);
+            checker.diagnostics.text.append("'.\n");
+        }
+        checker.failed = true;
+        return;
+    }
     for side in 2 {
         if side == 1 {
             checker.diagnostics.text.append(if mismatch.nested { "' is not assignable to type '" }
@@ -14867,6 +14924,21 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
             let input = expressions[argument].left;
             if !rest && input >= 0 {
                 let param .= checker.parameters[parameter];
+                let target = Span { start: param.type_start, end: param.type_end };
+                let item = ungroup(expressions, input);
+                if expressions[item].kind == ExpressionKind.Leaf && expressions[item].token.kind == TokenKind.Identifier &&
+                   actual == TYPE_STRING && discriminant_literals(checker, source, target) {
+                    let a, b, _ = expression_annotation(checker, source, declarations, expressions, owner, item);
+                    var supplied = Diagnostics {};
+                    var detail = Diagnostics {};
+                    if incompatible_literal_source(checker, source, owner, item, actual, Span { start: a, end: b },
+                                                   target, supplied, detail) {
+                        mismatch = OverloadMismatch { offset: expression_start(expressions, item), actual: actual,
+                            literal: target.start, argument: item, binding_owner: owner,
+                            binding_type: Span { start: a, end: b }, literal_end: target.end };
+                        break;
+                    }
+                }
                 mismatch = literal_overload_mismatch(checker, source, overload_literal_input(checker, source, owner, input),
                     Span { start: param.type_start, end: param.type_end }, expression_start(expressions, input));
                 if mismatch.offset >= 0 { break; }
@@ -48958,8 +49030,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.namespace_declaration && declaration.namespace_end - index >= NAMESPACE_INDEX_THRESHOLD {
             index_scoped_members(checker, source, index);
         }
-        if !parsed.has_flow && declaration.type_start < declaration.type_end &&
-           type_members[declaration.type_start].end < declaration.type_end &&
+        if !parsed.has_flow && ((declaration.type_start < declaration.type_end &&
+           type_members[declaration.type_start].end < declaration.type_end) ||
+           (declaration.initializer >= 0 && literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN)) &&
            (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
             has_mutable_union = true;
         }
@@ -49438,14 +49511,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                            declaration.type_start < declaration.type_end &&
                            (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) &&
                            annotation_nullish_type(checker, source, declaration.type_start, declaration.type_end) != 0;
-            let literals = types == TYPE_STRING && string_literal_union_annotation(source, type_members,
-                                                    declaration.type_start, declaration.type_end);
+            let boolean = declaration.initializer >= 0 && (types == TYPE_BOOLEAN || declaration.type_start == declaration.type_end) &&
+                          literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN;
+            let literals = boolean || (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
+                                                    declaration.type_start, declaration.type_end));
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
                (uninitialized || nullable || literals || (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
                 checker.module_assignment_flow = checker.module_assignment_flow || uninitialized || nullable || literals;
                 checker.values[index].module_flow_slot = flow_slots as i32;
-                checker.mutable_module_types.push(types);
+                checker.mutable_module_types.push(if boolean { TYPE_BOOLEAN } else { types });
                 flow_slots += 1;
             }
         }

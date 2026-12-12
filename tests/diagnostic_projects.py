@@ -13,6 +13,49 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "literal_choices_and_overloads": strict_project("""\
+type Key = "up" | "down";
+declare function move(k: Key): void;
+declare function select(k: "up"): number;
+declare function select(k: "down"): string;
+function run({ key }: { key: string }) {
+    if (key !== "up" && key !== "down") return;
+    move(key);
+}
+function compare(key: string, value: boolean) {
+    if (key === "up" || key === "down") move(key);
+    if (key === "up" || key === "left" || key === "down") move(key);
+    select(key);
+    if (value) {
+        const ok: true = value;
+        const bad: false = value;
+    }
+}
+let active = true;
+const yes: true = active;
+active = false;
+const invalid: true = active;
+"""),
+    "literal_target_binding_types": strict_project("""\
+type Mode = "a" | "b";
+declare function accept(value: "a"): void;
+function read(mode: Mode, text: string, count: number, flag: boolean) {
+    const invalid: "a" = mode;
+    const numberLiteral: 2 = count;
+    const booleanLiteral: true = flag;
+    const wrongKind: 1 = text;
+    const same: "a" | "b" = mode;
+    accept(mode);
+    accept(text);
+    if (mode !== "b") accept(mode);
+    if (text === "a") {
+        accept(text);
+        const wrong: "b" = text;
+    }
+}
+let widened = "a";
+const literal: "a" = widened;
+"""),
     "assigned_literal_comparison_flow": strict_project("""\
 declare const flag: boolean;
 let state: "open" | "closed" = "open";

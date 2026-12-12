@@ -1044,6 +1044,97 @@ fn append_assignment_literal(source: const u8[:], token: Token, display: Diagnos
     return true;
 }
 
+fn literal_target_accepts(checker: Checker&, source: const u8[:], target: Span, value: Token) -> bool {
+    for i in target.start..target.end {
+        if discriminant_literal_equal(source, value, checker.type_members[i].token) { return true; }
+    }
+    return false;
+}
+
+// For a union source, TypeScript includes the first incompatible constituent
+// as a nested diagnostic. Keep the alias for the outer message when possible.
+fn incompatible_literal_source(checker: Checker&, source: const u8[:], owner: i64, input: i64,
+                               actual: u8, annotation: Span, target: Span, supplied: Diagnostics&, detail: Diagnostics&) -> bool {
+    if comparison_literal(checker, source, owner, input, annotation, supplied) {
+        for i in target.start..target.end {
+            var candidate = Diagnostics {};
+            if comparison_token(source, checker.type_members[i].token, candidate) && candidate.text == supplied.text { return false; }
+        }
+        return true;
+    }
+    if supplied.text.len > 0 || annotation.start < 0 { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, input);
+    let fact = if slot >= 0 { flow_at(checker, slot, input) } else { FlowFact {} };
+    if actual == TYPE_BOOLEAN && fact.boolean_values == BOOLEAN_BOTH {
+        let initial = assigned_literal_initializer(checker, source, owner, input, slot, fact.value);
+        if initial >= 0 && literal_type(source, checker.expressions[initial].token) == TYPE_BOOLEAN {
+            let token = checker.expressions[initial].token;
+            return !literal_target_accepts(checker, source, target, token) && append_assignment_literal(source, token, supplied);
+        }
+    }
+    if actual == TYPE_BOOLEAN && fact.boolean_values != BOOLEAN_BOTH {
+        let text = if fact.boolean_values == BOOLEAN_TRUE { "true" } else { "false" };
+        if spells(source, checker.type_members[target.start].token, text) { return false; }
+        supplied.text.append(text);
+        return true;
+    }
+    let narrowed = fact.literal_start < fact.literal_end;
+    if narrowed {
+        return incompatible_string_choices(checker, source, annotation, target, supplied, detail, fact, Span { start: 0, end: 0 });
+    }
+    if annotation.start == annotation.end {
+        let token = checker.expressions[input].token;
+        let initial = prior_variable_initializer(checker, source, checker.expressions, owner, input, token.start, false);
+        if initial < 0 || checker.expressions[initial].kind != ExpressionKind.Leaf ||
+           actual == TYPE_UNKNOWN || literal_type(source, checker.expressions[initial].token) != actual { return false; }
+        append_type(supplied, actual);
+        return true;
+    }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start >= span.end { return false; }
+    if span.end == span.start + 1 {
+        let node .= checker.type_members[span.start];
+        if node.kind != TypeSyntaxKind.Name || node.keyof { return false; }
+        if literal_type(source, node.token) != TYPE_UNKNOWN {
+            return !literal_target_accepts(checker, source, target, node.token) &&
+                   append_assignment_literal(source, node.token, supplied);
+        }
+        if actual == TYPE_UNKNOWN || primitive_type(source, node.token) != actual { return false; }
+        append_type(supplied, actual);
+        return true;
+    }
+    if !string_literal_union_annotation(source, checker.type_members, span.start, span.end) { return false; }
+    return incompatible_string_choices(checker, source, annotation, target, supplied, detail, fact, span);
+}
+
+fn incompatible_string_choices(checker: Checker&, source: const u8[:], annotation: Span, target: Span,
+                               supplied: Diagnostics&, detail: Diagnostics&, fact: FlowFact, span: Span) -> bool {
+    var options: Token[>..<] = [];
+    for token in checker.literal_guards[fact.literal_start..fact.literal_end] {
+        if !comparison_excluded(checker, source, fact.value, token) { options.push(token); }
+    }
+    for i in span.start..span.end {
+        let token = checker.type_members[i].token;
+        if !comparison_excluded(checker, source, fact.value, token) { options.push(token); }
+    }
+    if options.len == 0 { return false; }
+    sort(options) { a, b => compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
+    let alias = annotation.end == annotation.start + 1 && options.len == span.end - span.start;
+    if alias { append_token(source, checker.type_members[annotation.start].token, supplied.text); }
+    var invalid = false;
+    for i in options.len {
+        if !alias {
+            if i > 0 { supplied.text.append(" | "); }
+            if !append_assignment_literal(source, options[i], supplied) { return false; }
+        }
+        if !invalid && !literal_target_accepts(checker, source, target, options[i]) {
+            invalid = true;
+            if options.len > 1 && !append_assignment_literal(source, options[i], detail) { return false; }
+        }
+    }
+    return invalid;
+}
+
 // Keep literal identity until after comparing the value against a literal
 // annotation. Widening both sides first loses errors such as "no" -> "yes".
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -1074,12 +1165,21 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
         let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
         if first < 0 || first + 1 != last || !spells(source, nodes[first].token, "any") { return false; }
     }
+    var annotation = Span { start: 0, end: 0 };
+    if !never && expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier &&
+       literal_type(source, expression.token) == TYPE_UNKNOWN && actual != TYPE_UNDEFINED && actual != TYPE_NULL {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+        annotation = Span { start: first, end: last };
+    }
     var supplied = Diagnostics {};
+    var detail = Diagnostics {};
     if expression.kind == ExpressionKind.Leaf {
         if actual == TYPE_UNKNOWN && never {
             supplied.text.append("any");
         } else if actual == TYPE_UNDEFINED || actual == TYPE_NULL {
             append_type(supplied, actual);
+        } else if !never && literal_type(source, expression.token) == TYPE_UNKNOWN {
+            if !incompatible_literal_source(checker, source, owner, input, actual, annotation, resolved, supplied, detail) { return false; }
         } else {
             if literal_type(source, expression.token) == TYPE_UNKNOWN {
                 let initial = prior_const_initializer(checker, source, checker.expressions, owner, input, expression.token.start);
@@ -1119,6 +1219,13 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
         checker.diagnostics.text.append("'.\n");
     } else {
         report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, expected.text);
+    }
+    if detail.text.len > 0 {
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(detail.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
     }
     checker.failed = true;
     return true;

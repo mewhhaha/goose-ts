@@ -117,6 +117,18 @@ fn assigned_comparison_value(checker: Checker&, source: const u8[:], owner: i64,
     if annotation.start < 0 || annotation.start >= annotation.end { return -1; }
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
     if !string_literal_union_annotation(source, checker.type_members, span.start, span.end) { return -1; }
+    let start = assigned_literal_initializer(checker, source, owner, index, slot, flow);
+    if start < 0 { return -1; }
+    let literal .= checker.expressions[start];
+    if literal.token.kind != TokenKind.String { return -1; }
+    for i in span.start..span.end {
+        if object_member_name(source, checker.type_members[i].token) == object_member_name(source, literal.token) { return start; }
+    }
+    return -1;
+}
+
+fn assigned_literal_initializer(checker: Checker&, source: const u8[:], owner: i64, index: i64,
+                                slot: i64, flow: i64) -> i64 {
     var initial = -1;
     if flow >= 0 {
         let write .= checker.flow_values[flow];
@@ -143,12 +155,8 @@ fn assigned_comparison_value(checker: Checker&, source: const u8[:], owner: i64,
     if initial < 0 { return -1; }
     let start = ungroup(checker.expressions, initial);
     let literal .= checker.expressions[start];
-    if literal.kind != ExpressionKind.Leaf || literal.token.kind != TokenKind.String ||
-       literal.token.start >= checker.expressions[index].token.start { return -1; }
-    for i in span.start..span.end {
-        if object_member_name(source, checker.type_members[i].token) == object_member_name(source, literal.token) { return start; }
-    }
-    return -1;
+    if literal.kind != ExpressionKind.Leaf || literal.token.start >= checker.expressions[index].token.start { return -1; }
+    return start;
 }
 
 fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span, display: Diagnostics&) -> bool {
