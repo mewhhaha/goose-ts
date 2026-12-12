@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "projected_property_access": strict_project("""\
+interface Item { title?: string; age: number; code: string }
+function details(item: Pick<Item, "title" | "code"> | null) {
+    const unsafe = item.age;
+    const optional = item?.age;
+    if (!item) return;
+    const typo = item.titel;
+    if ("age" in item) return item.age;
+    return item.code;
+}
+function omitted(item: Omit<Item, "age">) {
+    const hidden = item.age;
+    const missing = item.other;
+    return item.toString();
+}
+"""),
     "nullable_imported_key_projection": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
@@ -24,6 +40,7 @@ import type { Item } from "./model";
 function picked(item: Pick<Item, "title" | "code"> | null | undefined) {
     if (!item) return;
     const wrong: number = item.code;
+    const hidden = item.age;
     (item.title ?? "").split("/").filter(part => {
         const valid: string = part;
         const bad: number = part;

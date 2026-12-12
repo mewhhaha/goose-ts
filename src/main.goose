@@ -6112,11 +6112,65 @@ fn unrefined_object_receiver(checker: Checker&, source: const u8[:], declaration
     return fact.discriminant < 0 && fact.value < 0 && !fact.array;
 }
 
+fn check_key_projection_access(checker: Checker&, source: const u8[:], path: const u8[:],
+                               owner: i64, receiver: i64, annotation: Span, token: Token) {
+    let head .= checker.type_members[annotation.start];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 2 { return; }
+    let operand = property_utility_operand(checker, source, annotation);
+    if operand.end != operand.start + 1 || operand.end >= annotation.end { return; }
+    let base .= checker.type_members[operand.start];
+    if base.kind != TypeSyntaxKind.Name || base.token.kind != TokenKind.Identifier { return; }
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) { return; }
+    let presence, _ = object_property_presence(checker, source, checker.declarations, annotation, name, 16);
+    if presence != PropertyPresence.Missing { return; }
+    let filter = object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, receiver);
+    if filter >= 0 {
+        let test .= checker.flow_discriminants[filter];
+        if test.property_presence && !test.exclude && object_member_name(source, test.key) == name { return; }
+    }
+    let keys = Span { start: operand.end, end: annotation.end };
+    var closest = -1;
+    var distance = (name.len * 2 / 5 + 1) * 10;
+    for i in keys.start..keys.end {
+        let key .= checker.type_members[i];
+        if key.kind != TypeSyntaxKind.Name || key.token.kind != TokenKind.String || key.end != i + 1 { return; }
+        if spells(source, head.token, "Pick") {
+            let score = property_spelling_distance(name, object_member_name(source, key.token), distance);
+            if score < distance { closest = i; distance = score; }
+        }
+    }
+    var display = Diagnostics {};
+    append_token(source, head.token, display.text);
+    display.text.push('<');
+    let imported .= imported_type_reference(checker, source, operand);
+    let before = display.text.len;
+    if imported.origin < 0 || !projected_callable_input(checker, imported.origin, imported.properties, display) {
+        if display.text.len != before { return; }
+        append_token(source, base.token, display.text);
+    }
+    display.text.append(", ");
+    if !append_jsx_union_literals(checker, source, keys, display) { return; }
+    display.text.push('>');
+    let suggestion = if closest < 0 { "" } else { object_member_name(source, checker.type_members[closest].token) };
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text, suggestion);
+    checker.failed = true;
+}
+
 fn check_named_object_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], start: i64, end: i64, token: Token, members: Span,
                                expressions: const Expression[:], owner: i64, receiver: i64) {
     if start >= end { return; }
     let syntax .= checker.type_members[start];
+    if syntax.kind == TypeSyntaxKind.Generic || syntax.end < end {
+        let annotation = Span { start: start, end: end };
+        let branch = if syntax.end == end { annotation } else { nonnull_union_constituent(checker, source, annotation) };
+        if branch.start < branch.end && checker.type_members[branch.start].kind == TypeSyntaxKind.Generic {
+            check_key_projection_access(checker, source, path, owner, receiver, branch, token);
+            return;
+        }
+    }
     if syntax.end > start && syntax.end < end && checker.type_members[syntax.end].intersection {
         if unrefined_object_receiver(checker, source, declarations, expressions, owner, receiver) {
             check_composite_object_property(checker, source, path, declarations, Span { start: start, end: end }, token, false);
