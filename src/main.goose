@@ -33410,7 +33410,8 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
         }
         let token = member.token;
         let name = object_member_name(source, token);
-        if token.kind == TokenKind.Number || (token.kind == TokenKind.String && decimal_index_name(name)) {
+        if token.kind == TokenKind.Number || token.kind == TokenKind.BigInt ||
+           (token.kind == TokenKind.String && decimal_index_name(name)) {
             seek_diagnostic(checker, source, token.start);
             report_enum_error(checker.diagnostics, path, checker.position, 2452);
             checker.failed = true;
@@ -34184,7 +34185,16 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
     recover_conflict(parser, source);
     let first = declarations.len;
     var namespace_index = -1;
+    var ambient_statements = HashTable<i64, bool> {};
     while parser.current.kind != TokenKind.End || parser.continuing_list || parser.global_augmentation || namespace_index >= 0 {
+        if !parser.continuing_list && parser.ambient_namespace && spells(source, parser.current, ";") {
+            let statement = advance(parser, source);
+            if !contains(ambient_statements, namespace_index) {
+                parser.grammar.push(GrammarIssue { start: statement.start, code: 1036 });
+                insert(ambient_statements, namespace_index, true);
+            }
+            continue;
+        }
         if !parser.continuing_list && namespace_index >= 0 && spells(source, parser.current, "}") {
             advance(parser, source);
             loop {
@@ -34233,7 +34243,7 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             if spells(source, parser.current, "export") || spells(source, parser.current, "declare") {
                 let modifier = parser.current;
                 let next = scan(source, modifier.end);
-                if spells(source, next, source[modifier.start..modifier.end]) {
+                if spells(source, next, source[modifier.start..modifier.end]) && !scan_spells(source, next.end, "=") {
                     parser.grammar.push(GrammarIssue { start: next.start, code: 1030 });
                     advance(parser, source);
                     continue;
@@ -34245,8 +34255,14 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             if exported { keyword = scan(source, keyword.end); }
             let declared = spells(source, keyword, "declare");
             if declared { keyword = scan(source, keyword.end); }
-            if spells(source, keyword, "namespace") || spells(source, keyword, "module") {
-                var name = scan(source, keyword.end);
+            let nested_global = namespace_index >= 0 && declared && spells(source, keyword, "global") &&
+                                scan_spells(source, keyword.end, "{");
+            if nested_global || spells(source, keyword, "namespace") || spells(source, keyword, "module") {
+                if nested_global {
+                    if parser.ambient_namespace { parser.grammar.push(GrammarIssue { start: start.start, code: 1038 }); }
+                    parser.grammar.push(GrammarIssue { start: keyword.start, code: 2669 });
+                }
+                var name = if nested_global { keyword } else { scan(source, keyword.end) };
                 if spells(source, name, "{") {
                     parser.recovered.push(ParseIssue { start: name.start, message: "TS1437: Namespace must be given a name." });
                     name = Token { kind: TokenKind.Identifier, start: keyword.end, end: keyword.end, line_break: false };
@@ -51184,7 +51200,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             continue;
         }
         if declaration.export_assignment {
-            if !declaration_file && !preserve_assignments && !commonjs_assignments {
+            if !declaration.ambient && !declaration_file && !preserve_assignments && !commonjs_assignments {
                 seek_diagnostic(checker, source, declaration.statement_start);
                 report_module_assignment(checker.diagnostics, input_path, checker.position, false);
                 checker.failed = true;

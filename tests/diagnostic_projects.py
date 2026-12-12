@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "module_identifier_line_break": strict_project("var module: string;\nmodule\n'not a module'\n{}\n"),
+    "missing_type_member_separators": strict_project("interface I { foo: string bar: number baz: boolean }\n"),
+    "missing_parameter_separator": strict_project("function f(a b) {}\n"),
+    "invalid_function_arrow": strict_project("function f(a: string) => a;\n"),
+    "incomplete_binary_initializer": strict_project("const value = || b;\n"),
+    "invalid_declaration_modifiers": strict_project("""\
+abstract interface Invalid {}
+module "quoted" {}
+enum InvalidName { 0n = 0 }
+declare namespace Ambient { interface RecordType {}; interface Second {}; }
+function invalidMeta() { return new.targ; }
+"""),
+    "anonymous_nondefault_class": strict_project("export class extends Object {}\n"),
+    "missing_interface_name": strict_project("interface {}\n"),
+    "missing_export_modifier": strict_project("default function () {}\n"),
+    "invalid_enum_members": strict_project("enum E { , first,, second third }\n"),
+    "invalid_export_assignment_modifiers": strict_project("var x; export declare export = x;\n"),
+    "invalid_nested_augmentation": strict_project("""\
+namespace Outer { declare global { interface X {} } }
+declare namespace Ambient { declare global { interface Y {} } }
+"""),
     "loose_arithmetic_nulls": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',

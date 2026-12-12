@@ -333,6 +333,10 @@ fn report_strict_identifier(message: Diagnostics&, path: const u8[:], position: 
 
 fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                         source: const u8[:], issue: GrammarIssue) {
+    if issue.code == 2669 {
+        report_invalid_global_augmentation(message, path, position);
+        return;
+    }
     if issue.code == 2300 {
         let name = scan(source, issue.first_name);
         report_name_error(message, path, position, source[name.start..name.end], 2300);
@@ -342,6 +346,16 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
     match issue.code {
         1005 => { message.text.append("TS1005: '{' expected.\n"); },
         1009 => { message.text.append("TS1009: Trailing comma not allowed.\n"); },
+        1035 => { message.text.append("TS1035: Only ambient modules can use quoted names.\n"); },
+        1036 => { message.text.append("TS1036: Statements are not allowed in ambient contexts.\n"); },
+        1038 => { message.text.append("TS1038: A 'declare' modifier cannot be used in an already ambient context.\n"); },
+        1120 => { message.text.append("TS1120: An export assignment cannot have modifiers.\n"); },
+        1211 => { message.text.append("TS1211: A class declaration without the 'default' modifier must have a name.\n"); },
+        17012 => {
+            message.text.append("TS17012: '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' is not a valid meta-property for keyword 'new'. Did you mean 'target'?\n");
+        },
         2335 => { message.text.append("TS2335: 'super' can only be referenced in a derived class.\n"); },
         2336 => { message.text.append("TS2336: 'super' cannot be referenced in constructor arguments.\n"); },
         2337 => { message.text.append("TS2337: Super calls are not permitted outside constructors or in nested functions inside constructors.\n"); },
@@ -397,6 +411,10 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         },
         1029 => {
             let modifier = scan(source, issue.start);
+            if spells(source, modifier, "default") {
+                message.text.append("TS1029: 'export' modifier must precede 'default' modifier.\n");
+                return;
+            }
             message.text.append("TS1029: '");
             message.text.append(source[modifier.start..modifier.end]);
             message.text.append("' modifier must precede 'static' modifier.\n");
