@@ -148,7 +148,7 @@ fn append_assignment_field(display: Diagnostics&, field: AssignmentField) {
 }
 
 fn append_assignment_record(checker: Checker&, source: const u8[:], record: AssignmentRecord,
-                            display: Diagnostics&) -> bool {
+                            display: Diagnostics&, context: Span = Span { start: 0, end: 0 }) -> bool {
     if record.site >= 0 {
         let syntax .= checker.type_members[record.site];
         if syntax.kind == TypeSyntaxKind.Object {
@@ -171,9 +171,17 @@ fn append_assignment_record(checker: Checker&, source: const u8[:], record: Assi
         display.text.push(' ');
         if !append_index_property_name(source, checker.expressions[item].token, display) { return false; }
         display.text.append(": ");
-        if record.contextual_literal && !field.array && field.types == TYPE_BOOLEAN {
+        var literal = field.types == TYPE_BOOLEAN;
+        if record.contextual_literal && !literal && context.start < context.end {
+            let key = object_member_name(source, checker.expressions[item].token);
+            let first, last = own_property_annotation(checker, source, key, context.start, context.end);
+            literal = discriminant_literals(checker, source, Span { start: first, end: last });
+        }
+        if record.contextual_literal && !field.array && literal {
             let value .= checker.expressions[ungroup(checker.expressions, checker.expressions[item].left)];
-            if value.kind == ExpressionKind.Leaf { append_token(source, value.token, display.text); }
+            if value.kind == ExpressionKind.Leaf {
+                if !append_assignment_literal(source, value.token, display) { return false; }
+            }
             else { append_assignment_field(display, field); }
         } else { append_assignment_field(display, field); }
         display.text.push(';');
@@ -249,8 +257,95 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+fn check_union_tag(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                   union: Span, field: const Expression&, actual: u8) {
+    let key = object_member_name(source, field.token);
+    let value = ungroup(checker.expressions, field.left);
+    let item .= checker.expressions[value];
+    if item.kind != ExpressionKind.Leaf || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return; }
+    if actual == TYPE_STRING && item.token.kind != TokenKind.String {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+        if first + 1 != last || !spells(source, checker.type_members[first].token, "string") { return; }
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, value);
+        if slot >= 0 {
+            let fact = flow_at(checker, slot, value);
+            if fact.literal_start < fact.literal_end { return; }
+        }
+    }
+    var choices: Token[>..<] = [];
+    var optional = false;
+    var i = union.start;
+    while i < union.end {
+        let part .= checker.type_members[i];
+        if part.intersection || part.end <= i || part.end > union.end { return; }
+        let first, last = property_annotation_named(checker, source, checker.declarations, key, i, part.end);
+        if first <= 0 || first >= last { return; }
+        optional = optional || checker.type_members[first - 1].optional;
+        for &tag, at in checker.type_members[first..last] {
+            if tag.kind != TypeSyntaxKind.Name || tag.end != first + at + 1 || tag.token.kind != TokenKind.String ||
+               !plain_discriminant_literal(source, tag.token) || discriminant_literal_equal(source, tag.token, item.token) { return; }
+            choices.push(tag.token);
+        }
+        i = part.end;
+    }
+    if choices.len == 0 || (optional && actual == TYPE_UNDEFINED && !checker.exact_optional_property_types) { return; }
+    var expected = Diagnostics {};
+    if !append_sorted_string_literals(source, choices, expected) { return; }
+    if optional && checker.strict_null_checks && !checker.exact_optional_property_types { expected.text.append(" | undefined"); }
+    var supplied = Diagnostics {};
+    if item.token.kind == TokenKind.String || literal_type(source, item.token) == TYPE_BOOLEAN {
+        if !append_assignment_literal(source, item.token, supplied) { return; }
+    } else if actual == TYPE_NULL || actual == TYPE_UNDEFINED || actual == TYPE_NUMBER || actual == TYPE_BOOLEAN || actual == TYPE_STRING {
+        append_type(supplied, actual);
+    } else { return; }
+    seek_diagnostic(checker, source, field.token.start);
+    report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, expected.text);
+    checker.failed = true;
+}
+
+fn report_union_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                           supplied: const u8[:], union: Span, argument: bool) -> bool {
+    var outer = Diagnostics {};
+    for &part, i in checker.type_members[union.start..union.end] {
+        if part.kind != TypeSyntaxKind.Name || part.end != union.start + i + 1 { return false; }
+        if i > 0 { outer.text.append(" | "); }
+        append_token(source, part.token, outer.text);
+    }
+    seek_diagnostic(checker, source, offset);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append(if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
+    checker.diagnostics.text.append(supplied);
+    checker.diagnostics.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
+    checker.diagnostics.text.append(outer.text);
+    checker.diagnostics.text.append("'.\n");
+    checker.failed = true;
+    return true;
+}
+
+fn all_branches_require_fields(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> bool {
+    if span.start >= span.end || checker.type_members[span.start].end >= span.end { return false; }
+    var i = span.start;
+    while i < span.end {
+        let branch .= checker.type_members[i];
+        if branch.intersection || branch.end <= i || branch.end > span.end { return false; }
+        let record = annotated_record(checker, source, owner, i, branch.end);
+        var field = record.fields.start;
+        var required = false;
+        while field < record.fields.end {
+            let entry .= checker.type_members[field];
+            if entry.kind == TypeSyntaxKind.ObjectProperty && !entry.optional &&
+               !object_prototype_property(object_member_name(source, entry.token)) { required = true; break; }
+            field = entry.end;
+        }
+        if !required { return false; }
+        i = branch.end;
+    }
+    return true;
+}
+
 fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: const u8[:],
-                               supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64) -> bool {
+                               supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
+                               union: Span = Span { start: 0, end: 0 }, argument: bool = false) -> bool {
     let members = checker.type_members;
     // Inherited properties and index signatures need the complete member set.
     var at = supplied.fields.start;
@@ -297,22 +392,40 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     }
     var left = Diagnostics {};
     var right = Diagnostics {};
-    if !append_assignment_record(checker, source, supplied, right) ||
+    if !append_assignment_record(checker, source, supplied, right, wanted.fields) ||
        !append_assignment_record(checker, source, wanted, left) { return false; }
+    let nested = union.start < union.end;
     let shown = if count > 5 { 4 } else { count };
-    seek_diagnostic(checker, source, offset);
+    if nested {
+        if !report_union_assignment(checker, source, path, offset, right.text, union, argument) { return false; }
+    } else {
+        seek_diagnostic(checker, source, offset);
+    }
     report_missing_required_properties(checker.diagnostics, path, checker.position, right.text, left.text,
-                                       source, missing[..shown], count - shown);
+                                       source, missing[..shown], count - shown, nested);
     checker.failed = true;
     return true;
 }
 
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                           target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0) -> bool {
-    let wanted = if first < last { annotated_record(checker, source, owner, first, last) }
+                           target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
+    var wanted = if first < last { annotated_record(checker, source, owner, first, last) }
                  else { assignment_record(checker, source, target) };
-    if wanted.fields.start >= wanted.fields.end && wanted.literal < 0 { return false; }
     let expression .= checker.expressions[ungroup(checker.expressions, value)];
+    var union = Span { start: 0, end: 0 };
+    if first < last && wanted.fields.start >= wanted.fields.end && expression.kind == ExpressionKind.Object {
+        let span = contextual_type_span(checker, source, first, last);
+        if expression.left < 0 {
+            return all_branches_require_fields(checker, source, owner, span) &&
+                   report_union_assignment(checker, source, path, offset, "{}", Span { start: first, end: last }, argument);
+        }
+        let branch = contextual_object_branch(checker, source, owner, expression.left, span);
+        if branch.start < branch.end {
+            wanted = annotated_record(checker, source, owner, branch.start, branch.end);
+            union = Span { start: first, end: last };
+        }
+    }
+    if wanted.fields.start >= wanted.fields.end && wanted.literal < 0 { return false; }
     var supplied = AssignmentRecord {};
     if expression.kind == ExpressionKind.Object {
         supplied = AssignmentRecord { literal: expression.left, empty_literal: expression.left < 0, contextual_literal: true };
@@ -325,13 +438,20 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
             let start, end = own_property_annotation(checker, source, object_member_name(source, item.token),
                                                       wanted.fields.start, wanted.fields.end);
             if start >= end { return false; }
+            let tags = Span { start: start, end: end };
+            if discriminant_literals(checker, source, tags) {
+                let accepted, known = contextual_tag_matches(checker, source, owner, item.left, tags, false);
+                if !accepted || !known { return false; }
+                index = item.right;
+                continue;
+            }
             let expected = assignment_field(checker, source, wanted, start - 1);
             let actual = assignment_field(checker, source, supplied, index);
             if expected.types == TYPE_UNKNOWN || actual.types == TYPE_UNKNOWN || actual.array != expected.array ||
                !assignable(actual.types, expected.types, checker.strict_null_checks) { return false; }
             index = item.right;
         }
-        return check_missing_record_fields(checker, source, path, supplied, wanted, offset);
+        return check_missing_record_fields(checker, source, path, supplied, wanted, offset, union, argument);
     } else {
         let from = assignment_origin(checker, source, owner, value);
         if from < 0 || from == target { return false; }

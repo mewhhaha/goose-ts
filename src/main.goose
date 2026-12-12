@@ -17799,7 +17799,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
                 if context.start < context.end && overload < 0 &&
                    expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Object {
-                    check_record_assignment(checker, source, path, owner, -1, argument.left, offset, context.start, context.end);
+                    check_record_assignment(checker, source, path, owner, -1, argument.left, offset, context.start, context.end, true);
                 }
             }
         }
@@ -20910,6 +20910,21 @@ fn contextual_tag_matches(checker: Checker&, source: const u8[:], owner: i64, va
     if owner >= 0 && undefined_guard(checker, source, checker.declarations[owner], checker.expressions, index) {
         return optional, optional;
     }
+    if owner >= 0 && item.token.kind == TokenKind.Identifier && literal_type(source, item.token) == TYPE_UNKNOWN {
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, index);
+        if slot >= 0 {
+            var current = flow_at(checker, slot, index).value;
+            while current >= 0 {
+                let flow .= checker.flow_values[current];
+                if flow.kind != FlowValueKind.Narrow { break; }
+                if flow.included_literal >= 0 {
+                    let literal = checker.expressions[flow.included_literal].token;
+                    return literal_target_accepts(checker, source, tags, literal), true;
+                }
+                current = flow.left;
+            }
+        }
+    }
     if !plain_discriminant_literal(source, item.token) { return true, false; }
     for &tag in checker.type_members[tags.start..tags.end] {
         if discriminant_literal_equal(source, tag.token, item.token) { return true, true; }
@@ -20975,10 +20990,15 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         }
     }
     var partial = false;
+    var unresolved_union = Span { start: 0, end: 0 };
     if report && expression.kind == ExpressionKind.Object && context.start < context.end {
         let span = contextual_type_span(checker, source, context.start, context.end);
         let branch = contextual_object_branch(checker, source, owner, expression.left, span);
         if branch.start < branch.end { object_annotation = branch; }
+        else if span.start < span.end && checker.type_members[span.start].end < span.end &&
+                (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
+            unresolved_union = span;
+        }
         var operand = partial_operand(checker, source, span);
         for level in 16 {
             if operand.start >= operand.end { break; }
@@ -21140,6 +21160,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             }
             let asserted_array = expression.kind == ExpressionKind.Array && context.start >= checker.asserted_context.start &&
                                  context.start < checker.asserted_context.end;
+            if unresolved_union.start < unresolved_union.end && simple && actual != TYPE_UNKNOWN {
+                check_union_tag(checker, source, path, owner, unresolved_union, member, actual);
+            }
             if report && !asserted_array && actual != TYPE_UNKNOWN && property_context.start < property_context.end {
                 // In T[] the element and the array share a syntax node. Resolve
                 // only the prefix belonging to the current level of the literal.
@@ -21774,6 +21797,10 @@ fn append_jsx_union_literals(checker: Checker&, source: const u8[:], span: Span,
            item.token.kind == TokenKind.String { literals.push(item.token); }
         index = item.end;
     }
+    return append_sorted_string_literals(source, literals, display);
+}
+
+fn append_sorted_string_literals(source: const u8[:], literals: Token[>..<]&, display: Diagnostics&) -> bool {
     let start = display.text.len;
     sort(literals) { a, b => compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
     for index in literals.len {

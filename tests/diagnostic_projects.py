@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "discriminated_assignment_errors": strict_project("""\
+type Left = { kind: "left", value: number };
+type Right = { kind?: "right", name: string };
+type Choice = Left | Right;
+declare function accept(input: Choice): void;
+accept({ kind: "unknown", value: 1 });
+accept({ kind: 1, value: 1 });
+accept({ kind: "left" });
+accept({ kind: "right" });
+accept({ kind: "left", name: "x" });
+accept({});
+function guarded(kind: string) {
+    if (kind === "left") accept({ kind, value: 1 });
+    accept({ kind, value: 1 });
+}
+const one: Choice = { kind: "left" };
+const two: Left | Right = { kind: "right" };
+const valid: Choice = { name: "ok" };
+"""),
     "canvas_pixel_callbacks": strict_project("""\
 function render(data: ImageData) {
     data.data.some(v => { const wrong: string = v; return true; });
