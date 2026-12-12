@@ -1150,6 +1150,7 @@ struct ContainerCallback {
 }
 
 struct GenericDelegation {
+    generator_container: DelegationContainer = DelegationContainer {},
     pipe_origin: i32 = -1,
     parameter: i32 = -1,
     input: i32 = -1,
@@ -34391,6 +34392,7 @@ root struct Program {
     delegated_callbacks: HashTable<i64, Span>&,
     iterator_argument_sources: HashTable<i64, IteratorArgumentSource>&,
     table_callbacks: ReturnedElementCallback[>..<]&,
+    generator_callbacks: HashTable<i64, GeneratorCallback>&,
     returned_element_callbacks: HashTable<i64, ReturnedElementCallback>&,
     callback_wrappers: HashTable<i64, u8>&,
     selector_factories: HashTable<i64, SelectorFactory>&,
@@ -39092,11 +39094,12 @@ fn factory_result_call_type(checker: Checker&, source: const u8[:], owner: i64, 
     return if found { method.call_types } else { TYPE_UNKNOWN };
 }
 
-fn publish_generator_value(program: Program&, checker: Checker&, source: const u8[:], owner: i64, initializer: i64) {
+fn publish_generator_value(program: Program&, checker: Checker&, source: const u8[:], owner: i64, initializer: i64,
+                           callback_only: bool = false) {
     let expressions = checker.expressions;
     let call .= expressions[ungroup(expressions, initializer)];
     if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
-       call.type_arguments != 0 || call.alternate == 0 { return; }
+       call.type_arguments != 0 || call.alternate == 0 || !generator_call_argument(expressions, call) { return; }
     let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
     if !member.has_value { return; }
     let slot = call_delegation_signature(checker, source, expressions, call, member);
@@ -39110,6 +39113,11 @@ fn publish_generator_value(program: Program&, checker: Checker&, source: const u
     if arrow.kind != ExpressionKind.Arrow || arrow.async_function || !arrow.generator { return; }
     let returned = forwarded_arrow_result(checker, expressions, arrow, true);
     if returned < 0 { return; }
+    if expressions[returned].kind == ExpressionKind.Arrow && signature.generator_container.origin >= 0 {
+        publish_generator_callback(program, checker, source, owner, expressions[returned], signature.generator_container);
+        return;
+    }
+    if callback_only { return; }
     open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: callback });
     let result = factory_method_result(checker, source, owner, returned);
     checker.arrow_scopes.pop();
@@ -39141,7 +39149,7 @@ fn publish_delegated_return(program: Program&, checker: Checker&, file_id: i64, 
     if inferred {
         if declaration.initializer < 0 { return; }
         if member.parameter_start < 0 {
-            if checker.factory_method_contexts.count > 0 && spells(source, declaration.keyword, "const") {
+            if checker.delegation_signatures.len > 0 && spells(source, declaration.keyword, "const") {
                 publish_generator_value(program, checker, source, index, declaration.initializer);
             }
             return;
@@ -41386,7 +41394,11 @@ fn publish_callback_parameters(program: Program&, checker: Checker&, source: con
                   else if signature_start >= 0 { first_contextual_parameter(checker, source, signature_start) } else { -1 };
     if context < 0 {
         let slot, selected = imported_callback_signature(checker, source, annotation);
-        if slot < 0 { return imported_indexed_callback(checker, source, annotation); }
+        if slot < 0 {
+            let projected = projected_generator_callback(program, checker, source, annotation);
+            if projected.start >= 0 { return projected; }
+            return imported_indexed_callback(checker, source, annotation);
+        }
         var specialized: CallbackParameter[>..<] = [];
         let parameters = specialize_imported_callback(checker, source, slot, selected, specialized);
         if specialized.len == 0 { return parameters; }
@@ -47579,6 +47591,10 @@ fn publish_generic_delegation(program: Program&, checker: Checker&, source: cons
         entry.input = -1;
     }
     if entry.inference == DelegationInference.GeneratorReturn || (entry.input_container.origin >= 0 && entry.output_container.origin < 0) {
+        if entry.inference == DelegationInference.GeneratorReturn {
+            let container, _ = delegation_container_parameter(checker, source, returns, bindings, payload);
+            entry.generator_container = container;
+        }
         let returned = TypeView { syntax: signature.returns, owner: owner };
         entry.pipe_origin = pipe_carrier(checker, source, returned, bindings, true);
         // A stage result can be passed to another function even if it has no pipe method.
@@ -51270,6 +51286,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if !declaration.function_declaration && (declaration.exported || checker.values[index].publish_signature) {
             publish_arrow_signature(program, checker, source, parsed.source.start, index, pending_object_types, pending_properties);
         }
+        if !declaration.exported && declaration.initializer >= 0 && declaration.type_start == declaration.type_end &&
+           checker.delegation_signatures.len > 0 && spells(source, declaration.keyword, "const") {
+            publish_generator_value(program, checker, source, index, declaration.initializer, true);
+        }
         if declaration.local_start < declaration.local_end {
             for local_index in declaration.local_start..declaration.local_end {
                 let local = locals[local_index];
@@ -53254,6 +53274,7 @@ fn main() {
     var program_factory_instance_contexts = HashTable<i64, Span> {};
     var program_delegated_objects = HashTable<i64, Span> {};
     var program_delegated_callbacks = HashTable<i64, Span> {};
+    var generator_callbacks = HashTable<i64, GeneratorCallback> {};
     var program_iterator_argument_sources = HashTable<i64, IteratorArgumentSource> {};
     var program_table_callbacks: ReturnedElementCallback[>..<] = [];
     var program_returned_element_callbacks = HashTable<i64, ReturnedElementCallback> {};
@@ -53339,6 +53360,7 @@ fn main() {
         factory_instance_contexts: program_factory_instance_contexts, factory_instance_bindings: program_factory_instance_bindings,
         delegated_objects: program_delegated_objects, delegated_callbacks: program_delegated_callbacks, iterator_argument_sources: program_iterator_argument_sources,
         table_callbacks: program_table_callbacks,
+        generator_callbacks: generator_callbacks,
         returned_element_callbacks: program_returned_element_callbacks,
         initializer_signatures: initializer_signatures, callback_wrappers: program_callback_wrappers, selector_factories: selector_factories, applied_selectors: applied_selectors,
         homomorphic_aliases: program_homomorphic_aliases,

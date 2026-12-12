@@ -1911,6 +1911,40 @@ function* read() {
     result.rows.map(row => { const wrong: number = row; });
 }
 """),
+    "generator_callback_projection": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Task<A, E> { [Symbol.iterator](): Generator<never, A, unknown>; readonly error: E }
+export declare function run<A>(body: () => Generator<never, A, unknown>): Task<A, Error>;
+export type Result<T> = T extends Task<infer A, infer E> ? A : never;
+""",
+            "factory.ts": """\
+import { run } from "./api";
+export const factory = run(function* () {
+    return (input: {id: number}, label: string) => label;
+});
+""",
+            "model.ts": """\
+import * as Api from "./api";
+import { factory } from "./factory";
+const local = Api.run(function* () { return (name: string, count: number) => name; });
+export interface Methods {
+    read: Api.Result<typeof factory>;
+    write: Api.Result<typeof local>;
+}
+""",
+            "main.ts": """\
+import type { Methods } from "./model";
+const handlers: Methods = {
+    read: (input, label) => { const a: string = input.id; const b: number = label; return label; },
+    write: (name, count) => { const c: number = name; const d: string = count; return name; }
+};
+""",
+        },
+    ),
     "delegated_nested_generator_fields": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

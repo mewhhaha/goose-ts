@@ -318,6 +318,82 @@ fn publish_value_delegates(program: Program&, checker: Checker&, source: const u
     checker.value_delegate_types = program.value_delegate_types[..];
 }
 
+struct GeneratorCallback {
+    container: DelegationContainer,
+    parameters: Span,
+}
+
+fn publish_generator_callback(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
+                              arrow: const Expression&, container: DelegationContainer) {
+    let origin = checker.declaration_base + owner;
+    if arrow.generic_start != arrow.generic_end || contains(program.generator_callbacks, origin) { return; }
+    let expressions = checker.expressions;
+    var index = runtime_arrow_parameters(source, expressions, arrow.right);
+    var parameters: CallbackParameter[>..<] = [];
+    var active: i64[>..<] = [];
+    var fields: BindingProperty[>..<] = [];
+    let offset = checker.parsed_files[checker.file_id].source.start;
+    while index >= 0 {
+        let param .= expressions[index];
+        if param.left >= param.alternate || param.rest { return; }
+        let span = Span { start: param.left, end: param.alternate };
+        var binding = publish_binding_parameter(program, checker, source, checker.declarations, offset, span, active, fields);
+        if param.optional && binding.types != TYPE_UNKNOWN { binding.types |= TYPE_UNDEFINED; }
+        parameters.push(binding);
+        index = param.right;
+    }
+    let first = program.callback_types.len;
+    program.callback_types.append(parameters);
+    insert(program.generator_callbacks, origin, GeneratorCallback { container: container,
+        parameters: Span { start: first, end: program.callback_types.len } });
+}
+
+// For a conditional alias of typeof value, require it to select the same type
+// argument as the generator's return in the actual container declaration.
+fn projected_generator_callback(program: Program&, checker: Checker&, source: const u8[:], annotation: Span) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    if program.generator_callbacks.count == 0 || annotation.start >= annotation.end ||
+       checker.type_members[annotation.start].arguments != 1 { return empty; }
+    let argument = type_argument_view(checker, TypeView { syntax: annotation, owner: checker.type_owner }, 0).syntax;
+    if argument.start >= argument.end || checker.type_members[argument.start].kind != TypeSyntaxKind.Query { return empty; }
+    let member .= imported_type_query_member(checker, source, argument.start, argument.end);
+    var origin = if member.has_value { member.value_origin } else { -1 };
+    if !member.has_value && argument.end == argument.start + 1 {
+        let token = checker.type_members[argument.start].token;
+        let local = get(checker.symbols, source[token.start..token.end]);
+        if local != null { origin = checker.declaration_base + local; }
+    }
+    let callback = get(program.generator_callbacks, origin);
+    if callback == null { return empty; }
+    let alias, _ = declared_generic_reference(checker, DeclaredType { file: checker.file_id, syntax: annotation });
+    let file = declaration_source_index(checker, alias);
+    if file < 0 { return empty; }
+    let decl .= checker.all_declarations[alias];
+    let nodes = declared_type_members(checker, file);
+    let text = declared_type_source(checker, file);
+    let first = decl.type_start;
+    if decl.generic_count != 1 || first + 2 >= decl.type_end || nodes[first].end != first + 1 ||
+       !spells(text, nodes[first].token, object_member_name(text, nodes[decl.generic_start].token)) { return empty; }
+    let condition .= nodes[first + 1];
+    if condition.kind != TypeSyntaxKind.Conditional || condition.end != decl.type_end ||
+       condition.arguments != condition.base_end + 1 || condition.arguments + 1 != condition.end ||
+       !spells(text, nodes[condition.arguments].token, "never") { return empty; }
+    let pattern = DeclaredType { file: file, syntax: Span { start: first + 2, end: condition.base_end } };
+    let container, start = declared_generic_reference(checker, pattern);
+    if container != callback.container.origin || start < 0 { return empty; }
+    var at = start;
+    var selected = -1;
+    for i in nodes[first + 2].arguments {
+        if at + 1 >= condition.base_end || nodes[at].kind != TypeSyntaxKind.Infer || nodes[at].argument_end != at + 2 { return empty; }
+        if spells(text, nodes[at + 1].token, object_member_name(text, nodes[condition.base_end].token)) {
+            if selected >= 0 { return empty; }
+            selected = i;
+        }
+        at += 2;
+    }
+    return if selected == callback.container.parameter { callback.parameters } else { empty };
+}
+
 fn publish_generator_object(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
                             callback: i64, offset: i64) -> Span {
     let empty = Span { start: 0, end: 0 };
