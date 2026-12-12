@@ -502,6 +502,29 @@ class Derived extends Base {
 class Direct extends Base { constructor() { super(); super.key(); } }
 class NoPrototype extends null { constructor() { super(); } }
 """),
+    "derived_receiver_flow": strict_project("""\
+class Base { constructor(...args: unknown[]) {} method() {} }
+class Branch extends Base {
+    constructor(flag: boolean) {
+        if (flag) super();
+        this.method();
+        super.method();
+    }
+}
+class Complete extends Base {
+    constructor(flag: boolean) {
+        if (flag) super(); else super();
+        this.method();
+    }
+}
+class Arguments extends Base {
+    constructor(value: unknown = this) {
+        const deferred = () => this;
+        super(value, this, super.method(), deferred);
+        this.method();
+    }
+}
+"""),
     "bare_super_syntax": strict_project("""\
 class C { method() { return super; } }
 function f() { return super?.x; }

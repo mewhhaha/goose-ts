@@ -4266,6 +4266,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         }
         extended = true;
         if !object_base_follows(source, parser.current) && heritage_separator(parser, source, clause) { continue; }
+        parser.has_flow = true;
         declaration.local_start = parser.locals.len;
         declaration.initializer = parse_expression(parser, source, PRECEDENCE_UNARY);
         declaration.local_end = parser.locals.len;

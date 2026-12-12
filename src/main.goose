@@ -12894,7 +12894,8 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
     let expression .= expressions[index];
     if expression.kind == ExpressionKind.Leaf {
         var slot = flow_slot(checker, source, function, expressions, index);
-        if slot < 0 && function.class_member && spells(source, expression.token, "this") {
+        if slot < 0 && function.class_member && (spells(source, expression.token, "this") ||
+           spells(source, expression.token, "super")) {
             slot = checker.this_flow_slot;
         }
         if slot < 0 && checker.has_module_discriminants {
@@ -12953,6 +12954,15 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
         while argument >= 0 {
             save_expression_flow(checker, source, function, expressions, expressions[argument].left);
             argument = expressions[argument].right;
+        }
+        // The derived receiver becomes available only after evaluating every
+        // argument. Branch joins require the call on each continuing path.
+        if function.class_member && checker.this_flow_slot >= 0 && expressions[expression.left].kind == ExpressionKind.Leaf &&
+           spells(source, expressions[expression.left].token, "super") && is_constructor(source, function) {
+            var receiver = checker.flow_facts[checker.this_flow_slot];
+            receiver.assigned = true;
+            write_flow(checker, checker.this_flow_slot, receiver);
+            checker.guarded_member_writes += 1;
         }
     } else {
         let checkpoint = checker.flow_changes.len;
@@ -24269,7 +24279,15 @@ fn is_constructor(source: const u8[:], member: const Declaration&) -> bool {
            member.accessor == 0 && member.computed_key < 0 && spells(source, member.name, "constructor");
 }
 
-fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, token: Token) {
+fn before_super(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+    if checker.arrow_scopes.len > 0 || !is_constructor(source, checker.declarations[owner]) { return false; }
+    let parent = checker.this_class;
+    if parent < 0 || checker.declarations[parent].initializer < 0 ||
+       spells(source, checker.expressions[checker.declarations[parent].initializer].token, "null") { return false; }
+    return checker.this_flow_slot < 0 || !checker.saved_facts[index].fact.assigned;
+}
+
+fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64, token: Token) {
     let next = scan(source, token.end);
     let generic = spells(source, next, "<");
     let call = generic || spells(source, next, "(");
@@ -24295,7 +24313,7 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
             if spells(source, base, "null") { super_error(checker, source, path, token.start, 17005); }
             if generic { super_error(checker, source, path, next.start, 2754); }
         }
-        if constructor && !call && checker.super_call_owner != owner && checker.arrow_scopes.len == 0 {
+        if !call && before_super(checker, source, owner, index) {
             super_error(checker, source, path, token.start, 17011);
         }
     }
@@ -24308,10 +24326,11 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     if token.kind == TokenKind.RegExp { return TYPE_UNKNOWN; }
     if report { check_strict_identifier(checker, source, path, owner, token); }
     if spells(source, token, "this") {
+        if report && before_super(checker, source, owner, index) { super_error(checker, source, path, token.start, 17009); }
         return check_this_expression(checker, source, path, declarations, expressions, owner, token, report);
     }
     if spells(source, token, "super") {
-        if report { check_super_expression(checker, source, path, owner, token); }
+        if report { check_super_expression(checker, source, path, owner, index, token); }
         return TYPE_UNKNOWN;
     }
     let literal = literal_type(source, token);
@@ -28627,6 +28646,11 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
                               expressions: const Expression[:], index: i64, reachable: bool) -> ControlFlow {
     let statement .= checker.statements[index];
     var control = ControlFlow {};
+    if !reachable && checker.this_flow_slot >= 0 && is_constructor(source, function) {
+        var receiver = checker.flow_facts[checker.this_flow_slot];
+        receiver.assigned = true;
+        write_flow(checker, checker.this_flow_slot, receiver);
+    }
     if statement.kind == StatementKind.Class {
         prepare_local_class(checker, source, function, expressions, statement.expression, reachable);
         control.prepared = true;
