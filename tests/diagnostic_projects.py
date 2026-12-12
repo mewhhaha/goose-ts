@@ -13,6 +13,72 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "callback_operand_guards": strict_project("""\
+const limit: (n?: number) => () => number = (n = Number.MAX_SAFE_INTEGER) => () => n + 2;
+const fallback: (n?: number) => number = (n = 0) => n + 1;
+const missing: (n?: number) => number = (n = undefined) => n + 1;
+function reduce(rows: (string | null)[]) {
+    if (rows.every(value => value !== null)) {
+        rows.reduce((a, b) => a > b ? a : b, "");
+        rows.map(value => { const wrong: number = value; });
+    }
+    if (rows.every((value): boolean => value !== null)) {
+        rows.reduce((a, b) => a > b! ? a : b!, "");
+    }
+    return rows.reduce((a, b) => a > b! ? a : b!, "");
+}
+"""),
+    "fixed_tuple_arithmetic": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts": """\
+declare function read(): readonly [number, number] | null;
+function draw(flag: boolean, values: number[]) {
+    const pair = read();
+    if (!pair) return;
+    const a = [0, 0] as const;
+    const b = [1, 1] as const;
+    const selected = flag ? a : b;
+    const ok = pair[1] + (selected[0] - pair[0]);
+    const invalid = values[0] + 1;
+}
+""",
+        },
+    ),
+    "constant_index_operator_narrowing": strict_project("""\
+type Values = (number | undefined)[] | undefined;
+const values: Values = [1, 2];
+const index = 1;
+if (values !== undefined && values[index] !== undefined && values[1] > 0) {
+    const n: number = values[index];
+    const wrong: number = values[0];
+}
+function read(rows: (number | undefined)[]) {
+    const pos = 2;
+    if (rows[pos] !== undefined && rows[pos] >= 0) {
+        const n: number = rows[2];
+        rows[pos] = undefined;
+        rows[pos] + 1;
+    }
+}
+"""),
+    "nullish_operator_operands": strict_project("""\
+declare const dynamic: any;
+function arithmetic(x: number | undefined, text: string | null) {
+    x + 1;
+    x < 1;
+    null + undefined;
+    (null) - 1;
+    -undefined;
+    ~null;
+    x + "";
+    text + "!";
+    dynamic + null;
+    if (x !== undefined) return x * 2;
+}
+"""),
     "default_array_callback_context": strict_project("""\
 function render(values = ["a"], rows = [{ id: 1 }], untyped: any = [1]) {
     values.map(value => { const wrong: number = value; });
