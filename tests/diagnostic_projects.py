@@ -440,6 +440,41 @@ b.value;
 a.value = 2;
 b.value = 2;
 """),
+    "private_identifier_visibility": strict_project("""\
+class Base {
+    #value = 1;
+    static #secret() {}
+    get #prop() { return this.#value; }
+    read(other: Derived) { return () => other.#value; }
+}
+class Derived extends Base {
+    #value = 2;
+    readOwn() { return this.#value; }
+    readBase(other: Base) { return other.#value; }
+    readProp() { return this.#prop; }
+}
+Base.#secret();
+new Base().#value = 0;
+new Derived().#value;
+"""),
+    "private_identifier_optional_chain": strict_project("""\
+class C { #field = 1; read(c?: C) { return c?.#field; } }
+"""),
+    "private_identifier_declarations": strict_project("""\
+class C {
+    #value = 1;
+    static #value() {}
+    private #secret = 0;
+    #constructor() {}
+    [(function (x: C) { return x.#value; }, "key")]() {}
+}
+interface Row { #value: number; }
+const invalid = { #value: 1, #method() {} };
+"""),
+    "private_identifier_invalid_bindings": strict_project("""\
+var #value = 1;
+function read(#arg: unknown) { return #arg; }
+"""),
     "class_member_visibility": strict_project("""\
 class Base {
     constructor(private key: string) {}

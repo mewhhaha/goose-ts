@@ -471,6 +471,14 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2371 => { message.text.append("TS2371: A parameter initializer is only allowed in a function or constructor implementation.\n"); },
         2392 => { message.text.append("TS2392: Multiple constructor implementations are not allowed.\n"); },
         2393 => { message.text.append("TS2393: Duplicate function implementation.\n"); },
+        18010 => { message.text.append("TS18010: An accessibility modifier cannot be used with a private identifier.\n"); },
+        18012 => { message.text.append("TS18012: '#constructor' is a reserved word.\n"); },
+        18016 => { message.text.append("TS18016: Private identifiers are not allowed outside class bodies.\n"); },
+        2804 => {
+            message.text.append("TS2804: Duplicate identifier '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("'. Static and instance elements cannot share the same private name.\n");
+        },
         2699 => {
             let name = scan(source, issue.first_name);
             message.text.append("TS2699: Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function '");
@@ -502,6 +510,14 @@ fn report_excess_property(message: Diagnostics&, path: const u8[:], position: Di
 fn report_member_visibility(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                             code: i64, name: const u8[:], class_name: const u8[:], instance: const u8[:]) {
     append_diagnostic_position(message, path, position);
+    if code == 18013 {
+        message.text.append("TS18013: Property '");
+        message.text.append(name);
+        message.text.append("' is not accessible outside class '");
+        message.text.append(class_name);
+        message.text.append("' because it has a private identifier.\n");
+        return;
+    }
     if code == 2445 || code == 2446 {
         message.text.append(if code == 2445 { "TS2445: Property '" } else { "TS2446: Property '" });
         message.text.append(name);

@@ -88,6 +88,8 @@ struct Declaration {
     override_member: bool = false,
     abstract_start: i64 = -1,
     class_member_count: i64 = 0,
+    class_body_start: i64 = -1,
+    class_body_end: i64 = -1,
     class_index_start: i64 = -1,
     implements_start: i64 = -1,
     accessor: u8 = 0,
@@ -1548,6 +1550,9 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 name = advance(parser, source);
             }
             name.line_break = line_break;
+            if name.kind == TokenKind.Identifier && source[name.start] == '#' {
+                parser.grammar.push(GrammarIssue { start: name.start, code: 18016 });
+            }
             if spells(source, name, "...") {
                 object_spread = true;
                 value = parse_expression(parser, source, 1);
@@ -1749,6 +1754,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if !optional { advance(parser, source); }
             let name = advance(parser, source);
             if name.kind != TokenKind.Identifier { return missing_identifier(parser, name, separator_end); }
+            if optional && source[name.start] == '#' {
+                parser.recovered.push(ParseIssue { start: name.start,
+                    message: "TS18030: An optional chain cannot contain private identifiers." });
+            }
             if name.line_break && !parser.current.line_break && parser.current.kind == TokenKind.Identifier &&
                (spells(source, name, "var") || spells(source, name, "let") || spells(source, name, "const") ||
                 spells(source, name, "function") || spells(source, name, "namespace") || spells(source, name, "class") ||
@@ -2436,6 +2445,9 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             else if spells(source, property, "set") { accessor = 's'; }
         }
         if accessor != 0 { property = advance(parser, source); }
+        if property.kind == TokenKind.Identifier && source[property.start] == '#' {
+            parser.grammar.push(GrammarIssue { start: property.start, code: 18016 });
+        }
         let getter = accessor == 'g';
         let setter = accessor == 's';
         var kind = TypeSyntaxKind.ObjectProperty;
@@ -2880,6 +2892,10 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
         name: name, type_start: parser.type_members.len, type_end: parser.type_members.len,
     };
     if name.kind != TokenKind.Identifier { return binding, false; }
+    if source[name.start] == '#' {
+        parser.recovered.push(ParseIssue { start: name.start,
+            message: "TS18029: Private identifiers are not allowed in variable declarations." });
+    }
     if !parser.current.line_break && spells(source, parser.current, "!") {
         binding.assignment_assertion = advance(parser, source).start;
     }
@@ -3982,6 +3998,9 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             }
             if !constructor { parser.grammar.push(GrammarIssue { start: modifier_start, code: 2369 }); }
         }
+        if name.kind == TokenKind.Identifier && source[name.start] == '#' {
+            parser.recovered.push(ParseIssue { start: name.start, message: "TS18009: Private identifiers cannot be used as parameters." });
+        }
         let binding_start = parser.locals.len;
         var pattern = -1;
         if spells(source, name, "{") {
@@ -4226,6 +4245,15 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
         let name = object_member_name(source, token);
         let group = get(seen, name);
         if group == null { continue; }
+        if source[token.start] == '#' {
+            for &other in parser.class_members[first..] {
+                if other.static_member != static_side && !other.static_block && other.computed_key < 0 &&
+                   spells(source, other.name, name) {
+                    parser.grammar.push(GrammarIssue { start: token.start, code: 2804 });
+                    break;
+                }
+            }
+        }
         let accessors = group.getters + group.setters;
         if group.fields > 1 || group.getters > 1 || group.setters > 1 ||
            (group.fields > 0 && (group.methods > 0 || accessors > 0)) ||
@@ -4290,6 +4318,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
     }
     declaration.type_end = parser.type_members.len;
     if !spells(source, parser.current, "{") { return false; }
+    declaration.class_body_start = parser.current.start;
     advance(parser, source);
     while !spells(source, parser.current, "}") {
         if spells(source, parser.current, ";") {
@@ -4319,6 +4348,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         var abstract_start = -1;
         var const_member = false;
         var async_start = -1;
+        var accessibility = -1;
         while (class_modifier(source, name) || spells(source, name, "accessor") || spells(source, name, "const") ||
                spells(source, name, "declare") || spells(source, name, "export")) &&
               (parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String ||
@@ -4335,6 +4365,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 parser.grammar.push(GrammarIssue { start: name.start, code: 1029 });
             }
             if spells(source, name, "export") { parser.grammar.push(GrammarIssue { start: name.start, code: 1031 }); }
+            if spells(source, name, "public") || spells(source, name, "protected") || spells(source, name, "private") {
+                accessibility = name.start;
+            }
             const_member = const_member || spells(source, name, "const");
             static_member = static_member || spells(source, name, "static");
             override_member = override_member || spells(source, name, "override");
@@ -4373,6 +4406,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             accessor = if spells(source, name, "get") { 'g' } else { 's' };
             name = advance(parser, source);
             if async_start >= 0 { parser.grammar.push(GrammarIssue { start: async_start, code: 1042 }); }
+        }
+        if name.kind == TokenKind.Identifier && source[name.start] == '#' {
+            if accessibility >= 0 { parser.grammar.push(GrammarIssue { start: accessibility, code: 18010 }); }
+            if spells(source, name, "#constructor") { parser.grammar.push(GrammarIssue { start: name.start, code: 18012 }); }
         }
         var computed_key = -1;
         if spells(source, name, "[") {
@@ -4491,6 +4528,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
     }
     check_class_names(parser, source, declaration, false);
     check_class_names(parser, source, declaration, true);
+    declaration.class_body_end = parser.current.start;
     advance(parser, source);
     return true;
 }

@@ -20989,6 +20989,7 @@ fn check_member_visibility(checker: Checker&, source: const u8[:], path: const u
     let parent = property.declaring_class;
     let local = query_class_owner(checker, owner);
     let enclosing = if local < 0 { -1 } else { checker.declaration_base + local };
+    if source[token.start] == '#' { code = 18013; }
     if code == 0 && enclosing != parent {
         if property.visibility == 1 { code = 2341; }
         if property.visibility == 2 {
@@ -21076,7 +21077,18 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                 }
             }
-            if member.visibility != 0 || (super_receiver && member.declaration >= 0) {
+            if source[access.token.start] == '#' {
+                // Private names are lexical. A derived instance can carry two
+                // different fields with the same spelling, one from each class.
+                for other in members {
+                    if other.name != name || other.static_member != static { continue; }
+                    let local = other.declaring_class - checker.declaration_base;
+                    if local < 0 || local >= checker.declarations.len { continue; }
+                    let scope .= checker.declarations[local];
+                    if scope.class_body_start < access.token.start && access.token.start < scope.class_body_end { return; }
+                }
+            }
+            if member.visibility != 0 || source[access.token.start] == '#' || (super_receiver && member.declaration >= 0) {
                 check_member_visibility(checker, source, path, access.token, owner, origin, member, super_receiver);
             }
             if checker.unstable_severity != EffectSeverity.Off {
