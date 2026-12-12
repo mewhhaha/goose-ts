@@ -1,3 +1,66 @@
+// For (key: K, handler: (value: Table[K]) => ...), a literal first
+// argument selects one property of the table as the callback's parameter.
+fn publish_keyed_handler(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
+                         entry: PendingCallArguments) -> i32 {
+    let nodes = checker.type_members;
+    let key = entry.key.start;
+    let generics = entry.key.generics;
+    if generics.start >= generics.end || nodes[generics.start].end != generics.end ||
+       nodes[key].end != key + 2 || nodes[key].optional || nodes[key].rest || key + 2 >= entry.end { return -1; }
+    let name = object_member_name(source, nodes[generics.start].token);
+    if nodes[key + 1].kind != TypeSyntaxKind.Name || nodes[key + 1].keyof ||
+       !spells(source, nodes[key + 1].token, name) { return -1; }
+    let handler = key + 2;
+    if nodes[handler].end != entry.end || nodes[handler].optional || nodes[handler].rest { return -1; }
+    let signature = callable_annotation(checker, source, handler + 1, entry.end);
+    let input = signature.parameters.start;
+    let end = signature.parameters.end;
+    if signature.generic_count != 0 || input + 4 > end || nodes[input].end != end || nodes[input].rest ||
+       nodes[input].optional || spells(source, nodes[input].token, "this") { return -1; }
+    let map .= nodes[input + 1];
+    if (map.kind != TypeSyntaxKind.Name && map.kind != TypeSyntaxKind.Qualified) || map.keyof ||
+       map.base_end + 2 != end || map.end != end || nodes[end - 2].kind != TypeSyntaxKind.IndexSuffix ||
+       nodes[end - 1].kind != TypeSyntaxKind.Name || nodes[end - 1].keyof ||
+       !spells(source, nodes[end - 1].token, name) { return -1; }
+
+    let table = Span { start: input + 1, end: map.base_end };
+    let imported = imported_type_reference(checker, source, table, false, true).properties;
+    let fields = resolve_binding_shape(program.binding_properties, imported);
+    var cases: ObjectCallback[>..<] = [];
+    if fields.start < fields.end {
+        for &field in program.binding_properties[fields.start..fields.end] {
+            if field.name.start < 0 || field.optional { continue; }
+            let first = program.callback_types.len;
+            program.callback_types.push(field.parameter);
+            cases.push(ObjectCallback { name: field.name, parameters: Span { start: first, end: first + 1 } });
+        }
+    } else {
+        let first, last = object_member_span(checker, source, checker.declarations, table.start, table.end);
+        var active: i64[>..<] = [];
+        var properties: BindingProperty[>..<] = [];
+        var next = first;
+        while next < last {
+            let field .= nodes[next];
+            let span = Span { start: next + 1, end: field.end };
+            next = field.end;
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || span.start >= span.end ||
+               (field.token.kind != TokenKind.Identifier && !plain_projection_literal(source, field.token)) { continue; }
+            let param = publish_binding_parameter(program, checker, source, checker.declarations, offset,
+                                                  span, active, properties);
+            let start = program.callback_types.len;
+            program.callback_types.push(param);
+            cases.push(ObjectCallback { name: projected_member_span(offset, field.token),
+                                       parameters: Span { start: start, end: start + 1 } });
+        }
+    }
+    if cases.len == 0 { return -1; }
+    let slot = program.call_arguments.len as i32;
+    let start = program.object_callbacks.len;
+    program.object_callbacks.append(cases);
+    program.call_arguments.push(Span { start: start, end: program.object_callbacks.len });
+    return slot;
+}
+
 // Collect own call signatures before inherited ones, preserving overload order.
 recursive fn collect_property_signatures(checker: Checker&, source: const u8[:], input: TypeView,
                                          bindings: TypeViewBinding[>..<]&, signatures: TypeView[>..<]&,

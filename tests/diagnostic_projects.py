@@ -13,6 +13,33 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "indexed_callback_payloads": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "events.ts": """\
+export interface Payloads { text: string; count: number; "profile/change": { name: string } }
+export interface Listeners {
+    readonly on: <K extends keyof Payloads>(key: K, handler: (payload: Payloads[K]) => void) => void;
+    readonly run: (fn: (value: string) => void) => void;
+}
+export interface Registry { listeners: Listeners }
+""",
+            "main.ts": """\
+import * as E from "./events";
+function test(first: E.Listeners, second: E.Registry["listeners"]) {
+    const key = "count";
+    first.on("text", x => { const wrong: number = x; });
+    first.on(key, x => { const wrong: string = x; });
+    first.on("profile/change", x => { const wrong: number = x.name; });
+    second.on("text", x => { const wrong: number = x; });
+    second.run(x => { const wrong: number = x; });
+    second.on("count", n => { const ok: number = n; });
+}
+""",
+        },
+    ),
     "non_iterable_array_patterns": strict_project("""\
 const [a, b] = { 0: "", 1: true };
 let name1: string, flag: boolean;

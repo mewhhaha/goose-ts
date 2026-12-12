@@ -9189,6 +9189,13 @@ recursive fn imported_annotated_expression(checker: Checker&, source: const u8[:
             member_fields = imported_type_reference(checker, source, span, true, true).properties;
         }
     }
+    if span.start < span.end && checker.type_members[span.start].base_end < span.end &&
+       checker.type_members[span.start].end == span.end {
+        let indexed = imported_indexed_binding(checker, source, span);
+        if indexed.properties.start < indexed.properties.end || indexed.array || indexed.call_arguments != -1 {
+            return indexed;
+        }
+    }
     if member_fields.start == member_fields.end && selected.len > 0 &&
        span.start < span.end && checker.type_members[span.start].kind == TypeSyntaxKind.Generic {
         let base = projected_property_receiver(checker, source, span.start, span.end, selected);
@@ -39436,6 +39443,9 @@ fn publish_pending_call_arguments(program: Program&, checker: Checker&, source: 
             index = parameter.end;
         }
         if has_context {
+            if arguments.len == 2 && arguments[1].callback.start >= 0 {
+                arguments[1].indexed_callbacks = publish_keyed_handler(program, checker, source, source_offset, entry);
+            }
             let start = program.call_argument_contexts.len;
             program.call_argument_contexts.append(arguments);
             program.call_arguments[entry.slot] = Span { start: start, end: program.call_argument_contexts.len };
