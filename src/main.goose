@@ -890,6 +890,7 @@ struct IterationElement {
 struct ArrayCallbackContext {
     parameters: i64 = 0,
     element: u8 = TYPE_UNKNOWN,
+    format_part: bool = false,
     typed_array: bool = false,
     mapped_element: u8 = TYPE_UNKNOWN,
     second_element: u8 = TYPE_NUMBER,
@@ -2922,10 +2923,11 @@ recursive fn contextual_row_property(checker: Checker&, source: const u8[:], exp
         let context = checker.arrow_scopes[index].array_context;
         let owner = checker.arrow_scopes[index].owner;
         let first = checker.arrow_scopes[index].first_parameter;
-        if (context.literal_rows < 0 && context.merged_array.object < 0) || first < 0 { continue; }
+        if (!context.format_part && context.literal_rows < 0 && context.merged_array.object < 0) || first < 0 { continue; }
         let second = expressions[first].right;
         if !((first == parameter && context.parameters != 4) ||
              (second == parameter && (context.parameters == 4 || context.compare_elements))) { continue; }
+        if context.format_part { return if key == "value" || key == "type" { TYPE_STRING } else { TYPE_UNKNOWN }; }
         if context.merged_array.object >= 0 {
             let token = member_key(expressions, context.merged_array.access, true);
             let _, types = merged_spread_array(checker, source, expressions, owner, context.merged_array.object,
@@ -7448,6 +7450,40 @@ recursive fn builtin_instance_receiver(checker: Checker&, source: const u8[:], d
     return false;
 }
 
+fn intl_formatter_method(libraries: i64, formatter: const u8[:], method: const u8[:]) -> bool {
+    let date = formatter == "DateTimeFormat";
+    if !date && formatter != "NumberFormat" { return false; }
+    if method == "format" { return (libraries & LIB_INTL_BASE) != 0; }
+    if method == "formatToParts" { return (libraries & (if date { LIB_INTL_2017 } else { LIB_INTL_2018 })) != 0; }
+    return (method == "formatRange" || method == "formatRangeToParts") &&
+           (libraries & (if date { LIB_INTL_2021 } else { LIB_INTL_2023 })) != 0;
+}
+
+recursive fn intl_formatter_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                     owner: i64, index: i64, method: const u8[:], limit: i64 = 9223372036854775807) -> bool {
+    let value .= expressions[ungroup(expressions, index)];
+    if value.kind == ExpressionKind.Call {
+        let callee .= expressions[ungroup(expressions, value.left)];
+        return callee.kind == ExpressionKind.Property &&
+               intl_formatter_method(checker.libraries, source[callee.token.start..callee.token.end], method) &&
+               standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Intl");
+    }
+    let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if first < last {
+        let span = contextual_type_span(checker, source, first, last);
+        if span.start + 2 != span.end { return false; }
+        let head .= checker.type_members[span.start];
+        let name = checker.type_members[span.start + 1].token;
+        return head.kind == TypeSyntaxKind.Qualified && head.base_end == span.end && spells(source, head.token, "Intl") &&
+               !contains(checker.imports, "Intl") && !contains(checker.symbols, "Intl") &&
+               intl_formatter_method(checker.libraries, source[name.start..name.end], method);
+    }
+    if initializer < 0 { return false; }
+    let offset = expression_start(expressions, initializer);
+    return offset < min(limit, value.token.start) &&
+           intl_formatter_receiver(checker, source, expressions, owner, initializer, method, offset);
+}
+
 fn builtin_string_property(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                            expressions: const Expression[:], owner: i64, access: Expression) -> u8 {
     var token = access.token;
@@ -7623,6 +7659,9 @@ recursive fn string_receiver(checker: Checker&, source: const u8[:], declaration
     if key.kind == TokenKind.End { return false; }
     let name = object_member_name(source, key);
     if name == "join" { return array_join_returns_string(checker, source, expressions, owner, expression, callee_index); }
+    if name == "format" || name == "formatRange" {
+        return intl_formatter_receiver(checker, source, expressions, owner, callee.left, name);
+    }
     if string_returning_method(name) {
         return string_receiver(checker, source, declarations, expressions, owner, callee.left, initializer_limit);
     }
@@ -10446,6 +10485,10 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
         if (name == "split" || name == "match") && (checker.libraries & LIB_ES5) != 0 &&
            string_receiver(checker, source, declarations, expressions, owner, callee.left) {
             return true, TYPE_STRING;
+        }
+        if (name == "formatToParts" || name == "formatRangeToParts") &&
+           intl_formatter_receiver(checker, source, expressions, owner, callee.left, name) {
+            return true, TYPE_UNKNOWN;
         }
         let filter = name == "filter";
         let map = name == "map" || name == "flatMap";
@@ -16719,6 +16762,14 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
         array_context.literal_source = callee.left as i32;
         if guard_any { array_context.untyped_element = UntypedKind.Any; }
         else if element == TYPE_UNKNOWN {
+            if expressions[receiver].kind == ExpressionKind.Call {
+                let method .= expressions[ungroup(expressions, expressions[receiver].left)];
+                if method.kind == ExpressionKind.Property &&
+                   (spells(source, method.token, "formatToParts") || spells(source, method.token, "formatRangeToParts")) {
+                    array_context.format_part = intl_formatter_receiver(checker, source, expressions, owner, method.left,
+                                                                        source[method.token.start..method.token.end]);
+                }
+            }
             array_context.element_annotation = array_callback_element_annotation(checker, source, declarations,
                                                                                 expressions, owner, callee.left);
             array_context.untyped_element = exported_annotation_kind(checker, source,
@@ -17926,9 +17977,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
     }
     if result == TYPE_UNKNOWN && !signature_known && !handled_callee && callee.kind == ExpressionKind.Property &&
-       spells(source, callee.token, "join") && !call.optional && optional_chain_receiver(expressions, call.left) < 0 &&
-       array_join_returns_string(checker, source, expressions, owner, call, callee_index) {
-        return TYPE_STRING;
+       !call.optional && !call.construct {
+        let method = source[callee.token.start..callee.token.end];
+        if method == "join" && optional_chain_receiver(expressions, call.left) < 0 &&
+           array_join_returns_string(checker, source, expressions, owner, call, callee_index) { return TYPE_STRING; }
+        if (method == "format" || method == "formatRange") && optional_chain_receiver(expressions, call.left) < 0 &&
+           intl_formatter_receiver(checker, source, expressions, owner, callee.left, method) { return TYPE_STRING; }
     }
     if result == TYPE_UNKNOWN && !signature_known && !handled_callee && !call.construct && !call.optional &&
        call.type_arguments == 0 && checker.arrow_scopes.len > 0 && callee.kind == ExpressionKind.Property && !callee.optional {
@@ -24027,7 +24081,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             imported_this_context(checker, source, context)
         } else { -1 as i32 };
         if array_context.dom_event != DomEventKind.None { checker.dom_event_scopes += 1; }
-        if array_context.literal_rows >= 0 || array_context.merged_array.object >= 0 { checker.contextual_row_scopes += 1; }
+        let row_context = array_context.literal_rows >= 0 || array_context.merged_array.object >= 0 || array_context.format_part;
+        if row_context { checker.contextual_row_scopes += 1; }
         if declared_context { checker.declared_context_scopes += 1; }
         checker.arrow_scopes.push(ArrowScope {
             owner: owner, flow_start: if checker.saved_facts.len > 0 { checker.flow_facts.len } else { -1 },
@@ -24179,7 +24234,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         restore_flow(checker, checkpoint);
         checker.arrow_scopes.pop();
         if array_context.dom_event != DomEventKind.None { checker.dom_event_scopes -= 1; }
-        if array_context.literal_rows >= 0 || array_context.merged_array.object >= 0 { checker.contextual_row_scopes -= 1; }
+        if row_context { checker.contextual_row_scopes -= 1; }
         if declared_context { checker.declared_context_scopes -= 1; }
         return TYPE_UNKNOWN;
     }

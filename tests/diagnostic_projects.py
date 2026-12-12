@@ -13,6 +13,26 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "intl_format_callback_types": strict_project("""\
+function parts(date: Date, formatter: Intl.DateTimeFormat) {
+    const text = formatter.format(date);
+    text.split("-").map(part => {
+        const valid: string = part;
+        const invalid: number = part;
+    });
+    const range: boolean = formatter.formatRange(date, date);
+}
+const numbers = Intl.NumberFormat();
+const wrong: number = numbers.format(1);
+numbers.formatToParts(1).map(part => {
+    const value: string = part.value;
+    const invalid: number = part.value;
+});
+new Intl.DateTimeFormat().formatToParts().find(part => part.type === "year");
+function shadowed(Intl: any) {
+    Intl.NumberFormat().format(1).split(",").map(untyped => untyped);
+}
+"""),
     "heritage_clauses": strict_project("""\
 class Base {}
 interface Contract {}
