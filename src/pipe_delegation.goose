@@ -181,6 +181,13 @@ recursive fn piped_array_payload(checker: Checker&, source: const u8[:], express
         }
         step = expressions[step].right;
     }
+    return collected_payload(checker, source, expressions, owner, receiver, expected, inferred, signature.pipe_origin);
+}
+
+recursive fn collected_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+                               receiver: i64, expected: DelegationContainer, inferred: Span, carrier: i32) -> CallbackParameter, Span {
+    let empty = CallbackParameter {};
+    var annotation = Span { start: 0, end: 0 };
     let first, limit, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
     var element = CallbackParameter {};
     if first < limit {
@@ -197,7 +204,7 @@ recursive fn piped_array_payload(checker: Checker&, source: const u8[:], express
         element = CallbackParameter {};
         set_callback_annotation(checker, source, annotation, element);
     }
-    return CallbackParameter { array_element_properties: element.properties, pipe_origin: signature.pipe_origin, array: true, array_element: element.types }, annotation;
+    return CallbackParameter { array_element_properties: element.properties, pipe_origin: carrier, array: true, array_element: element.types }, annotation;
 }
 
 recursive fn finish_pipeline(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
@@ -311,7 +318,8 @@ fn publish_pipe_wrapper(program: Program&, checker: Checker&, source: const u8[:
         inferred = yielded.generic;
     }
     if inferred < 0 { return; }
-    let carrier = pipe_carrier(checker, source, input, bindings, true);
+    var carrier = pipe_carrier(checker, source, input, bindings, true);
+    if carrier < 0 { carrier = delegation_container_origin(checker, source, input) as i32; }
     if carrier < 0 { return; }
     let container = delegation_container_origin(checker, source, wrapped);
     if wrapped.array || container < 0 { return; }
@@ -361,6 +369,19 @@ recursive fn wrapping_operand(checker: Checker&, source: const u8[:], expression
         let receiver = pipeline_method_receiver(checker, source, expressions, call);
         if receiver >= 0 {
             return pipeline_before_wrapper(checker, source, expressions, owner, call, receiver, -1, remaining - 1);
+        }
+        if call.alternate == 1 && !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 {
+            let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+            let slot = if member.has_value { call_delegation_signature(checker, source, expressions, call, member) } else { -1 };
+            if slot >= 0 && slot < checker.delegation_signatures.len {
+                let signature .= checker.delegation_signatures[slot];
+                if signature.array && signature.input == 0 && signature.input_container.origin >= 0 &&
+                   signature.output_container.origin < 0 && signature.pipe_origin >= 0 {
+                    let payload, element = collected_payload(checker, source, expressions, owner, expressions[call.right].left,
+                        signature.input_container, Span { start: 0, end: 0 }, signature.pipe_origin);
+                    if payload.array { return PipelineInput { payload: payload, element_annotation: element }; }
+                }
+            }
         }
     }
     return PipelineInput { payload: imported_delegated_return(checker, source, expressions, owner, operand, "", remaining - 1),

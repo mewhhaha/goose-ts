@@ -13,6 +13,56 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "delegated_local_iterator_result": strict_project("""\
+interface Result { rows: string[] }
+declare function create(): Generator<never, Result, unknown>;
+function* read() {
+    const result = yield* create();
+    result.rows.map(row => { const wrong: number = row; });
+}
+"""),
+    "delegated_nested_generator_fields": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Task<A> { [Symbol.iterator](): Generator<never, A, unknown> }
+type Body = { <A, Args extends any[]>(fn: (...args: Args) => Generator<never, A, unknown> | Task<A>): (...args: Args) => Task<A> };
+export declare const trace: Body & { (name: string): Body };
+export interface Pipeable {
+    pipe<S,A>(this:S, first:(s:S)=>A):A;
+    pipe<S,A,B>(this:S, first:(s:S)=>A, second:(a:A)=>B):B;
+}
+export interface Stream<A> extends Pipeable { readonly item: A }
+export interface Handle<A> { readonly value: A }
+export declare const collect: <T>(stream: Stream<T>) => Task<Array<T>>;
+export declare const fork: <T>(task: Task<T>) => Task<Handle<T>>;
+export declare const join: <T>(handle: Handle<T>) => Task<T>;
+""",
+            "main.ts": """\
+import { trace, collect, fork, join, type Task, type Stream } from "./api";
+interface Service { rows: Stream<string> }
+declare const create: () => Task<Service>;
+const load = trace("load")(function* () {
+    const service = yield* create();
+    return { service };
+});
+function* read() {
+    const result = yield* load();
+    const handle = yield* result.service.rows.pipe(collect, fork);
+    const values = yield* join(handle);
+    values.map(row => { const wrong: number = row; });
+    const { service: local } = yield* load();
+    const rows = yield* local.rows.pipe(collect);
+    rows.map(row => { const wrong: number = row; });
+    const direct = yield* fork(collect(local.rows));
+    const items = yield* join(direct);
+    items.map(row => { const wrong: number = row; });
+}
+""",
+        },
+    ),
     "array_aliases_and_readonly_tuples": strict_project("""\
 type Names = string[];
 type Counts = number[];

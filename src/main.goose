@@ -3449,6 +3449,15 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
                     start = item.start;
                     end = item.end;
                     initializer = value;
+                    if start == end && value < 0 && declaration.binding_source >= 0 {
+                        let field = simple_object_binding_member(source, expressions, declaration);
+                        if field >= 0 {
+                            let selected = delegated_property_annotation(checker, source, expressions, owner,
+                                                                         declaration.binding_source, expressions[field].token);
+                            start = selected.start;
+                            end = selected.end;
+                        }
+                    }
                 }
             }
             if !declaration.mutable && declaration.binding_source < 0 { initializer = declaration.initializer; }
@@ -45382,7 +45391,12 @@ fn publish_generic_delegation(program: Program&, checker: Checker&, source: cons
         entry.input = -1;
     }
     if entry.inference == DelegationInference.GeneratorReturn || (entry.input_container.origin >= 0 && entry.output_container.origin < 0) {
-        entry.pipe_origin = pipe_carrier(checker, source, TypeView { syntax: signature.returns, owner: owner }, bindings, true);
+        let returned = TypeView { syntax: signature.returns, owner: owner };
+        entry.pipe_origin = pipe_carrier(checker, source, returned, bindings, true);
+        // A stage result can be passed to another function even if it has no pipe method.
+        if entry.pipe_origin < 0 && entry.input_container.origin >= 0 {
+            entry.pipe_origin = delegation_container_origin(checker, source, returned) as i32;
+        }
     }
     let slot = program.delegation_signatures.len as i32;
     program.delegation_signatures.push(entry);

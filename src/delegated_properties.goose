@@ -1,8 +1,25 @@
+// A local storing the result of yield* has the iterator's return type.
+// Only follow earlier initializers while looking through a returned object.
+fn declared_yield_annotation(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            owner: i64, input: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if input < 0 { return empty; }
+    let yielded .= expressions[ungroup(expressions, input)];
+    if yielded.kind != ExpressionKind.Yield || !yielded.delegated_yield || yielded.left < 0 { return empty; }
+    let operand .= expressions[ungroup(expressions, yielded.left)];
+    if operand.kind != ExpressionKind.Leaf && (operand.kind != ExpressionKind.Call || operand.construct ||
+       expressions[ungroup(expressions, operand.left)].kind != ExpressionKind.Leaf) { return empty; }
+    let annotation = iteration_source_annotation(checker, source, checker.declarations, expressions, owner, yielded.left);
+    return delegated_return_annotation(checker, source, annotation, owner);
+}
+
 // Return the annotation of a member assigned from a typed local inside a delegated generator.
 fn delegated_property_annotation(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                   owner: i64, receiver: i64, key: Token) -> Span {
     let empty = Span { start: 0, end: 0 };
-    if key.kind == TokenKind.End || (checker.delegation_signatures.len == 0 && checker.callback_wrappers.count == 0) { return empty; }
+    if key.kind == TokenKind.End { return empty; }
+    if checker.delegation_signatures.len == 0 && checker.callback_wrappers.count == 0 &&
+       !checker.declarations[owner].generator && checker.arrow_scopes.len == 0 { return empty; }
     var i = ungroup(expressions, receiver);
     for level in 12 {
         let value .= expressions[i];
@@ -14,6 +31,11 @@ fn delegated_property_annotation(checker: Checker&, source: const u8[:], express
     }
     let value .= expressions[i];
     if value.kind != ExpressionKind.Yield || !value.delegated_yield || value.left < 0 { return empty; }
+    let returned = declared_yield_annotation(checker, source, expressions, owner, i);
+    if returned.start < returned.end {
+        let first, last = property_annotation(checker, source, checker.declarations, key, returned.start, returned.end);
+        return Span { start: first, end: last };
+    }
     var operand = ungroup(expressions, value.left);
     for level in 12 {
         let expression .= expressions[operand];
@@ -57,6 +79,10 @@ fn delegated_property_annotation(checker: Checker&, source: const u8[:], express
                     if local >= 0 {
                         let declaration .= checker.locals[local];
                         annotation = Span { start: declaration.type_start, end: declaration.type_end };
+                        if annotation.start == annotation.end && !declaration.mutable &&
+                           declaration.initialization_end <= expressions[index].token.start {
+                            annotation = declared_yield_annotation(checker, source, expressions, result.owner, declaration.initializer);
+                        }
                     }
                 }
                 if scoped { checker.arrow_scopes.pop(); }
