@@ -533,25 +533,45 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
         returned.text.append("any");
     } else { append_type(returned, actual); }
     if arrow.async_function { returned.text.push('>'); }
-    if !arity && incompatible < 0 && arrow.body < 0 && arrow.type_start == arrow.type_end {
+    let argument = context.callback_argument == index;
+    var offset = expression_start(expressions, index);
+    var selected = -1;
+    var logical = false;
+    if !argument {
+        if context.assignment_target >= 0 {
+            selected = context.assignment_value;
+            offset = expression_start(expressions, context.assignment_target);
+        } else if context.callback_local >= 0 {
+            let local .= checker.locals[context.callback_local];
+            selected = local.initializer;
+            offset = local.name.start;
+        } else {
+            let declaration .= checker.declarations[owner];
+            selected = declaration.initializer;
+            offset = declaration.name.start;
+        }
+        // The comma expression forwards only its final operand. A logical
+        // expression is compared as a whole, including a concise arrow body.
+        while selected >= 0 {
+            selected = ungroup(expressions, selected);
+            let value .= expressions[selected];
+            if value.kind != ExpressionKind.Binary { break; }
+            if spells(source, value.token, ",") { selected = value.right; continue; }
+            let operator = logical_operator(source, value.token);
+            if operator == LogicalOperator.None { break; }
+            logical = true;
+            let left = ungroup(expressions, value.left);
+            selected = if operator != LogicalOperator.And && expressions[left].kind == ExpressionKind.Arrow { left }
+                       else { value.right };
+        }
+    }
+    if !logical && !arity && incompatible < 0 && arrow.body < 0 && arrow.type_start == arrow.type_end {
         report_assignment_difference(checker, source, path, expression_start(expressions, arrow.left),
                                      returned.text, primitive_name(result), false);
         if !arrow.async_function { append_union_mismatch(checker.diagnostics, actual, result); }
         return;
     }
-    let argument = context.callback_argument == index;
-    var offset = expression_start(expressions, index);
-    if !argument {
-        if context.callback_local >= 0 {
-            let local .= checker.locals[context.callback_local];
-            if ungroup(expressions, local.initializer) != index { return; }
-            offset = local.name.start;
-        } else {
-            let declaration .= checker.declarations[owner];
-            if declaration.initializer < 0 || ungroup(expressions, declaration.initializer) != index { return; }
-            offset = declaration.name.start;
-        }
-    }
+    if !argument && selected != index { return; }
     var wanted = Diagnostics {};
     let _, maximum = append_simple_signature(checker, source, expected, wanted);
     if maximum < 0 { return; }

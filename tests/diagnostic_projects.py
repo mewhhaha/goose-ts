@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "callback_assignment_expressions": strict_project("""\
+let run: (input: string) => string;
+run = input => { return 1; };
+run = (count: number) => count.toString();
+run = (0, input => { const count: number = input; return count; });
+run = (first => first, second => second);
+let enabled = true;
+run = enabled && (input => { const count: number = input; return count; });
+run = enabled && (input => input);
+run = true && (input => input.length);
+"""),
     "switch_nested_literal_projections": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

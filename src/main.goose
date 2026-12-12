@@ -950,6 +950,8 @@ struct ContextualTypeArguments {
     constraint: Span = Span { start: 0, end: 0 },
     callback_argument: i64 = -1,
     callback_local: i64 = -1,
+    assignment_target: i64 = -1,
+    assignment_value: i64 = -1,
     callable_source: i64 = -1,
     callable_seed: i64 = -1,
     parameters: Span = Span { start: 0, end: 0 },
@@ -18730,6 +18732,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if name == "canParse" { return TYPE_BOOLEAN; }
             return if name == "createObjectURL" { TYPE_STRING } else { TYPE_VOID };
         }
+        if callee.kind == ExpressionKind.Property && !call.optional && !call.spread_arguments && call.alternate <= 1 &&
+           (name == "toString" || name == "toFixed" || name == "toExponential" || name == "toPrecision") &&
+           optional_chain_receiver(expressions, call.left) < 0 && expressions[ungroup(expressions, callee.left)].kind == ExpressionKind.Leaf {
+            let primitive = check_expression(checker, source, "", declarations, expressions, owner, callee.left, false);
+            if primitive == TYPE_NUMBER && !global_binding(checker, "Number").has_type { return TYPE_STRING; }
+            if name == "toString" && (primitive == TYPE_BIGINT ||
+               (call.alternate == 0 && (primitive == TYPE_BOOLEAN || primitive == TYPE_STRING))) { return TYPE_STRING; }
+        }
         if callee.kind == ExpressionKind.Property && !call.optional && !call.spread_arguments && call.alternate == 0 &&
            nullary_string_result(name) && optional_chain_receiver(expressions, call.left) < 0 &&
            !global_binding(checker, "String").has_type && string_receiver(checker, source, declarations, expressions, owner, callee.left) {
@@ -26221,6 +26231,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
            unused_sequence_operand(source, expressions, expression.left) {
             seek_diagnostic(checker, source, expression_start(expressions, expression.left));
             append_diagnostic_position(checker.diagnostics, path, checker.position);
+            if checker.diagnostics.track_entries && expressions[expression.left].kind == ExpressionKind.Arrow {
+                checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+            }
             checker.diagnostics.text.append("TS2695: Left side of comma operator is unused and has no side effects.\n");
             checker.failed = true;
         }
@@ -28273,6 +28286,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         var context = Span { start: 0, end: 0 };
         let rhs = expressions[ungroup(expressions, statement.expression)];
         if operator == '=' && (rhs.kind == ExpressionKind.Arrow || rhs.kind == ExpressionKind.Conditional ||
+                              (rhs.kind == ExpressionKind.Binary && (spells(source, rhs.token, ",") ||
+                               logical_operator(source, rhs.token) != LogicalOperator.None)) ||
                               rhs.kind == ExpressionKind.Object || rhs.kind == ExpressionKind.Array) {
             let first, last, unused = expression_annotation(checker, source, declarations, expressions, owner, target_index);
             context = Span { start: first, end: last };
@@ -28280,8 +28295,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                 check_tuple_literal(checker, source, path, context, rhs.left, expression_start(expressions, statement.child));
             }
         }
-        check_expression(checker, source, path, declarations, expressions,
-                         owner, statement.expression, true, context);
+        let types = ContextualTypeArguments { assignment_target: statement.child, assignment_value: statement.expression };
+        check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true, context,
+                         EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 }, Span { start: 0, end: 0 }, types);
     }
     return actual;
 }
