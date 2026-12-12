@@ -51609,6 +51609,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var class_without_base = false;
     if parsed.check_diagnostics {
         for issue in program.grammar[parsed.grammar.start..parsed.grammar.end] {
+            if issue.strict_null_only && !checker.strict_null_checks { continue; }
             if issue.code == 7006 || issue.code == 7019 {
                 if checker.no_implicit_any {
                     let name = scan(source, issue.first_name);

@@ -409,6 +409,7 @@ struct Statement {
 struct GrammarIssue {
     start: i64,
     code: i64,
+    strict_null_only: bool = false,
     first_name: i64 = -1,
     previous_property: i64 = -1,
     property: i64 = -1,
@@ -792,9 +793,25 @@ struct ParameterListGrammar {
     failed: bool = false,
 }
 
+fn check_rest_parameter(parser: Parser&, source: const u8[:], start: i64, question: i64, first: i64, last: i64) {
+    let another = spells(source, parser.current, ",") && !scan_spells(source, parser.current.end, ")");
+    if question >= 0 && !another { parser.grammar.push(GrammarIssue { start: question, code: 1047 }); }
+    if first >= last { return; }
+    let head .= parser.type_members[first];
+    if head.kind == TypeSyntaxKind.ImplicitAny || (first + 1 == last && spells(source, head.token, "any")) { return; }
+    let invalid = first + 1 == last && head.kind == TypeSyntaxKind.Name &&
+                  ((annotation_member_type(source, head.token) & ~TYPE_NEVER) != 0 ||
+                   spells(source, head.token, "unknown") || spells(source, head.token, "object"));
+    // With strict null checks an optional rest annotation also includes undefined.
+    if invalid || question >= 0 {
+        parser.grammar.push(GrammarIssue { start: start, code: 2370, strict_null_only: !invalid });
+    }
+}
+
 fn check_parameter_order(parser: Parser&, list: ParameterListGrammar&, name: Token, rest: bool,
                          optional: bool, initialized: bool) {
     if list.failed { return; }
+    if rest && optional { return; }
     if initialized && (rest || optional) {
         parser.grammar.push(GrammarIssue { start: name.start, code: if rest { 1048 } else { 1015 } });
         list.failed = true;
@@ -1184,7 +1201,7 @@ recursive fn check_async_binding(parser: Parser&, source: const u8[:], name: Tok
 
 recursive fn parse_binding_default(parser: Parser&, source: const u8[:], binding: i64, rest: bool) -> i64 {
     if !spells(source, parser.current, "=") { return binding; }
-    if rest { return -1; }
+    if rest { parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1186 }); }
     advance(parser, source);
     let initializer = parse_expression(parser, source, 1);
     if initializer < 0 { return -1; }
@@ -1228,9 +1245,12 @@ recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Tok
         else { parser.expressions[tail].right = element; }
         tail = element;
         if !spells(source, parser.current, ",") { break; }
-        if rest { return -1; }
-        advance(parser, source);
+        let comma = advance(parser, source);
         trailing_comma = spells(source, parser.current, "]");
+        if rest {
+            parser.grammar.push(GrammarIssue { start: if trailing_comma { comma.start } else { parser.expressions[value].token.start },
+                                              code: if trailing_comma { 1013 } else { 2462 } });
+        }
     }
     if !spells(source, parser.current, "]") { return -1; }
     let close = advance(parser, source);
@@ -1464,7 +1484,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             } else if name.kind != TokenKind.Identifier { return -1; }
             if async_function && !bare_arrow { check_async_binding(parser, source, name, binding); }
             let optional = !bare_arrow && spells(source, parser.current, "?");
-            if rest && optional { return -1; }
+            let question = if optional { parser.current.start } else { -1 };
             if optional { advance(parser, source); }
             let start = parser.type_members.len;
             if !bare_arrow && spells(source, parser.current, ":") {
@@ -1478,6 +1498,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 default_value = parse_parameter_initializer(parser, source, async_function);
                 if default_value < 0 { return -1; }
             }
+            if rest { check_rest_parameter(parser, source, parameter_start, question, start, end); }
             check_parameter_order(parser, order, name, rest, optional, default_value >= 0);
             let parameter = add_expression(parser, Expression {
                 kind: ExpressionKind.ArrowParameter, token: name,
@@ -2128,7 +2149,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                     advance(parser, source);
                     optional = true;
                 }
-                if optional && rest { return false; }
+                if optional && rest { parser.grammar.push(GrammarIssue { start: token.start, code: 5085 }); }
                 parser.type_members[element].end = parser.type_members.len;
                 parser.type_members[element].optional = optional;
                 parser.type_members[element].rest = rest;
@@ -2281,6 +2302,7 @@ recursive fn parse_signature_parameters(parser: Parser&, source: const u8[:]) ->
             if name.end < 0 { return false; }
         } else if name.kind != TokenKind.Identifier { return false; }
         let optional = spells(source, parser.current, "?");
+        let question = if optional { parser.current.start } else { -1 };
         if optional { advance(parser, source); }
         let index = parser.type_members.len;
         parser.type_members.push(TypeSyntax {
@@ -2298,7 +2320,15 @@ recursive fn parse_signature_parameters(parser: Parser&, source: const u8[:]) ->
             });
         }
         parser.type_members[index].end = parser.type_members.len;
+        if rest {
+            check_rest_parameter(parser, source, first.start, question, index + 1, parser.type_members.len);
+        }
         if !spells(source, parser.current, ",") { break; }
+        if rest {
+            let trailing = scan_spells(source, parser.current.end, ")");
+            parser.grammar.push(GrammarIssue { start: if trailing { parser.current.start } else { first.start },
+                                              code: if trailing { 1013 } else { 1014 } });
+        }
         advance(parser, source);
     }
     if !spells(source, parser.current, ")") { return false; }
@@ -3615,6 +3645,11 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
         var name = key;
         if rest {
             name = advance(parser, source);
+            if spells(source, parser.current, ":") {
+                advance(parser, source);
+                name = advance(parser, source);
+                parser.grammar.push(GrammarIssue { start: name.start, code: 2566 });
+            }
         } else if spells(source, parser.current, ":") {
             advance(parser, source);
             name = advance(parser, source);
@@ -3642,9 +3677,12 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
         else { parser.expressions[tail].right = member; }
         tail = member;
         if !spells(source, parser.current, ",") { break; }
-        if rest { return -1; }
-        advance(parser, source);
+        let comma = advance(parser, source);
         trailing_comma = spells(source, parser.current, "}");
+        if rest {
+            parser.grammar.push(GrammarIssue { start: if trailing_comma { comma.start } else { name.start },
+                                              code: if trailing_comma { 1013 } else { 2462 } });
+        }
     }
     if !spells(source, parser.current, "}") { return -1; }
     let close = advance(parser, source);
@@ -4150,7 +4188,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         if declaration.async_function { check_async_binding(parser, source, name, pattern); }
         let binding_end = parser.locals.len;
         let optional = spells(source, parser.current, "?");
-        if rest && optional { return false; }
+        let question = if optional { parser.current.start } else { -1 };
         if optional { advance(parser, source); }
         let start = parser.type_members.len;
         if spells(source, parser.current, ":") {
@@ -4171,6 +4209,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             default_value = parse_parameter_initializer(parser, source, declaration.async_function);
             if default_value < 0 { return false; }
         }
+        if rest { check_rest_parameter(parser, source, rest_start, question, start, end); }
         check_parameter_order(parser, order, name, rest, optional, default_value >= 0);
         parser.parameters.push(Parameter {
             name: name, type_start: start, type_end: end, optional: optional, default_value: default_value,

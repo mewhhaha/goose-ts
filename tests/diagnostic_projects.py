@@ -197,6 +197,31 @@ tag`\8`;
     "module_identifier_line_break": strict_project("var module: string;\nmodule\n'not a module'\n{}\n"),
     "missing_type_member_separators": strict_project("interface I { foo: string bar: number baz: boolean }\n"),
     "missing_parameter_separator": strict_project("function f(a b) {}\n"),
+    "invalid_rest_parameters": strict_project("""\
+function f(...values?: number[]) { values.length; }
+const g = (...items?: string[]) => items;
+type Handler = (...args?: string[]) => void;
+interface Methods { read(...args: number): void }
+class Example { method(...rest?) {} }
+type Labels = [...items?: number[]];
+function valid(...args: readonly string[]) {}
+"""),
+    "invalid_rest_bindings": strict_project("""\
+const { ...key: renamed } = {};
+const { ...others, last } = { last: 1 };
+const [...head, end] = [1, 2];
+const [...tail,] = [3];
+const { ...record, } = {};
+const [...defaults = []] = [4];
+"""),
+    "non_strict_rest_parameters": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
+            "main.ts": "function f(...values?: number[]) {}\nfunction g(...items?: string) {}\n",
+        },
+    ),
     "invalid_function_arrow": strict_project("function f(a: string) => a;\n"),
     "incomplete_binary_initializer": strict_project("const value = || b;\n"),
     "invalid_declaration_modifiers": strict_project("""\
