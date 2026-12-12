@@ -148,7 +148,8 @@ fn append_assignment_field(display: Diagnostics&, field: AssignmentField) {
 }
 
 fn append_assignment_record(checker: Checker&, source: const u8[:], record: AssignmentRecord,
-                            display: Diagnostics&, context: Span = Span { start: 0, end: 0 }) -> bool {
+                            display: Diagnostics&, context: Span = Span { start: 0, end: 0 },
+                            nested: i64 = -1, nested_type: const u8[:] = "") -> bool {
     if record.site >= 0 {
         let syntax .= checker.type_members[record.site];
         if syntax.kind == TypeSyntaxKind.Object {
@@ -167,7 +168,8 @@ fn append_assignment_record(checker: Checker&, source: const u8[:], record: Assi
     var item = record.literal;
     while item >= 0 {
         let field = assignment_field(checker, source, record, item);
-        if field.types == TYPE_UNKNOWN && !field.array { return false; }
+        let show_nested = nested >= 0 && checker.expressions[item].left == nested;
+        if !show_nested && field.types == TYPE_UNKNOWN && !field.array { return false; }
         display.text.push(' ');
         if !append_index_property_name(source, checker.expressions[item].token, display) { return false; }
         display.text.append(": ");
@@ -177,7 +179,8 @@ fn append_assignment_record(checker: Checker&, source: const u8[:], record: Assi
             let first, last = own_property_annotation(checker, source, key, context.start, context.end);
             literal = discriminant_literals(checker, source, Span { start: first, end: last });
         }
-        if record.contextual_literal && !field.array && literal {
+        if show_nested { display.text.append(nested_type); }
+        else if record.contextual_literal && !field.array && literal {
             let value .= checker.expressions[ungroup(checker.expressions, checker.expressions[item].left)];
             if value.kind == ExpressionKind.Leaf {
                 if !append_assignment_literal(source, value.token, display) { return false; }
@@ -303,13 +306,94 @@ fn check_union_tag(checker: Checker&, source: const u8[:], path: const u8[:], ow
     checker.failed = true;
 }
 
+struct UnionAssignmentSite {
+    start: i64 = -1,
+    offset: i64 = -1,
+    argument: bool = false,
+}
+
+// For a property shared by all branches, first compare against the union
+// of the property types. If only the selected branch rejects the value,
+// the diagnostic belongs to the enclosing assignment or call argument.
+fn check_shared_union_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            object: const Expression&, member: const Expression&, union: Span, branch: Span,
+                            property: Span, target: Span, site: UnionAssignmentSite, actual: u8, expected: u8) -> bool {
+    let nested = actual == TYPE_UNKNOWN;
+    if !checker.strict_null_checks || (!nested && (actual & (actual - 1)) != 0) ||
+       (expected == TYPE_UNKNOWN && checker.type_members[property.start].kind != TypeSyntaxKind.Object) { return false; }
+    let name = object_member_name(source, member.token);
+    var types: u8 = 0;
+    var shape = Span { start: 0, end: 0 };
+    var start = union.start;
+    while start < union.end {
+        let part .= checker.type_members[start];
+        let first, last = property_annotation_named(checker, source, checker.declarations, name, start, part.end);
+        if first <= 0 || first >= last || checker.type_members[first - 1].optional { return false; }
+        let span = Span { start: first, end: last };
+        if discriminant_literals(checker, source, span) && !spells(source, checker.type_members[first].token, "null") { return false; }
+        let value = resolve_annotation(checker, source, checker.declarations, checker.type_members, first, last);
+        if value == TYPE_UNKNOWN {
+            if shape.start < shape.end || checker.type_members[first].kind != TypeSyntaxKind.Object ||
+               checker.type_members[first].base_end != last { return false; }
+            if expected == TYPE_UNKNOWN && (actual & TYPE_NULLISH) == 0 &&
+               (first + 1 >= last || checker.type_members[first + 1].optional) { return false; }
+            shape = span;
+        } else { types |= value; }
+        start = part.end;
+    }
+    var wanted = Diagnostics {};
+    if shape.start < shape.end && !append_jsx_prop_annotation(checker, source, checker.declarations, shape, false, wanted) {
+        return false;
+    }
+    var value = Diagnostics {};
+    if nested {
+        let child .= checker.expressions[member.left];
+        if shape.start >= shape.end || !matching_fallback_record(checker, source, owner, shape, child.left, shape) ||
+           !append_assignment_record(checker, source, AssignmentRecord { literal: child.left }, value) { return false; }
+    } else { append_type(value, actual); }
+    if !nested && (types & actual) == 0 {
+        if types != 0 && (shape.start == shape.end || (actual & TYPE_NULLISH) != 0) {
+            if wanted.text.len > 0 { wanted.text.append(" | "); }
+            append_type(wanted, types);
+        }
+        seek_diagnostic(checker, source, member.token.start);
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, value.text, wanted.text);
+        checker.failed = true;
+        return true;
+    }
+    if site.start != object.token.start { return false; }
+    if expected != TYPE_UNKNOWN {
+        wanted.text.clear();
+        append_type(wanted, expected);
+    }
+    let record = annotated_record(checker, source, owner, branch.start, branch.end);
+    let supplied = AssignmentRecord { literal: object.left, contextual_literal: true };
+    var display = Diagnostics {};
+    if !append_assignment_record(checker, source, supplied, display, record.fields, if nested { member.left } else { -1 }, value.text) ||
+       !report_union_assignment(checker, source, path, site.offset, display.text, target, site.argument) { return false; }
+    checker.diagnostics.text.append("  Types of property '");
+    checker.diagnostics.text.append(name);
+    checker.diagnostics.text.append("' are incompatible.\n    Type '");
+    checker.diagnostics.text.append(value.text);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    checker.diagnostics.text.append(wanted.text);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn report_union_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                            supplied: const u8[:], union: Span, argument: bool) -> bool {
     var outer = Diagnostics {};
-    for &part, i in checker.type_members[union.start..union.end] {
-        if part.kind != TypeSyntaxKind.Name || part.end != union.start + i + 1 { return false; }
-        if i > 0 { outer.text.append(" | "); }
-        append_token(source, part.token, outer.text);
+    var index = union.start;
+    while index < union.end {
+        let part .= checker.type_members[index];
+        if index > union.start { outer.text.append(" | "); }
+        if part.kind == TypeSyntaxKind.Name && part.end == index + 1 { append_token(source, part.token, outer.text); }
+        else if part.kind == TypeSyntaxKind.Object && part.end == part.base_end {
+            let fields = Span { start: index + 1, end: part.end };
+            if !append_jsx_object_annotation(checker, source, checker.declarations, fields, outer, 8) { return false; }
+        } else { return false; }
+        index = part.end;
     }
     seek_diagnostic(checker, source, offset);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
@@ -421,6 +505,7 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         }
         let branch = contextual_object_branch(checker, source, owner, expression.left, span);
         if branch.start < branch.end {
+            if !argument { checker.union_site = UnionAssignmentSite { start: expression.token.start, offset: offset }; }
             wanted = annotated_record(checker, source, owner, branch.start, branch.end);
             union = Span { start: first, end: last };
         }

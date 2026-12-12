@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "union_property_assignment_sites": strict_project("""\
+type TextItem = { kind: "text", value: string };
+type CountItem = { kind: "count", value: number };
+type Item = TextItem | CountItem;
+declare function consume(item: Item): void;
+const valid: Item = { kind: "count", value: 1 };
+const wrongBranch: Item = { kind: "text", value: 1 };
+const wrongValue: TextItem | CountItem = { kind: "count", value: false };
+consume({ kind: "text", value: 1 });
+consume({ kind: "text", value: undefined });
+"""),
+    "union_nested_assignment_sites": strict_project("""\
+type Entry = { kind: "full", data: { name: string } } | { kind: "empty", data: null };
+declare function submit(entry: Entry): void;
+submit({ kind: "full", data: { name: "ok" } });
+submit({ kind: "empty", data: null });
+submit({ kind: "empty", data: { name: "unexpected" } });
+const missing: Entry = { kind: "full", data: null };
+const invalid: Entry = { kind: "full", data: { name: false } };
+const inline: { d: "a", data: { b: string } } | { d: "b", data: null } = { d: "a", data: null };
+"""),
     "nullable_object_reassignment": strict_project("""\
 interface Task { value: string }
 declare function make(): Task;

@@ -1777,6 +1777,7 @@ root struct Checker {
     generator_method_static: bool = false,
     type_owner: i64 = -1,
     asserted_context: Span = Span { start: 0, end: 0 },
+    union_site: UnionAssignmentSite = UnionAssignmentSite {},
     generic_start: i64 = 0,
     generic_end: i64 = 0,
     local_alias_generics: Span = Span { start: 0, end: 0 },
@@ -17783,6 +17784,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                                         call, next, receiver, collector);
         }
         if !checked_stage {
+            if report && context.start < context.end && overload < 0 && signature_known {
+                let input .= expressions[ungroup(expressions, argument.left)];
+                if input.kind == ExpressionKind.Object {
+                    checker.union_site = UnionAssignmentSite { start: input.token.start, offset: input.token.start, argument: true };
+                }
+            }
             actual = check_expression(checker, source, path, declarations, expressions, owner, argument.left, report,
                                       context, array_context, imported_context, imported_object, contextual_types);
         }
@@ -20996,10 +21003,15 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
     var partial = false;
     var unresolved_union = Span { start: 0, end: 0 };
+    var selected_union = Span { start: 0, end: 0 };
+    let site = checker.union_site;
     if report && expression.kind == ExpressionKind.Object && context.start < context.end {
         let span = contextual_type_span(checker, source, context.start, context.end);
         let branch = contextual_object_branch(checker, source, owner, expression.left, span);
-        if branch.start < branch.end { object_annotation = branch; }
+        if branch.start < branch.end {
+            object_annotation = branch;
+            selected_union = span;
+        }
         else if span.start < span.end && checker.type_members[span.start].end < span.end &&
                 (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
             unresolved_union = span;
@@ -21168,7 +21180,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             if unresolved_union.start < unresolved_union.end && simple && actual != TYPE_UNKNOWN {
                 check_union_tag(checker, source, path, owner, unresolved_union, member, actual);
             }
-            if report && !asserted_array && actual != TYPE_UNKNOWN && property_context.start < property_context.end {
+            let nested_union_object = selected_union.start < selected_union.end && actual == TYPE_UNKNOWN &&
+                                      expressions[member.left].kind == ExpressionKind.Object &&
+                                      property_context.start + 1 == property_context.end &&
+                                      spells(source, checker.type_members[property_context.start].token, "null");
+            if report && !asserted_array && (actual != TYPE_UNKNOWN || nested_union_object) && property_context.start < property_context.end {
                 // In T[] the element and the array share a syntax node. Resolve
                 // only the prefix belonging to the current level of the literal.
                 var part = checker.type_members[property_context.start];
@@ -21182,8 +21198,13 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     checker.type_members[property_context.start - 1].optional &&
                     (checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.ObjectProperty ||
                      checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.TupleElement));
-                if expected != TYPE_UNKNOWN {
-                    let accepted = if optional { expected | TYPE_UNDEFINED } else { expected };
+                let accepted = if optional && expected != TYPE_UNKNOWN { expected | TYPE_UNDEFINED } else { expected };
+                if selected_union.start < selected_union.end && !optional &&
+                   (nested_union_object || expected == TYPE_UNKNOWN || !assignable(actual, expected, checker.strict_null_checks)) &&
+                   check_shared_union_field(checker, source, path, owner, expression, member, selected_union,
+                                            object_annotation, property_context, context, site, actual, expected) {
+                    incompatible = true;
+                } else if expected != TYPE_UNKNOWN {
                     if !assignable(actual, accepted, checker.strict_null_checks) {
                         incompatible = true;
                         seek_diagnostic(checker, source, member.token.start);
