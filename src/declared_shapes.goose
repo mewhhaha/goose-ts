@@ -221,6 +221,7 @@ fn resolve_declared_type(checker: Checker&, input: DeclaredType) -> DeclaredType
 struct DeclaredMember {
     annotation: DeclaredType = DeclaredType {},
     method: i64 = -1,
+    field: i64 = -1,
     optional: bool = false,
     present: bool = false,
     ambiguous_parameters: bool = false,
@@ -275,6 +276,7 @@ fn declared_class_member(checker: Checker&, view: DeclaredType, name: const u8[:
             return DeclaredMember { present: true };
         }
         selected = DeclaredMember { annotation: annotation, method: if method { index } else { -1 },
+                                    field: if !member.function_declaration { index } else { -1 },
                                     optional: !method && member.accessor == 0 && scan_spells(source, member.name.end, "?"),
                                     present: true, ambiguous_parameters: selected.method >= 0 };
         if !method { break; }

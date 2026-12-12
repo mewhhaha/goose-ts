@@ -12115,14 +12115,16 @@ fn static_class_predicate(checker: Checker&, source: const u8[:], expressions: c
     if origin < 0 || !checker.all_declarations[origin].class_declaration { return PublishedPredicate {}; }
     let file = declaration_source_index(checker, origin);
     let member = declared_class_member(checker, DeclaredType { file: file, owner: origin }, name, call.alternate, true);
-    if member.method < 0 || member.ambiguous_parameters { return PublishedPredicate {}; }
-    let method .= checker.all_declarations[member.method];
+    let target = if member.method >= 0 { member.method } else { member.field };
+    if target < 0 || member.ambiguous_parameters { return PublishedPredicate {}; }
+    let method .= checker.all_declarations[target];
     if method.overload_signature { return PublishedPredicate {}; }
-    let stored = get(checker.published_predicates, member.method);
+    let stored = get(checker.published_predicates, target);
     if stored == null || stored.assertion || (!stored.nonnull && stored.class_origin < 0) {
         return PublishedPredicate {};
     }
     var predicate: PublishedPredicate = stored;
+    if member.field >= 0 { return predicate; }
     let parsed .= checker.parsed_files[file];
     let formal = checker.all_parameters[parsed.parameters.start + method.parameter_start].name;
     if spells(declared_type_source(checker, file), formal, "this") { predicate.parameter -= 1; }
@@ -24363,6 +24365,23 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if property == TYPE_UNKNOWN && checker.has_json_import {
             let json = json_expression_shape(checker, source, declarations, expressions, owner, index);
             property = json.types;
+        }
+        if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
+           checker.has_class_binding {
+            let root = ungroup(expressions, expression.left);
+            if expressions[root].kind == ExpressionKind.Leaf && root < checker.saved_facts.len {
+                let origin = checker.saved_facts[root].fact.class_origin;
+                if origin >= 0 {
+                    let file = declaration_source_index(checker, origin);
+                    let field = declared_class_member(checker, DeclaredType { file: file, owner: origin },
+                                                      source[token.start..token.end], -1);
+                    let types = declared_primitive_type(checker, field.annotation);
+                    if types != TYPE_UNKNOWN {
+                        let result = if field.optional && checker.strict_null_checks { types | TYPE_UNDEFINED } else { types };
+                        property = member_value_after_narrowing(checker, source, expressions, owner, index, result, true);
+                    }
+                }
+            }
         }
         if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
            (checker.has_class_indexes || checker.class_interface_name_mask != 0) {
@@ -49043,8 +49062,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                          publish_predicate_shape && declaration.generic_count == 0);
                 }
             }
+            let predicate_value = spells(source, declaration.keyword, "const") ||
+                                  (declaration.class_member && declaration.static_member && !declaration.function_declaration);
             if checker.has_annotated_predicates && !declaration.function_declaration && !declaration.alias &&
-               start < end && spells(source, declaration.keyword, "const") {
+               start < end && predicate_value {
                 let signature = callable_predicate(checker, source, start, end);
                 if signature.marker >= 0 {
                     let marker = type_members[signature.marker];
@@ -49053,7 +49074,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                          publish_predicate_shape && signature.generic_count == 0, marker.base_end);
                 }
             }
-            if declaration.initializer >= 0 && spells(source, declaration.keyword, "const") {
+            if declaration.initializer >= 0 && start == end && predicate_value {
                 let expression .= expressions[ungroup(expressions, declaration.initializer)];
                 if expression.kind == ExpressionKind.Arrow && expression.type_start < expression.type_end {
                     let syntax = type_members[expression.type_start];

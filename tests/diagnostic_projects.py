@@ -13,6 +13,23 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "class_static_field_predicates": strict_project("""\
+class Failure {
+    detail!: string;
+    static readonly is = (value: unknown): value is Failure => value instanceof Failure;
+    static check: (v: unknown) => v is Failure = (v): v is Failure => v instanceof Failure;
+}
+function read(value: unknown) {
+    if (Failure.is(value)) {
+        const valid: string = value.detail;
+        const wrong: number = value.detail;
+        value.invalid;
+    }
+    value.detail;
+    if (!Failure.check(value)) return;
+    const wrong: boolean = value.detail;
+}
+"""),
     "overloaded_callable_guards": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
