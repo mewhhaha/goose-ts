@@ -9096,6 +9096,9 @@ recursive fn imported_annotated_expression(checker: Checker&, source: const u8[:
             let name = object_member_name(source, expressions[entry].token);
             let object = imported_expression_property(checker, source, declarations, expressions, owner,
                                                       binding_source, bound, name);
+            if object.properties.start == object.properties.end {
+                return yielded_object_field(checker, source, expressions, owner, binding_source, name, bound);
+            }
             var property, found = json_named_property(checker, object.properties, name);
             if !found && object.properties.start < object.properties.end {
                 var discriminant = object.discriminant as i64;
@@ -9279,7 +9282,9 @@ recursive fn imported_member_access(checker: Checker&, source: const u8[:], decl
                         expressions[parent].kind != ExpressionKind.Property { object.properties }
                      else { annotated_imported_properties(checker, source, declarations, expressions, owner, parent, name) };
     let properties = resolve_binding_shape(checker.published_binding_properties, member_fields);
-    if properties.start >= properties.end { return CallbackParameter {}; }
+    if properties.start >= properties.end {
+        return yielded_object_field(checker, source, expressions, owner, parent, name, limit);
+    }
     var alternatives = false;
     var string_index = -1;
     var number_index = -1;

@@ -39,9 +39,12 @@ export interface Handle<A> { readonly value: A }
 export declare const collect: <T>(stream: Stream<T>) => Task<Array<T>>;
 export declare const fork: <T>(task: Task<T>) => Task<Handle<T>>;
 export declare const join: <T>(handle: Handle<T>) => Task<T>;
+export interface Connection { entries: Stream<number>; keys: string[] }
+export interface Client { open: () => Task<Connection> }
+export declare function client(): Client;
 """,
             "main.ts": """\
-import { trace, collect, fork, join, type Task, type Stream } from "./api";
+import { trace, collect, fork, join, client, type Task, type Stream } from "./api";
 interface Service { rows: Stream<string> }
 declare const create: () => Task<Service>;
 const load = trace("load")(function* () {
@@ -59,6 +62,19 @@ function* read() {
     const direct = yield* fork(collect(local.rows));
     const items = yield* join(direct);
     items.map(row => { const wrong: number = row; });
+}
+const connect = trace("connect")(function* () {
+    const api = client();
+    const connection = yield* api.open();
+    return { connection };
+});
+function* inspect() {
+    const session = yield* connect();
+    session.connection.keys.map(key => { const wrong: number = key; });
+    const { connection: remote } = yield* connect();
+    const job = yield* remote.entries.pipe(collect, fork);
+    const entries = yield* join(job);
+    entries.map(row => { const wrong: string = row; });
 }
 """,
         },

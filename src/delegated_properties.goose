@@ -142,6 +142,34 @@ fn record_delegated_property(program: Program&, source: const u8[:], expressions
     if key.kind != TokenKind.End { insert(program.delegated_value_names, table_hash(object_member_name(source, key)), true); }
 }
 
+// Look up the selected field while the returning generator's locals are
+// in scope. Its value may itself come from an imported iterator method.
+recursive fn yielded_object_field(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                  owner: i64, input: i64, name: const u8[:], limit: i64) -> CallbackParameter {
+    let empty = CallbackParameter {};
+    if name.len == 0 || checker.callback_wrappers.count == 0 { return empty; }
+    var index = ungroup(expressions, input);
+    if expressions[index].kind == ExpressionKind.Leaf {
+        index = prior_const_initializer(checker, source, expressions, owner, index, limit);
+        if index < 0 { return empty; }
+    }
+    let value .= expressions[index];
+    if value.kind != ExpressionKind.Yield || !value.delegated_yield || value.left < 0 { return empty; }
+    let result = inferred_delegated_value(checker, source, expressions, owner, value.left, 16);
+    if result.expression < 0 || result.array || result.callback < 0 { return empty; }
+    let object .= expressions[ungroup(expressions, result.expression)];
+    if object.kind != ExpressionKind.Object || object.object_spread { return empty; }
+    let field = object_literal_property(source, expressions, object.left, name);
+    if field < 0 { return empty; }
+    for &scope in checker.arrow_scopes {
+        if scope.expression == result.callback { return empty; }
+    }
+    let scoped = open_delegated_callback(checker, expressions, result);
+    let payload = declared_generator_payload(checker, source, expressions, result.owner, ungroup(expressions, field));
+    if scoped { checker.arrow_scopes.pop(); }
+    return payload;
+}
+
 recursive fn yielded_object_properties(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                       owner: i64, operand: i64, selected: const u8[:]) -> CallbackParameter {
     var result = imported_delegated_return(checker, source, expressions, owner, operand, selected);
