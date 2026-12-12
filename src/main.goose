@@ -30693,6 +30693,7 @@ fn mapped_key_in(source: const u8[:], name: const u8[:], scopes: const MappedKey
 
 fn check_index_signature_key(checker: Checker&, source: const u8[:], path: const u8[:],
                              signature: TypeSyntax, scopes: const MappedKeyScope[:]) {
+    if !signature.invalid_index_parameter { check_index_parameter_type(checker, source, path, signature, scopes); }
     if signature.duplicate_index_keys != 0 {
         seek_diagnostic(checker, source, signature.index_signature_start);
         let keys: u8[3] = [TYPE_NUMBER, TYPE_STRING, INDEX_SYMBOL_KEY];
@@ -30704,6 +30705,10 @@ fn check_index_signature_key(checker: Checker&, source: const u8[:], path: const
         }
         checker.failed = true;
     }
+}
+
+fn check_index_parameter_type(checker: Checker&, source: const u8[:], path: const u8[:],
+                              signature: TypeSyntax, scopes: const MappedKeyScope[:]) {
     let first = signature.base_end - signature.arguments;
     var broad: u8 = TYPE_UNKNOWN;
     var literals: u8 = TYPE_UNKNOWN;
@@ -30749,6 +30754,11 @@ fn check_index_signature_key(checker: Checker&, source: const u8[:], path: const
     if restricted || unsupported || (never && !valid && signature.arguments == 1) {
         seek_diagnostic(checker, source, signature.token.start);
         report_invalid_index_signature_key(checker.diagnostics, path, checker.position, restricted);
+        checker.failed = true;
+    } else if signature.base_end == signature.end {
+        seek_diagnostic(checker, source, signature.index_signature_start);
+        report_grammar_issue(checker.diagnostics, path, checker.position, source,
+                             GrammarIssue { start: signature.index_signature_start, code: 1021 });
         checker.failed = true;
     }
 }
@@ -49907,6 +49917,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var class_without_base = false;
     if parsed.check_diagnostics {
         for issue in program.grammar[parsed.grammar.start..parsed.grammar.end] {
+            if issue.code == 7006 || issue.code == 7019 {
+                if checker.no_implicit_any {
+                    let name = scan(source, issue.first_name);
+                    seek_diagnostic(checker, source, issue.start);
+                    report_implicit_any_parameter(checker.diagnostics, input_path, checker.position,
+                                                  source[name.start..name.end], issue.code == 7019);
+                    checker.failed = true;
+                }
+                continue;
+            }
             if issue.code == 2717 {
                 let first .= type_members[issue.previous_property];
                 let next .= type_members[issue.property];

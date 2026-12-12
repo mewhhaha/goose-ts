@@ -217,6 +217,7 @@ struct TypeSyntax {
     abstract_constructor: bool = false,
     assertion_predicate: bool = false,
     index_signature_start: i64 = -1,
+    invalid_index_parameter: bool = false,
     duplicate_index_keys: u8 = 0,
     string_index: i64 = -1,
     number_index: i64 = -1,
@@ -2240,6 +2241,87 @@ fn check_duplicate_properties(parser: Parser&, source: const u8[:], first: i64) 
     }
 }
 
+fn index_parameters_follow(source: const u8[:], first: Token) -> bool {
+    if spells(source, first, "]") || spells(source, first, "...") { return true; }
+    if first.kind != TokenKind.Identifier { return false; }
+    let next = scan(source, first.end);
+    if spells(source, next, "?") {
+        let after = scan(source, next.end);
+        return spells(source, after, ":") || spells(source, after, "]") || spells(source, after, ",");
+    }
+    return spells(source, next, ":") || spells(source, next, ",") ||
+           (parameter_modifier(source, first) && next.kind == TokenKind.Identifier);
+}
+
+// Keep the key and result spans separate even for malformed signatures.
+// Parameter count takes precedence over errors on a single parameter.
+recursive fn parse_index_parameters(parser: Parser&, source: const u8[:], index: i64, start: i64) -> bool {
+    let before = parser.grammar.len;
+    var count = 0;
+    var issue = GrammarIssue { start: start, code: 0 };
+    var first = start;
+    while !spells(source, parser.current, "]") {
+        let token = advance(parser, source);
+        if count == 0 { first = token.start; }
+        let rest = spells(source, token, "...");
+        let name = if rest { advance(parser, source) } else { non_constructor_parameter(parser, source, token) };
+        if name.kind != TokenKind.Identifier { return false; }
+        if count == 0 { parser.type_members[index].token = name; }
+        if rest { issue = GrammarIssue { start: token.start, code: 1017 }; }
+        else if token.start != name.start { issue = GrammarIssue { start: name.start, code: 1018 }; }
+        if spells(source, parser.current, "?") {
+            let question = advance(parser, source);
+            if issue.code == 0 { issue = GrammarIssue { start: question.start, code: 1019 }; }
+        }
+        if spells(source, parser.current, ":") {
+            advance(parser, source);
+            if !parse_type_members(parser, source) { return false; }
+        } else if !spells(source, parser.current, "=") {
+            parser.grammar.push(GrammarIssue { start: token.start, first_name: name.start, code: if rest { 7019 } else { 7006 } });
+        }
+        if spells(source, parser.current, "=") {
+            advance(parser, source);
+            // Illegal initializers have no runtime expression. Recover at
+            // the next parameter or closing bracket, including nested calls.
+            var depth = 0;
+            while true {
+                let part = parser.current;
+                if part.kind == TokenKind.End || part.kind == TokenKind.Invalid { return false; }
+                if depth == 0 && (spells(source, part, "]") || spells(source, part, ",")) { break; }
+                if spells(source, part, "(") || spells(source, part, "[") || spells(source, part, "{") { depth += 1; }
+                if spells(source, part, ")") || spells(source, part, "]") || spells(source, part, "}") {
+                    if depth == 0 { return false; }
+                    depth -= 1;
+                }
+                advance(parser, source);
+            }
+            if issue.code == 0 { issue = GrammarIssue { start: name.start, code: 1020 }; }
+            parser.grammar.push(GrammarIssue { start: name.start, code: 2371 });
+        }
+        count += 1;
+        if !spells(source, parser.current, ",") { break; }
+        let comma = advance(parser, source);
+        if spells(source, parser.current, "]") { issue = GrammarIssue { start: comma.start, code: 1025 }; }
+    }
+    if !spells(source, parser.current, "]") { return false; }
+    if count != 1 { issue = GrammarIssue { start: first, code: 1096 }; }
+    if issue.code != 0 {
+        // Report the signature error before parameter diagnostics at the same offset.
+        parser.grammar.push(issue);
+        var at = parser.grammar.len - 1;
+        while at > before {
+            parser.grammar[at] = parser.grammar[at - 1];
+            at -= 1;
+        }
+        parser.grammar[before] = issue;
+        parser.type_members[index].invalid_index_parameter = true;
+    }
+    parser.type_members[index].base_end = parser.type_members.len;
+    if count == 1 { parser.type_members[index].arguments = parser.type_members.len - index - 1; }
+    parser.type_members[index].index_signature_start = start;
+    return true;
+}
+
 recursive fn parse_property_types(parser: Parser&, source: const u8[:]) -> bool {
     let first_property = parser.type_members.len;
     var has_setters = false;
@@ -2274,15 +2356,11 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:]) -> bool 
         if call_signature || construct_signature {
             kind = if generic_signature { TypeSyntaxKind.GenericFunction } else { TypeSyntaxKind.Function };
         } else if spells(source, property, "[") {
-            property = advance(parser, source);
-            if property.kind == TokenKind.Identifier {
-                if spells(source, parser.current, ":") {
-                    kind = TypeSyntaxKind.IndexSignature;
-                    advance(parser, source);
-                    if !parse_type_members(parser, source) { return false; }
-                    parser.type_members[index].base_end = parser.type_members.len;
-                    parser.type_members[index].arguments = parser.type_members.len - index - 1;
-                    parser.type_members[index].index_signature_start = property_start;
+            if index_parameters_follow(source, parser.current) {
+                kind = TypeSyntaxKind.IndexSignature;
+                if !parse_index_parameters(parser, source, index, property_start) { return false; }
+                property = parser.type_members[index].token;
+                if parser.type_members[index].arguments > 0 {
                     let keys = broad_index_keys(source, parser.type_members, index + 1, parser.type_members.len);
                     for slot in broad_keys.len {
                         let key = broad_keys[slot];
@@ -2294,20 +2372,23 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:]) -> bool 
                         }
                         seen_signatures[slot] = index;
                     }
-                } else {
+                }
+            } else {
+                property = advance(parser, source);
+                if property.kind == TokenKind.Identifier {
                     kind = TypeSyntaxKind.ComputedProperty;
                     while spells(source, parser.current, ".") {
                         advance(parser, source);
                         if advance(parser, source).kind != TokenKind.Identifier { return false; }
                     }
+                } else if property.kind != TokenKind.String && property.kind != TokenKind.Number {
+                    return false;
                 }
-            } else if property.kind != TokenKind.String && property.kind != TokenKind.Number {
-                return false;
             }
             if !spells(source, parser.current, "]") { return false; }
             advance(parser, source);
         }
-        if !call_signature && property.kind != TokenKind.Identifier && property.kind != TokenKind.String &&
+        if !call_signature && kind != TypeSyntaxKind.IndexSignature && property.kind != TokenKind.Identifier && property.kind != TokenKind.String &&
            property.kind != TokenKind.Number { return false; }
         let optional = !call_signature && !construct_signature && kind != TypeSyntaxKind.IndexSignature &&
                        spells(source, parser.current, "?");
@@ -2362,8 +2443,8 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:]) -> bool 
             if method >= 0 || call_signature {
                 if !parse_return_type(parser, source, if method >= 0 { method } else { index }) { return false; }
             } else if !parse_type_members(parser, source) { return false; }
-        } else if !setter {
-            if getter || kind == TypeSyntaxKind.IndexSignature { return false; }
+        } else if !setter && kind != TypeSyntaxKind.IndexSignature {
+            if getter { return false; }
             let diagnostic = if method >= 0 { 7010 } else if construct_signature { 7013 }
                              else if call_signature { 7020 } else { 7008 };
             parser.type_members[index].implicit_return = diagnostic != 7008;
@@ -4043,7 +4124,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         var computed_key = -1;
         if spells(source, name, "[") {
             let parameter = parser.current;
-            if parameter.kind == TokenKind.Identifier && scan_spells(source, parameter.end, ":") {
+            if index_parameters_follow(source, parameter) {
                 if decorators >= 0 || auto_accessor { return false; }
                 let index = parser.type_members.len;
                 parser.type_members.push(TypeSyntax {
@@ -4051,15 +4132,13 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     readonly_property: readonly_member, static_index: static_member,
                     index_signature_start: statement_start, argument_end: declaration.class_index_start,
                 });
+                if !parse_index_parameters(parser, source, index, statement_start) { return false; }
                 advance(parser, source);
-                advance(parser, source);
-                if !parse_type_members(parser, source) || !spells(source, parser.current, "]") { return false; }
-                parser.type_members[index].base_end = parser.type_members.len;
-                parser.type_members[index].arguments = parser.type_members.len - index - 1;
-                advance(parser, source);
-                if !spells(source, parser.current, ":") { return false; }
-                advance(parser, source);
-                if !parse_type_members(parser, source) || !finish_statement(parser, source) { return false; }
+                if spells(source, parser.current, ":") {
+                    advance(parser, source);
+                    if !parse_type_members(parser, source) { return false; }
+                }
+                if !finish_statement(parser, source) { return false; }
                 parser.type_members[index].end = parser.type_members.len;
                 declaration.class_index_start = index;
                 continue;

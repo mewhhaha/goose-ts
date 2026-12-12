@@ -13,6 +13,23 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "index_parameter_grammar": strict_project("""\
+interface Keys {
+    [optional?: string];
+    [...keys: any[]]: number;
+    [a: number, b?: string]: string;
+}
+type Empty = { []: number };
+type Untyped = { [...names]: string };
+type Missing = { [name: string] };
+interface InvalidKey { [k: any] }
+class Trailing { [k: string,]: number }
+class Initialized { [k: number = 1]: string }
+class Modified { [private k: string]: number }
+interface Valid { readonly [name: string]: number }
+declare const entry: Valid;
+const wrong: string = entry.first;
+"""),
     "union_property_assignment_sites": strict_project("""\
 type TextItem = { kind: "text", value: string };
 type CountItem = { kind: "count", value: number };
