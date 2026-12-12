@@ -13,6 +13,29 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "heritage_clauses": strict_project("""\
+class Base {}
+interface Contract {}
+class Both extends Base, Unknown {}
+class Repeated extends Base extends Unknown {}
+class Multiple implements Contract implements Unknown {}
+class Order implements Contract extends Base {}
+class Trailing extends Base, implements Contract, {}
+class Empty extends implements Contract {}
+interface Wrong implements Contract {}
+interface Again extends Contract extends Unknown {}
+interface Missing extends {}
+class Valid extends Base implements Contract {}
+class Unresolved extends Unknown extends Ignored {}
+"""),
+    "class_literal_bases": strict_project("""\
+class EmptyObject extends {} {}
+class RecordBase extends { a: 2 } {}
+class Parenthesized extends ({}) {}
+class TextBase extends "bad" {}
+class NumericBase extends 10 {}
+class NullBase extends null {}
+"""),
     "index_parameter_grammar": strict_project("""\
 interface Keys {
     [optional?: string];

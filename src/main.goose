@@ -50199,9 +50199,18 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let start = expression_start(expressions, heritage);
                 let types = check_expression(checker, source, input_path, declarations, expressions,
                                              index, heritage, false);
-                if types != TYPE_UNKNOWN && types != TYPE_NULL && types != TYPE_NEVER {
+                let base .= expressions[ungroup(expressions, heritage)];
+                var display = Diagnostics {};
+                var invalid = types != TYPE_UNKNOWN && types != TYPE_NULL && types != TYPE_NEVER;
+                if base.kind == ExpressionKind.Object {
+                    let record = AssignmentRecord { literal: base.left, empty_literal: base.left < 0 };
+                    invalid = append_assignment_record(checker, source, record, display);
+                } else if invalid && (base.kind != ExpressionKind.Leaf || !append_assignment_literal(source, base.token, display)) {
+                    append_type(display, types);
+                }
+                if invalid {
                     seek_diagnostic(checker, source, start);
-                    report_invalid_class_base(checker.diagnostics, input_path, checker.position, types);
+                    report_invalid_class_base(checker.diagnostics, input_path, checker.position, display.text);
                     checker.failed = true;
                 }
                 check_expression(checker, source, input_path, declarations, expressions, index, heritage, true);

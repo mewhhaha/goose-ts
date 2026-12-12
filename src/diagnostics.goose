@@ -348,6 +348,17 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
     append_diagnostic_position(message, path, position);
     match issue.code {
         1005 => { message.text.append("TS1005: '{' expected.\n"); },
+        1009 => { message.text.append("TS1009: Trailing comma not allowed.\n"); },
+        1097 => {
+            message.text.append("TS1097: '");
+            append_token(source, scan(source, issue.first_name), message.text);
+            message.text.append("' list cannot be empty.\n");
+        },
+        1172 => { message.text.append("TS1172: 'extends' clause already seen.\n"); },
+        1173 => { message.text.append("TS1173: 'extends' clause must precede 'implements' clause.\n"); },
+        1174 => { message.text.append("TS1174: Classes can only extend a single class.\n"); },
+        1175 => { message.text.append("TS1175: 'implements' clause already seen.\n"); },
+        1176 => { message.text.append("TS1176: Interface declaration cannot have 'implements' clause.\n"); },
         2687 => {
             let name = scan(source, issue.first_name);
             message.text.append("TS2687: All declarations of '");
@@ -832,10 +843,10 @@ fn report_base_override(message: Diagnostics&, path: const u8[:], position: Diag
     message.text.append("'.\n");
 }
 
-fn report_invalid_class_base(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, types: u8) {
+fn report_invalid_class_base(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, display: const u8[:]) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2507: Type '");
-    append_type(message, types);
+    message.text.append(display);
     message.text.append("' is not a constructor function type.\n");
 }
 

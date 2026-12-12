@@ -2511,14 +2511,53 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:]) -> bool 
     return true;
 }
 
+fn heritage_clause(source: const u8[:], token: Token) -> bool {
+    return spells(source, token, "extends") || spells(source, token, "implements");
+}
+
+fn object_base_follows(source: const u8[:], token: Token) -> bool {
+    if !spells(source, token, "{") { return false; }
+    let close = scan(source, token.end);
+    if !spells(source, close, "}") { return true; }
+    let next = scan(source, close.end);
+    return spells(source, next, "{") || spells(source, next, ",") || spells(source, next, "implements");
+}
+
+fn heritage_separator(parser: Parser&, source: const u8[:], token: Token) -> bool {
+    if !spells(source, parser.current, "{") && !heritage_clause(source, parser.current) { return false; }
+    if spells(source, token, ",") { parser.grammar.push(GrammarIssue { start: token.start, code: 1009 }); }
+    else { parser.grammar.push(GrammarIssue { start: token.end, first_name: token.start, code: 1097 }); }
+    return true;
+}
+
+// Only the first clause contributes semantic references. Parse subsequent
+// clauses for their delimiters without adding extra base or contract types.
+fn parse_heritage_types(parser: Parser&, source: const u8[:], separator: Token, discard: bool) -> bool {
+    let first = parser.type_members.len;
+    let grammar = parser.grammar.len;
+    var before = separator;
+    while !heritage_separator(parser, source, before) {
+        if !parse_type_members(parser, source, false) { return false; }
+        if !spells(source, parser.current, ",") { break; }
+        before = advance(parser, source);
+    }
+    if discard {
+        parser.type_members.resize(first, TypeSyntax { kind: TypeSyntaxKind.Name, token: separator });
+        parser.grammar.resize(grammar, GrammarIssue { start: 0, code: 0 });
+    }
+    return true;
+}
+
 fn parse_interface_body(parser: Parser&, source: const u8[:]) -> bool {
-    if spells(source, parser.current, "extends") {
-        advance(parser, source);
-        loop {
-            if !parse_type_members(parser, source) { return false; }
-            if !spells(source, parser.current, ",") { break; }
-            advance(parser, source);
+    var seen = false;
+    while heritage_clause(source, parser.current) {
+        let clause = advance(parser, source);
+        let invalid = spells(source, clause, "implements");
+        if invalid || seen {
+            parser.grammar.push(GrammarIssue { start: clause.start, code: if invalid { 1176 } else { 1172 } });
         }
+        if !parse_heritage_types(parser, source, clause, invalid || seen) { return false; }
+        seen = true;
     }
     if !spells(source, parser.current, "{") { return false; }
     advance(parser, source);
@@ -4019,8 +4058,29 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
     declaration.class_declaration = true;
     if !parse_declaration_type_parameters(parser, source, declaration) { return false; }
     declaration.type_start = parser.type_members.len;
-    if spells(source, parser.current, "extends") {
-        advance(parser, source);
+    var extended = false;
+    var invalid = false;
+    while heritage_clause(source, parser.current) {
+        let clause = advance(parser, source);
+        let contract = spells(source, clause, "implements");
+        let repeated = if contract { declaration.implements_start >= 0 } else { extended };
+        if repeated {
+            if !invalid { parser.grammar.push(GrammarIssue { start: clause.start, code: if contract { 1175 } else { 1172 } }); }
+            if !parse_heritage_types(parser, source, clause, true) { return false; }
+            invalid = true;
+            continue;
+        }
+        if contract {
+            declaration.implements_start = parser.type_members.len;
+            if !parse_heritage_types(parser, source, clause, false) { return false; }
+            continue;
+        }
+        if declaration.implements_start >= 0 && !invalid {
+            parser.grammar.push(GrammarIssue { start: clause.start, code: 1173 });
+            invalid = true;
+        }
+        extended = true;
+        if !object_base_follows(source, parser.current) && heritage_separator(parser, source, clause) { continue; }
         declaration.local_start = parser.locals.len;
         declaration.initializer = parse_expression(parser, source, PRECEDENCE_UNARY);
         declaration.local_end = parser.locals.len;
@@ -4034,14 +4094,12 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 parser.expressions[declaration.initializer].type_end = parser.type_members.len;
             }
         }
-    }
-    if spells(source, parser.current, "implements") {
-        advance(parser, source);
-        declaration.implements_start = parser.type_members.len;
-        loop {
-            if !parse_type_members(parser, source) { return false; }
-            if !spells(source, parser.current, ",") { break; }
-            advance(parser, source);
+        if spells(source, parser.current, ",") {
+            let comma = advance(parser, source);
+            if heritage_separator(parser, source, comma) { continue; }
+            parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1174 });
+            if !parse_heritage_types(parser, source, comma, true) { return false; }
+            invalid = true;
         }
     }
     declaration.type_end = parser.type_members.len;
