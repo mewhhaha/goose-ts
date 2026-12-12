@@ -13,6 +13,47 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "contextual_binding_field_narrowing": strict_project("""\
+class Item { checked = false; }
+[{checked: true}, {checked: null}].forEach(({checked}) => {
+    const item = new Item();
+    if (checked !== null) item.checked = checked;
+    item.checked = checked;
+});
+declare const rows: {id: number | null}[];
+rows.forEach(({id}) => {
+    if (id !== null) {
+        const valid: number = id;
+        const wrong: string = id;
+    }
+    const missing: number = id;
+});
+"""),
+    "class_field_reads_and_writes": strict_project("""\
+class Base {
+    count = 1;
+    static label: string | undefined;
+    value?: number;
+    guarded() {
+        if (Base.label !== undefined) Base.label = undefined;
+        if (Base.label) { const text: string = Base.label; }
+        if (this.value !== undefined) { const n: number = this.value; }
+        this.value = 1;
+        const n: number = this.value;
+    }
+    unguarded() { const n: number = this.value; }
+}
+class Derived extends Base {
+    method() {
+        const text: string = this.count;
+        this.count = "invalid";
+    }
+}
+const item = new Derived();
+const wrong: string = item.count;
+item["count"] = "invalid";
+Base.label = 42;
+"""),
     "accessor_visibility_order": strict_project("""\
 class SetterFirst {
     private set value(v: number) {}

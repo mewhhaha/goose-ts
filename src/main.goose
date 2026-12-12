@@ -1801,6 +1801,7 @@ root struct Checker {
     arrow_flow_capture: bool[>..] = [],
     // Module slots sit between named function parameters and temporary arrow parameters.
     module_flow_slots: Span = Span { start: 0, end: 0 },
+    this_flow_slot: i64 = -1,
     mutable_module_types: u8[>..] = [],
     module_evolving_start: i64 = -1,
     has_module_discriminants: bool = false,
@@ -11248,12 +11249,59 @@ fn destructured_arrow_slot(checker: Checker&, source: const u8[:], expressions: 
     return if slot == null { -1 } else { slot };
 }
 
+fn arrow_binding_primitive(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                           arrow: i64, name: const u8[:], owner: i64 = -1, index: i64 = -1) -> u8 {
+    let declarations = checker.declarations;
+    let parameter .= expressions[arrow];
+    let context = if parameter.left == parameter.alternate { contextual_parameter(checker, expressions, arrow) } else { -1 };
+    let start = if context >= 0 { context + 1 } else { parameter.left };
+    let end = if context >= 0 { checker.type_members[context].end } else { parameter.alternate };
+    if context >= 0 && checker.type_members[context].rest && !parameter.rest { return TYPE_UNKNOWN; }
+    if start == end {
+        if index >= 0 && checker.jsx_annotation_count > 0 {
+            let field = jsx_member_index(checker, source, expressions, owner, index);
+            if field >= 0 { return checker.jsx_annotation_fields[field].types; }
+        }
+        let enumeration = contextual_iteration_element(checker, expressions, arrow);
+        if enumeration.kind == IterationElementKind.Entries {
+            let position = entry_binding_position(source, expressions, parameter.binding, name);
+            if position >= 0 { return if position == 0 { enumeration.key } else { enumeration.types }; }
+        }
+        var annotation = contextual_array_element_annotation(checker, expressions, arrow);
+        if annotation.start == annotation.end && checker.callback_type_arguments.count > 0 {
+            annotation = method_parameter_annotation(checker, expressions, arrow);
+        }
+        if annotation.start < annotation.end {
+            return annotated_binding_type(checker, source, declarations, expressions, parameter.binding, name,
+                                          annotation.start, annotation.end);
+        }
+        if checker.contextual_row_scopes > 0 || checker.callback_literal_rows.count > 0 {
+            let binding = direct_object_binding_member(source, expressions, parameter.binding, name);
+            if binding >= 0 {
+                let key = object_member_name(source, expressions[binding].token);
+                let row = contextual_row_property(checker, source, expressions, arrow, key);
+                if row != TYPE_UNKNOWN { return row; }
+            }
+        }
+        let imported = imported_callback_parameter(checker, expressions, arrow);
+        if imported.properties.start < imported.properties.end || imported.array_element != TYPE_UNKNOWN {
+            return imported_binding_type(checker, source, expressions, parameter.binding, name, imported);
+        }
+        if checker.declared_context_scopes > 0 {
+            return declared_binding_type(checker, source, arrow, name);
+        }
+    }
+    return annotated_binding_type(checker, source, declarations, expressions, parameter.binding, name,
+                                  start, end);
+}
+
 fn register_destructured_arrow_slots(checker: Checker&, source: const u8[:], expressions: const Expression[:], first: i64) {
     var next = first;
     while next >= 0 {
-        let parameter .= expressions[next];
+        let arrow = next;
+        let parameter .= expressions[arrow];
         next = parameter.right;
-        if parameter.binding < 0 || parameter.left == parameter.alternate { continue; }
+        if parameter.binding < 0 { continue; }
         let pattern .= expressions[parameter.binding];
         if pattern.kind != ExpressionKind.Object { continue; }
         var field = pattern.left;
@@ -11265,8 +11313,7 @@ fn register_destructured_arrow_slots(checker: Checker&, source: const u8[:], exp
             let target = if expressions[item.left].kind == ExpressionKind.BindingDefault { expressions[item.left].left } else { item.left };
             let leaf .= expressions[target];
             if leaf.kind != ExpressionKind.Leaf { continue; }
-            let types = annotated_binding_type(checker, source, checker.declarations, expressions, parameter.binding,
-                                               source[leaf.token.start..leaf.token.end], parameter.left, parameter.alternate);
+            let types = arrow_binding_primitive(checker, source, expressions, arrow, source[leaf.token.start..leaf.token.end]);
             if types == TYPE_UNKNOWN || (types & (types - 1)) == 0 { continue; }
             insert(checker.destructured_arrow_slots, index, checker.flow_facts.len);
             checker.arrow_flow_types.push(types);
@@ -11515,8 +11562,8 @@ fn narrow_member_reference(checker: Checker&, source: const u8[:], function: con
     if part.kind != ExpressionKind.Property && part.kind != ExpressionKind.Element { return; }
     let root = guarded_path_root(checker, source, expressions, target);
     if root < 0 { return; }
-    let slot = if array || part.kind == ExpressionKind.Element { discriminant_flow_slot(checker, source, function, expressions, root) }
-               else { flow_slot(checker, source, function, expressions, root) };
+    let slot = if function.class_member && spells(source, expressions[root].token, "this") { checker.this_flow_slot }
+               else { discriminant_flow_slot(checker, source, function, expressions, root) };
     if slot < 0 { return; }
     var fact = checker.flow_facts[slot];
     let value = checker.flow_values.len;
@@ -12740,6 +12787,9 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
     let expression .= expressions[index];
     if expression.kind == ExpressionKind.Leaf {
         var slot = flow_slot(checker, source, function, expressions, index);
+        if slot < 0 && function.class_member && spells(source, expression.token, "this") {
+            slot = checker.this_flow_slot;
+        }
         if slot < 0 && checker.has_module_discriminants {
             if checker.flow_changes.len > 0 {
                 slot = module_binding_flow_slot(checker, source, function, expressions, index);
@@ -12894,7 +12944,9 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
     if (checker.strict_null_checks || checker.has_member_array_guards) &&
        (target.kind == ExpressionKind.Property || target.kind == ExpressionKind.Element) {
         let root = member_path_root(source, expressions, left, false);
-        let slot = if root >= 0 { flow_slot(checker, source, function, expressions, root) } else { -1 };
+        let slot = if root < 0 { -1 }
+                   else if function.class_member && spells(source, expressions[root].token, "this") { checker.this_flow_slot }
+                   else { discriminant_flow_slot(checker, source, function, expressions, root) };
         if slot >= 0 {
             var fact = checker.flow_facts[slot];
             let mask = if simple && right >= 0 { member_assignment_nullish_mask(source, expressions, right) } else { TYPE_NULLISH };
@@ -12994,6 +13046,7 @@ fn flow_baseline(checker: Checker&, source: const u8[:],
     }
     if is_module_flow_slot(checker, slot) {
         let target = checker.module_const_declarations[slot - checker.module_flow_slots.start];
+        if target < 0 || declarations[target].class_declaration { return TYPE_UNKNOWN; }
         if target >= owner && checker.values[target].annotation != TYPE_UNKNOWN { return checker.values[target].annotation; }
         return infer_value(checker, source, declarations, expressions, target);
     }
@@ -18938,48 +18991,55 @@ inline fn class_property_name_bit(name: const u8[:]) -> u64 {
 
 fn class_member_read(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                     owner: i64, receiver: i64, key: u8, name: const u8[:]) -> u8 {
-    if expressions[receiver].kind == ExpressionKind.Leaf && spells(source, expressions[receiver].token, "super") {
-        let parent = class_this_owner(checker, source, expressions, owner);
-        if parent < 0 { return TYPE_UNKNOWN; }
-        let heritage = get(checker.class_heritage, checker.declaration_base + parent);
-        if heritage == null || heritage.base < 0 { return TYPE_UNKNOWN; }
-        collect_class_members(checker, heritage.base);
-        for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
-            if member.static_member == checker.declarations[owner].static_member && member.name == name {
-                return class_field_primitive(checker, source, member.declaration);
-            }
-        }
-        return TYPE_UNKNOWN;
-    }
     if name.len > 0 && (checker.class_interface_name_mask & class_property_name_bit(name)) != 0 {
         let property = class_interface_property(checker, source, expressions, owner, receiver, name);
         if property != TYPE_UNKNOWN { return property; }
     }
-    if !checker.has_class_indexes || (key != TYPE_STRING && key != TYPE_NUMBER) { return TYPE_UNKNOWN; }
+    if key != TYPE_STRING && key != TYPE_NUMBER { return TYPE_UNKNOWN; }
     let root = ungroup(expressions, receiver);
     let token = expressions[root].token;
     var origin = -1;
     var static = false;
-    if expressions[root].kind == ExpressionKind.Leaf && spells(source, token, "this") {
+    if expressions[root].kind == ExpressionKind.Leaf && (spells(source, token, "this") || spells(source, token, "super")) {
         let parent = class_this_owner(checker, source, expressions, owner);
         if parent < 0 { return TYPE_UNKNOWN; }
         origin = checker.declaration_base + parent;
         static = checker.declarations[owner].static_member;
+        if spells(source, token, "super") {
+            let heritage = get(checker.class_heritage, origin);
+            if heritage == null { return TYPE_UNKNOWN; }
+            origin = heritage.base;
+        }
     } else {
         let shape = iterator_class_type(checker, source, expressions, owner, root);
         origin = shape.origin;
         static = shape.static;
     }
     if origin < 0 { return TYPE_UNKNOWN; }
-    let types, indexed = class_index_type(checker, source, origin, static, key, name);
-    if !indexed { return TYPE_UNKNOWN; }
     if name.len > 0 {
         if object_prototype_property(name) { return TYPE_UNKNOWN; }
         collect_class_members(checker, origin);
         for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
-            if member.static_member == static && member.name == name { return TYPE_UNKNOWN; }
+            if member.static_member != static || member.name != name { continue; }
+            if member.declaration < 0 && member.declaring_class >= 0 {
+                let view = DeclaredType { file: declaration_source_index(checker, member.declaring_class),
+                                          owner: member.declaring_class };
+                let field = declared_class_member(checker, view, name, -1);
+                let types = declared_primitive_type(checker, field.annotation);
+                if types != TYPE_UNKNOWN && field.optional && checker.strict_null_checks { return types | TYPE_UNDEFINED; }
+                return types;
+            }
+            let types = class_field_primitive(checker, source, member.declaration);
+            if types != TYPE_UNKNOWN && checker.strict_null_checks &&
+               scan_spells(source, checker.all_declarations[member.declaration].name.end, "?") {
+                return types | TYPE_UNDEFINED;
+            }
+            return types;
         }
     }
+    if !checker.has_class_indexes { return TYPE_UNKNOWN; }
+    let types, indexed = class_index_type(checker, source, origin, static, key, name);
+    if !indexed { return TYPE_UNKNOWN; }
     return if types != TYPE_UNKNOWN && checker.no_unchecked_indexed_access { types | TYPE_UNDEFINED } else { types };
 }
 
@@ -23829,49 +23889,10 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         let parameter .= expressions[arrow];
         if report && checker.track_reads { record_arrow_read(checker, source, arrow, name); }
         if parameter.kind == ExpressionKind.Leaf { return TYPE_UNKNOWN; }
-        let context = if parameter.left == parameter.alternate { contextual_parameter(checker, expressions, arrow) } else { -1 };
-        let start = if context >= 0 { context + 1 } else { parameter.left };
-        let end = if context >= 0 { checker.type_members[context].end } else { parameter.alternate };
         if parameter.binding >= 0 {
-            if context >= 0 && checker.type_members[context].rest && !parameter.rest { return TYPE_UNKNOWN; }
             let bound = destructured_arrow_slot(checker, source, expressions, parameter.binding, name);
             if bound >= 0 { return flow_type(checker, source, declarations, expressions, owner, bound, flow_at(checker, bound, index).value); }
-            if start == end {
-                if checker.jsx_annotation_count > 0 {
-                    let field = jsx_member_index(checker, source, expressions, owner, index);
-                    if field >= 0 { return checker.jsx_annotation_fields[field].types; }
-                }
-                let enumeration = contextual_iteration_element(checker, expressions, arrow);
-                if enumeration.kind == IterationElementKind.Entries {
-                    let position = entry_binding_position(source, expressions, parameter.binding, name);
-                    if position >= 0 { return if position == 0 { enumeration.key } else { enumeration.types }; }
-                }
-                var annotation = contextual_array_element_annotation(checker, expressions, arrow);
-                if annotation.start == annotation.end && checker.callback_type_arguments.count > 0 {
-                    annotation = method_parameter_annotation(checker, expressions, arrow);
-                }
-                if annotation.start < annotation.end {
-                    return annotated_binding_type(checker, source, declarations, expressions, parameter.binding, name,
-                                                  annotation.start, annotation.end);
-                }
-                if checker.contextual_row_scopes > 0 || checker.callback_literal_rows.count > 0 {
-                    let binding = direct_object_binding_member(source, expressions, parameter.binding, name);
-                    if binding >= 0 {
-                        let key = object_member_name(source, expressions[binding].token);
-                        let row = contextual_row_property(checker, source, expressions, arrow, key);
-                        if row != TYPE_UNKNOWN { return row; }
-                    }
-                }
-                let imported = imported_callback_parameter(checker, expressions, arrow);
-                if imported.properties.start < imported.properties.end || imported.array_element != TYPE_UNKNOWN {
-                    return imported_binding_type(checker, source, expressions, parameter.binding, name, imported);
-                }
-                if checker.declared_context_scopes > 0 {
-                    return declared_binding_type(checker, source, arrow, name);
-                }
-            }
-            return annotated_binding_type(checker, source, declarations, expressions, parameter.binding, name,
-                                          start, end);
+            return arrow_binding_primitive(checker, source, expressions, arrow, name, owner, index);
         }
         let slot = arrow_flow_slot(checker, expressions, arrow);
         if slot >= 0 {
@@ -25006,8 +25027,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_object_index_signature(checker, source, path, expressions, owner, access, key);
             }
             if receiver == TYPE_UNKNOWN && property == TYPE_UNKNOWN &&
-               (checker.has_class_indexes || checker.class_interface_name_mask != 0 ||
-                spells(source, expressions[expression.left].token, "super")) {
+               (checker.has_class_indexes || checker.class_interface_name_mask != 0 || checker.has_class_binding) {
                 let name = if index.kind == ExpressionKind.Leaf &&
                               (index.token.kind == TokenKind.String || index.token.kind == TokenKind.Number) {
                                object_member_name(source, index.token)
@@ -25200,10 +25220,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
         }
         if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
-           (checker.has_class_indexes || checker.class_interface_name_mask != 0 ||
-            spells(source, expressions[expression.left].token, "super")) {
+           (checker.has_class_indexes || checker.class_interface_name_mask != 0 || checker.has_class_binding) {
             property = class_member_read(checker, source, expressions, owner, expression.left,
                                         TYPE_STRING, source[token.start..token.end]);
+            if (property & TYPE_NULLISH) != 0 {
+                property = member_value_after_narrowing(checker, source, expressions, owner, index, property, true);
+            }
         }
         if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN &&
            expression.kind == ExpressionKind.Property && checker.union_property_shapes.count > 0 &&
@@ -26220,6 +26242,11 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                       (expressions[ungroup(expressions, expression.right)].kind == ExpressionKind.Leaf &&
                        (key.kind == TokenKind.String || key.kind == TokenKind.Number));
         if literal {
+            if checker.has_class_binding {
+                let declared = class_member_read(checker, source, expressions, owner, expression.left,
+                                                 TYPE_STRING, object_member_name(source, key));
+                if declared != TYPE_UNKNOWN { return declared, 0; }
+            }
             let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
             let first, last = property_annotation(checker, source, declarations, key, start, end);
             if first < last {
@@ -26572,7 +26599,7 @@ fn member_value_after_narrowing(checker: Checker&, source: const u8[:], expressi
     if !checker.strict_null_checks { return types & ~TYPE_NULLISH; }
     let root = guarded_path_root(checker, source, expressions, index);
     let slot = if root < 0 { -1 }
-               else if expressions[index].kind == ExpressionKind.Element && root < checker.saved_facts.len &&
+               else if root < checker.saved_facts.len &&
                        checker.saved_facts[root].slot >= 0 { checker.saved_facts[root].slot }
                else { saved_flow_slot(checker, source, checker.declarations[owner], expressions, root) };
     if slot < 0 { return types; }
@@ -27121,10 +27148,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         checker.failed = true;
     } else if (mismatch || default_mismatch) && code != 2540 && code != 2542 &&
        !(collection.readonly && collection.tuple.start < collection.tuple.end && collection.positional) {
-        let global_property = property && standard_static_receiver(checker, source, declarations, expressions,
-                                                                    owner, target_expression.left, "globalThis");
-        let offset = if asserted || index_signature >= 0 || collection.annotation >= 0 ||
-                        global_property || record_target || accessor_target {
+        let offset = if asserted || property {
             expression_start(expressions, statement.child)
         } else { token.start };
         seek_diagnostic(checker, source, offset);
@@ -50142,6 +50166,19 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         checker.saved_facts.resize(expressions.len, SavedFact {});
         for index in declarations.len {
             let declaration .= declarations[index];
+            if declaration.class_declaration {
+                // Method flow is restored at each body boundary. Keep the receiver
+                // distinct from the constructor so their fields can narrow independently.
+                if checker.this_flow_slot < 0 {
+                    checker.this_flow_slot = flow_slots;
+                    checker.module_const_declarations.push(-1);
+                    flow_slots += 1;
+                }
+                checker.values[index].module_flow_slot = flow_slots as i32;
+                checker.module_const_declarations.push(index);
+                flow_slots += 1;
+                continue;
+            }
             if !declaration.binding_leaf && declaration.binding_pattern < 0 && spells(source, declaration.keyword, "const") {
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.module_const_declarations.push(index);
