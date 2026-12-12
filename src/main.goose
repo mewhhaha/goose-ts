@@ -3074,7 +3074,7 @@ fn entry_binding_position(source: const u8[:], expressions: const Expression[:],
 fn imported_callback_parameter(checker: Checker&, expressions: const Expression[:], target: i64,
                                overload_context: bool = false) -> CallbackParameter {
     for scope in checker.arrow_scopes {
-        if overload_context && !scope.contextual_types.overload_context { continue; }
+        if overload_context && !scope.contextual_types.overload_context && !scope.contextual_types.declared_callback { continue; }
         let imported = scope.imported_context;
         var next = scope.first_parameter;
         var index = imported.start;
@@ -12372,6 +12372,19 @@ recursive fn narrow_const_guard(checker: Checker&, source: const u8[:], function
     }
     if binary_precedence(source, test.token) != PRECEDENCE_EQUALITY { return; }
     let equal = source[test.token.start] == '=';
+    for operand in [test.left, test.right] {
+        let query .= expressions[ungroup(expressions, operand)];
+        if query.kind != ExpressionKind.Unary || !spells(source, query.token, "typeof") { continue; }
+        let other = if operand == test.left { test.right } else { test.left };
+        let literal .= expressions[ungroup(expressions, other)];
+        if literal.kind != ExpressionKind.Leaf || literal.token.kind != TokenKind.String { return; }
+        let receiver = ungroup(expressions, query.left);
+        let slot = flow_slot(checker, source, function, expressions, receiver);
+        if slot >= 0 && stable_guard_receiver(checker, source, expressions, receiver, receiver, slot) {
+            narrow_condition(checker, source, function, expressions, root, truthy);
+        }
+        return;
+    }
     let initializer, result = compared_const_guard(checker, source, function, expressions, test, equal == truthy, aliases_left);
     if initializer >= 0 {
         narrow_const_guard(checker, source, function, expressions, initializer, result, aliases_left - 1);
@@ -17603,6 +17616,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var parameter_count = 0;
     var minimum_arguments = 0;
     var local_signature = false;
+    var explicit_function = -1;
     var local_generics = Span { start: 0, end: 0 };
     var returned_generic = -1;
     var handled_callee = false;
@@ -17760,6 +17774,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         rest_parameter = function.rest_parameter;
                         rest_element = checker.values[target].rest_element;
                         local_signature = true;
+                        if call.type_arguments > 0 && call.type_arguments <= generic_count {
+                            explicit_function = checker.declaration_base + target;
+                        }
                         if report && generic_count > 0 && call.type_arguments == 0 && !call.construct &&
                            !call.spread_arguments && !rest_parameter && call.right >= 0 &&
                            call.alternate >= minimum_arguments && call.alternate <= parameter_count {
@@ -18573,14 +18590,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         contextual_types.declared_object = -1;
         contextual_types.declared_callback = false;
-        if report && context.start == context.end && imported_object.start == imported_object.end &&
+        var arity_error = CallbackArityError {};
+        let explicit_callback = explicit_function >= 0 && expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow;
+        if report && (context.start == context.end || explicit_callback) && imported_object.start == imported_object.end &&
            imported_context.start < 0 && array_context.parameters == 0 && !call.construct && !call.spread_arguments &&
-           ((call.type_arguments > 0 && imported_origin >= 0) ||
-            ((checker.class_heritage.count > 0 || checker.imports.count > 0) &&
+           (explicit_callback || (call.type_arguments > 0 && imported_origin >= 0) ||
+            ((checker.has_class_binding || checker.imports.count > 0 || checker.aliases.count > 0) &&
              (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element)) ||
             (call.type_arguments == 0 && checker.imports.count > 0 && callee.kind == ExpressionKind.Leaf)) {
-            apply_declared_call_context(checker, source, owner, callee_index, call, index, argument.left,
-                                        imported_origin, imported_context, contextual_types);
+            arity_error = apply_declared_call_context(checker, source, owner, callee_index, call, index, argument.left,
+                                                     if explicit_callback { explicit_function } else { imported_origin },
+                                                     imported_context, contextual_types);
         }
         let argument_expression = if report && !signature_known && !call.construct && !call.spread_arguments &&
                                      array_context.parameters == 0 && imported_context.start < 0 {
@@ -18625,6 +18645,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
             actual = check_expression(checker, source, path, declarations, expressions, owner, argument.left, report,
                                       input_context, array_context, imported_context, imported_object, input_types);
+            if arity_error.callable.file >= 0 {
+                let callable = arity_error.callable;
+                report_declared_callback_arity(checker, source, path, ungroup(expressions, argument.left),
+                    expression_start(expressions, argument.left), callable, declared_signature_annotation(checker, callable),
+                    arity_error.minimum, arity_error.maximum, true);
+            }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
         if report && overload >= 0 { check_overload_argument(checker, source, path, overload, index, argument.token, actual); }
@@ -25401,7 +25427,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             callable_annotation(checker, source, context.start, context.end)
         } else { CallableAnnotation {} };
         let arity = callback_arity_mismatch(checker, source, expression, callback);
-        let contextual_start = if signature >= 0 && !arity { first_contextual_parameter(checker, source, signature) } else { -1 };
+        let contextual_start = if signature >= 0 && !arity && !contextual_types.declared_callback {
+            first_contextual_parameter(checker, source, signature)
+        } else { -1 };
         var callback_context = if !arity && contextual_start < 0 && imported_context.start < 0 && context.start < context.end {
             materialize_annotated_callback(checker, source, context)
         } else { imported_context };

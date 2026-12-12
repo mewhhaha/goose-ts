@@ -1795,6 +1795,15 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
         if first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name {
             let target = checker.type_members[first].token;
             let primitive = primitive_type(source, target);
+            if (primitive & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) != 0 &&
+               expression.kind == ExpressionKind.Leaf &&
+               unknown_binding_type(checker, source, checker.declarations, checker.expressions, owner,
+                                    ungroup(checker.expressions, value)) == UnknownBindingType.Unknown {
+                seek_diagnostic(checker, source, offset);
+                report_named_type_mismatch(checker.diagnostics, path, checker.position, "unknown", source[target.start..target.end]);
+                checker.failed = true;
+                return true;
+            }
             if checker.has_request_context && check_request_assignment(checker, source, path, owner, value, offset,
                                                                          target, primitive) { return true; }
             if (primitive & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) != 0 {

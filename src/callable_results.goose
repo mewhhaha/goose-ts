@@ -340,7 +340,8 @@ fn append_declared_atom(checker: Checker&, view: DeclaredType, span: Span, displ
 }
 
 fn report_declared_callback_arity(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
-                                   callable: DeclaredType, signature: CallableAnnotation, minimum: i64, maximum: i64) {
+                                   callable: DeclaredType, signature: CallableAnnotation, minimum: i64, maximum: i64,
+                                   argument: bool = false) {
     let arrow .= checker.expressions[index];
     if arrow.async_function || arrow.generator || arrow.generic_start != arrow.generic_end { return; }
     let actual = checker.arrow_return_types[index].types;
@@ -350,7 +351,7 @@ fn report_declared_callback_arity(checker: Checker&, source: const u8[:], path: 
     if signature.generic_count > 0 { view.signature = view.syntax.start; }
     var result = Diagnostics {};
     if !append_declared_atom(checker, view, signature.returns, result) { return; }
-    if arrow.body < 0 && actual != TYPE_UNKNOWN && actual != TYPE_NEVER {
+    if !argument && arrow.body < 0 && actual != TYPE_UNKNOWN && actual != TYPE_NEVER {
         let expected = declared_primitive_type(checker, declared_type_slice(view, signature.returns.start, signature.returns.end));
         let target = find_type_parameter(nodes, text, result.text[..], signature.generics.start, signature.generics.end);
         if target >= 0 && nodes[target].base_end == target + 1 && (actual & (actual - 1)) == 0 {
@@ -395,7 +396,7 @@ fn report_declared_callback_arity(checker: Checker&, source: const u8[:], path: 
     var supplied = Diagnostics {};
     let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: actual, result_any: actual == TYPE_UNKNOWN };
     if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, attribute, supplied) { return; }
-    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
     checker.diagnostics.text.append("  Target signature provides too few arguments. Expected ");
     format(checker.diagnostics.text, minimum);
     checker.diagnostics.text.append(" or more, but got ");

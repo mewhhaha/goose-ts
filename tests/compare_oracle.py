@@ -532,6 +532,30 @@ CASES = {
         '    [...new Set(loose())].sort((left, right) => left - right);\n'
         '    [...new Set<any>(loose())].sort((left, right) => left - right);\n'
         '}\n',
+    "aliased_typeof_assignment":
+        'function stable(x: unknown) {\n'
+        '  const isString = typeof x === "string";\n'
+        '  if (isString) { const ok: string = x; const bad: number = x; }\n'
+        '}\n'
+        'function reassigned(x: unknown) {\n'
+        '  const isString = "string" === typeof x; x = 5;\n'
+        '  if (isString) { const bad: string = x; }\n'
+        '}\n',
+    "local_generic_callback_parameters":
+        'interface Box<T> { act(cb: { (x: T): void }): void; }\n'
+        'declare const items: Box<{ id: number }>; declare const names: Box<string[]>;\n'
+        'items.act(({ id }) => { const bad: boolean = id; });\n'
+        'names.act(xs => xs.map(x => { const bad: number = x; }));\n'
+        'class Channel<T> { subscribe(cb: (x: T) => void) {} }\n'
+        'declare const channel: Channel<string>; channel.subscribe(x => { const bad: number = x; });\n'
+        'declare function run<T>(cb: (x: T) => void): void;\n'
+        'run<number>(x => { const bad: boolean = x; });\n',
+    "generic_callback_unknown_and_arity":
+        'interface Box<T> { act(cb: ((x: T) => void) | undefined): void; }\n'
+        'declare const a: Box<number>, b: Box<unknown>, c: Box<any>;\n'
+        'a.act((x, y) => { const bad: boolean = x; });\n'
+        'b.act(x => { const bad: boolean = x; if (typeof x === "boolean") { const ok: boolean = x; } });\n'
+        'c.act(x => { const ok: boolean = x; });\n',
     "unknown_bindings_and_collection_context":
         'import type { Handler } from "unavailable";\n'
         'type Arguments = Parameters<Handler<string>>;\n'

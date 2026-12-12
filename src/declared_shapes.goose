@@ -298,6 +298,9 @@ fn declared_class_member(checker: Checker&, view: DeclaredType, name: const u8[:
         }
         var annotation = declared_type_slice(view, member.type_start, member.type_end);
         if method {
+            // Parameter types still close over the class arguments when the
+            // method has no explicit return type.
+            annotation.bindings = view.bindings;
             annotation.owner = index;
             annotation.enclosing = view.owner;
         }
@@ -628,7 +631,11 @@ recursive fn declared_call_signature(checker: Checker&, input: DeclaredType, rem
                   !spells(source, node.token, "new") && declared_signature_fits(checker, field, arity) {
             signature = field;
         }
-        if selected.file >= 0 && signature.file >= 0 { return DeclaredType {}, true; }
+        if selected.file >= 0 && signature.file >= 0 &&
+           (!checker.no_implicit_any || selected.bindings != signature.bindings ||
+            !equivalent_declared_syntax(checker, selected, signature)) {
+            return DeclaredType {}, true;
+        }
         if signature.file >= 0 { selected = signature; }
         index = node.end;
     }
@@ -1471,7 +1478,7 @@ fn callback_branch(checker: Checker&, input: DeclaredType) -> DeclaredType {
 }
 
 fn contextual_declared_callback(checker: Checker&, input: DeclaredType) -> Span {
-    let view, signature = declared_callable_type(checker, callback_branch(checker, input));
+    let view, signature = declared_callable_type(checker, nonnull_declared_type(checker, callback_branch(checker, input)));
     if view.file >= 0 && signature.parameters.start < signature.parameters.end {
         let first = signature.parameters.start;
         let parameter .= declared_type_members(checker, view.file)[first];
@@ -1505,7 +1512,10 @@ fn contextual_declared_signature_callback(checker: Checker&, view: DeclaredType,
             let annotation = declared_type_slice(callable, index + 1, parameter.end);
             let types = declared_primitive_type(checker, annotation);
             let slot = if types == TYPE_UNKNOWN && !parameter.rest { remember_declared_type(checker, annotation) } else { -1 };
-            let unknown = annotation.file >= 0 && index + 2 == parameter.end && spells(text, nodes[index + 1].token, "unknown");
+            let resolved = if types == TYPE_UNKNOWN { resolve_declared_type(checker, annotation) } else { DeclaredType {} };
+            let unknown = resolved.file >= 0 && !resolved.nominal && resolved.syntax.start + 1 == resolved.syntax.end &&
+                          spells(declared_type_source(checker, resolved.file),
+                                 declared_type_members(checker, resolved.file)[resolved.syntax.start].token, "unknown");
             let optional = parameter.optional && checker.strict_null_checks && types != TYPE_UNKNOWN;
             if slot >= 0 { insert(checker.declared_callback_parameters, checker.imported_context_types.len, slot); }
             checker.imported_context_types.push(CallbackParameter { types: if optional { types | TYPE_UNDEFINED } else { types },
@@ -1744,15 +1754,23 @@ fn contextual_callable_argument(checker: Checker&, source: const u8[:], owner: i
     return DeclaredType {};
 }
 
+struct CallbackArityError {
+    callable: DeclaredType = DeclaredType {},
+    minimum: i64 = 0,
+    maximum: i64 = 0,
+}
+
 fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i64, callee: i64, call: const Expression&,
-                               position: i64, argument: i64, origin: i64, callback: Span&, context: ContextualTypeArguments&) {
-    let kind = checker.expressions[ungroup(checker.expressions, argument)].kind;
-    if kind != ExpressionKind.Object && kind != ExpressionKind.Arrow { return; }
+                               position: i64, argument: i64, origin: i64, callback: Span&,
+                               context: ContextualTypeArguments&) -> CallbackArityError {
+    let node .= checker.expressions[ungroup(checker.expressions, argument)];
+    let kind = node.kind;
+    if kind != ExpressionKind.Object && kind != ExpressionKind.Arrow { return CallbackArityError {}; }
     var annotation = DeclaredType {};
     if origin >= 0 && (call.type_arguments > 0 || kind == ExpressionKind.Object) {
         annotation = contextual_function_argument(checker, owner, origin, call, position);
     }
-    if annotation.file < 0 && checker.class_heritage.count > 0 &&
+    if annotation.file < 0 && (checker.has_class_binding || checker.class_heritage.count > 0) &&
        (checker.expressions[callee].kind == ExpressionKind.Property || checker.expressions[callee].kind == ExpressionKind.Element) {
         annotation = contextual_method_argument(checker, source, owner, callee, call, position);
     }
@@ -1763,8 +1781,23 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
         context.declared_object = remember_declared_type(checker, annotation);
     } else {
         callback = contextual_declared_callback(checker, annotation);
+        if callback.start >= 0 && node.right >= 0 {
+            let supplied = arrow_call_signature(checker, source, checker.declarations, checker.expressions, node);
+            if supplied.known && supplied.minimum > callback.end - callback.start {
+                let callable, signature = declared_callable_type(checker, nonnull_declared_type(checker, callback_branch(checker, annotation)));
+                if callable.file >= 0 {
+                    let _, maximum = factory_call_arity(declared_type_members(checker, callable.file),
+                                                       declared_type_source(checker, callable.file), signature.parameters);
+                    if maximum >= 0 && supplied.minimum > maximum {
+                        callback = Span { start: -1, end: -1 };
+                        return CallbackArityError { callable: callable, minimum: supplied.minimum, maximum: maximum };
+                    }
+                }
+            }
+        }
         context.declared_callback = callback.start >= 0;
     }
+    return CallbackArityError {};
 }
 
 fn check_declared_object_child(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
