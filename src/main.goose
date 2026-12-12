@@ -34864,6 +34864,15 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             advance_position(position, source, issue.start);
             append_diagnostic_position(message, path, position);
             message.text.append(issue.message);
+            if issue.octal.len > 0 {
+                message.text.append(issue.octal);
+                message.text.append("'.");
+            } else if issue.escape >= 0 {
+                let hex = "0123456789abcdef";
+                message.text.push(hex[issue.escape / 16]);
+                message.text.push(hex[issue.escape % 16]);
+                message.text.append("'.");
+            }
             message.text.push(10);
         }
         program.syntax_errors.append(message.text);

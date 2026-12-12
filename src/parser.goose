@@ -413,7 +413,12 @@ struct GrammarIssue {
     previous_property: i64 = -1,
     property: i64 = -1,
 }
-struct ParseIssue { start: i64, message: const u8[:] }
+struct ParseIssue {
+    start: i64,
+    message: const u8[:],
+    octal: const u8[:] = "",
+    escape: i64 = -1,
+}
 
 root struct Parser {
     recovered: ParseIssue[>..] = [],
@@ -421,6 +426,8 @@ root struct Parser {
     error_start: i64 = -1,
     error_message: const u8[:] = "",
     current: Token,
+    previous_minus: bool = false,
+    previous_equals: bool = false,
     list_keyword: Token,
     continuing_list: bool = false,
     list_exported: bool = false,
@@ -518,6 +525,24 @@ fn check_literal_escapes(parser: Parser&, source: const u8[:], start: i64, end: 
         if source[at] != '\\' { at += 1; continue; }
         let kind = source[at + 1];
         at += 2;
+        if decimal_digit(kind) {
+            if kind == '0' && (at == end || !decimal_digit(source[at])) { continue; }
+            let offset = at - 2;
+            if kind >= '8' {
+                parser.recovered.push(ParseIssue { start: offset, message: if kind == '8' {
+                    "TS1488: Escape sequence '\\8' is not allowed."
+                } else { "TS1488: Escape sequence '\\9' is not allowed." } });
+                continue;
+            }
+            var value = (kind - '0') as i64;
+            while at < end && at - offset < 4 && value < 32 && source[at] >= '0' && source[at] <= '7' {
+                value = value * 8 + (source[at] - '0') as i64;
+                at += 1;
+            }
+            parser.recovered.push(ParseIssue { start: offset, escape: value,
+                message: "TS1487: Octal escape sequences are not allowed. Use the syntax '\\x" });
+            continue;
+        }
         if kind != 'u' && kind != 'x' { continue; }
         let braced = kind == 'u' && at < end && source[at] == '{';
         if braced { at += 1; }
@@ -544,12 +569,45 @@ fn check_literal_escapes(parser: Parser&, source: const u8[:], start: i64, end: 
     }
 }
 
+fn check_leading_zero(parser: Parser&, source: const u8[:], number: Token) {
+    let start = number.start;
+    if source[start + 1] == '_' {
+        parser.recovered.push(ParseIssue { start: start + 1, message: "TS6188: Numeric separators are not allowed here." });
+        return;
+    }
+    if !decimal_digit(source[start + 1]) { return; }
+    var end = start + 1;
+    while end < number.end && source[end] >= '0' && source[end] <= '7' { end += 1; }
+    if end < number.end && decimal_digit(source[end]) {
+        parser.recovered.push(ParseIssue { start: start, message: "TS1489: Decimals with leading zeros are not allowed." });
+        return;
+    }
+    var first = start + 1;
+    while first + 1 < end && source[first] == '0' { first += 1; }
+    // The scanner includes a preceding minus in the suggested octal spelling.
+    parser.recovered.push(ParseIssue {
+        start: if parser.previous_minus { start - 1 } else { start },
+        message: if parser.previous_minus { "TS1121: Octal literals are not allowed. Use the syntax '-0o" }
+                 else { "TS1121: Octal literals are not allowed. Use the syntax '0o" },
+        octal: source[first..end],
+    });
+    // Legacy octal stops at the last digit, before a fraction or exponent.
+    if end < number.end {
+        parser.recovered.push(ParseIssue { start: end,
+            message: if parser.previous_equals { "TS1005: ',' expected." } else { "TS1005: ';' expected." } });
+    }
+}
+
 inline fn advance(parser: Parser&, source: const u8[:]) -> Token {
     let previous = parser.current;
     if previous.kind == TokenKind.String && previous.end > previous.start + 1 &&
        source[previous.end - 1] == source[previous.start] {
         check_literal_escapes(parser, source, previous.start + 1, previous.end - 1);
+    } else if previous.kind == TokenKind.Number && previous.end > previous.start + 1 && source[previous.start] == '0' {
+        check_leading_zero(parser, source, previous);
     }
+    parser.previous_minus = spells(source, previous, "-");
+    parser.previous_equals = spells(source, previous, "=");
     if previous.line_break { parser.consumed_line_breaks += 1; }
     if spells(source, previous, "`") {
         parser.current = scan(source, previous.end);

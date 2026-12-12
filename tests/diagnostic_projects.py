@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "legacy_numeric_literals": strict_project("""\
+00; 0005; -077; - 010; 008; 09.5; 00.3; 07e5; 0_8;
+const value: 01 = 01;
+enum E { item = 12 + 001 }
+000.toString();
+"""),
+    "legacy_escape_sequences": strict_project(r"""
+"\0"; "\1"; "\08"; "\55"; "\377"; "\777"; "\8"; "\9";
+`\01${"\02"}\003`;
+"""),
+    "modern_numeric_literals": strict_project(r"""
+const modern = [0, 0.1, 0e5, 0o77, 0xff, 0b101, 100_000, 10.01];
+const text = "\0\x00\\8";
+declare function tag(strings: TemplateStringsArray): void;
+tag`\8`;
+"""),
     "module_identifier_line_break": strict_project("var module: string;\nmodule\n'not a module'\n{}\n"),
     "missing_type_member_separators": strict_project("interface I { foo: string bar: number baz: boolean }\n"),
     "missing_parameter_separator": strict_project("function f(a b) {}\n"),

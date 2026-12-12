@@ -171,6 +171,12 @@ fn decimal_digits_end(source: const u8[:], start: i64) -> i64 {
 fn decimal_end(source: const u8[:], start: i64) -> i64 {
     var at = decimal_digits_end(source, start);
     if byte_at(source, at) == 46 {
+        // A dot after an octal integer can introduce a property access.
+        if source[start] == '0' && at > start + 1 && !decimal_digit(byte_at(source, at + 1)) {
+            var digit = start + 1;
+            while digit < at && source[digit] >= '0' && source[digit] <= '7' { digit += 1; }
+            if digit == at { return at; }
+        }
         at = decimal_digits_end(source, at + 1);
     }
     let exponent = byte_at(source, at);
