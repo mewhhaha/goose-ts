@@ -94,7 +94,8 @@ fn append_type(message: Diagnostics&, types: u8) {
     }
 }
 
-fn append_union_mismatch(message: Diagnostics&, actual: u8, expected: u8, distinct_literals: bool = false) {
+fn append_union_mismatch(message: Diagnostics&, actual: u8, expected: u8, distinct_literals: bool = false,
+                         named_target: const u8[:] = "") {
     if distinct_literals || (actual & (actual - 1)) != 0 {
         let members: u8[8] = [TYPE_UNDEFINED, TYPE_NULL, TYPE_VOID, TYPE_STRING,
                                 TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN, TYPE_NEVER];
@@ -103,7 +104,7 @@ fn append_union_mismatch(message: Diagnostics&, actual: u8, expected: u8, distin
                 message.text.append("  Type '");
                 append_type(message, member);
                 message.text.append("' is not assignable to type '");
-                append_type(message, expected);
+                if named_target.len > 0 { message.text.append(named_target); } else { append_type(message, expected); }
                 message.text.append("'.\n");
                 break;
             }
@@ -932,13 +933,14 @@ fn report_catch_annotation(message: Diagnostics&, path: const u8[:], position: D
 }
 
 fn report_primitive_alias_constraint(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                     actual: u8, expected: u8, object: bool = false) {
+                                     actual: u8, expected: u8, named_target: const u8[:] = "", distinct: bool = false) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2344: Type '");
     append_type(message, actual);
     message.text.append("' does not satisfy the constraint '");
-    if object { message.text.append("object"); } else { append_type(message, expected); }
+    if named_target.len > 0 { message.text.append(named_target); } else { append_type(message, expected); }
     message.text.append("'.\n");
+    append_union_mismatch(message, actual, expected, distinct, named_target);
 }
 
 fn report_alias_argument_count(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

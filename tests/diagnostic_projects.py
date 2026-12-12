@@ -13,6 +13,24 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "union_and_literal_call_constraints": strict_project("""\
+function needObject<T extends object>(value: T) {}
+function needNumber<T extends number>(value: T) {}
+function notNull<T extends {}>(value: T) {}
+function both<T extends string, U extends object>(left: T, right: U) {}
+declare const source: string | number;
+const bad: object = source;
+needObject(source);
+needObject<string | undefined>("x");
+needNumber<string | number>(1);
+needNumber<1>(2);
+both<number, boolean>(1, true);
+notNull(1);
+notNull(null);
+notNull<undefined>(undefined);
+const arrow = <T extends object>(value: T) => value;
+arrow(undefined);
+"""),
     "direct_generic_call_constraints": strict_project("""\
 function take<T extends object>(x: T) {}
 take(1);

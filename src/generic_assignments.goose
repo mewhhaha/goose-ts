@@ -1008,20 +1008,17 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
 
 fn check_object_requirement(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, last: i64,
                             actual: u8, offset: i64, argument: bool = false) -> bool {
-    if first < 0 || last != first + 1 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER ||
-       (actual & (actual - 1)) != 0 || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+    if first < 0 || last != first + 1 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER { return false; }
     let node .= checker.type_members[first];
-    if node.kind != TypeSyntaxKind.Name || node.keyof || !spells(source, node.token, "object") { return false; }
-    seek_diagnostic(checker, source, offset);
-    if argument {
-        append_diagnostic_position(checker.diagnostics, path, checker.position);
-        checker.diagnostics.text.append("TS2345: Argument of type '");
-        append_type(checker.diagnostics, actual);
-        checker.diagnostics.text.append("' is not assignable to parameter of type 'object'.\n");
-    } else {
-        report_named_type_mismatch(checker.diagnostics, path, checker.position, primitive_name(actual), "object");
-    }
-    checker.failed = true;
+    let empty = node.kind == TypeSyntaxKind.Object && node.end == last && !node.keyof;
+    if !empty && (node.kind != TypeSyntaxKind.Name || node.keyof || !spells(source, node.token, "object")) { return false; }
+    let types = if checker.strict_null_checks { actual } else { actual & ~TYPE_NULLISH };
+    if types == TYPE_UNKNOWN || (empty && (types & (TYPE_NULLISH | TYPE_VOID)) == 0) { return false; }
+    let target = if empty { "{}" } else { "object" };
+    var display = Diagnostics {};
+    append_type(display, types);
+    report_assignment_difference(checker, source, path, offset, display.text, target, argument);
+    append_union_mismatch(checker.diagnostics, types, TYPE_UNKNOWN, false, target);
     return true;
 }
 

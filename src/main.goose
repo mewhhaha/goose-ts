@@ -15789,15 +15789,27 @@ fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, 
 
 fn check_object_constraint(checker: Checker&, source: const u8[:], path: const u8[:],
                            first: i64, last: i64, argument: const TypeSyntax&) -> bool {
-    if last != first + 1 || argument.kind != TypeSyntaxKind.Name || argument.keyof ||
-       argument.base_end != argument.end || argument.end != argument.argument_end { return false; }
+    if last != first + 1 || argument.kind != TypeSyntaxKind.Name || argument.keyof || argument.base_end != argument.end { return false; }
     let bound .= checker.type_members[first];
-    if bound.kind != TypeSyntaxKind.Name || bound.keyof || !spells(source, bound.token, "object") { return false; }
+    let empty = bound.kind == TypeSyntaxKind.Object && bound.end == last && !bound.keyof;
+    if !empty && (bound.kind != TypeSyntaxKind.Name || bound.keyof || !spells(source, bound.token, "object")) { return false; }
     var actual = primitive_type(source, argument.token);
     if actual == TYPE_UNKNOWN { actual = literal_type(source, argument.token); }
-    if actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+    var at = argument.end;
+    while at < argument.argument_end {
+        let part .= checker.type_members[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != at + 1 { return false; }
+        var member = primitive_type(source, part.token);
+        if member == TYPE_UNKNOWN { member = literal_type(source, part.token); }
+        if member == TYPE_UNKNOWN || actual == TYPE_UNKNOWN { return false; }
+        actual |= member;
+        at += 1;
+    }
+    if !checker.strict_null_checks { actual &= ~TYPE_NULLISH; }
+    if actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (empty && (actual & (TYPE_NULLISH | TYPE_VOID)) == 0) { return false; }
     seek_diagnostic(checker, source, argument.token.start);
-    report_primitive_alias_constraint(checker.diagnostics, path, checker.position, actual, TYPE_UNKNOWN, true);
+    report_primitive_alias_constraint(checker.diagnostics, path, checker.position, actual, TYPE_UNKNOWN,
+                                      if empty { "{}" } else { "object" }, argument.end < argument.argument_end);
     checker.failed = true;
     return true;
 }
@@ -15806,7 +15818,6 @@ fn check_call_type_constraints(checker: Checker&, source: const u8[:], path: con
                                 declarations: const Declaration[:], generic: Span, call: Expression) -> bool {
     var parameter = generic.start;
     var argument = call.type_start;
-    var failed = false;
     while parameter < generic.end && argument < call.type_end {
         let type_parameter = checker.type_members[parameter];
         let type_argument = checker.type_members[argument];
@@ -15822,13 +15833,13 @@ fn check_call_type_constraints(checker: Checker&, source: const u8[:], path: con
                 seek_diagnostic(checker, source, type_argument.token.start);
                 report_primitive_alias_constraint(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
-                failed = true;
+                return true;
             }
         }
         parameter = type_parameter.end;
         argument = type_argument.argument_end;
     }
-    return failed;
+    return false;
 }
 
 fn check_imported_class_call(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -18069,7 +18080,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
                 let bound = call_parameter_bound(checker, source, arrow_generic, call, annotation);
                 if bound.start < bound.end && (primitive_constraint(source, checker.type_members, bound.start, bound.end) ||
-                   (bound.start + 1 == bound.end && spells(source, checker.type_members[bound.start].token, "object"))) {
+                   discriminant_literals(checker, source, bound) || (bound.start + 1 == bound.end &&
+                   (checker.type_members[bound.start].kind == TypeSyntaxKind.Object ||
+                    spells(source, checker.type_members[bound.start].token, "object")))) {
                     context = bound;
                     expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
                     if local_signature { allows_undefined = checker.parameters[slot].optional; }
@@ -18089,8 +18102,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 checker.failed = true;
             } else if expected == TYPE_UNKNOWN && !rest_argument && actual != TYPE_UNDEFINED {
                 check_object_requirement(checker, source, path, context.start, context.end, actual, argument.token.start, true);
-            } else if expected == TYPE_UNKNOWN && actual == TYPE_UNDEFINED && local_signature && !rest_argument &&
-                      !checker.parameters[slot].optional && checker.parameters[slot].default_value < 0 {
+            } else if expected == TYPE_UNKNOWN && actual == TYPE_UNDEFINED && !rest_argument &&
+                      ((local_signature && !checker.parameters[slot].optional && checker.parameters[slot].default_value < 0) ||
+                       (arrow_signature_known && !allows_undefined)) {
                 check_object_requirement(checker, source, path, context.start, context.end, actual, argument.token.start, true);
             }
         }
