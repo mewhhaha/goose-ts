@@ -2,6 +2,122 @@
 // string methods. Object.prototype is common to all four interfaces.
 let STRING_MEMBERS = "anchor at big blink bold charAt charCodeAt codePointAt concat endsWith fixed fontcolor fontsize includes indexOf isWellFormed italics lastIndexOf length link localeCompare match matchAll normalize padEnd padStart repeat replace replaceAll search slice small split startsWith strike sub substr substring sup toLocaleLowerCase toLocaleUpperCase toLowerCase toUpperCase toWellFormed trim trimEnd trimLeft trimRight trimStart";
 let NUMBER_MEMBERS = "toExponential toFixed toPrecision";
+let ARRAY_MEMBERS = "at concat copyWithin entries every fill filter find findIndex findLast findLastIndex flat flatMap forEach includes indexOf join keys lastIndexOf length map pop push reduce reduceRight reverse shift slice some sort splice toReversed toSorted toSpliced unshift values with";
+let DATE_MEMBERS = "getDate getDay getFullYear getHours getMilliseconds getMinutes getMonth getSeconds getTime getTimezoneOffset getUTCDate getUTCDay getUTCFullYear getUTCHours getUTCMilliseconds getUTCMinutes getUTCMonth getUTCSeconds setDate setFullYear setHours setMilliseconds setMinutes setMonth setSeconds setTime setUTCDate setUTCFullYear setUTCHours setUTCMilliseconds setUTCMinutes setUTCMonth setUTCSeconds toDateString toISOString toJSON toLocaleDateString toLocaleTimeString toTimeString toUTCString";
+
+fn standard_member_names(name: const u8[:]) -> const u8[:] {
+    if name == "Array" || name == "ReadonlyArray" { return ARRAY_MEMBERS; }
+    if name == "Promise" { return "catch finally then"; }
+    if name == "PromiseLike" { return "then"; }
+    if name == "Date" { return DATE_MEMBERS; }
+    if name == "RegExp" { return "compile dotAll exec flags global hasIndices ignoreCase lastIndex multiline source sticky test unicode unicodeSets"; }
+    if name == "Map" { return "clear delete entries forEach get getOrInsert getOrInsertComputed has keys set size values"; }
+    if name == "Set" { return "add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys size symmetricDifference union values"; }
+    return "";
+}
+
+fn field_suggestion(checker: Checker&, source: const u8[:], fields: Span, name: const u8[:]) -> i64 {
+    var closest = -1;
+    var distance = (name.len * 2 / 5 + 1) * 10;
+    var at = fields.start;
+    while at < fields.end {
+        let field .= checker.type_members[at];
+        if field.end <= at || field.end > fields.end { break; }
+        if field.kind == TypeSyntaxKind.ObjectProperty {
+            let candidate = object_member_name(source, field.token);
+            let score = property_spelling_distance(name, candidate, distance);
+            if score < distance { distance = score; closest = at; }
+        }
+        at = field.end;
+    }
+    return closest;
+}
+
+// For a union, identify the first constituent without the member. Leave
+// unresolved or augmented declarations to their own member lookup.
+fn check_structural_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           receiver: i64, annotation: Span, token: Token) -> bool {
+    let name = source[token.start..token.end];
+    if object_prototype_property(name) || !unrefined_object_receiver(checker, source, checker.declarations,
+                                                                    checker.expressions, owner, receiver) { return false; }
+    let nodes = checker.type_members;
+    var display = Diagnostics {};
+    var missing = Span { start: 0, end: 0 };
+    var suggestion = "";
+    var closest = -1;
+    var count = 0;
+    var present = false;
+    var composite = false;
+    var at = annotation.start;
+    while at < annotation.end {
+        let part .= nodes[at];
+        if part.intersection || part.keyof || part.end <= at || part.end > annotation.end { return false; }
+        let span = Span { start: at, end: part.end };
+        let type_name = source[part.token.start..part.token.end];
+        if part.end == at + 1 && (type_name == "null" || type_name == "undefined") { at = part.end; continue; }
+        var candidates = "";
+        var absent = false;
+        if part.base_end < part.end && nodes[part.base_end].kind == TypeSyntaxKind.ArraySuffix {
+            if contains(checker.aliases, "Array") || contains(checker.aliases, "ReadonlyArray") ||
+               global_binding(checker, "Array").has_type || global_binding(checker, "ReadonlyArray").has_type { return false; }
+            candidates = ARRAY_MEMBERS;
+            composite = true;
+        } else if part.base_end != part.end { return false; }
+        else if part.kind == TypeSyntaxKind.Object {
+            let presence, _ = object_property_presence(checker, source, checker.declarations, span, name, 12);
+            if presence == PropertyPresence.Unknown { return false; }
+            absent = presence == PropertyPresence.Missing;
+            composite = true;
+        } else if part.kind == TypeSyntaxKind.Name && (type_name == "object" || type_name == "Object") {
+            if type_name == "Object" && (!unshadowed_standard_type(checker, source, part.token) ||
+                                         global_binding(checker, type_name).has_type) { return false; }
+            absent = true;
+            composite = true;
+        } else if part.kind == TypeSyntaxKind.Name && primitive_type(source, part.token) != TYPE_UNKNOWN {
+            candidates = primitive_members(primitive_type(source, part.token));
+            absent = candidates.len == 0;
+        } else if part.kind == TypeSyntaxKind.Generic || part.kind == TypeSyntaxKind.Name {
+            candidates = standard_member_names(type_name);
+            if candidates.len == 0 || !unshadowed_standard_type(checker, source, part.token) ||
+               global_binding(checker, type_name).has_type { return false; }
+            composite = true;
+        } else { return false; }
+        if candidates.len > 0 { absent = !contains_sorted_name(candidates, name); }
+        if !absent {
+            if part.end == annotation.end && count == 0 { return false; }
+            present = true;
+        }
+        if count > 0 { display.text.append(" | "); }
+        let begin = display.text.len;
+        if part.kind == TypeSyntaxKind.Name && part.end == at + 1 { display.text.append(type_name); }
+        else if !append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) { return false; }
+        if absent && missing.end == 0 {
+            missing = Span { start: begin, end: display.text.len };
+            if candidates.len > 0 { suggestion = primitive_suggestion(name, candidates); }
+            else if part.kind == TypeSyntaxKind.Object {
+                closest = field_suggestion(checker, source, Span { start: at + 1, end: part.end }, name);
+            }
+        }
+        count += 1;
+        at = part.end;
+    }
+    if !composite || missing.end == 0 { return false; }
+    // A member path may have its own guard independently of the root binding.
+    if present && checker.expressions[ungroup(checker.expressions, receiver)].kind != ExpressionKind.Leaf { return false; }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                            if count > 1 { "" } else if closest >= 0 { object_member_name(source, nodes[closest].token) }
+                            else { suggestion });
+    if count > 1 {
+        checker.diagnostics.text.append("  Property '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("' does not exist on type '");
+        checker.diagnostics.text.append(display.text[missing.start..missing.end]);
+        checker.diagnostics.text.append("'.\n");
+    }
+    checker.failed = true;
+    return true;
+}
 
 // Missing properties are displayed in declaration order. Exclude members
 // inherited from Object, and count only augmentations in the selected libs.

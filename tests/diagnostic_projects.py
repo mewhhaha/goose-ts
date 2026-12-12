@@ -779,6 +779,27 @@ type Invalid = any[[]];
 type UnknownKey = any[unknown];
 type Valid = any[string | number];
 """),
+    "structural_property_access": strict_project("""\
+declare const entry: {test: string} | {};
+if (`test` in entry) entry.test.slice(0);
+declare function delegate(method: (...args: any[]) => any): void;
+delegate(function (first, second) { first.node; second.node; });
+function inspect(item: { name: string }, items: number[], value: string | Promise<string>) {
+    item.nme;
+    item.missing = 1;
+    if ("missing" in item) item.missing;
+    items.lenght;
+    items.missing = 1;
+    value.then(() => {});
+    if (typeof value !== "string") value.then(() => {});
+}
+function visit(arg: { rows: number[] | string }) {
+    if (Array.isArray(arg.rows)) arg.rows.map(n => n);
+}
+declare const date: Date, lookup: Map<number, string>;
+date.wrong;
+lookup.wrong;
+"""),
     "repeated_generic_argument_results": strict_project("""\
 declare function choose<T>(a: T, b: T): T;
 declare function bounded<T extends number>(a: T, b: T): T;

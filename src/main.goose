@@ -3470,6 +3470,11 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
                 if context >= 0 {
                     start = context + 1;
                     end = checker.type_members[context].end;
+                    if checker.type_members[context].rest && !expressions[arrow].rest {
+                        let element = array_element_annotation(checker, source, start, end);
+                        start = element.start;
+                        end = element.end;
+                    }
                 } else if !expressions[arrow].rest && expressions[arrow].binding < 0 {
                     let element = contextual_array_element_annotation(checker, expressions, arrow);
                     start = element.start;
@@ -3981,6 +3986,16 @@ fn module_const_reference(checker: Checker&, source: const u8[:], expressions: c
     return if binding >= 0 && spells(source, checker.declarations[binding].keyword, "const") { binding } else { -1 };
 }
 
+fn presence_key(expression: const Expression&) -> Token {
+    if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.String { return expression.token; }
+    if expression.kind == ExpressionKind.Template && expression.left < 0 {
+        var key = expression.token;
+        key.kind = TokenKind.String;
+        return key;
+    }
+    return Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+}
+
 fn push_module_property_guard(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                               owner: i64, condition: i64, truthy: bool) {
     var index = ungroup(expressions, condition);
@@ -3991,12 +4006,12 @@ fn push_module_property_guard(checker: Checker&, source: const u8[:], expression
     }
     let test .= expressions[index];
     if !present || test.kind != ExpressionKind.Binary || !spells(source, test.token, "in") { return; }
-    let key .= expressions[ungroup(expressions, test.left)];
-    if key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.String { return; }
+    let key = presence_key(expressions[ungroup(expressions, test.left)]);
+    if key.kind == TokenKind.End { return; }
     let symbol = module_const_reference(checker, source, expressions, owner, test.right);
     if symbol >= 0 {
         let slot = checker.module_property_guard_count;
-        let entry = ModulePropertyGuard { symbol: symbol, key: key.token };
+        let entry = ModulePropertyGuard { symbol: symbol, key: key };
         if slot == checker.module_property_guards.len { checker.module_property_guards.push(entry); }
         else { checker.module_property_guards[slot] = entry; }
         checker.module_property_guard_count += 1;
@@ -6282,6 +6297,7 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
                                expressions: const Expression[:], owner: i64, receiver: i64) {
     if start >= end { return; }
     let syntax .= checker.type_members[start];
+    if check_structural_member(checker, source, path, owner, receiver, Span { start: start, end: end }, token) { return; }
     if syntax.kind == TypeSyntaxKind.Generic || syntax.end < end {
         let annotation = Span { start: start, end: end };
         let branch = if syntax.end == end { annotation } else { nonnull_union_constituent(checker, source, annotation) };
@@ -11851,9 +11867,9 @@ fn stable_guard_receiver(checker: Checker&, source: const u8[:],
 fn narrow_property_presence(checker: Checker&, source: const u8[:], function: const Declaration&,
                             expressions: const Expression[:], expression: const Expression&, truthy: bool,
                             aliased: bool = false) {
-    let key .= expressions[ungroup(expressions, expression.left)];
-    if key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.String ||
-       !plain_discriminant_literal(source, key.token) || object_prototype_property(object_member_name(source, key.token)) { return; }
+    let key = presence_key(expressions[ungroup(expressions, expression.left)]);
+    if key.kind == TokenKind.End || !plain_discriminant_literal(source, key) ||
+       object_prototype_property(object_member_name(source, key)) { return; }
     let receiver = ungroup(expressions, expression.right);
     let root = member_path_root(source, expressions, receiver, true);
     if root < 0 { return; }
@@ -11862,7 +11878,7 @@ fn narrow_property_presence(checker: Checker&, source: const u8[:], function: co
     var fact = checker.flow_facts[slot];
     if fact.discriminant >= 0 { return; }
     fact.discriminant = checker.flow_discriminants.len as i32;
-    checker.flow_discriminants.push(DiscriminantFilter { key: key.token, exclude: !truthy, property_presence: true,
+    checker.flow_discriminants.push(DiscriminantFilter { key: key, exclude: !truthy, property_presence: true,
                                                       receiver: if receiver == root { -1 } else { receiver } });
     write_flow(checker, slot, fact);
 }
