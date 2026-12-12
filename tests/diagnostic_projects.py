@@ -13,6 +13,30 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "dom_observer_callbacks": strict_project("""\
+new IntersectionObserver((entries, observer) => {
+    const text: string = entries.length;
+    const size: number = observer.rootMargin;
+    entries.forEach(entry => {
+        const valid: boolean = entry.isIntersecting;
+        const invalid: string = entry.time;
+    });
+    entries[0].missing;
+    observer.disconnect();
+});
+new ResizeObserver(([entry]) => {
+    const bad: string = entry.contentRect.width;
+    const valid: number = entry.contentBoxSize.length;
+});
+new MutationObserver((records, observer) => {
+    const wrong: number = records[0].type;
+    records.some(record => {
+        const text: string = record.oldValue;
+        return record.addedNodes.length > 0;
+    });
+    observer.disconnect();
+});
+"""),
     "query_callback_returns_and_arity": strict_project("""\
 function original(x: number): number { return x; }
 const invalid: typeof original = x => "wrong";

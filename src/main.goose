@@ -4,6 +4,7 @@ import diagnostics;
 import comparisons;
 import primitive_members;
 import query_callbacks;
+import dom_observers;
 import type_identity;
 import generic_assignments;
 import class_contracts;
@@ -891,6 +892,8 @@ struct IterationElement {
 
 struct ArrayCallbackContext {
     parameters: i64 = 0,
+    observer: ObserverKind = ObserverKind.None,
+    observer_element: ObserverKind = ObserverKind.None,
     element: u8 = TYPE_UNKNOWN,
     format_part: bool = false,
     typed_array: bool = false,
@@ -1854,6 +1857,7 @@ root struct Checker {
     array_property_function_stack: i64[>..<] = [],
     iteration_annotation_stack: i64[>..<] = [],
     dom_event_scopes: i64 = 0,
+    has_observer_context: bool = false,
     has_request_context: bool = false,
     contextual_row_scopes: i64 = 0,
     binding_function_expression: i64 = -1,
@@ -16969,6 +16973,10 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
         array_context.compare_elements = compare_elements;
         array_context.element = element;
         array_context.literal_source = callee.left as i32;
+        if checker.has_observer_context {
+            let observed = observer_value(checker, source, owner, receiver);
+            if observed.entries { array_context.observer_element = observed.kind; }
+        }
         if guard_any { array_context.untyped_element = UntypedKind.Any; }
         else if element == TYPE_UNKNOWN {
             if expressions[receiver].kind == ExpressionKind.Call {
@@ -17880,6 +17888,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 array_context.parameters = 1;
                 array_context.element_annotation = annotation;
                 array_context.element = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
+            }
+        }
+        if report && call.construct && index == 0 && !call.spread_arguments && (checker.libraries & LIB_DOM) != 0 &&
+           callee.kind == ExpressionKind.Leaf && expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
+            let kind = observer_constructor(checker, source, owner, callee_index);
+            if kind != ObserverKind.None {
+                checker.has_observer_context = true;
+                array_context.parameters = 2;
+                array_context.second_element = TYPE_UNKNOWN;
+                array_context.observer = kind;
+                array_context.nested_element = InferenceShape { kind: InferenceShapeKind.Array };
             }
         }
         if report && builtin_promise && index == 0 && !call.spread_arguments {
@@ -25225,6 +25244,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if property == TYPE_UNKNOWN && checker.dom_event_scopes > 0 {
             property = dom_event_property_type(checker, source, expressions, owner, expression);
         }
+        if property == TYPE_UNKNOWN && checker.has_observer_context && expression.kind == ExpressionKind.Property {
+            property = observer_property(checker, source, path, owner, expression, report);
+        }
         if property == TYPE_UNKNOWN && checker.declared_context_scopes > 0 {
             let member = declared_contextual_property(checker, source, owner, index, 12);
             property = declared_primitive_type(checker, member);
@@ -25695,6 +25717,10 @@ fn contextual_literal_union(checker: Checker&, source: const u8[:], expressions:
     if value.kind == ExpressionKind.Property {
         key = object_member_name(source, value.token);
         index = ungroup(expressions, value.left);
+        if checker.has_observer_context && key == "type" {
+            let record = observer_value(checker, source, owner, index);
+            if record.kind == ObserverKind.Mutation && !record.controller && !record.entries { return true; }
+        }
         value = expressions[index];
     }
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return false; }
