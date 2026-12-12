@@ -898,6 +898,7 @@ struct ArrayCallbackContext {
     format_part: bool = false,
     typed_array: bool = false,
     mapped_element: u8 = TYPE_UNKNOWN,
+    typed_from_result: u8 = TYPE_UNKNOWN,
     second_element: u8 = TYPE_NUMBER,
     unknown_element: bool = false,
     unknown_second_element: bool = false,
@@ -6924,10 +6925,45 @@ recursive fn collection_binding_annotation(checker: Checker&, source: const u8[:
     return Span { start: 0, end: 0 };
 }
 
+recursive fn inferred_set_element(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                  owner: i64, iterable: i64, limit: i64, iterator: bool = true) -> bool, u8 {
+    if (checker.libraries & LIB_COLLECTIONS) == 0 { return false, TYPE_UNKNOWN; }
+    var index = ungroup(expressions, iterable);
+    var bound = limit;
+    loop {
+        let value .= expressions[index];
+        if value.kind == ExpressionKind.Leaf {
+            index = prior_const_initializer(checker, source, expressions, owner, index, min(bound, value.token.start));
+            if index < 0 { return false, TYPE_UNKNOWN; }
+            bound = min(bound, value.token.start);
+            continue;
+        }
+        if value.kind != ExpressionKind.Call || value.spread_arguments || value.type_arguments != 0 { return false, TYPE_UNKNOWN; }
+        if !value.construct && iterator && value.alternate == 0 {
+            let callee .= expressions[ungroup(expressions, value.left)];
+            if callee.kind != ExpressionKind.Property || (!spells(source, callee.token, "values") &&
+               !spells(source, callee.token, "keys")) { return false, TYPE_UNKNOWN; }
+            index = ungroup(expressions, callee.left);
+            continue;
+        }
+        if !value.construct || value.alternate != 1 || value.token.start >= bound ||
+           !standard_static_receiver(checker, source, checker.declarations, expressions, owner, value.left, "Set") {
+            return false, TYPE_UNKNOWN;
+        }
+        let input = expressions[value.right].left;
+        let known, types = array_callback_receiver(checker, source, checker.declarations, expressions, owner, input, value.token.start);
+        if known { return true, types; }
+        if string_receiver(checker, source, checker.declarations, expressions, owner, input, value.token.start) {
+            return true, TYPE_STRING;
+        }
+        return false, TYPE_UNKNOWN;
+    }
+}
+
 recursive fn collection_element_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                                     expressions: const Expression[:], owner: i64, iterable: i64) -> bool, u8 {
+                                     expressions: const Expression[:], owner: i64, iterable: i64, limit: i64) -> bool, u8 {
     let members = collection_iteration(checker, source, declarations, expressions, owner, iterable);
-    if members.first.start == members.first.end { return false, TYPE_UNKNOWN; }
+    if members.first.start == members.first.end { return inferred_set_element(checker, source, expressions, owner, iterable, limit); }
     if members.second.start < members.second.end { return true, TYPE_UNKNOWN; }
     return true, resolve_annotation(checker, source, declarations, checker.type_members, members.first.start, members.first.end);
 }
@@ -10480,7 +10516,7 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
                 var spread = TYPE_UNKNOWN;
                 known, spread = array_callback_receiver(checker, source, declarations, expressions, owner, element.left, initializer_limit);
                 if !known {
-                    known, spread = collection_element_type(checker, source, declarations, expressions, owner, element.left);
+                    known, spread = collection_element_type(checker, source, declarations, expressions, owner, element.left, initializer_limit);
                 }
                 if !known { return true, TYPE_UNKNOWN; }
                 types = union_types(types, spread);
@@ -10536,7 +10572,7 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
                 let known, element = array_callback_receiver(checker, source, declarations, expressions, owner,
                                                               input, initializer_limit);
                 if known { return true, element; }
-                let collection, types = collection_element_type(checker, source, declarations, expressions, owner, input);
+                let collection, types = collection_element_type(checker, source, declarations, expressions, owner, input, initializer_limit);
                 if collection { return true, types; }
                 if string_receiver(checker, source, declarations, expressions, owner, input) { return true, TYPE_STRING; }
             }
@@ -15019,10 +15055,55 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
     return OverloadMismatch {};
 }
 
-fn report_overload_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], mismatch: OverloadMismatch) {
-    seek_diagnostic(checker, source, mismatch.offset);
+fn begin_last_overload_error(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64) {
+    seek_diagnostic(checker, source, offset);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
     checker.diagnostics.text.append("TS2769: No overload matches this call.\n  The last overload gave the following error.\n    ");
+    checker.failed = true;
+}
+
+fn check_typed_from_result(checker: Checker&, source: const u8[:], path: const u8[:], arrow: const Expression&,
+                           context: const ArrayCallbackContext&, actual: u8) {
+    let expected = context.typed_from_result;
+    if actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { return; }
+    if arrow.body < 0 && expected != TYPE_BIGINT {
+        report_overload_mismatch(checker, source, path, OverloadMismatch {
+            offset: expression_start(checker.expressions, arrow.left), actual: actual, expected: expected, nested: true,
+        });
+        return;
+    }
+    if context.element == TYPE_UNKNOWN { return; }
+    var signature = Diagnostics {};
+    var parameter = arrow.right;
+    var position = 0;
+    while parameter >= 0 {
+        let param .= checker.expressions[parameter];
+        if param.binding >= 0 || param.rest || param.left != param.alternate || position >= 2 { return; }
+        if position > 0 { signature.text.append(", "); }
+        append_token(source, param.token, signature.text);
+        signature.text.append(": ");
+        append_type(signature, if position == 0 { context.element } else { TYPE_NUMBER });
+        position += 1;
+        parameter = param.right;
+    }
+    begin_last_overload_error(checker, source, path, arrow.token.start);
+    checker.diagnostics.text.append("Argument of type '(");
+    checker.diagnostics.text.append(signature.text);
+    checker.diagnostics.text.append(") => ");
+    append_type(checker.diagnostics, actual);
+    checker.diagnostics.text.append("' is not assignable to parameter of type '(v: ");
+    append_type(checker.diagnostics, context.element);
+    checker.diagnostics.text.append(", k: number) => ");
+    append_type(checker.diagnostics, expected);
+    checker.diagnostics.text.append("'.\n      Type '");
+    append_type(checker.diagnostics, actual);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    append_type(checker.diagnostics, expected);
+    checker.diagnostics.text.append("'.\n");
+}
+
+fn report_overload_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], mismatch: OverloadMismatch) {
+    begin_last_overload_error(checker, source, path, mismatch.offset);
     checker.diagnostics.text.append(if mismatch.nested { "Type '" } else { "Argument of type '" });
     if mismatch.binding_owner >= 0 {
         let target = Span { start: mismatch.literal, end: mismatch.literal_end };
@@ -17051,6 +17132,13 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
             array_context.second_element = TYPE_UNKNOWN;
             array_context.unknown_element = true;
             array_context.unknown_second_element = true;
+        } else {
+            let set, types = inferred_set_element(checker, source, expressions, owner, callee.left, callee.token.start, false);
+            if set {
+                array_context.parameters = 3;
+                array_context.element = types;
+                array_context.second_element = types;
+            }
         }
     }
 }
@@ -17946,14 +18034,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
             imported_context = checker.string_replacer_context;
         }
-        if report && index == 1 && !call.spread_arguments && !call.construct && !handled_callee &&
-           callee.kind == ExpressionKind.Property && spells(source, callee.token, "from") &&
-           (checker.libraries & LIB_ITERABLE) != 0 &&
-           standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Array") {
+        let from = report && index == 1 && !call.spread_arguments && !call.construct && !handled_callee &&
+                   callee.kind == ExpressionKind.Property && spells(source, callee.token, "from") &&
+                   (checker.libraries & LIB_ITERABLE) != 0;
+        let typed_from = if from { typed_array_constructor(checker, source, expressions, owner, callee.left) } else { TYPE_UNKNOWN };
+        if from && (typed_from != TYPE_UNKNOWN ||
+           standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Array")) {
             let input = expressions[call.right].left;
             let known, element = array_callback_receiver(checker, source, declarations, expressions, owner, input);
             array_context.parameters = 2;
-            if call.type_arguments == 2 {
+            array_context.typed_from_result = typed_from;
+            if call.type_arguments == 2 || (typed_from != TYPE_UNKNOWN && call.type_arguments == 1) {
                 let first = call.type_start;
                 array_context.element_annotation = Span { start: first, end: checker.type_members[first].argument_end };
                 array_context.element = resolve_annotation(checker, source, declarations, checker.type_members,
@@ -17977,8 +18068,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     array_context.element = resolve_annotation(checker, source, declarations, checker.type_members,
                                                                iteration.first.start, iteration.first.end);
                 } else if iteration.first.start == iteration.first.end && call.type_arguments == 0 {
-                    array_context.unknown_element = untyped_call_value(checker, source, declarations, expressions,
-                                                                      owner, input, 16, true);
+                    let set, types = inferred_set_element(checker, source, expressions, owner, input, argument.token.start);
+                    if set { array_context.element = types; }
+                    else {
+                        array_context.unknown_element = untyped_call_value(checker, source, declarations, expressions,
+                                                                          owner, input, 16, true);
+                    }
                 }
             }
             array_context.unknown_element = array_context.unknown_element ||
@@ -24625,6 +24720,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
             }
+        }
+        if array_context.typed_from_result != TYPE_UNKNOWN && !expression.generator && !expression.async_function &&
+           expression.type_start == expression.type_end {
+            check_typed_from_result(checker, source, path, expression, array_context, return_types);
         }
         if !expression.generator && expression.type_start == expression.type_end &&
            (query_result.types != TYPE_UNKNOWN || query_result.response) {

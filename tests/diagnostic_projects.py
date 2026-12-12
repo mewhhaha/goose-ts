@@ -13,6 +13,28 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inferred_set_iteration": strict_project("""\
+const items = new Set(["abc"]);
+items.forEach((value, key) => {
+    const wrong: number = value;
+    const same: string = key;
+});
+[...items].forEach(value => { const wrong: number = value; });
+Array.from(items.values()).map(value => { const wrong: number = value; });
+Uint8Array.from(items, value => { const wrong: number = value; return Number(value); });
+"""),
+    "typed_array_from_mapper": strict_project("""\
+const bytes = Uint8Array.from(atob("YQ=="), ch => ch.charCodeAt(0));
+Int32Array.from<string>(["3"], (value, index) => {
+    const invalid: number = value;
+    const text: string = index;
+    return parseInt(value);
+});
+Uint8Array.from("abc", s => s);
+Uint8Array.from([1], n => { return "invalid"; });
+BigInt64Array.from([1, 2], n => BigInt(n));
+BigInt64Array.from([1, 2], n => n);
+"""),
     "dom_observer_callbacks": strict_project("""\
 new IntersectionObserver((entries, observer) => {
     const text: string = entries.length;
