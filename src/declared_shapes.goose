@@ -1419,15 +1419,33 @@ fn ambient_class_view(checker: Checker&, origin: i64, caller: DeclaredType, type
     return instantiate_declared_signature(checker, view, bound, Span { start: returned + 1, end: members[returned].end });
 }
 
-fn ambient_receiver_type(checker: Checker&, source: const u8[:], owner: i64, index: i64, view: DeclaredType) -> DeclaredType {
+recursive fn ambient_receiver_type(checker: Checker&, source: const u8[:], owner: i64, index: i64,
+                                   view: DeclaredType, remaining: i64 = 8) -> DeclaredType {
+    if remaining <= 0 { return DeclaredType {}; }
     if view.file == checker.file_id && view.syntax.start < view.syntax.end {
         let node .= checker.type_members[view.syntax.start];
-        if (node.kind == TypeSyntaxKind.Name || node.kind == TypeSyntaxKind.Generic) && node.base_end == view.syntax.end {
-            let binding = get(checker.imports, source[node.token.start..node.token.end]);
-            if binding != null && binding.member.has_type {
-                return ambient_class_view(checker, binding.member.ambient_instance, view,
-                                          Span { start: view.syntax.start + 1, end: view.syntax.end });
+        if node.keyof || node.base_end != view.syntax.end { return DeclaredType {}; }
+        let name = source[node.token.start..node.token.end];
+        if node.kind == TypeSyntaxKind.Name {
+            let formal = declared_type_parameter(checker, view, name, view.owner);
+            if formal >= 0 {
+                let constraint = declared_type_slice(view, formal + 1, checker.type_members[formal].base_end);
+                if constraint.file < 0 { return DeclaredType {}; }
+                return ambient_receiver_type(checker, source, owner, index, constraint, remaining - 1);
             }
+        }
+        let binding = get(checker.imports, name);
+        if binding == null || local_type_alias(checker, name, node.token.start) >= 0 { return DeclaredType {}; }
+        var first = view.syntax.start + 1;
+        if node.kind == TypeSyntaxKind.Qualified {
+            while first < view.syntax.end && checker.type_members[first].kind == TypeSyntaxKind.QueryProperty { first += 1; }
+            let scope = Span { start: binding.namespace_start, end: binding.namespace_end };
+            let member, found .= qualified_namespace_member(checker, source, checker.type_members, scope, view.syntax.start + 1, first);
+            if found && member.has_type {
+                return ambient_class_view(checker, member.ambient_instance, view, Span { start: first, end: view.syntax.end });
+            }
+        } else if (node.kind == TypeSyntaxKind.Name || node.kind == TypeSyntaxKind.Generic) && binding.member.has_type {
+            return ambient_class_view(checker, binding.member.ambient_instance, view, Span { start: first, end: view.syntax.end });
         }
         return DeclaredType {};
     }
@@ -1441,6 +1459,13 @@ fn ambient_receiver_type(checker: Checker&, source: const u8[:], owner: i64, ind
     let call .= expressions[at];
     if call.kind != ExpressionKind.Call { return DeclaredType {}; }
     let member = imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+    if member.ambient_instance < 0 && !call.construct {
+        let argument, invoked = inferred_generic_argument(checker, source, checker.declarations, expressions, owner, call);
+        if argument >= 0 && !invoked {
+            let argument_type = declared_value_type(checker, source, owner, argument, remaining - 1);
+            return ambient_receiver_type(checker, source, owner, argument, argument_type, remaining - 1);
+        }
+    }
     if member.ambient_instance < 0 || member.construct_only != call.construct { return DeclaredType {}; }
     var factory = member.ambient_factory;
     if factory >= 0 && member.ambient_overloads.start >= 0 && checker.all_type_members[member.ambient_instance].arguments > 0 {

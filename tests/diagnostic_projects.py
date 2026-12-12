@@ -36,8 +36,20 @@ declare module "transport" {
     export function open<C extends typeof Packet = typeof Packet>(): Stream<C>;
 }
 """,
+            "wrap.ts": """\
+import type * as Transport from "transport";
+export function wrap<T extends Transport.Stream>(stream: T): T {
+    stream.on("packet", x => { const name: number = x.text; });
+    return stream;
+}
+""",
             "main.ts": """\
 import { Stream, open, Packet } from "transport";
+import * as Transport from "transport";
+import { wrap } from "./wrap";
+declare const other: Transport.Stream;
+other.on("value", x => { const g: number = x; });
+wrap(open()).on("log", x => { const h: number = x; });
 const stream = open();
 declare function accept(text: string): void;
 stream.on("packet", x => { x.text && accept(x.text); accept(x.text); });
