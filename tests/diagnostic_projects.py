@@ -13,6 +13,70 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "script_global_receiver": strict_project("""\
+var visible = 1;
+const hidden = true;
+const value: string = this.visible;
+this.hidden;
+this["missing"];
+for (this.unknown in {}) {}
+this = 1;
+namespace Outer { this.unknown; }
+enum Numbers { Initial = this }
+class Example { [this.id()]() {} id() { return 1; } }
+"""),
+    "chained_update_syntax": strict_project("""\
+let n = 0;
+++n++;
+--n--;
+n++--;
+const bad = ++n++;
+f(n++++);
+"""),
+    "import_meta_global_augmentation": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"module":"esnext"},"files":["main.ts"]}',
+            "main.ts": """\
+declare global { interface ImportMeta { label?: string } }
+if (import.meta.label) { console.log(import.meta.label); }
+""",
+        },
+    ),
+    "global_augmentation_placement": strict_project("""\
+global { interface A {} }
+namespace Outer {
+    global { interface B {} }
+    export declare module "nested-api" {}
+}
+declare namespace Ambient {
+    global { interface C {} }
+    module "another-api" {}
+}
+"""),
+    "exported_augmentations": strict_project("""\
+export declare module "missing-augmentation-target" {}
+export declare global { interface X {} }
+global { interface Y {} }
+"""),
+    "invalid_iteration_targets": strict_project("""\
+declare const source: any;
+declare function numeric(): number;
+declare function text(): string;
+declare const obj: { prop: string };
+let counter = 0;
+for (text() in source) {}
+for (numeric() in source) {}
+for (counter++ of source) {}
+for (missing = 1 in unknownKeys) {}
+for (new Missing() in source) {}
+for (obj?.prop in source) {}
+for (obj?.prop of source) {}
+for ([""] of [[""]]) {}
+for (this in source) {}
+for (undefined of source) {}
+"""),
     "ambient_generic_listener_aliases": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

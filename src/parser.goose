@@ -441,6 +441,7 @@ root struct Parser {
     ambient_namespace: bool = false,
     consumed_line_breaks: i64 = 0,
     has_flow: bool = false,
+    has_import_meta: bool = false,
     has_exponent: bool = false,
     await_allowed: bool = false,
     await_parameter: bool = false,
@@ -1260,11 +1261,13 @@ recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Tok
     });
 }
 
-recursive fn parse_sequence(parser: Parser&, source: const u8[:]) -> i64 {
-    var left = parse_expression(parser, source, 1);
+enum ExpressionEnd { Statement, List, Group, ForUpdate }
+
+recursive fn parse_sequence(parser: Parser&, source: const u8[:], terminator: ExpressionEnd = ExpressionEnd.Statement) -> i64 {
+    var left = parse_expression(parser, source, 1, true, terminator);
     while left >= 0 && spells(source, parser.current, ",") {
         let comma = advance(parser, source);
-        let right = parse_expression(parser, source, 1);
+        let right = parse_expression(parser, source, 1, true, terminator);
         if right < 0 { return -1; }
         left = add_expression(parser, Expression { kind: ExpressionKind.Binary, token: comma, left: left, right: right });
     }
@@ -1364,7 +1367,8 @@ fn recover_literal(parser: Parser&, source: const u8[:]) {
     }
 }
 
-recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64, allow_in: bool = true) -> i64 {
+recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64, allow_in: bool = true,
+                              terminator: ExpressionEnd = ExpressionEnd.Statement) -> i64 {
     let start_position = parser.current.start;
     let decorators = if spells(source, parser.current, "@") { parse_decorators(parser, source) } else { -1 };
     if decorators == -2 || (decorators >= 0 && !spells(source, parser.current, "class")) { return -1; }
@@ -1759,7 +1763,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         left = parse_template(parser, source, first);
         if left < 0 { return -1; }
     } else if spells(source, first, "(") {
-        let inner = parse_sequence(parser, source);
+        let inner = parse_sequence(parser, source, ExpressionEnd.Group);
         if inner < 0 { return -1; }
         if !spells(source, parser.current, ")") {
             return syntax_error(parser, parser.current.start, "TS1005: ')' expected.");
@@ -1771,6 +1775,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
     } else if update_operator(source, first) {
         let operand = parse_expression(parser, source, PRECEDENCE_UNARY);
         if operand < 0 { return -1; }
+        let nested .= parser.expressions[operand];
+        if nested.kind == ExpressionKind.Update {
+            if nested.prefix_update {
+                parser.recovered.push(ParseIssue { start: nested.token.start, message: "TS1109: Expression expected." });
+            } else { recover_update_operator(parser, source, nested.token, terminator); }
+        }
         left = add_expression(parser, Expression {
             kind: ExpressionKind.Update, token: first, left: operand, prefix_update: true,
         });
@@ -1900,6 +1910,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 spells(source, name, "enum") || spells(source, name, "interface")) {
                 return syntax_error(parser, separator_end, "TS1003: Identifier expected.");
             }
+            if !optional && spells(source, name, "meta") && parser.expressions[left].kind == ExpressionKind.Leaf &&
+               spells(source, parser.expressions[left].token, "import") { parser.has_import_meta = true; }
             left = add_expression(parser, Expression {
                 kind: ExpressionKind.Property, token: name, left: left, optional: optional,
             });
@@ -1923,7 +1935,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                     advance(parser, source);
                     spread_arguments = true;
                 }
-                let argument = parse_expression(parser, source, 1);
+                let argument = parse_expression(parser, source, 1, true, ExpressionEnd.List);
                 if argument < 0 { return -1; }
                 let next = add_expression(parser, Expression {
                     kind: ExpressionKind.Argument, token: start, left: argument,
@@ -1969,6 +1981,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         }
         if !parser.current.line_break && update_operator(source, parser.current) {
             let operator = advance(parser, source);
+            if parser.expressions[left].kind == ExpressionKind.Update { recover_update_operator(parser, source, operator, terminator); }
             left = add_expression(parser, Expression { kind: ExpressionKind.Update, token: operator, left: left });
             continue;
         }
@@ -1980,7 +1993,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if assignment_operator(source, candidate) != 0 {
                 parser.current = candidate;
                 let operator = advance(parser, source);
-                let right = parse_expression(parser, source, 1, allow_in);
+                let right = parse_expression(parser, source, 1, allow_in, terminator);
                 if right < 0 { return -1; }
                 parser.has_flow = true;
                 return add_expression(parser, Expression {
@@ -3108,7 +3121,7 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     if spells(source, parser.current, "=") {
         advance(parser, source);
         let start = parser.current.start;
-        binding.initializer = parse_expression(parser, source, 1, !for_initializer);
+        binding.initializer = parse_expression(parser, source, 1, !for_initializer, ExpressionEnd.List);
         if binding.initializer < 0 { return binding, false; }
         if spells(source, parser.current, ":") {
             recover_syntax(parser, "TS1005: ',' expected.");
@@ -3590,6 +3603,25 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     return statement;
 }
 
+// A second update starts a new expression. A parenthesized inner
+// expression is checked as an invalid write target instead.
+fn recover_update_operator(parser: Parser&, source: const u8[:], operator: Token, terminator: ExpressionEnd) {
+    let message = if terminator == ExpressionEnd.List { "TS1005: ',' expected." }
+                  else if terminator == ExpressionEnd.Statement { "TS1005: ';' expected." } else { "TS1005: ')' expected." };
+    parser.recovered.push(ParseIssue { start: operator.start, message: message });
+    let next = scan(source, operator.end);
+    if next.kind == TokenKind.Identifier && parser.current.start == next.start && !next.line_break {
+        advance(parser, source);
+    }
+    if next.kind == TokenKind.End || spells(source, next, ";") || spells(source, next, ")") ||
+       spells(source, next, "}") || spells(source, next, "+") || spells(source, next, "-") {
+        let start = if next.kind == TokenKind.End { operator.end } else { next.start };
+        parser.recovered.push(ParseIssue { start: start,
+            message: if terminator == ExpressionEnd.Group && spells(source, next, ")") { "TS1005: ';' expected." }
+                     else { "TS1109: Expression expected." } });
+    }
+}
+
 fn update_operator(source: const u8[:], token: const Token&) -> bool {
     if token.kind != TokenKind.Punctuation || token.end - token.start != 2 { return false; }
     let byte = source[token.start];
@@ -3857,8 +3889,14 @@ fn parse_simple_statement(parser: Parser&, source: const u8[:], allow_local: boo
     }
 
     let expression = if allow_comma { parse_sequence(parser, source) }
-                     else { parse_expression(parser, source, 1, !for_initializer) };
+                     else { parse_expression(parser, source, 1, !for_initializer,
+                                             if for_initializer { ExpressionEnd.Statement } else { ExpressionEnd.ForUpdate }) };
     if expression < 0 { return -1; }
+    // Keep an invalid iteration target intact for checking. Splitting an
+    // update or assignment into a statement would lose its expression type.
+    if for_initializer && variable_iteration_kind(source, parser.current) != StatementKind.For {
+        return add_statement(parser, Statement { kind: StatementKind.Expression, token: token, expression: expression });
+    }
     let parsed = parser.expressions[expression];
     if parsed.kind == ExpressionKind.Update {
         let target = parser.expressions[parsed.left];
@@ -3908,9 +3946,7 @@ recursive fn parse_iteration_loop(parser: Parser&, source: const u8[:], token: T
     var target = -1;
     if clause.kind == StatementKind.Local {
         initializer = head;
-    } else if clause.kind == StatementKind.Expression && clause.next < 0 &&
-              (valid_assignment_target(source, parser.expressions, clause.expression) ||
-               valid_assignment_pattern(source, parser.expressions, clause.expression)) {
+    } else if clause.kind == StatementKind.Expression && clause.next < 0 {
         target = clause.expression;
     } else { return -1; }
     advance(parser, source);
@@ -5387,11 +5423,16 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
                 declaration.export_end = declaration.export_start;
             }
         }
-    } else if !declaration.exported && spells(source, keyword, "module") && name.kind == TokenKind.String {
+    } else if spells(source, keyword, "module") && name.kind == TokenKind.String {
+        if declaration.exported { parser.grammar.push(GrammarIssue { start: statement_start, code: 2668 }); }
+        let modifier = if declaration.exported { scan(source, first.end) } else { first };
+        if parser.ambient_namespace && spells(source, modifier, "declare") {
+            parser.grammar.push(GrammarIssue { start: modifier.start, code: 1038 });
+        }
         if !declaration.ambient {
             parser.grammar.push(GrammarIssue { start: name.start, code: 1035 });
-            declaration.ambient = true;
         }
+        if parser.namespace_body { parser.grammar.push(GrammarIssue { start: name.start, code: 2435 }); }
         declaration.ambient_module = true;
         if spells(source, parser.current, "{") {
             declaration.ambient_module_body = true;
@@ -5415,6 +5456,16 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
                 let exported = spells(source, parser.current, "export");
                 if exported {
                     let keyword = advance(parser, source);
+                    let declared = spells(source, parser.current, "declare");
+                    let item = if declared { scan(source, parser.current.end) } else { parser.current };
+                    if (spells(source, item, "global") && scan_spells(source, item.end, "{")) ||
+                       (spells(source, item, "module") && scan(source, item.end).kind == TokenKind.String) {
+                        parser.grammar.push(GrammarIssue { start: keyword.start, code: 2668 });
+                    }
+                    if declared {
+                        let modifier = advance(parser, source);
+                        parser.grammar.push(GrammarIssue { start: modifier.start, code: 1038 });
+                    }
                     if spells(source, parser.current, "import") {
                         if !parse_ambient_import(parser, source, true, false, keyword.start) { return declaration, false; }
                         continue;

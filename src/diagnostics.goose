@@ -349,6 +349,9 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1035 => { message.text.append("TS1035: Only ambient modules can use quoted names.\n"); },
         1036 => { message.text.append("TS1036: Statements are not allowed in ambient contexts.\n"); },
         1038 => { message.text.append("TS1038: A 'declare' modifier cannot be used in an already ambient context.\n"); },
+        2435 => { message.text.append("TS2435: Ambient modules cannot be nested in other modules or namespaces.\n"); },
+        2668 => { message.text.append("TS2668: 'export' modifier cannot be applied to ambient modules and module augmentations since they are always visible.\n"); },
+        2670 => { message.text.append("TS2670: Augmentations for the global scope should have 'declare' modifier unless they appear in already ambient context.\n"); },
         1120 => { message.text.append("TS1120: An export assignment cannot have modifiers.\n"); },
         1211 => { message.text.append("TS1211: A class declaration without the 'default' modifier must have a name.\n"); },
         17012 => {
@@ -360,6 +363,9 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2336 => { message.text.append("TS2336: 'super' cannot be referenced in constructor arguments.\n"); },
         2337 => { message.text.append("TS2337: Super calls are not permitted outside constructors or in nested functions inside constructors.\n"); },
         2377 => { message.text.append("TS2377: Constructors for derived classes must contain a 'super' call.\n"); },
+        2331 => { message.text.append("TS2331: 'this' cannot be referenced in a module or namespace body.\n"); },
+        2332 => { message.text.append("TS2332: 'this' cannot be referenced in current location.\n"); },
+        2465 => { message.text.append("TS2465: 'this' cannot be referenced in a computed property name.\n"); },
         2466 => { message.text.append("TS2466: 'super' cannot be referenced in a computed property name.\n"); },
         2660 => { message.text.append("TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.\n"); },
         2754 => { message.text.append("TS2754: 'super' may not use type arguments.\n"); },
@@ -1127,6 +1133,13 @@ fn report_iteration_head(message: Diagnostics&, path: const u8[:], position: Dia
     append_diagnostic_position(message, path, position);
     if code == 2405 {
         message.text.append("TS2405: The left-hand side of a 'for...in' statement must be of type 'string' or 'any'.\n");
+    } else if code == 2406 || code == 2780 {
+        if code == 2780 { message.text.append(if property_iteration { "TS2780" } else { "TS2781" }); }
+        else { message.text.append(if property_iteration { "TS2406" } else { "TS2487" }); }
+        message.text.append(if property_iteration { ": The left-hand side of a 'for...in'" }
+                            else { ": The left-hand side of a 'for...of'" });
+        message.text.append(if code == 2780 { " statement may not be an optional property access.\n" }
+                            else { " statement must be a variable or a property access.\n" });
     } else if code == 2404 {
         message.text.append(if property_iteration { "TS2404: The left-hand side of a 'for...in'" }
                             else { "TS2483: The left-hand side of a 'for...of'" });
@@ -1896,6 +1909,7 @@ fn report_invalid_assignment(message: Diagnostics&, path: const u8[:], position:
     message.text.append(": Cannot assign to '");
     message.text.append(name);
     if code == 2588 { message.text.append("' because it is a constant.\n"); }
+    else if code == 2539 { message.text.append("' because it is not a variable.\n"); }
     else if code == 2632 { message.text.append("' because it is an import.\n"); }
     else { message.text.append("' because it is a function.\n"); }
 }
