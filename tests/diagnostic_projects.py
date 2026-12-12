@@ -13,6 +13,43 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "switch_projected_discriminants": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "model.ts": """\
+export interface State { reason?: "expired"; status: "open" | "closed" }
+export type Item = { type: "a"; status: "open" | "closed" } | { type: "b"; status: "other" };
+""",
+            "main.ts": """\
+import type { State, Item } from "./model";
+type Choice = Pick<Extract<Item, { type: "a" }>, "status">;
+function optional(s: Pick<State, "reason">): number {
+    switch (s.reason) { case "expired": case undefined: return 1; }
+}
+function missingUndefined(s: Pick<State, "reason">): number {
+    switch (s.reason) { case "expired": return 1; }
+}
+function status(s: Omit<State, "reason">): number {
+    switch (s.status) { case "open": case "closed": return 1; }
+}
+function selected(s: Choice): number {
+    switch (s.status) { case "open": case "closed": return 1; }
+}
+function incomplete(s: Choice): number {
+    switch (s.status) { case "open": return 1; }
+}
+function unfiltered(s: Item): number {
+    switch (s.status) { case "open": case "closed": return 1; }
+}
+type Local = { kind: "x"; key: "left" | "right" } | { kind: "y"; key: "other" };
+function local(s: Exclude<Local, { kind: "y" }>): number {
+    switch (s.key) { case "left": case "right": return 1; }
+}
+""",
+        },
+    ),
     "nested_literal_array_callbacks": strict_project("""\
 const users = [{ name: "one" }];
 const rows = [{ users, ids: [1] }, { users: [{ name: 2 }], ids: [2] }];

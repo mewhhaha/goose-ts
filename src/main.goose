@@ -28413,11 +28413,44 @@ recursive fn switch_covers_property(checker: Checker&, source: const u8[:], anno
                                     path: const SwitchAccess[:], cases: const Token[:], remaining: i64,
                                     nullish: SwitchNullish) -> bool {
     let name = object_member_name(source, path[path.len - 1].key);
+    let base = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if base.start < base.end && checker.type_members[base.start].kind == TypeSyntaxKind.Generic {
+        let projected = projected_property_receiver(checker, source, base.start, base.end, name);
+        if projected.start >= projected.end { return false; }
+        if projected != base {
+            return switch_covers_type(checker, source, projected, path, cases, remaining, nullish);
+        }
+        let filter = object_discriminant_filter(checker, source, base);
+        if filter.base.start < filter.base.end {
+            let shape = imported_type_reference(checker, source, filter.base).properties;
+            if shape.start < shape.end {
+                let fields = resolve_binding_shape(checker.published_binding_properties, shape);
+                var matched = false;
+                for &branch in checker.published_binding_properties[fields.start..fields.end] {
+                    if branch.name.start != BINDING_UNION_ALTERNATIVE { return false; }
+                    let members = resolve_binding_shape(checker.published_binding_properties, branch.parameter.properties);
+                    let known, selected = union_discriminant_matches(checker, source, members, filter, branch.closed_alternative);
+                    if !known { return false; }
+                    if !selected { continue; }
+                    if !switch_covers_published_property(checker, source, members, path, cases, remaining, nullish) {
+                        return false;
+                    }
+                    matched = true;
+                }
+                return matched;
+            }
+            let result = filtered_object_property(checker, source, checker.declarations, base,
+                                                  checker.discriminant_filters.len, name, 24);
+            if result.uncertain || !result.matched || result.annotation.start >= result.annotation.end { return false; }
+            if checker.type_members[result.annotation.start - 1].optional &&
+               !switch_covers_undefined(source, cases, nullish) { return false; }
+            return switch_covers_type(checker, source, result.annotation, path[..path.len - 1], cases, remaining, nullish);
+        }
+    }
     let first, last = object_member_span(checker, source, checker.declarations, annotation.start, annotation.end);
     var start, end = own_property_annotation(checker, source, name, first, last);
     if start < end && checker.type_members[start - 1].optional &&
        (path.len == 1 || (path[path.len - 2].receiver_nullish & TYPE_UNDEFINED) != 0) && !switch_covers_undefined(source, cases, nullish) { return false; }
-    let base = contextual_type_span(checker, source, annotation.start, annotation.end);
     if start == end {
         let field = instantiated_field(checker, source, base, name);
         start = field.start;
