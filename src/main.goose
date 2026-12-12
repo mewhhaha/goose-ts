@@ -1150,6 +1150,7 @@ struct ContainerCallback {
 }
 
 struct GenericDelegation {
+    discard_option: Span = Span { start: 0, end: 0 },
     generator_container: DelegationContainer = DelegationContainer {},
     pipe_origin: i32 = -1,
     parameter: i32 = -1,
@@ -1238,6 +1239,7 @@ let EMPTY_PIPELINE_INPUT = PipelineInput {};
 
 struct DelegatedValue {
     owner: i64,
+    discarded: bool = false,
     expression: i64 = -1,
     callback: i64 = -1,
     array: bool = false,
@@ -10612,6 +10614,7 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
             if scoped { checker.arrow_scopes.pop(); }
             return known, types;
         }
+        if inferred.array { return true, TYPE_UNKNOWN; }
     }
     if expression.kind == ExpressionKind.ConstAssertion || expression.kind == ExpressionKind.Satisfies ||
        expression.kind == ExpressionKind.NonNullAssertion {
@@ -16586,14 +16589,15 @@ fn overload_accepts_argument_shapes(checker: Checker&, source: const u8[:], expr
     while argument >= 0 {
         let expression .= expressions[ungroup(expressions, expressions[argument].left)];
         let expected = overload_argument_type(checker, overload, parameter);
-        if expression.kind == ExpressionKind.Arrow || expression.kind == ExpressionKind.Object {
+        if expression.kind == ExpressionKind.Arrow || expression.kind == ExpressionKind.Object || expression.kind == ExpressionKind.Array {
             if expected != TYPE_UNKNOWN { return false; }
             let slot = overload.parameters.start + parameter;
             if slot < overload.parameters.end && (!overload.rest || slot + 1 < overload.parameters.end) {
                 let context .= checker.published_call_argument_contexts[slot];
-                if expression.kind == ExpressionKind.Object && context.callback.start >= 0 { return false; }
+                if expression.kind != ExpressionKind.Arrow && context.callback.start >= 0 { return false; }
                 if expression.kind == ExpressionKind.Arrow && context.weak_object { return false; }
-                if !argument_has_required_fields(checker, source, expressions, expression, context.object) { return false; }
+                if expression.kind != ExpressionKind.Array &&
+                   !argument_has_required_fields(checker, source, expressions, expression, context.object) { return false; }
             }
         } else if expression.kind == ExpressionKind.Call && !expression.construct &&
             expressions[expression.left].kind == ExpressionKind.Leaf &&
@@ -17540,6 +17544,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var async_function = false;
     var generator = false;
     var construct_arrow = false;
+    var nonvoid_construction = false;
     var constructed_class = -1;
     var imported_constructor = ExportedConstructor {};
     var builtin_map = false;
@@ -17712,6 +17717,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                             if report { result = checker.values[target].types; }
                             else { result = infer_value(checker, source, declarations, expressions, target); }
                         }
+                        if call.construct && !checker.javascript && paired < 0 {
+                            construct_arrow = true;
+                            nonvoid_construction = async_function || generator || (result != TYPE_VOID &&
+                                (declared_return || result != TYPE_UNKNOWN || (function.body >= 0 && sole_block_return(checker, function.body) >= 0)));
+                        }
                     }
                 } else if checker.javascript && imported == null && name == "require" && !call.construct &&
                           call.alternate == 1 && !call.spread_arguments && !global_binding(checker, name).has_value {
@@ -17803,8 +17813,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
-    if parameter_start < 0 && !handled_callee && call.construct && checker.has_constructor_types {
-        let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
+    if parameter_start < 0 && !handled_callee && call.construct {
+        let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
         construct_type = annotated_constructor(checker, source, declarations, first, last, call.alternate, owner, call.right);
         if construct_type.marker >= 0 {
             if construct_type.abstract {
@@ -17843,6 +17853,18 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         } else {
             let callable = contextual_callable_span(checker, source, first, last);
             if callable.start < callable.end { construct_arrow = true; }
+            if first == last && !checker.javascript {
+                let target = if initializer >= 0 { ungroup(expressions, initializer) } else { callee_index };
+                let arrow .= expressions[target];
+                if arrow.kind == ExpressionKind.Arrow {
+                    construct_arrow = true;
+                    let returned = arrow.type_start < arrow.type_end;
+                    nonvoid_construction = arrow.generator || arrow.async_function ||
+                        (if returned { resolve_annotation(checker, source, declarations, checker.type_members,
+                                                         arrow.type_start, arrow.type_end) != TYPE_VOID }
+                         else { arrow.body < 0 || sole_block_return(checker, arrow.body) >= 0 });
+                }
+            }
         }
     }
     if checker.has_class_binding && parameter_start < 0 && !handled_callee && !call.construct &&
@@ -18683,9 +18705,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if receiver >= 0 { checker.call_pipeline_depth -= 1; }
     if construct_arrow {
-        if report && checker.no_implicit_any {
+        if report && (checker.no_implicit_any || nonvoid_construction) {
             seek_diagnostic(checker, source, call.token.start);
-            report_implicit_any_construction(checker.diagnostics, path, checker.position);
+            report_function_construction(checker.diagnostics, path, checker.position, checker.no_implicit_any);
             checker.failed = true;
         }
         return TYPE_UNKNOWN;
@@ -20378,6 +20400,9 @@ recursive fn inferred_delegated_value(checker: Checker&, source: const u8[:], ex
     let signature = checker.delegation_signatures[selected];
     if signature.output_container != container ||
        (call.type_arguments > 0 && call.type_arguments < signature.minimum_types) { return empty; }
+    if signature.discard_option.start < signature.discard_option.end {
+        return inferred_collection(checker, source, expressions, owner, call, signature, remaining);
+    }
     if signature.parameter < call.type_arguments {
         var argument = call.type_start;
         for preceding in signature.parameter { argument = checker.type_members[argument].argument_end; }
@@ -20964,6 +20989,7 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
         let published = imported_delegated_return(checker, source, expressions, owner, operand);
         if published.types != TYPE_UNKNOWN { return published.types; }
         let inferred = inferred_delegated_value(checker, source, expressions, owner, operand, 20);
+        if inferred.discarded { return TYPE_VOID; }
         if inferred.array { return TYPE_UNKNOWN; }
         if inferred.expression >= 0 {
             let scoped = open_delegated_callback(checker, expressions, inferred);
@@ -25722,7 +25748,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                      receiver_annotation);
             }
             if expression.kind == ExpressionKind.Property && left != TYPE_UNKNOWN {
-                check_primitive_member(checker, source, path, owner, root, left & ~TYPE_NULLISH, token);
+                check_primitive_member(checker, source, path, owner, root, left & ~TYPE_NULLISH, token,
+                                       Span { start: 0, end: 0 }, expression.optional);
             } else if expression.kind == ExpressionKind.Property && binding == UnknownBindingType.Other && !narrowed_result &&
                       (checker.generic_start < checker.generic_end || checker.enclosing_class_generics.start < checker.enclosing_class_generics.end ||
                        (checker.arrow_scopes.len > 0 && checker.arrow_scopes[checker.arrow_scopes.len - 1].generic_start <
@@ -42691,7 +42718,8 @@ fn publish_call_overload(program: Program&, checker: Checker&, source: const u8[
         let callbacks = publish_callback_parameters(program, checker, source, checker.declarations, source_offset, annotation);
         let objects = publish_object_callbacks(program, checker, source, checker.declarations, source_offset,
                                               annotation, pending, properties);
-        let weak = types == TYPE_UNKNOWN && objects.start < objects.end && callbacks.start < 0 &&
+        let weak = types == TYPE_UNKNOWN && callbacks.start < 0 && (objects.start < objects.end ||
+                   (annotation.start < annotation.end && checker.type_members[annotation.start].kind == TypeSyntaxKind.Object)) &&
                    declared_weak_object(checker, owner, annotation);
         contexts.push(CallArgumentContext { object: objects, callback: callbacks, types: types, weak_object: weak });
     }
@@ -47537,6 +47565,9 @@ fn publish_generic_delegation(program: Program&, checker: Checker&, source: cons
     if payload < 0 && !result.array {
         output, payload = delegation_container_parameter(checker, source, result, bindings, -1);
     }
+    if payload < 0 && !declared && !result.array {
+        return publish_conditional_collection(program, checker, source, owner, signature, returns, result, bindings);
+    }
     if payload < 0 { return -1; }
     var entry = GenericDelegation { parameter: payload, array: result.array,
         minimum_types: minimum_types, generic_count: signature.generic_count as i32,
@@ -47838,7 +47869,8 @@ fn publish_function_overload(program: Program&, checker: Checker&, source: const
             publish_property_literals(program, checker, source, source_offset, types, annotation)
         } else { Span { start: 0, end: 0 } };
         literal_specialized = literal_specialized || literals.start < literals.end;
-        let weak = types == TYPE_UNKNOWN && object.start < object.end && callback.start < 0 &&
+        let weak = types == TYPE_UNKNOWN && callback.start < 0 && (object.start < object.end ||
+                   (annotation.start < annotation.end && checker.type_members[annotation.start].kind == TypeSyntaxKind.Object)) &&
                    declared_weak_object(checker, index, annotation);
         program.call_argument_contexts.push(CallArgumentContext { object: object, callback: callback, literals: literals,
                                                                  types: types, weak_object: weak });

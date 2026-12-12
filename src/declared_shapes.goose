@@ -97,6 +97,20 @@ fn scan_declared_origin(checker: Checker&, file: i64, name: const u8[:], qualifi
     return -1;
 }
 
+fn imported_namespace_type(checker: Checker&, file: i64, root: const u8[:], scope: const u8[:], name: const u8[:]) -> i64 {
+    let parsed .= checker.parsed_files[file];
+    let source = declared_type_source(checker, file);
+    for &declaration in checker.all_declarations[parsed.declarations.start..parsed.declarations.end] {
+        if !declaration.named_import || declaration.dependency < 0 { continue; }
+        for &specifier in checker.all_specifiers[parsed.specifiers.start + declaration.export_start..parsed.specifiers.start + declaration.export_end] {
+            if specifier.namespace_specifier && spells(source, specifier.public_name, root) {
+                return scan_declared_origin(checker, declaration.dependency, scope, name);
+            }
+        }
+    }
+    return -1;
+}
+
 fn declared_namespace_type(checker: Checker&, view: DeclaredType, name: const u8[:]) -> i64 {
     if view.owner < 0 { return -1; }
     let scope = checker.all_declarations[view.owner].namespace_owner;
@@ -206,13 +220,20 @@ fn resolve_declared_type(checker: Checker&, input: DeclaredType) -> DeclaredType
            local_type_alias(checker, name, node.token.start) >= 0 { return view; }
         var arguments = view.syntax.start + 1;
         var qualifier = Span { start: 0, end: 0 };
+        var origin = -1;
         if node.kind == TypeSyntaxKind.Qualified {
             let property = members[arguments].token;
             qualifier = Span { start: property.start, end: property.end };
             arguments += 1;
-            if arguments < view.syntax.end && members[arguments].kind == TypeSyntaxKind.QueryProperty { return view; }
+            if arguments < view.syntax.end && members[arguments].kind == TypeSyntaxKind.QueryProperty {
+                let nested = members[arguments].token;
+                arguments += 1;
+                if arguments < view.syntax.end && members[arguments].kind == TypeSyntaxKind.QueryProperty { return view; }
+                origin = imported_namespace_type(checker, view.file, name, source[property.start..property.end], source[nested.start..nested.end]);
+                if origin < 0 { return view; }
+            }
         }
-        var origin = if qualifier.start == qualifier.end { declared_namespace_type(checker, view, name) } else { -1 };
+        if qualifier.start == qualifier.end { origin = declared_namespace_type(checker, view, name); }
         if origin < 0 { origin = declared_type_origin(checker, view.file, view.syntax.start, name, source[qualifier.start..qualifier.end]); }
         if origin < 0 && node.kind == TypeSyntaxKind.Qualified && view.file == checker.file_id {
             origin = imported_named_type(checker, source, view.syntax, true).origin;
@@ -527,9 +548,10 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
 
 // An arrow shares no properties with this weak object type.
 fn declared_weak_object(checker: Checker&, owner: i64, syntax: Span) -> bool {
-    let view = resolve_declared_type(checker, DeclaredType {
+    let declared = resolve_declared_type(checker, DeclaredType {
         file: checker.file_id, syntax: syntax, owner: checker.declaration_base + owner,
     });
+    let view = nonnull_declared_type(checker, declared);
     if view.file < 0 || view.syntax.start >= view.syntax.end { return false; }
     let nodes = declared_type_members(checker, view.file);
     let source = declared_type_source(checker, view.file);

@@ -240,6 +240,144 @@ recursive fn generator_call_payload(checker: Checker&, source: const u8[:], expr
     return result;
 }
 
+// An array alias may preserve non-emptiness with a conditional tuple branch.
+// In either case the contextual element must be the same type parameter.
+fn collected_element(checker: Checker&, input: DeclaredType) -> DeclaredType {
+    let view = resolve_declared_type(checker, input);
+    if view.file < 0 || view.syntax.start >= view.syntax.end { return DeclaredType {}; }
+    let nodes = declared_type_members(checker, view.file);
+    let at = nodes[view.syntax.start].end;
+    if at > view.syntax.start && at < view.syntax.end && nodes[at].kind == TypeSyntaxKind.Conditional {
+        let test .= nodes[at];
+        let yes = declared_type_slice(view, test.base_end, test.arguments);
+        let no = declared_type_slice(view, test.arguments, test.end);
+        let left = resolve_declared_type(checker, declared_array_annotation(checker, yes));
+        let right = resolve_declared_type(checker, declared_array_annotation(checker, no));
+        if left.file == right.file && left.syntax == right.syntax { return left; }
+        return DeclaredType {};
+    }
+    return resolve_declared_type(checker, declared_array_annotation(checker, view));
+}
+
+// Match (items, mapper, options?) => Carrier<Flag extends false ? Rows<B> : void>
+// where mapper returns Carrier<B> and the optional flag defaults to false.
+fn publish_conditional_collection(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
+                                   signature: const CallableAnnotation&, returns: TypeView, result: TypeView,
+                                   bindings: TypeViewBinding[>..<]&) -> i32 {
+    let nodes = checker.type_members;
+    let start = result.syntax.start;
+    if start + 5 > result.syntax.end || nodes[start + 1].kind != TypeSyntaxKind.Conditional { return -1; }
+    let condition .= nodes[start + 1];
+    if condition.base_end != start + 3 || !spells(source, nodes[start + 2].token, "false") ||
+       condition.arguments + 1 != result.syntax.end || !spells(source, nodes[condition.arguments].token, "void") { return -1; }
+    let flag = type_parameter_index(source, nodes, signature.generics, Span { start: start, end: start + 1 });
+    if flag < 0 { return -1; }
+    var generic = signature.generics.start;
+    for skip in flag { generic = nodes[generic].end; }
+    if nodes[generic].base_end + 1 != nodes[generic].end || !spells(source, nodes[nodes[generic].base_end].token, "false") { return -1; }
+    let minimum, maximum = factory_call_arity(nodes, source, signature.parameters);
+    if minimum != 2 || maximum != 3 { return -1; }
+    let mapper = nodes[signature.parameters.start].end;
+    let options = nodes[mapper].end;
+    if options + 1 >= signature.parameters.end || nodes[options + 1].kind != TypeSyntaxKind.Object ||
+       nodes[mapper + 1].kind != TypeSyntaxKind.Function { return -1; }
+    let callback = callable_annotation(checker, source, mapper + 1, options);
+    if callback.generic_count != 0 || callback.returns.start >= callback.returns.end { return -1; }
+    let element = collected_element(checker, DeclaredType { file: checker.file_id,
+        syntax: Span { start: condition.base_end, end: condition.arguments }, owner: checker.declaration_base + owner });
+    if element.file != checker.file_id { return -1; }
+    let payload = type_parameter_index(source, nodes, signature.generics, element.syntax);
+    if payload < 0 || payload == flag { return -1; }
+    let returned = type_view_slice(returns, callback.returns.start, callback.returns.end);
+    let container, _ = delegation_container_parameter(checker, source, returned, bindings, payload as i32);
+    if container.origin < 0 || container.origin != delegation_container_origin(checker, source, returns) ||
+       type_argument_view(checker, returns, container.parameter).syntax != result.syntax { return -1; }
+    var field = options + 2;
+    while field < nodes[options + 1].base_end {
+        let property .= nodes[field];
+        if property.kind != TypeSyntaxKind.ObjectProperty || property.end <= field { return -1; }
+        if property.optional && field + 1 < property.end &&
+           spells(source, nodes[field + 1].token, source[nodes[generic].token.start..nodes[generic].token.end]) &&
+           (field + 2 == property.end || (field + 3 == property.end && spells(source, nodes[field + 2].token, "undefined"))) {
+            let offset = checker.parsed_files[checker.file_id].source.start;
+            let slot = program.delegation_signatures.len as i32;
+            program.delegation_signatures.push(GenericDelegation {
+                discard_option: Span { start: offset + property.token.start, end: offset + property.token.end },
+                parameter: payload as i32, input: 1, array: true, minimum_arguments: minimum, maximum_arguments: maximum,
+                generic_count: signature.generic_count as i32, input_container: container,
+            });
+            return slot;
+        }
+        field = property.end;
+    }
+    return -1;
+}
+
+recursive fn inferred_collection(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+                                 call: const Expression&, signature: GenericDelegation, remaining: i64) -> DelegatedValue {
+    let empty = DelegatedValue { owner: owner };
+    if call.type_arguments != 0 || call.alternate < 2 || call.alternate > 3 { return empty; }
+    if call.alternate == 3 {
+        let options .= expressions[pipeline_argument(expressions, call, 2)];
+        if options.kind != ExpressionKind.Object { return empty; }
+        let key = checker.published_sources[signature.discard_option.start..signature.discard_option.end];
+        var field = options.left;
+        var discard = false;
+        while field >= 0 {
+            let entry .= expressions[field];
+            if entry.alternate >= 0 || spells(source, entry.token, "...") { return empty; }
+            if object_member_name(source, entry.token) == key {
+                if entry.left < 0 { return empty; }
+                let flag .= expressions[ungroup(expressions, entry.left)];
+                discard = spells(source, flag.token, "true");
+                if flag.kind != ExpressionKind.Leaf || (!discard && !spells(source, flag.token, "false")) { return empty; }
+            }
+            field = entry.right;
+        }
+        if discard { return DelegatedValue { owner: owner, discarded: true }; }
+    }
+    var result = DelegatedValue { owner: owner, array: true };
+    let mapper = pipeline_argument(expressions, call, 1);
+    let arrow .= expressions[mapper];
+    var annotation = Span { start: arrow.type_start, end: arrow.type_end };
+    if arrow.kind == ExpressionKind.Leaf {
+        let target = module_value_reference(checker, source, expressions, owner, mapper);
+        if target < 0 { return result; }
+        let declaration .= checker.declarations[target];
+        if !declaration.function_declaration || declaration.generic_count > 0 { return result; }
+        annotation = Span { start: declaration.type_start, end: declaration.type_end };
+    } else if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function { return result; }
+    let returned = forwarded_arrow_result(checker, expressions, arrow);
+    if returned >= 0 {
+        result.callback = mapper;
+        open_delegated_callback(checker, expressions, result);
+        annotation = iteration_source_annotation(checker, source, checker.declarations, expressions, owner, returned);
+        if annotation.start == annotation.end {
+            let nested = inferred_delegated_value(checker, source, expressions, owner, returned, remaining - 1);
+            if !nested.array {
+                result.expression = nested.expression;
+                result.annotation = nested.annotation;
+                if nested.callback >= 0 { result.callback = nested.callback; }
+            }
+        }
+        checker.arrow_scopes.pop();
+        if result.expression >= 0 && result.callback == mapper && arrow.right >= 0 &&
+           expressions[arrow.right].binding < 0 && expressions[arrow.right].type_start == expressions[arrow.right].type_end {
+            let parameter = expressions[arrow.right].token;
+            if callback_returned_element(source, expressions, result.expression, source[parameter.start..parameter.end], false) >= 0 {
+                result.expression = -1;
+                result.annotation = array_callback_element_annotation(checker, source, checker.declarations, expressions, owner,
+                                                                        pipeline_argument(expressions, call, 0));
+            }
+        }
+    }
+    if annotation.start < annotation.end {
+        let value = delegated_container_type_argument(checker, source, owner, annotation, signature.input_container);
+        if !value.array { result.annotation = value.syntax; }
+    }
+    return result;
+}
+
 recursive fn declared_generator_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                               owner: i64, index: i64) -> CallbackParameter {
     let value .= expressions[index];

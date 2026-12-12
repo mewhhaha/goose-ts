@@ -1953,6 +1953,72 @@ function* read() {
     result.rows.map(row => { const wrong: number = row; });
 }
 """),
+    "function_constructor_without_implicit_any_check": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
+            "main.ts": """\
+function Point(x: number) { this.x = x; }
+const point = new Point(1);
+const n: number = point.x;
+function read(x: number) { return x; }
+new read(1);
+""",
+        },
+    ),
+    "function_constructor_result": strict_project("""\
+function Point(x: number) {}
+const value = new Point(1);
+const n: number = value;
+value.x;
+const arrow = () => 1;
+new arrow();
+Point(1).x;
+Point(1)?.x;
+"""),
+    "conditional_collection_callback": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts"]}',
+            "rows.d.ts": """\
+export type NonEmpty<A> = [A, ...Array<A>];
+export declare namespace Rows {
+    type Keep<S, B> = S extends readonly [any, ...any[]] ? NonEmpty<B> : B[];
+}
+""",
+            "api.d.ts": """\
+import * as R from "./rows";
+export interface Task<A> { [Symbol.iterator](): Generator<never, A, unknown> }
+export declare function wrap<A>(value: A): Task<A>;
+export declare const collect: {
+    <T>(fn: () => Task<T>, options?: { skip?: boolean } | undefined): () => Task<T[]>;
+    <B, S extends Iterable<any>, F extends boolean = false>(
+        items: S, fn: (x: number) => Task<B>, options?: { skip?: F } | undefined
+    ): Task<F extends false ? R.Rows.Keep<S, B> : void>;
+};
+""",
+            "main.ts": """\
+import * as Api from "./api";
+type Row = { id: number; name: string };
+declare function read(n: number): Api.Task<Row>;
+declare const task: Api.Task<Row>;
+function* test() {
+    const a = yield* Api.collect([1], n => read(n));
+    a.map(row => { const bad: string = row.id; });
+    const b = yield* Api.collect([2], () => Api.wrap(1));
+    b.map(n => { const bad: string = n; });
+    const c = yield* Api.collect([3], () => task, { skip: false });
+    c.map(row => { const bad: number = row.name; });
+    const d = yield* Api.collect([4], read);
+    d.map(row => { const bad: string = row.id; });
+    const e = yield* Api.collect([5], read, { skip: true });
+    e.map((row: Row) => row.id);
+}
+""",
+        },
+    ),
     "generator_callback_projection": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

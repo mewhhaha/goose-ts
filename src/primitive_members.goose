@@ -336,8 +336,16 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
 }
 
 fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          receiver: i64, types: u8, token: Token, constraint: Span = Span { start: 0, end: 0 }) {
+                          receiver: i64, types: u8, token: Token, constraint: Span = Span { start: 0, end: 0 },
+                          optional: bool = false) {
     let name = source[token.start..token.end];
+    if types == TYPE_VOID {
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name,
+                                if optional && checker.strict_null_checks { "never" } else { "void" });
+        checker.failed = true;
+        return;
+    }
     if object_prototype_property(name) { return; }
     let expressions = checker.expressions;
     let node .= expressions[receiver];

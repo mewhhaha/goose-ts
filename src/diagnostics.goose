@@ -1703,9 +1703,13 @@ fn report_object_not_callable(message: Diagnostics&, path: const u8[:], position
     message.text.append("TS2349: This expression is not callable.\n  Type '{}' has no call signatures.\n");
 }
 
-fn report_implicit_any_construction(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
+fn report_function_construction(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, implicit: bool) {
     append_diagnostic_position(message, path, position);
-    message.text.append("TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.\n");
+    if implicit {
+        message.text.append("TS7009: 'new' expression, whose target lacks a construct signature, implicitly has an 'any' type.\n");
+    } else {
+        message.text.append("TS2350: Only a void function can be called with the 'new' keyword.\n");
+    }
 }
 
 fn report_nonobject_spread(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
