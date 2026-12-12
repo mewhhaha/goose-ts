@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "destructured_callback_defaults": strict_project("""\
+interface Show { show: (n: number) => string }
+function plain({show = n => n}: Show) {}
+function renamed({show: render = n => n}: Show) {}
+function computed({["show"]: render = n => n}: Show) {}
+function nested({item: {show = n => n}}: { item: Show }) {}
+function fallback({item = {show: n => n}}: { item: Show }) {}
+function tuple([render = s => s]: [(x: string) => number]) {}
+interface F { read(n: string): string }
+let {read: get = s => s.length}: F = {read: n => n};
+"""),
+    "destructured_primitive_defaults": strict_project("""\
+function f({value: name = 1}: {value?: string}) {}
+function g({item: { n = "wrong" }}: { item: { n: number } }) {}
+const h = ({ name = 1 }: {name?: string}) => name;
+function tuple([x = 1]: [string?]) {}
+let {count = "bad"}: {count?: number} = {};
+function valid({value = 1}: {value: string | number}) {}
+"""),
     "callback_assignment_expressions": strict_project("""\
 let run: (input: string) => string;
 run = input => { return 1; };

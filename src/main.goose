@@ -26414,16 +26414,41 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
     if index < 0 { return; }
     let pattern = expressions[index];
     if pattern.kind == ExpressionKind.BindingDefault {
-        check_pattern_expressions(checker, source, path, declarations, expressions, owner, pattern.left);
-        check_expression(checker, source, path, declarations, expressions, owner, pattern.right, true);
+        check_pattern_expressions(checker, source, path, declarations, expressions, owner, pattern.left, annotation);
+        let types = ContextualTypeArguments { assignment_target: pattern.left, assignment_value: pattern.right };
+        let actual = check_expression(checker, source, path, declarations, expressions, owner, pattern.right, true,
+                                      annotation, EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 },
+                                      Span { start: 0, end: 0 }, types);
+        if annotation.start < annotation.end && actual != TYPE_UNKNOWN {
+            let expected = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
+            if expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+                seek_diagnostic(checker, source, expression_start(expressions, pattern.left));
+                report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+                checker.failed = true;
+            }
+        }
     } else if pattern.kind == ExpressionKind.Object || pattern.kind == ExpressionKind.Array {
         var next = pattern.left;
+        var position = 0;
         while next >= 0 {
             let item = expressions[next];
             if item.alternate >= 0 {
                 check_binding_key(checker, source, path, owner, item, annotation, inferred_object);
             }
-            check_pattern_expressions(checker, source, path, declarations, expressions, owner, item.left);
+            var child = Span { start: 0, end: 0 };
+            if item.left >= 0 && annotation.start < annotation.end && !spells(source, item.token, "...") &&
+               expressions[item.left].kind != ExpressionKind.Leaf {
+                if pattern.kind == ExpressionKind.Array {
+                    child = indexed_element_annotation(checker, source, annotation.start, annotation.end, position);
+                } else {
+                    let name = if item.alternate >= 0 { computed_context_name(checker, source, expressions, owner, item.alternate) }
+                               else { object_member_name(source, item.token) };
+                    let first, last = property_annotation_named(checker, source, declarations, name, annotation.start, annotation.end);
+                    child = Span { start: first, end: last };
+                }
+            }
+            check_pattern_expressions(checker, source, path, declarations, expressions, owner, item.left, child);
+            position += 1;
             next = item.right;
         }
     }
@@ -51920,7 +51945,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                           Span { start: declaration.type_start, end: declaration.type_end },
                                           expressions[declaration.initializer].kind == ExpressionKind.Object);
                 check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end);
-                let actual = check_expression(checker, source, input_path, declarations, expressions, index, declaration.initializer, true);
+                let context = Span { start: declaration.type_start, end: declaration.type_end };
+                let actual = check_expression(checker, source, input_path, declarations, expressions, index, declaration.initializer, true, context);
                 if expressions[declaration.binding_pattern].kind == ExpressionKind.Array &&
                    declaration.type_start == declaration.type_end {
                     check_iterator_operand(checker, source, input_path, expressions, index, declaration.initializer, actual,
