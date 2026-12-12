@@ -1073,6 +1073,8 @@ struct AmbientParameterType {
 
 struct GenericCallResult {
     carrier: i32 = -1,
+    annotated_factory: i32 = -1,
+    identity_stage: i32 = -1,
     parameter: i32 = -1,
     argument: i32 = -1,
     factory: bool = false,
@@ -3663,7 +3665,8 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
         }
         let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
         if callee.kind == ExpressionKind.Leaf && expression.alternate == 1 &&
-           (first < last || checker.arrow_scopes.len > 0) {
+           (first < last || checker.arrow_scopes.len > 0 ||
+            contains(checker.imports, source[callee.token.start..callee.token.end])) {
             let reader .= imported_value_member(checker, source, declarations, expressions, owner, callee_index);
             let payload = read_carrier_payload(checker, source, expressions, owner, expression, reader, Span { start: first, end: last });
             if payload.annotation.start < payload.annotation.end { return payload.annotation.start, payload.annotation.end, -1; }
@@ -37012,6 +37015,9 @@ fn record_exported_value_shape(checker: Checker&, source: const u8[:], declarati
         if carrier >= 0 {
             member.generic_result.carrier = carrier;
             member.generic_result.reads_carrier = true;
+        } else if syntax.kind == TypeSyntaxKind.Object || syntax.kind == TypeSyntaxKind.GenericFunction ||
+                  syntax.kind == TypeSyntaxKind.Function {
+            record_carrier_factory(checker, source, member.value_origin - checker.declaration_base, span, member.generic_result);
         }
     }
     let awaited = declaration.function_declaration && syntax.kind == TypeSyntaxKind.Generic &&
@@ -37520,7 +37526,9 @@ fn publish_exported_type_properties(program: Program&, checker: Checker&, file_i
         let callable = if noncallable == 0 { Span { start: 0, end: 0 } }
                        else if declaration.interface_type { single_object_call_signature(checker, source, annotation) }
                        else { annotation };
-        member.alias.reader_carrier = signature_reader_carrier(checker, source, index, callable);
+        member.alias.reader_carrier = if declaration.interface_type {
+            unary_carrier_reader(checker, source, index, annotation)
+        } else { signature_reader_carrier(checker, source, index, callable) };
         let first = if callable.start < callable.end { contextual_signature_start(checker, source, callable.start, callable.end) } else { -1 };
         let parameters = if callable.start < callable.end {
             publish_callback_parameters(program, checker, source, checker.declarations, offset, callable, first)

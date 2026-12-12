@@ -11126,6 +11126,56 @@ Contracts.registerRows<string>(({ items: rows }) => {
             ),
         },
     ),
+    "overloaded_readers_and_preserved_array_payloads": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noEmit":true,"target":"ES2022"},"files":["main.ts"]}',
+            "lib.ts": """\
+export interface Box<T> {
+    readonly value: T;
+    pipe<U>(f: (self: this) => U): U;
+}
+export interface Other<T> { readonly other:T }
+export declare const derive: {
+    <T>(run:(get:()=>number)=>T):Box<T>;
+    <T>(input:T):Other<T>;
+};
+export declare const label: {
+    (name:string): <U extends Box<any>>(self:U)=>U;
+    <U extends Box<any>>(self:U,name:string):U;
+};
+export declare const read: {
+    <T>(box:Box<T>):T;
+    <T,U>(box:Box<T>,f:(value:T)=>U):U;
+};
+""",
+            "model.ts": """\
+import {derive,label,type Box} from './lib';
+export interface Row { title:string; id:number }
+export declare const declared: Box<ReadonlyArray<Row>>;
+export const derived=derive((get):ReadonlyArray<Row>=>[]);
+export const named=derive((get):ReadonlyArray<Row>=>[]).pipe(label("name"));
+""",
+            "main.ts": """\
+import {read,derive,label,type Box} from './lib';
+import {declared, derived, named, type Row} from "./model";
+const local=derive((get):ReadonlyArray<Row>=>[]);
+declare const states: Box<ReadonlyArray<Row>>;
+read(states).map(x=>{const wrong:boolean=x.id;return x.title;});
+read(declared).map(x=>{const wrong:boolean=x.id;return x.title;});
+read(derived).map(x=>{const wrong:boolean=x.id;return x.title;});
+read(named).map(x=>{const wrong:boolean=x.id;return x.title;});
+read(local).map(x=>{const wrong:boolean=x.id;return x.title;});
+const rows=read(named);
+rows.filter(x=>{const wrong:boolean=x.id;return x.title;});
+const plain = derive(():string[]=>[]);
+read(plain).map(x=>{const wrong:number=x;return x;});
+const computed = derive(():{id:number}[]=>[]);
+read(computed).map(x=>{const wrong:string=x.id;return x;});
+""",
+        },
+    ),
     "generic_reader_array_payloads": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

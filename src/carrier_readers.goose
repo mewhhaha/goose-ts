@@ -21,10 +21,112 @@ fn signature_reader_carrier(checker: Checker&, source: const u8[:], owner: i64, 
     return if carrier >= 0 && type_parameter_index(source, checker.type_members, call.generics, payload) == 0 { carrier } else { -1 };
 }
 
+// Only use a reader overload when no other signature accepts one argument.
+fn unary_carrier_reader(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> i32 {
+    var index = span.start;
+    var selected = -1;
+    while index < span.end {
+        let item .= checker.type_members[index];
+        if item.kind == TypeSyntaxKind.Function || item.kind == TypeSyntaxKind.GenericFunction {
+            let call = callable_annotation(checker, source, index, item.end);
+            if call.parameters.start < call.parameters.end {
+                let next = checker.type_members[call.parameters.start].end;
+                if next == call.parameters.end || checker.type_members[next].optional || checker.type_members[next].rest {
+                    if selected >= 0 { return -1; }
+                    selected = index;
+                }
+            }
+        }
+        index = item.end;
+    }
+    if selected < 0 { return -1; }
+    return signature_reader_carrier(checker, source, owner, Span { start: selected, end: checker.type_members[selected].end });
+}
+
+// Recognize the callback overload <T>(make: (...) => T): Container<T>
+// and curried identity transformations returning <U extends Container<any>>(u: U) => U.
+fn record_carrier_factory(checker: Checker&, source: const u8[:], owner: i64, span: Span, result: GenericCallResult&) {
+    let nodes = checker.type_members;
+    if nodes[span.start].base_end != span.end || nodes[span.start].keyof { return; }
+    let group = nodes[span.start].kind == TypeSyntaxKind.Object;
+    var at = if group { span.start + 1 } else { span.start };
+    var factory: i32 = -1;
+    var identity: i32 = -1;
+    while at < span.end {
+        let item .= nodes[at];
+        let first = at;
+        at = item.end;
+        if item.kind != TypeSyntaxKind.Function && item.kind != TypeSyntaxKind.GenericFunction { continue; }
+        let call = callable_annotation(checker, source, first, at);
+        let input = call.parameters.start;
+        if input >= call.parameters.end || nodes[input].end != call.parameters.end || nodes[input].optional ||
+           nodes[input].rest || call.returns.start >= call.returns.end { continue; }
+        if call.generic_count == 1 && input + 1 < call.parameters.end && nodes[input + 1].kind == TypeSyntaxKind.Function {
+            let fn_type = callable_annotation(checker, source, input + 1, call.parameters.end);
+            if type_parameter_index(source, nodes, call.generics, fn_type.returns) != 0 { continue; }
+            let carrier, payload = single_carrier(checker, source, owner, call.returns);
+            if carrier < 0 || type_parameter_index(source, nodes, call.generics, payload) != 0 { continue; }
+            if factory >= 0 && factory != carrier { return; }
+            factory = carrier;
+        } else if nodes[call.returns.start].kind == TypeSyntaxKind.GenericFunction {
+            let inner = callable_annotation(checker, source, call.returns.start, call.returns.end);
+            let param = inner.parameters.start;
+            if inner.generic_count != 1 || param >= inner.parameters.end || nodes[param].end != inner.parameters.end ||
+               nodes[param].optional || nodes[param].rest ||
+               type_parameter_index(source, nodes, inner.generics, inner.returns) != 0 ||
+               type_parameter_index(source, nodes, inner.generics, Span { start: param + 1, end: inner.parameters.end }) != 0 { continue; }
+            let bound = Span { start: inner.generics.start + 1, end: nodes[inner.generics.start].base_end };
+            let carrier, _ = single_carrier(checker, source, owner, bound);
+            if carrier < 0 { continue; }
+            if identity >= 0 && identity != carrier { return; }
+            identity = carrier;
+        }
+    }
+    if factory >= 0 && identity < 0 { result.annotated_factory = factory; }
+    if identity >= 0 && factory < 0 { result.identity_stage = identity; }
+}
+
+fn callback_carrier_array(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i32, Span {
+    let empty = Span { start: 0, end: 0 };
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, index);
+    let call .= expressions[root];
+    if call.kind != ExpressionKind.Call { return -1, empty; }
+    let receiver = pipeline_method_receiver(checker, source, expressions, call);
+    let base .= expressions[if receiver >= 0 { ungroup(expressions, receiver) } else { root }];
+    if base.kind != ExpressionKind.Call || base.alternate != 1 || base.construct || base.optional ||
+       base.type_arguments != 0 || base.spread_arguments { return -1, empty; }
+    let arrow .= expressions[pipeline_argument(expressions, base, 0)];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function ||
+       arrow.type_start >= arrow.type_end { return -1, empty; }
+    let factory .= imported_value_member(checker, source, checker.declarations, expressions, owner, base.left);
+    let carrier = factory.generic_result.annotated_factory;
+    if carrier < 0 { return -1, empty; }
+    if receiver >= 0 {
+        let mask = get(checker.pipe_arities, carrier as i64);
+        if mask == null || (mask & ((1 as i64) << call.alternate)) == 0 { return -1, empty; }
+        var step = call.right;
+        while step >= 0 {
+            let stage .= expressions[ungroup(expressions, expressions[step].left)];
+            if stage.kind != ExpressionKind.Call || stage.construct || stage.optional || stage.type_arguments != 0 ||
+               stage.alternate != 1 || stage.spread_arguments { return -1, empty; }
+            let transform .= imported_value_member(checker, source, checker.declarations, expressions, owner, stage.left);
+            if transform.generic_result.identity_stage != carrier { return -1, empty; }
+            step = expressions[step].right;
+        }
+    }
+    let element = array_element_annotation(checker, source, arrow.type_start, arrow.type_end);
+    if element.start >= element.end { return -1, empty; }
+    return carrier, Span { start: arrow.type_start, end: arrow.type_end };
+}
+
 fn annotated_reader_carrier(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> i32 {
     if span.start >= span.end { return -1; }
     let head .= checker.type_members[span.start];
     if head.kind == TypeSyntaxKind.GenericFunction { return signature_reader_carrier(checker, source, owner, span); }
+    if head.kind == TypeSyntaxKind.Object && head.base_end == span.end {
+        return unary_carrier_reader(checker, source, owner, Span { start: span.start + 1, end: span.end });
+    }
     if (head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Qualified) || head.keyof ||
        head.base_end != span.end || head.end != span.end || head.arguments > 0 { return -1; }
     let name = source[head.token.start..head.token.end];
@@ -34,8 +136,8 @@ fn annotated_reader_carrier(checker: Checker&, source: const u8[:], owner: i64, 
     let declaration .= checker.declarations[local];
     if !declaration.alias || declaration.generic_count > 0 { return -1; }
     let shape = declaration_type_shape(checker.type_members, declaration);
-    let signature = if declaration.interface_type { single_object_call_signature(checker, source, shape) } else { shape };
-    return signature_reader_carrier(checker, source, local, signature);
+    if declaration.interface_type { return unary_carrier_reader(checker, source, local, shape); }
+    return signature_reader_carrier(checker, source, local, shape);
 }
 
 // Record how a unary generic function relates its argument to the wrapped value.
@@ -138,6 +240,8 @@ fn read_carrier_payload(checker: Checker&, source: const u8[:], expressions: con
         }
         index = prior;
     }
+    let origin, annotation = callback_carrier_array(checker, source, scope, index);
+    if origin == carrier { return CarrierPayload { annotation: annotation }; }
     return factory_carrier_payload(checker, source, expressions, scope, expressions[index], carrier);
 }
 
@@ -199,7 +303,12 @@ fn publish_carrier_array(program: Program&, checker: Checker&, file_id: i64,
     if declaration.generic_count > 0 || declaration.async_function || declaration.generator ||
        checker.values[owner].first_overload >= 0 || declaration.overload_signature { return; }
     let declared = Span { start: declaration.type_start, end: declaration.type_end };
-    let carrier, payload = single_carrier(checker, source, owner, declared);
+    var carrier, payload = single_carrier(checker, source, owner, declared);
+    if declared.start == declared.end && declaration.initializer >= 0 && !declaration.function_declaration {
+        let origin, annotation = callback_carrier_array(checker, source, owner, declaration.initializer);
+        carrier = origin;
+        payload = annotation;
+    }
     if carrier < 0 || payload.start >= payload.end { return; }
     let annotation = array_element_annotation(checker, source, payload.start, payload.end);
     if annotation.start >= annotation.end { return; }
