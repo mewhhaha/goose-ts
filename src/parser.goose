@@ -192,6 +192,7 @@ struct TypeSyntaxKindValues {
     AmbientEnum: TypeSyntaxKind = 45,
     AmbientEnumMember: TypeSyntaxKind = 46,
     InvalidImport: TypeSyntaxKind = 47,
+    WidenedLiteral: TypeSyntaxKind = 48,
 }
 let TypeSyntaxKind = TypeSyntaxKindValues {};
 
@@ -205,6 +206,7 @@ struct TypeSyntax {
     arguments: i64 = 0,
     keyof: bool = false,
     optional: bool = false,
+    initialized: bool = false,
     ambient_exported: bool = false,
     ambient_static: bool = false,
     rest: bool = false,
@@ -2223,6 +2225,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             if first.kind == TokenKind.Identifier {
                 let next = scan(source, first.end);
                 parameter = (parameter_modifier(source, first) && next.kind == TokenKind.Identifier) ||
+                            spells(source, next, "=") ||
                             spells(source, next, ":") || spells(source, next, "?") || spells(source, next, ",") ||
                             (spells(source, next, ")") && scan_spells(source, next.end, "=>"));
             }
@@ -2341,7 +2344,8 @@ recursive fn parse_signature_parameters(parser: Parser&, source: const u8[:]) ->
         let rest = spells(source, parser.current, "...");
         if rest { advance(parser, source); }
         var name = non_constructor_parameter(parser, source, advance(parser, source));
-        if spells(source, name, "{") || spells(source, name, "[") {
+        let binding = spells(source, name, "{") || spells(source, name, "[");
+        if binding {
             // A function type has no runtime bindings to add to the expression arena.
             name.end = signature_binding_end(parser, source, if spells(source, name, "{") { '}' } else { ']' });
             if name.end < 0 { return false; }
@@ -2354,15 +2358,43 @@ recursive fn parse_signature_parameters(parser: Parser&, source: const u8[:]) ->
             kind: TypeSyntaxKind.SignatureParameter, token: name, optional: optional, rest: rest,
             arguments: if rest { first.start } else { 0 },
         });
-        if spells(source, parser.current, ":") {
+        let annotated = spells(source, parser.current, ":");
+        if annotated {
             advance(parser, source);
             if !parse_type_members(parser, source) { return false; }
-        } else {
-            if name.kind != TokenKind.Identifier { return false; }
+        }
+        let initialized = spells(source, parser.current, "=");
+        if initialized {
+            advance(parser, source);
+            if optional || rest { parser.grammar.push(GrammarIssue { start: name.start, code: if rest { 1048 } else { 1015 } }); }
+            parser.grammar.push(GrammarIssue { start: first.start, code: 2371 });
+            parser.type_members[index].optional = true;
+            parser.type_members[index].initialized = true;
+            // Recover at the next parameter without adding runtime expressions
+            // or type arguments to the signature's annotation.
+            let token = parser.current;
+            var count = 0;
+            while !spells(source, parser.current, ",") && !spells(source, parser.current, ")") {
+                let part = advance(parser, source);
+                if part.kind == TokenKind.End || part.kind == TokenKind.Invalid { return false; }
+                if spells(source, part, "(") || spells(source, part, "[") || spells(source, part, "{") {
+                    let end: u8 = if spells(source, part, "(") { ')' } else if spells(source, part, "[") { ']' } else { '}' };
+                    if signature_binding_end(parser, source, end) < 0 { return false; }
+                }
+                count += 1;
+            }
+            if count == 0 { recover_syntax(parser, "TS1109: Expression expected."); }
+            if !annotated && count == 1 &&
+               literal_type(source, token) != TYPE_UNKNOWN && !spells(source, token, "null") {
+                let end = parser.type_members.len + 1;
+                parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.WidenedLiteral, token: token, base_end: end, end: end });
+            }
+        }
+        if parser.type_members.len == index + 1 {
             let end = parser.type_members.len + 1;
             parser.type_members.push(TypeSyntax {
                 kind: TypeSyntaxKind.ImplicitAny, token: first, base_end: end, end: end,
-                arguments: if rest { 7019 } else { 7006 },
+                arguments: if initialized || binding { 0 } else if rest { 7019 } else { 7006 },
             });
         }
         parser.type_members[index].end = parser.type_members.len;

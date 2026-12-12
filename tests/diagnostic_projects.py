@@ -13,6 +13,42 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "signature_scope_and_nullish_defaults": strict_project("""\
+declare function constrained<T extends typeof item>({item}: {item: T}): void;
+type Constraint = <T extends typeof item>(item: T) => void;
+declare function forward(arg: typeof later, later: number): void;
+function empty(value = null, other = undefined) {}
+empty("value");
+empty(null, 123);
+const cast = <(x: string = "") => any>undefined;
+"""),
+    "invalid_signature_defaults": strict_project("""\
+type Fn = (count = 1) => number;
+function run(count: number = 1): void;
+function run(count: number) {}
+interface Read { (index = 1): number; }
+declare const read: Read;
+read("bad");
+declare const call: Fn;
+call();
+call(2);
+call("bad");
+interface Maker {
+    new (flag = true): Maker;
+    make(input?: string = "x"): string;
+    update(...items: number[] = []): void;
+}
+type Pattern = ([first = 1]: number[], {a = 1}: {a?: number}) => void;
+"""),
+    "signature_binding_renames": strict_project("""\
+type Rename = ({p: x}: {p: string}) => x is string;
+type Query = ({p: x}: {p: string}) => typeof x;
+type Value = ({p: x}) => x;
+type Mixed = ({a: x, b}) => void;
+declare function read({p: x}: {p: number}): typeof x;
+declare function write({p: x}: {p: number}): void;
+function guard({p: x}: {p: unknown}): x is number { return typeof x === "number"; }
+"""),
     "script_global_receiver": strict_project("""\
 var visible = 1;
 const hidden = true;

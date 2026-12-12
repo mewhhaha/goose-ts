@@ -236,3 +236,99 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
         checker.failed = true;
     }
 }
+
+// Function types retain the source span of a binding pattern. Parse the
+// pattern in isolation so its names remain local to the type signature.
+fn signature_pattern(parser: Parser&, source: const u8[:], token: Token) -> i64 {
+    let open = scan(source, token.start);
+    parser.current = scan(source, open.end);
+    if spells(source, open, "{") { return parse_object_binding(parser, source, open, false, false); }
+    if spells(source, open, "[") { return parse_array_binding(parser, source, open, false, false); }
+    return -1;
+}
+
+fn signature_uses_binding(source: const u8[:], members: const TypeSyntax[:], name: Token) -> bool {
+    for &item in members {
+        if item.kind == TypeSyntaxKind.Query && spells(source, item.token, source[name.start..name.end]) { return true; }
+    }
+    return false;
+}
+
+fn all_unused_renames(source: const u8[:], expressions: const Expression[:], root: i64, scope: const TypeSyntax[:]) -> bool {
+    if expressions[root].kind != ExpressionKind.Object { return false; }
+    var next = expressions[root].left;
+    while next >= 0 {
+        let item .= expressions[next];
+        if item.left < 0 || spells(source, item.token, "...") { return false; }
+        let target .= expressions[item.left];
+        let value .= expressions[if target.kind == ExpressionKind.BindingDefault { target.left } else { item.left }];
+        if value.kind != ExpressionKind.Leaf || value.token.start == item.token.start ||
+           signature_uses_binding(source, scope, value.token) { return false; }
+        next = item.right;
+    }
+    return true;
+}
+
+recursive fn check_signature_elements(checker: Checker&, source: const u8[:], path: const u8[:],
+                                       expressions: const Expression[:], root: i64, scope: const TypeSyntax[:], implicit: bool) {
+    let pattern .= expressions[root];
+    var next = pattern.left;
+    while next >= 0 {
+        let item .= expressions[next];
+        next = item.right;
+        if item.left < 0 || spells(source, item.token, "...") { continue; }
+        let target .= expressions[item.left];
+        let initialized = target.kind == ExpressionKind.BindingDefault;
+        let index = if initialized { target.left } else { item.left };
+        let value .= expressions[index];
+        if value.kind != ExpressionKind.Leaf {
+            check_signature_elements(checker, source, path, expressions, index, scope, implicit);
+            continue;
+        }
+        let name = value.token;
+        let rename = pattern.kind == ExpressionKind.Object && item.token.start != name.start;
+        if rename && !signature_uses_binding(source, scope, name) {
+            var key = item.token;
+            if item.alternate >= 0 {
+                var part = scan(source, key.end);
+                while part.start < name.start && part.kind != TokenKind.End {
+                    if spells(source, part, "]") { key.end = part.end; }
+                    part = scan(source, part.end);
+                }
+            }
+            seek_diagnostic(checker, source, name.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2842: '");
+            append_token(source, name, checker.diagnostics.text);
+            checker.diagnostics.text.append("' is an unused renaming of '");
+            append_token(source, key, checker.diagnostics.text);
+            checker.diagnostics.text.append("'. Did you intend to use it as a type annotation?\n");
+            checker.failed = true;
+        } else if initialized {
+            grammar_error_at(checker, source, path, name.start, 2371);
+        }
+        if implicit && !initialized {
+            seek_diagnostic(checker, source, name.start);
+            report_implicit_any_binding(checker.diagnostics, path, checker.position, source[name.start..name.end]);
+            checker.failed = true;
+        }
+    }
+}
+
+fn check_signature_pattern(checker: Checker&, source: const u8[:], path: const u8[:], start: i64, index: i64) {
+    let members = checker.type_members;
+    let parameter .= members[index];
+    var parser = Parser { current: parameter.token, list_keyword: parameter.token };
+    let pattern = signature_pattern(parser, source, parameter.token);
+    if pattern < 0 { return; }
+    var end = parameter.end;
+    for at in start..index {
+        let parent .= members[at];
+        if (parent.kind == TypeSyntaxKind.Function || parent.kind == TypeSyntaxKind.GenericFunction) &&
+           parent.base_end >= parameter.end { end = parent.base_end; }
+    }
+    let scope = members[parameter.end..end];
+    let implicit = checker.no_implicit_any && index + 1 < parameter.end && members[index + 1].kind == TypeSyntaxKind.ImplicitAny &&
+                   !all_unused_renames(source, parser.expressions, pattern, scope);
+    check_signature_elements(checker, source, path, parser.expressions, pattern, scope, implicit);
+}

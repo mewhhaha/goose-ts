@@ -27,7 +27,8 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         if param.optional { display.text.push('?'); } else { required = count + 1; }
         display.text.append(": ");
         if !append_signature_atom(checker, source, Span { start: index + 1, end: param.end }, display) { return -1, -1; }
-        if param.optional && checker.strict_null_checks && annotation_member_type(source, nodes[index + 1].token) != TYPE_UNKNOWN {
+        if param.optional && !param.initialized && checker.strict_null_checks &&
+           annotation_member_type(source, nodes[index + 1].token) != TYPE_UNKNOWN {
             display.text.append(" | undefined");
         }
         count += 1;

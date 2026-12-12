@@ -1004,8 +1004,14 @@ fn report_assignment_assertion(message: Diagnostics&, path: const u8[:], positio
 }
 
 fn report_invalid_predicate_parameter(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                      name: const u8[:]) {
+                                      name: const u8[:], binding: bool = false) {
     append_diagnostic_position(message, path, position);
+    if binding {
+        message.text.append("TS1230: A type predicate cannot reference element '");
+        message.text.append(name);
+        message.text.append("' in a binding pattern.\n");
+        return;
+    }
     message.text.append("TS1225: Cannot find parameter '");
     message.text.append(name);
     message.text.append("'.\n");
