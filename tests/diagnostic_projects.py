@@ -37,6 +37,14 @@ function test(first: E.Listeners, second: E.Registry["listeners"]) {
     second.run(x => { const wrong: number = x; });
     second.on("count", n => { const ok: number = n; });
 }
+interface Factory { open: () => Generator<never, E.Registry["listeners"], unknown> }
+function* create(options: { factory: Factory }) {
+    const { factory } = options;
+    const first = yield* factory.open();
+    const second = yield* options.factory.open();
+    first.on("count", value => { const wrong: string = value; });
+    second.run(value => { const wrong: number = value; });
+}
 """,
         },
     ),

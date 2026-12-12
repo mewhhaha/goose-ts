@@ -175,10 +175,19 @@ recursive fn yielded_object_properties(checker: Checker&, source: const u8[:], e
     var result = imported_delegated_return(checker, source, expressions, owner, operand, selected);
     if result.properties.start < result.properties.end || result.array || result.types != TYPE_UNKNOWN { return result; }
     let target .= expressions[ungroup(expressions, operand)];
-    if target.kind == ExpressionKind.Leaf || target.kind == ExpressionKind.TypeAssertion {
+    // Methods on a locally declared interface can return an iterator whose
+    // payload is an indexed type from a different file.
+    let method = target.kind == ExpressionKind.Call && !target.construct && !target.optional &&
+                 !target.spread_arguments && target.type_arguments == 0 &&
+                 expressions[ungroup(expressions, target.left)].kind == ExpressionKind.Property;
+    if target.kind == ExpressionKind.Leaf || target.kind == ExpressionKind.TypeAssertion || method {
         let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, operand);
         let view = delegated_return_view(checker, source, Span { start: start, end: end }, owner);
         if !view.array {
+            let indexed = imported_indexed_binding(checker, source, view.syntax);
+            if indexed.properties.start < indexed.properties.end || indexed.array || indexed.types != TYPE_UNKNOWN {
+                return indexed;
+            }
             result.properties = imported_type_reference(checker, source, view.syntax, true).properties;
         }
     }
