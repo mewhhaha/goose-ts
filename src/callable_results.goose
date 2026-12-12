@@ -607,18 +607,23 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
 }
 
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                               target: Span, value: i64, actual: u8, offset: i64) -> bool {
-    if value < 0 || target.start >= target.end || checker.type_members[target.start].kind != TypeSyntaxKind.Function { return false; }
+                               target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
+                               element: Span = Span { start: 0, end: 0 }) -> bool {
+    if target.start >= target.end { return false; }
     let expected = callable_annotation(checker, source, target.start, target.end);
-    if expected.returns.start >= expected.returns.end { return false; }
+    if expected.generic_count > 0 || expected.returns.start >= expected.returns.end { return false; }
     var signature = CallableAnnotation {};
+    var input = element;
     if actual == TYPE_UNKNOWN {
-        let expression .= checker.expressions[ungroup(checker.expressions, value)];
-        if expression.kind != ExpressionKind.Leaf && expression.kind != ExpressionKind.Property { return false; }
-        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
-        if first >= last || checker.type_members[first].kind != TypeSyntaxKind.Function { return false; }
-        signature = callable_annotation(checker, source, first, last);
-        if signature.returns.start >= signature.returns.end { return false; }
+        if input.start >= input.end {
+            if value < 0 { return false; }
+            let expression .= checker.expressions[ungroup(checker.expressions, value)];
+            if expression.kind != ExpressionKind.Leaf && expression.kind != ExpressionKind.Property { return false; }
+            let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+            input = Span { start: first, end: last };
+        }
+        signature = callable_annotation(checker, source, input.start, input.end);
+        if signature.generic_count > 0 || signature.returns.start >= signature.returns.end { return false; }
     }
     var wanted = Diagnostics {};
     let _, count = append_simple_signature(checker, source, expected, wanted);
@@ -635,10 +640,16 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
            !signature_atom_difference(checker, source, signature.returns.start, expected.returns.start,
                                       false, false, false, detail) { return false; }
     }
-    seek_diagnostic(checker, source, offset);
-    report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, wanted.text);
+    if signature_atom(checker, target) {
+        wanted.text.clear();
+        append_token(source, checker.type_members[target.start].token, wanted.text);
+    }
+    if actual == TYPE_UNKNOWN && signature_atom(checker, input) {
+        supplied.text.clear();
+        append_token(source, checker.type_members[input.start].token, supplied.text);
+    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
     checker.diagnostics.text.append(detail.text);
-    checker.failed = true;
     return true;
 }
 

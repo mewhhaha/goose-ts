@@ -779,6 +779,25 @@ type Invalid = any[[]];
 type UnknownKey = any[unknown];
 type Valid = any[string | number];
 """),
+    "callback_alias_assignments_and_yields": strict_project("""\
+type Callback = (value: string) => number;
+type Wrong = (item: number) => boolean;
+declare const wrong: Wrong;
+declare const good: (s: string) => number;
+declare const tooMany: Iterable<(text: string, count: number) => number>;
+declare function consume(cb: Callback): void;
+declare function callbacks(): Generator<(s: string) => boolean>;
+let assigned: Callback = wrong;
+consume(wrong);
+consume(good);
+function* outer(): Generator<Callback> {
+    yield good;
+    yield wrong;
+    yield* tooMany;
+    yield* callbacks();
+    yield* function* (): Generator<(x: number) => string> { yield x => x.toFixed(); }();
+}
+"""),
     "generator_contextual_callbacks": strict_project("""\
 type Callback = (value: string) => number;
 const items: Iterable<Callback> = [x => { const wrong: number = x; return x.length; }];

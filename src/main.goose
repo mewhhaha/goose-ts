@@ -18468,6 +18468,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 if context.start < context.end && overload < 0 && (!rest_parameter || index < parameter_count - 1) &&
                    !(actual == TYPE_UNDEFINED && local_signature && checker.parameters[parameter_start + index].optional) {
                     check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
+                    check_signature_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
                 }
                 if context.start < context.end && overload < 0 &&
                    expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Object {
@@ -20793,6 +20794,7 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
     if inferred_generator { annotation = checker.arrow_scopes[scope].generator_context; }
     let channels = generator_channels(checker, source, annotation);
     let operand = expression.left;
+    var delegate = Span { start: 0, end: 0 };
     var yielded = TYPE_UNDEFINED;
     var incoming = channels.next;
     if operand >= 0 {
@@ -20814,7 +20816,7 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
                 let kind = if asynchronous { IterationKind.AsyncYield } else { IterationKind.Yield };
                 check_iterator_operand(checker, source, path, expressions, owner, operand, types, kind);
             }
-            let delegate = iteration_source_annotation(checker, source, declarations, expressions, owner, operand);
+            delegate = iteration_source_annotation(checker, source, declarations, expressions, owner, operand);
             incoming = delegated_return_annotation(checker, source, delegate, owner);
             yielded = if !report || channels.yielded.start == channels.yielded.end { TYPE_UNKNOWN } else {
                 delegated_yield_type(checker, source, declarations, expressions, owner, operand, delegate, asynchronous, types)
@@ -20835,6 +20837,10 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
         if expected == TYPE_UNKNOWN && !expression.delegated_yield && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
             check_annotated_assignment(checker, source, path, owner, channels.yielded.start, channels.yielded.end,
                                        operand, actual, offset);
+        } else if expected == TYPE_UNKNOWN && channels.yielded.start < channels.yielded.end {
+            let element, _ = iterated_element_annotation(checker, source, declarations, delegate, asynchronous);
+            check_signature_assignment(checker, source, path, owner, channels.yielded,
+                                       if expression.delegated_yield { -1 } else { operand }, actual, offset, false, element);
         } else if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
             seek_diagnostic(checker, source, offset);
             report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
@@ -30359,6 +30365,9 @@ fn iteration_source_annotation(checker: Checker&, source: const u8[:], declarati
     if start == end && expression.kind == ExpressionKind.Call && !expression.construct {
         let callee = ungroup(expressions, expression.left);
         let token = expressions[callee].token;
+        if expressions[callee].kind == ExpressionKind.Arrow && expressions[callee].generator {
+            return Span { start: expressions[callee].type_start, end: expressions[callee].type_end };
+        }
         if expressions[callee].kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier {
             let name = source[token.start..token.end];
             let target = get(checker.symbols, name);
