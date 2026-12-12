@@ -73,8 +73,14 @@ fn scan_declared_origin(checker: Checker&, file: i64, name: const u8[:], qualifi
     let parsed .= checker.parsed_files[file];
     let source = declared_type_source(checker, file);
     for &declaration, local in checker.all_declarations[parsed.declarations.start..parsed.declarations.end] {
-        if declaration.namespace_owner >= 0 { continue; }
         let matches = if type_name { declaration.alias || declaration.class_declaration } else { declaration.function_declaration };
+        if declaration.namespace_owner >= 0 {
+            if qualifier.len > 0 && matches && spells(source, declaration.name, qualifier) {
+                let scope .= checker.all_declarations[parsed.declarations.start + declaration.namespace_owner];
+                if scope.namespace_owner < 0 && spells(source, scope.name, name) { return parsed.declarations.start + local; }
+            }
+            continue;
+        }
         if qualifier.len == 0 && matches &&
            spells(source, declaration.name, name) { return parsed.declarations.start + local; }
         if !declaration.named_import || declaration.dependency < 0 { continue; }
@@ -308,6 +314,82 @@ fn nonnull_declared_type(checker: Checker&, view: DeclaredType) -> DeclaredType 
     return result;
 }
 
+// Follow the instance side of a constructor returned from a generic
+// factory. Preserve bindings from the outer call through a curried call.
+fn declared_factory_instance(checker: Checker&, view: DeclaredType) -> DeclaredType {
+    let empty = DeclaredType {};
+    let declaration .= checker.all_declarations[view.owner];
+    if declaration.initializer < 0 { return empty; }
+    let parsed .= checker.parsed_files[view.file];
+    let expressions = checker.all_expressions[parsed.expressions.start..parsed.expressions.end];
+    let outer .= expressions[ungroup(expressions, declaration.initializer)];
+    if outer.kind != ExpressionKind.Call || outer.construct { return empty; }
+    let curried = outer.type_arguments == 0;
+    let call = if curried { expressions[ungroup(expressions, outer.left)] } else { outer };
+    if call.kind != ExpressionKind.Call || call.construct || call.type_arguments == 0 { return empty; }
+    let source = declared_type_source(checker, view.file);
+    let factory .= expressions[ungroup(expressions, call.left)];
+    var origin = -1;
+    if factory.kind == ExpressionKind.Leaf {
+        origin = scan_declared_origin(checker, view.file, source[factory.token.start..factory.token.end], "", false);
+    } else if factory.kind == ExpressionKind.Property && !factory.optional {
+        let parent .= expressions[ungroup(expressions, factory.left)];
+        if parent.kind == ExpressionKind.Leaf {
+            origin = scan_declared_origin(checker, view.file, source[parent.token.start..parent.token.end],
+                                          source[factory.token.start..factory.token.end], false);
+        }
+    }
+    let file = declaration_source_index(checker, origin);
+    if file < 0 { return empty; }
+    let definition .= checker.all_declarations[origin];
+    let arguments = Span { start: call.type_start, end: call.type_end };
+    var result = DeclaredType { file: file, syntax: Span { start: definition.type_start, end: definition.type_end }, owner: origin };
+    if definition.function_declaration {
+        if definition.generic_count != call.type_arguments || definition.overload_signature { return empty; }
+        result = bind_declared_type(checker, view, origin, arguments);
+    } else {
+        let signature, _ = select_declared_signature(checker, result, DeclaredCallSite {
+            arity: call.alternate, type_arguments: call.type_arguments,
+        }, 8);
+        if signature.file < 0 { return empty; }
+        let bound = instantiate_declared_signature(checker, signature, view, arguments);
+        if bound.file < 0 { return empty; }
+        let output = declared_signature_annotation(checker, bound).returns;
+        result = declared_type_slice(bound, output.start, output.end);
+    }
+    if curried {
+        let inner, signature = declared_callable_type(checker, result, outer.alternate);
+        if inner.file < 0 { return empty; }
+        result = declared_type_slice(inner, signature.returns.start, signature.returns.end);
+    }
+    if result.file < 0 { return empty; }
+    let parts = declared_type_members(checker, result.file);
+    let first = parts[result.syntax.start].end;
+    if first < result.syntax.end {
+        if !parts[first].intersection { return empty; }
+        result = declared_type_slice(result, result.syntax.start, first);
+    }
+    let constructor = resolve_declared_type(checker, result);
+    if constructor.file < 0 || constructor.syntax.start >= constructor.syntax.end { return empty; }
+    let nodes = declared_type_members(checker, constructor.file);
+    let text = declared_type_source(checker, constructor.file);
+    var at = constructor.syntax.start;
+    if !constructor.nominal && nodes[at].kind == TypeSyntaxKind.Object { at += 1; }
+    var instance = empty;
+    while at < constructor.syntax.end {
+        let member .= nodes[at];
+        if member.end <= at || member.end > constructor.syntax.end { return empty; }
+        if member.kind == TypeSyntaxKind.Function && spells(text, member.token, "new") {
+            if instance.file >= 0 { return empty; }
+            let signature = declared_type_slice(constructor, at, member.end);
+            let output = declared_signature_annotation(checker, signature).returns;
+            instance = declared_type_slice(signature, output.start, output.end);
+        }
+        at = member.end;
+    }
+    return instance;
+}
+
 // Resolve a chain of literal indexes in the declaration's own file. Keep
 // the generic bindings on the receiver while following each selected field.
 recursive fn declared_index_target(checker: Checker&, view: DeclaredType, remaining: i64) -> DeclaredType {
@@ -319,12 +401,50 @@ recursive fn declared_index_target(checker: Checker&, view: DeclaredType, remain
     var target = declared_type_slice(view, view.syntax.start, root.base_end);
     var suffix = root.base_end;
     var depth = remaining;
+    if depth > 1 && suffix + 2 <= view.syntax.end && nodes[suffix].kind == TypeSyntaxKind.IndexSuffix &&
+       nodes[suffix].end == suffix + 2 && nodes[suffix + 1].token.kind == TokenKind.Number {
+        let argument = declared_wrapper_argument(checker, target, "Parameters");
+        if argument.file < 0 { return DeclaredType {}; }
+        let part .= nodes[argument.syntax.start];
+        let callable = if part.base_end < argument.syntax.end {
+            declared_index_target(checker, argument, depth - 1)
+        } else { argument };
+        let signature, annotation = declared_callable_type(checker, callable);
+        if signature.file < 0 { return DeclaredType {}; }
+        let params = declared_type_members(checker, signature.file);
+        let text = declared_type_source(checker, signature.file);
+        var position = tuple_index_position(source, nodes[suffix + 1].token);
+        var at = annotation.parameters.start;
+        target = DeclaredType {};
+        while at < annotation.parameters.end {
+            let parameter .= params[at];
+            if parameter.rest { break; }
+            if !spells(text, parameter.token, "this") {
+                if position == 0 {
+                    target = declared_type_slice(signature, at + 1, parameter.end);
+                    break;
+                }
+                position -= 1;
+            }
+            at = parameter.end;
+        }
+        if target.file < 0 { return target; }
+        suffix += 2;
+        depth -= 1;
+    }
     while suffix < view.syntax.end {
         if depth <= 1 || suffix + 2 > view.syntax.end || nodes[suffix].kind != TypeSyntaxKind.IndexSuffix ||
            nodes[suffix].end != suffix + 2 || nodes[suffix + 1].token.kind != TokenKind.String { return DeclaredType {}; }
         depth -= 1;
         let key = object_member_name(source, nodes[suffix + 1].token);
-        let field = declared_member(checker, target, key, -1, depth);
+        var field = declared_member(checker, target, key, -1, depth);
+        if !field.present {
+            let receiver = resolve_declared_type(checker, target);
+            if receiver.nominal && checker.all_declarations[receiver.owner].class_declaration {
+                let instance = declared_factory_instance(checker, receiver);
+                field = declared_member(checker, instance, key, -1, depth - 1);
+            }
+        }
         if field.optional || field.annotation.file < 0 { return DeclaredType {}; }
         target = field.annotation;
         suffix += 2;

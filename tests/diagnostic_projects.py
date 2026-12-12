@@ -2413,6 +2413,41 @@ async function done(): Promise<void> { return; }
 async function load(): Promise<Box<string>> { return null; }
 item = undefined;
 """),
+    "indexed_callback_parameter_factory": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "lib.d.ts": """\
+export interface Token<Self, Id, S> { new (_: never): Token.Instance<Id, S>; }
+export declare namespace Token {
+    interface Instance<Id, S> { key: Id; service: S }
+}
+export declare const make: {
+    <T>(key: string): T;
+    <Self, S>(): <const Id extends string>(key: Id) => Token<Self, Id, S> & { key: Id };
+};
+""",
+            "model.ts": """\
+import * as Lib from "./lib";
+interface Item { id: number; name: string }
+interface Shape { commit: (key: string, input: { events: readonly Item[] }) => void }
+export class Job extends Lib.make<Job, Shape>()("job") {}
+export interface Plain { service: Shape }
+""",
+            "main.ts": """\
+import * as M from "./model";
+function run(input: Parameters<M.Job["service"]["commit"]>[1] | null) {
+    const command = input;
+    if (!command) return;
+    command.events.some(e => { const x: string = e.id; const y: number = e.name; return false; });
+}
+function inspect(input: Parameters<M.Plain["service"]["commit"]>[1]) {
+    input.events.map(e => { const x: string = e.id; });
+}
+""",
+        },
+    ),
     "generic_result_array_callbacks": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
