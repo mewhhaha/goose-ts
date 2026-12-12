@@ -592,6 +592,33 @@ const ops = {
     visit: input => { const shadowed: string = input; },
 } satisfies Operations<string>;
 """),
+    "generic_primitive_assignment_constraints": strict_project("""\
+function test<A extends boolean, B extends string | number, C extends Date>(a: A, b: B, c: C) {
+    const invalid: number = a;
+    const text: string = b;
+    const valid: boolean = a;
+    const alsoInvalid: string = c;
+}
+interface Actions<K> {
+    use: <T extends number | undefined>(key: K, value: T) => void;
+}
+const actions: Actions<string> = {
+    use: (key, value) => {
+        const valid: string = key;
+        const invalid: number = value;
+    }
+};
+"""),
+    "generic_method_parameter_count": strict_project("""\
+interface Operations<K> {
+    run: <A>(key: K, input: A) => void;
+    visit: <T extends string>(input: T) => void;
+}
+const ops: Operations<string> = {
+    run: (key, input, extra) => {},
+    visit: (input, extra) => input,
+};
+"""),
     "union_argument_literal_display": strict_project("""\
 declare function flag(value?: boolean): void;
 declare function key(value: string | number | null): void;

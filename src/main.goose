@@ -22062,7 +22062,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                   (value.kind == ExpressionKind.Arrow || value.kind == ExpressionKind.Object ||
                                    value.kind == ExpressionKind.Group);
             let actual = if declared_object || (expression.kind == ExpressionKind.Object && contextual_types.declared_object >= 0) {
-                check_declared_object_child(checker, source, path, owner, member.left, name, object_annotation,
+                check_declared_object_child(checker, source, path, owner, member.left, member.token.start, name, object_annotation,
                                             report, property_context, tagged_context, callback_context, object_context,
                                             contextual_types, nested_array)
             } else {

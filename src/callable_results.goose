@@ -324,6 +324,85 @@ fn check_group_key(checker: Checker&, source: const u8[:], path: const u8[:], ar
     append_union_mismatch(checker.diagnostics, actual, allowed, false, target.text, "  ");
 }
 
+fn append_declared_atom(checker: Checker&, view: DeclaredType, span: Span, display: Diagnostics&) -> bool {
+    if span.start + 1 != span.end { return false; }
+    let node .= declared_type_members(checker, view.file)[span.start];
+    if node.kind != TypeSyntaxKind.Name || node.keyof { return false; }
+    let text = declared_type_source(checker, view.file);
+    let name = text[node.token.start..node.token.end];
+    let argument, _ = declared_generic_argument(checker, view, name);
+    if argument.file >= 0 {
+        let types = declared_primitive_type(checker, argument);
+        if types == TYPE_UNKNOWN { return false; }
+        append_type(display, types);
+    } else { display.text.append(name); }
+    return true;
+}
+
+fn report_declared_callback_arity(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
+                                   callable: DeclaredType, signature: CallableAnnotation, minimum: i64, maximum: i64) {
+    let arrow .= checker.expressions[index];
+    if arrow.async_function || arrow.generator || arrow.generic_start != arrow.generic_end { return; }
+    let actual = checker.arrow_return_types[index].types;
+    let nodes = declared_type_members(checker, callable.file);
+    let text = declared_type_source(checker, callable.file);
+    var view = callable;
+    if signature.generic_count > 0 { view.signature = view.syntax.start; }
+    var result = Diagnostics {};
+    if !append_declared_atom(checker, view, signature.returns, result) { return; }
+    if arrow.body < 0 && actual != TYPE_UNKNOWN && actual != TYPE_NEVER {
+        let expected = declared_primitive_type(checker, declared_type_slice(view, signature.returns.start, signature.returns.end));
+        let target = find_type_parameter(nodes, text, result.text[..], signature.generics.start, signature.generics.end);
+        if target >= 0 && nodes[target].base_end == target + 1 && (actual & (actual - 1)) == 0 {
+            seek_diagnostic(checker, source, expression_start(checker.expressions, arrow.left));
+            report_parameter_assignment(checker.diagnostics, path, checker.position, primitive_name(actual), result.text[..], "");
+            checker.failed = true;
+            return;
+        }
+        if expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+            seek_diagnostic(checker, source, expression_start(checker.expressions, arrow.left));
+            report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+            checker.failed = true;
+            return;
+        }
+    }
+    var wanted = Diagnostics {};
+    var at = signature.generics.start;
+    while at < signature.generics.end {
+        let parameter .= nodes[at];
+        if at == signature.generics.start { wanted.text.push('<'); } else { wanted.text.append(", "); }
+        append_token(text, parameter.token, wanted.text);
+        if parameter.base_end > at + 1 {
+            wanted.text.append(" extends ");
+            if !append_declared_atom(checker, view, Span { start: at + 1, end: parameter.base_end }, wanted) { return; }
+        }
+        at = parameter.end;
+    }
+    if signature.generic_count > 0 { wanted.text.push('>'); }
+    wanted.text.push('(');
+    at = signature.parameters.start;
+    while at < signature.parameters.end {
+        let parameter .= nodes[at];
+        if spells(text, parameter.token, "this") || parameter.rest || parameter.optional { return; }
+        if at != signature.parameters.start { wanted.text.append(", "); }
+        append_token(text, parameter.token, wanted.text);
+        wanted.text.append(": ");
+        if !append_declared_atom(checker, view, Span { start: at + 1, end: parameter.end }, wanted) { return; }
+        at = parameter.end;
+    }
+    wanted.text.append(") => ");
+    wanted.text.append(result.text);
+    var supplied = Diagnostics {};
+    let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: actual, result_any: actual == TYPE_UNKNOWN };
+    if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, attribute, supplied) { return; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    checker.diagnostics.text.append("  Target signature provides too few arguments. Expected ");
+    format(checker.diagnostics.text, minimum);
+    checker.diagnostics.text.append(" or more, but got ");
+    format(checker.diagnostics.text, maximum);
+    checker.diagnostics.text.append(".\n");
+}
+
 fn callback_arity_mismatch(checker: Checker&, source: const u8[:], arrow: const Expression&,
                            expected: const CallableAnnotation&) -> bool {
     if expected.generic_count != 0 || expected.returns.start >= expected.returns.end { return false; }

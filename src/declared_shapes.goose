@@ -1483,7 +1483,7 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
 }
 
 fn check_declared_object_child(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                               child: i64, name: const u8[:], object: Span, report: bool, context: Span,
+                               child: i64, offset: i64, name: const u8[:], object: Span, report: bool, context: Span,
                                array: const ArrayCallbackContext&, callback: Span, imported_object: Span,
                                contextual_types: const ContextualTypeArguments&, nested_array: bool) -> u8 {
     var types = contextual_types;
@@ -1498,7 +1498,23 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                        else { DeclaredType { file: checker.file_id, syntax: object, owner: checker.declaration_base + owner } };
             let property = contextual_declared_member(checker, view, name);
             if kind == ExpressionKind.Arrow {
-                parameters = contextual_declared_callback(checker, property);
+                let callable, signature = declared_callable_type(checker, property);
+                let index = ungroup(checker.expressions, child);
+                if callable.file >= 0 {
+                    let nodes = declared_type_members(checker, callable.file);
+                    let text = declared_type_source(checker, callable.file);
+                    let _, maximum = factory_call_arity(nodes, text, signature.parameters);
+                    let supplied = arrow_call_signature(checker, source, checker.declarations, checker.expressions, checker.expressions[index]);
+                    if maximum >= 0 && supplied.known && supplied.minimum > maximum {
+                        // No contextual parameter types are available when
+                        // the caller cannot supply all required arguments.
+                        let actual = check_expression(checker, source, path, checker.declarations, checker.expressions, owner,
+                                                      child, report, context, array, parameters, imported_object, types, true, nested_array);
+                        report_declared_callback_arity(checker, source, path, index, offset, callable, signature, supplied.minimum, maximum);
+                        return actual;
+                    }
+                }
+                parameters = contextual_declared_signature_callback(checker, callable, signature);
                 types.declared_callback = parameters.start >= 0;
             } else { types.declared_object = remember_declared_type(checker, property); }
         }

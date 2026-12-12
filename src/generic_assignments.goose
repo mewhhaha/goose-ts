@@ -1770,6 +1770,33 @@ fn assignment_constraint(checker: Checker&, source: const u8[:], start: i64, tar
     return "", false, false;
 }
 
+// A union constraint is widened for a primitive assignment. Boolean is
+// represented as a single mask bit, but has two literal constituents.
+fn check_constraint_union(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, offset: i64,
+                          text: const u8[:], nodes: const TypeSyntax[:], parameter: i64) -> bool {
+    if first < 0 { return false; }
+    let expected = primitive_type(source, checker.type_members[first].token);
+    if expected == TYPE_UNKNOWN || expected == TYPE_NEVER { return false; }
+    let end = nodes[parameter].base_end;
+    if end <= parameter + 1 { return false; }
+    var actual = TYPE_UNKNOWN;
+    for index in parameter + 1..end {
+        let part .= nodes[index];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != index + 1 { return false; }
+        let mask = annotation_member_type(text, part.token);
+        if mask == TYPE_UNKNOWN || mask == TYPE_NEVER { return false; }
+        actual |= mask;
+    }
+    if !checker.strict_null_checks { actual &= ~TYPE_NULLISH; }
+    if (end == parameter + 2 && actual != TYPE_BOOLEAN) || actual == TYPE_UNKNOWN ||
+       assignable(actual, expected, checker.strict_null_checks) { return false; }
+    seek_diagnostic(checker, source, offset);
+    let distinct = end > parameter + 2 && (actual == TYPE_STRING || actual == TYPE_NUMBER || actual == TYPE_BIGINT);
+    report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected, distinct);
+    checker.failed = true;
+    return true;
+}
+
 fn check_callback_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                     target: i64, first: i64, index: i64, offset: i64) -> bool {
     if checker.declared_context_scopes == 0 || local_reference(checker, index) >= 0 { return false; }
@@ -1790,9 +1817,13 @@ fn check_callback_parameter_source(checker: Checker&, source: const u8[:], path:
             if formal.base_end == parameter + 1 {
                 return compare_parameter_source(checker, source, path, target, first, offset, name, "");
             }
+            if target < 0 && check_constraint_union(checker, source, path, first, offset, text, nodes, parameter) { return true; }
             if formal.base_end != parameter + 2 { return false; }
+            if nodes[parameter + 1].kind == TypeSyntaxKind.Object {
+                return compare_parameter_source(checker, source, path, target, first, offset, name, "{}");
+            }
             let bound = nodes[parameter + 1].token;
-            if primitive_type(text, bound) == TYPE_UNKNOWN { return false; }
+            if nodes[parameter + 1].kind != TypeSyntaxKind.Name || spells(text, bound, "never") { return false; }
             return compare_parameter_source(checker, source, path, target, first, offset, name, text[bound.start..bound.end]);
         }
         parameter = formal.end;
@@ -1818,6 +1849,9 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
     if parameter < 0 && (target < 0 || (actual != "Object" && actual != "Date" && actual != "object")) { return false; }
     var bound = actual;
     if parameter >= 0 {
+        if target < 0 && check_constraint_union(checker, source, path, first, offset, source, checker.type_members, parameter) {
+            return true;
+        }
         let resolved, matches, known = assignment_constraint(checker, source, parameter, target);
         if matches || !known || resolved == "never" { return false; }
         bound = resolved;
@@ -1849,12 +1883,14 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
         report_parameter_assignment(checker.diagnostics, path, checker.position, actual, name,
                                     if compatible { constraint } else { "" });
     } else {
+        let object_constraint = name != "object" && (bound == "{}" || bound == "object" || bound == "Date" ||
+                                                      bound == "RegExp" || bound == "Error");
         if name == "{}" || name == "Object" {
             if !unconstrained || !checker.strict_null_checks { return false; }
-        } else if name == bound || (!unconstrained && !primitive) { return false; }
+        } else if name == bound || (!unconstrained && !primitive && !object_constraint) { return false; }
         seek_diagnostic(checker, source, offset);
         report_named_type_mismatch(checker.diagnostics, path, checker.position, actual, name);
-        if primitive {
+        if primitive || object_constraint {
             checker.diagnostics.text.append("  Type '");
             checker.diagnostics.text.append(bound);
             checker.diagnostics.text.append("' is not assignable to type '");
