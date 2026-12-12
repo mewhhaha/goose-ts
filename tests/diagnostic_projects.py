@@ -13,6 +13,36 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "ambient_instance_listeners": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"skipLibCheck":true},"files":["main.ts","events.d.ts"]}',
+            "events.d.ts": """\
+declare module "events-demo" {
+    export class Source {
+        on(event: string, listener: (...args: any[]) => void): this;
+        on(event: "row", listener: (code: number | null, id: string) => void): this;
+        on(event: "error", listener: (err: Error) => void): this;
+        static on(event: "row", listener: (code: boolean) => void): void;
+    }
+    export interface Stream<T> extends Source { value: T }
+    export function create(): Stream<number>;
+    export function create(key: string): Source;
+}
+""",
+            "main.ts": """\
+import { Source, create } from "events-demo";
+declare const source: Source;
+source.on("row", (code, id) => { const a: string = code; const b: number = id; });
+source.on("error", err => { const c: number = err.message; });
+const stream = create();
+stream.on("row", (code, id) => { const d: boolean = code; const e: number = id; });
+create("foo").on("row", (code, id) => { const f: boolean = code; const g: number = id; });
+new Source().on("row", (code, id) => { const h: boolean = code; const i: number = id; });
+""",
+        },
+    ),
     "guarded_destructuring": strict_project("""\
 declare function isRecord(value: unknown): value is Record<string, unknown>;
 function inspect(data: { item: unknown }) {

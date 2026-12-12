@@ -4734,7 +4734,8 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         if ambient_syntax {
             parser.type_members[marker].arguments = member.generic_count;
             parser.type_members[marker].end = parser.type_members.len;
-            if member.static_member && member.computed_key < 0 && !member.static_block && member.accessor != 's' {
+            parser.type_members[marker].base_end = -1;
+            if member.computed_key < 0 && !member.static_block && member.accessor != 's' {
                 var modifier = scan(source, statement_start);
                 var visible = true;
                 while modifier.start < name.start {
@@ -4745,13 +4746,12 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     modifier = scan(source, modifier.end);
                 }
                 if visible {
-                    parser.type_members[marker].ambient_static = true;
+                    parser.type_members[marker].ambient_static = member.static_member;
                     // Callable class markers refer to the declaration parameter arena.
                     if member.function_declaration && member.accessor == 0 {
                         parser.type_members[marker].base_end = member.parameter_start;
                         parser.type_members[marker].argument_end = member.parameter_end;
                     } else {
-                        parser.type_members[marker].base_end = -1;
                         parser.type_members[marker].argument_end = member.type_start;
                     }
                 }

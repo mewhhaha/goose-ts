@@ -645,6 +645,7 @@ struct ModuleExport {
     construct_only: bool = false,
     call_declaration: i32 = -1,
     ambient_class_name: Span = Span { start: 0, end: 0 },
+    ambient_instance: i64 = -1,
     async_function: bool = false,
     nullish_return: u8 = 0,
     generic_result: GenericCallResult = GenericCallResult {},
@@ -7688,6 +7689,16 @@ recursive fn builtin_instance_receiver(checker: Checker&, source: const u8[:], d
             target = true;
         }
         return target;
+    }
+    if checker.declared_context_scopes > 0 && value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier {
+        let name = source[value.token.start..value.token.end];
+        let formal = arrow_parameter(checker, source, expressions, owner, name);
+        let view = resolve_declared_type(checker, declared_callback_binding(checker, source, formal, name));
+        if view.file >= 0 && !view.nominal && view.syntax.start + 1 == view.syntax.end {
+            let node .= declared_type_members(checker, view.file)[view.syntax.start];
+            if node.kind == TypeSyntaxKind.Name && !node.keyof && spells(declared_type_source(checker, view.file), node.token, expected) &&
+               declared_type_origin(checker, view.file, view.syntax.start, expected) < 0 { return true; }
+        }
     }
     if initializer >= 0 {
         let offset = expression_start(expressions, initializer);
@@ -35903,6 +35914,7 @@ fn publish_export(program: Program&, file_id: i64, name: const u8[:],
     }
 
     if member.stability_reexport >= 0 { program.published_exports[index].member.stability_reexport = member.stability_reexport; }
+    if member.ambient_instance >= 0 { program.published_exports[index].member.ambient_instance = member.ambient_instance; }
     if member.namespace_exports.start >= 0 {
         program.published_exports[index].member.namespace_exports = member.namespace_exports;
     }
@@ -36555,6 +36567,27 @@ struct AmbientOverload {
     previous: i64,
 }
 
+// Resolve a factory's return annotation in its own ambient module, including
+// forward declarations and interfaces that extend a class in the same scope.
+fn ambient_instance_origin(source: const u8[:], members: const TypeSyntax[:], offset: i64, index: i64,
+                           instances: HashTable<const u8[:], i64>&) -> i64 {
+    var at = index;
+    for depth in 16 {
+        let item .= members[at];
+        if item.kind == TypeSyntaxKind.AmbientClass { return offset + at; }
+        if item.kind != TypeSyntaxKind.AmbientInterface && item.kind != TypeSyntaxKind.AmbientFunction { break; }
+        if item.base_end >= item.end { break; }
+        let target .= members[item.base_end];
+        if (target.kind != TypeSyntaxKind.Name && target.kind != TypeSyntaxKind.Generic) ||
+           target.token.kind != TokenKind.Identifier || target.base_end != target.end ||
+           (item.kind == TypeSyntaxKind.AmbientFunction && target.end != item.end) { break; }
+        let origin = get(instances, source[target.token.start..target.token.end]);
+        if origin == null { break; }
+        at = origin;
+    }
+    return -1;
+}
+
 fn collect_ambient_scope(program: Program&, file: ParsedFile, source: const u8[:],
                          members: const TypeSyntax[:], body: Span, namespaces: HashTable<i64, ModuleExport>&,
                          symbols: HashTable<const u8[:], ModuleExport>&, outer: HashTable<const u8[:], ModuleExport>&,
@@ -36566,11 +36599,15 @@ fn collect_ambient_scope(program: Program&, file: ParsedFile, source: const u8[:
     var overload_heads = HashTable<const u8[:], i64> {};
     var overloads: AmbientOverload[>..<] = [];
     var aliases = HashTable<const u8[:], i64> {};
+    var instances = HashTable<const u8[:], i64> {};
     while at < body.end {
         let item .= members[at];
         if item.kind == TypeSyntaxKind.AmbientAlias && item.base_end < item.end {
             let token = item.token;
             insert(aliases, source[token.start..token.end], at);
+        } else if item.kind == TypeSyntaxKind.AmbientClass || item.kind == TypeSyntaxKind.AmbientInterface {
+            let name = source[item.token.start..item.token.end];
+            if item.kind == TypeSyntaxKind.AmbientClass || !contains(instances, name) { insert(instances, name, at); }
         }
         at = item.end;
     }
@@ -36588,9 +36625,10 @@ fn collect_ambient_scope(program: Program&, file: ParsedFile, source: const u8[:
         explicit = explicit || item.kind == TypeSyntaxKind.AmbientExportList ||
                    item.kind == TypeSyntaxKind.AmbientExportAssignment || item.kind == TypeSyntaxKind.AmbientStarExport ||
                    item.kind == TypeSyntaxKind.AmbientNamedReexport;
-        let member = publish_ambient_member(program, file, source, members, at, namespaces, aliases);
+        var member = publish_ambient_member(program, file, source, members, at, namespaces, aliases);
         if member.has_value || member.has_type || member.namespace_exports.start >= 0 {
             let name = source[item.token.start..item.token.end];
+            member.ambient_instance = ambient_instance_origin(source, members, file.members.start, at, instances);
             if item.kind == TypeSyntaxKind.AmbientFunction {
                 let head = get(overload_heads, name);
                 let previous = if head == null { -1 } else { head };
@@ -36600,7 +36638,9 @@ fn collect_ambient_scope(program: Program&, file: ParsedFile, source: const u8[:
             let previous = get(symbols, name);
             if previous == null { insert(symbols, name, member); }
             else {
-                let combined = merge_ambient_members(program, previous, member);
+                var combined = merge_ambient_members(program, previous, member);
+                if item.kind == TypeSyntaxKind.AmbientFunction && previous.parameter_start >= 0 &&
+                   previous.ambient_instance != member.ambient_instance { combined.ambient_instance = -1; }
                 previous = combined;
             }
         }
@@ -42109,13 +42149,13 @@ fn generic_type_declaration(checker: Checker&, source: const u8[:], view: TypeVi
     return file, if file < 0 { -1 } else { origin };
 }
 
-fn declaration_source_index(checker: Checker&, origin: i64) -> i64 {
+fn declaration_source_index(checker: Checker&, origin: i64, type_member: bool = false) -> i64 {
     if origin < 0 { return -1; }
     var lo = 0;
     var hi = checker.parsed_files.len;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let range = checker.parsed_files[mid].declarations;
+        let range = if type_member { checker.parsed_files[mid].members } else { checker.parsed_files[mid].declarations };
         if origin < range.start { hi = mid; }
         else if origin >= range.end { lo = mid + 1; }
         else { return mid; }

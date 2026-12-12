@@ -1397,6 +1397,57 @@ fn remember_declared_type(checker: Checker&, view: DeclaredType) -> i32 {
     return index;
 }
 
+fn ambient_receiver_origin(checker: Checker&, source: const u8[:], owner: i64, index: i64, view: DeclaredType) -> i64 {
+    if view.file == checker.file_id && view.syntax.start < view.syntax.end {
+        let node .= checker.type_members[view.syntax.start];
+        if (node.kind == TypeSyntaxKind.Name || node.kind == TypeSyntaxKind.Generic) && node.base_end == view.syntax.end {
+            let binding = get(checker.imports, source[node.token.start..node.token.end]);
+            if binding != null && binding.member.has_type { return binding.member.ambient_instance; }
+        }
+        return -1;
+    }
+    let expressions = checker.expressions;
+    var at = ungroup(expressions, index);
+    while expressions[at].kind == ExpressionKind.Leaf {
+        let initializer = prior_const_initializer(checker, source, expressions, owner, at, expressions[at].token.start);
+        if initializer < 0 { return -1; }
+        at = ungroup(expressions, initializer);
+    }
+    let call .= expressions[at];
+    if call.kind != ExpressionKind.Call { return -1; }
+    let member = imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+    return if member.construct_only == call.construct { member.ambient_instance } else { -1 };
+}
+
+fn ambient_method_argument(checker: Checker&, origin: i64, name: const u8[:], arity: i64,
+                           key: i64, position: i64) -> DeclaredType {
+    let file = declaration_source_index(checker, origin, true);
+    if file < 0 { return DeclaredType {}; }
+    let parsed .= checker.parsed_files[file];
+    let source = declared_type_source(checker, file);
+    let members = declared_type_members(checker, file);
+    let start = origin - parsed.members.start;
+    var at = start + 1;
+    while at < members[start].end {
+        let method .= members[at];
+        at = max(at + 1, method.end);
+        if method.kind != TypeSyntaxKind.AmbientClassMember || method.ambient_static || method.base_end < 0 ||
+           method.arguments > 0 || object_member_name(source, method.token) != name { continue; }
+        let parameters = checker.all_parameters[parsed.parameters.start + method.base_end..parsed.parameters.start + method.argument_end];
+        let first = if parameters.len > 0 && spells(source, parameters[0].name, "this") { 1 } else { 0 };
+        if position + first >= parameters.len || arity + first > parameters.len ||
+           !matches_overload_key(checker, file, parameters[first].type_start, parameters[first].type_end, key) { continue; }
+        var fits = true;
+        for &extra in parameters[arity + first..] {
+            if !extra.optional && !extra.rest { fits = false; }
+        }
+        if !fits { continue; }
+        let parameter .= parameters[first + position];
+        return DeclaredType { file: file, syntax: Span { start: parameter.type_start, end: parameter.type_end } };
+    }
+    return DeclaredType {};
+}
+
 fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64, callee: i64, call: const Expression&,
                               position: i64) -> DeclaredType {
     let expressions = checker.expressions;
@@ -1409,6 +1460,11 @@ fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64
         let key = overload_literal_input(checker, source, owner, pipeline_argument(expressions, call, 0));
         if key >= 0 && expressions[key].kind == ExpressionKind.Leaf && plain_discriminant_literal(source, expressions[key].token) {
             member = declared_member(checker, receiver, name, call.alternate, 12, key);
+            if !member.present && checker.imports.count > 0 {
+                let origin = ambient_receiver_origin(checker, source, owner, expressions[callee].left, receiver);
+                let argument = ambient_method_argument(checker, origin, name, call.alternate, key, position);
+                if argument.file >= 0 { return argument; }
+            }
             if member.method < 0 && member.annotation.file >= 0 {
                 return signature_argument(checker, member.annotation, call.alternate, position);
             }
