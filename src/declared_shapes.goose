@@ -44,7 +44,31 @@ fn declared_export_origin(checker: Checker&, file: i64, name: const u8[:], type_
            else { -1 };
 }
 
-fn declared_type_origin(checker: Checker&, file: i64, name: const u8[:], qualifier: const u8[:] = "") -> i64 {
+fn declared_type_origin(checker: Checker&, file: i64, syntax: i64, name: const u8[:], qualifier: const u8[:] = "") -> i64 {
+    let parsed .= checker.parsed_files[file];
+    // The local binder has already indexed unqualified names. Imported and
+    // merged declarations still need their original source-order lookup.
+    if file == checker.file_id && qualifier.len == 0 && checker.type_bindings_complete &&
+       !contains(checker.imports, name) {
+        let local = get(checker.aliases, name);
+        if local == null { return -1; }
+        let declaration .= checker.declarations[local];
+        if declaration.alias && !checker.alias_states[local].duplicate_name {
+            return parsed.declarations.start + local;
+        }
+    }
+    // Keep source-order resolution for imports and declaration merging. Cache
+    // both hits and misses only for this file check, while exports are stable.
+    if qualifier.len > 0 { return scan_declared_origin(checker, file, name, qualifier); }
+    let key = parsed.members.start + syntax;
+    let cached = get(checker.declared_origins, key);
+    if cached != null { return cached; }
+    let origin = scan_declared_origin(checker, file, name, qualifier);
+    insert(checker.declared_origins, key, origin);
+    return origin;
+}
+
+fn scan_declared_origin(checker: Checker&, file: i64, name: const u8[:], qualifier: const u8[:]) -> i64 {
     let parsed .= checker.parsed_files[file];
     let source = declared_type_source(checker, file);
     for &declaration, local in checker.all_declarations[parsed.declarations.start..parsed.declarations.end] {
@@ -181,7 +205,7 @@ fn resolve_declared_type(checker: Checker&, input: DeclaredType) -> DeclaredType
             if arguments < view.syntax.end && members[arguments].kind == TypeSyntaxKind.QueryProperty { return view; }
         }
         var origin = if qualifier.start == qualifier.end { declared_namespace_type(checker, view, name) } else { -1 };
-        if origin < 0 { origin = declared_type_origin(checker, view.file, name, source[qualifier.start..qualifier.end]); }
+        if origin < 0 { origin = declared_type_origin(checker, view.file, view.syntax.start, name, source[qualifier.start..qualifier.end]); }
         if origin < 0 && node.kind == TypeSyntaxKind.Qualified && view.file == checker.file_id {
             origin = imported_named_type(checker, source, view.syntax, true).origin;
         }
@@ -579,7 +603,7 @@ fn declared_wrapper_argument(checker: Checker&, view: DeclaredType, wrapper: con
     let node .= nodes[view.syntax.start];
     if node.kind != TypeSyntaxKind.Generic || node.arguments != 1 || node.base_end != view.syntax.end ||
        !spells(source, node.token, wrapper) || declared_namespace_type(checker, view, wrapper) >= 0 ||
-       declared_type_origin(checker, view.file, wrapper) >= 0 ||
+       declared_type_origin(checker, view.file, view.syntax.start, wrapper) >= 0 ||
        (view.file == checker.file_id && local_type_alias(checker, wrapper, node.token.start) >= 0) {
         return DeclaredType {};
     }
@@ -731,6 +755,13 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         return DeclaredType {};
     }
     if node.kind == ExpressionKind.Conditional {
+        // Nullish alternatives contribute no members to optional chains.
+        if nullish_array_alternative(checker, source, owner, ungroup(expressions, node.right)) {
+            return declared_value_type(checker, source, owner, node.alternate, remaining - 1);
+        }
+        if nullish_array_alternative(checker, source, owner, ungroup(expressions, node.alternate)) {
+            return declared_value_type(checker, source, owner, node.right, remaining - 1);
+        }
         let left = resolve_declared_type(checker, declared_value_type(checker, source, owner, node.right, remaining - 1));
         if !left.nominal || left.bindings >= 0 { return DeclaredType {}; }
         let right = resolve_declared_type(checker, declared_value_type(checker, source, owner, node.alternate, remaining - 1));
@@ -804,7 +835,12 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         let key = member_key(expressions, callee_index, true);
         if key.kind == TokenKind.End { return DeclaredType {}; }
         let receiver = declared_value_type(checker, source, owner, callee.left, remaining - 1);
-        let method = declared_member(checker, receiver, object_member_name(source, key), node.alternate, remaining - 1);
+        let method_name = object_member_name(source, key);
+        if (method_name == "find" || method_name == "findLast" || method_name == "at") && node.alternate > 0 {
+            let item = declared_array_annotation(checker, nonnull_declared_type(checker, receiver));
+            if item.file >= 0 { return item; }
+        }
+        let method = declared_member(checker, receiver, method_name, node.alternate, remaining - 1);
         if method.method >= 0 {
             let returned = method.annotation;
             if !callee.optional && returned.syntax.end == returned.syntax.start + 1 {
@@ -854,6 +890,39 @@ fn declared_array_element(checker: Checker&, source: const u8[:], owner: i64, ex
     return declared_array_annotation(checker, nonnull_declared_type(checker, declared));
 }
 
+// A homogeneous tuple, including [T, ...T[]], has a single element view.
+// Keep its declaring file and generic bindings for nested property access.
+fn declared_tuple_element(checker: Checker&, view: DeclaredType) -> DeclaredType {
+    let nodes = declared_type_members(checker, view.file);
+    let source = declared_type_source(checker, view.file);
+    var first = DeclaredType {};
+    var at = view.syntax.start + 1;
+    while at < view.syntax.end {
+        let entry .= nodes[at];
+        if entry.kind != TypeSyntaxKind.TupleElement || entry.optional ||
+           entry.end <= at + 1 || entry.end > view.syntax.end { return DeclaredType {}; }
+        var element = declared_type_slice(view, at + 1, entry.end);
+        if entry.rest {
+            if nodes[entry.end - 1].kind == TypeSyntaxKind.ArraySuffix {
+                element = declared_type_slice(view, at + 1, entry.end - 1);
+            } else {
+                element = declared_wrapper_argument(checker, element, "Array");
+            }
+        }
+        if element.file < 0 || element.syntax.start + 1 != element.syntax.end ||
+           nodes[element.syntax.start].kind != TypeSyntaxKind.Name || nodes[element.syntax.start].keyof {
+            return DeclaredType {};
+        }
+        if first.file < 0 { first = element; }
+        else {
+            let name = nodes[element.syntax.start].token;
+            if !spells(source, nodes[first.syntax.start].token, source[name.start..name.end]) { return DeclaredType {}; }
+        }
+        at = entry.end;
+    }
+    return first;
+}
+
 fn declared_array_annotation(checker: Checker&, input: DeclaredType) -> DeclaredType {
     let view = resolve_declared_type(checker, input);
     if view.file < 0 || view.syntax.start >= view.syntax.end { return DeclaredType {}; }
@@ -865,6 +934,7 @@ fn declared_array_annotation(checker: Checker&, input: DeclaredType) -> Declared
         return declared_type_slice(view, view.syntax.start, last);
     }
     if node.end != view.syntax.end { return DeclaredType {}; }
+    if node.kind == TypeSyntaxKind.Tuple && node.base_end == node.end { return declared_tuple_element(checker, view); }
     let standard = declared_wrapper_argument(checker, view, "Array");
     return if standard.file >= 0 { standard } else { declared_wrapper_argument(checker, view, "ReadonlyArray") };
 }

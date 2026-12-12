@@ -3,20 +3,20 @@
 - Write the compiler in idiomatic Goose. Use `ts-rust` as the reference for diagnostics, exit status, emitted files, and performance.
 - Read the exact source block immediately before drafting a small, focused patch. If a patch fails to apply, reread the affected block and check which edits landed before retrying.
 - Default to medium reasoning effort when the effort is configurable. Use high effort selectively when a focused reproduction still shows the same semantic mismatch after a first fix.
-- Use `../goose-to-wasm/build/bin/goosew` from the sibling checkout. The commands below assume that directory is on `PATH`.
+- Use the latest `main` builds of `goose-to-wasm` and `wtime`. Check both sibling checkouts against their remotes before building, preserve local edits, and rebuild tools after updates. The commands below assume `../goose-to-wasm/build/bin` is on `PATH`.
 - For a quick type and lifetime check, run `goosew --check src/main.goose`.
 - Use Goose-to-WASM → wtime for `ts-goose` rebuilds, parity checks, and performance iteration. Do not rebuild or benchmark native `ts-goose` during this work. Build it only to measure native runtime after exhausting improvements in the WASM/wtime path. Continue using the pinned `tsc-rs` reference binary for parity checks and benchmark comparisons.
 - On Linux x86-64, use the standalone `wtime-aot` build for routine parity checks. With the x64 backend built from the sibling checkout, run these commands from the repository root:
 
   ```sh
   mkdir -p build &&
-  goosew src/main.goose --target wasm-direct -O2 --wasm-max-pages 1024 -o build/ts-goose.wasm &&
-  ../wtime/tools/wtime-aot/target/release/wtime-aot build/ts-goose.wasm -o build/ts-goose-aot --backend x64 &&
+  goosew src/main.goose --target wasm-direct -O2 --wasm-max-pages 65535 -o build/ts-goose.wasm &&
+  ../wtime/tools/wtime-aot/target/release/wtime-aot build/ts-goose.wasm -o build/ts-goose-aot --backend x64 --guard-pages &&
   python3 tests/compare_oracle.py --aot build/ts-goose-aot
   ```
 
   Use a `wtime-aot` build that provides the `gs_os_realpath` host import for package resolution.
-  The 1024-page limit gives the Goose activation stack room for recursive checking.
+  The 65535-page limit fits the parser's expression arena for the full oracle suite.
   Keep `build/oracle-reference.sqlite3` across rebuilds and agent sessions.
   Use the suite's default reference options for routine checks. Each run tests
   the rebuilt candidate and reuses cached `ts-rust` results where available.
@@ -37,7 +37,7 @@
   To run the standalone compiler directly, use
   `build/ts-goose-aot --allow-files "$PWD" -- --noEmit input.ts`.
   For larger projects that exhaust the default WASM data region, replace
-  `--wasm-max-pages 1024` with `--wasm-memory64 --wasm-max-pages 65536`.
+  `--wasm-max-pages 65535` with `--wasm-memory64 --wasm-max-pages 65536` and omit `--guard-pages`.
   Use `--wasm-memory64 --wasm-max-pages 2097152` for the five-project T3
   benchmark so the same binary can check Server as well as Mobile.
   See the [benchmark commands](README.md#benchmark-the-five-t3-projects) for
@@ -46,9 +46,9 @@
 - For a quick rebuild and test cycle on wtime, build the Goose host once, then rebuild the WASM module as needed:
 
   ```sh
-  cargo +1.99.1 build --release --locked --manifest-path ../goose-to-wasm/host/wtime/Cargo.toml
+  (cd ../goose-to-wasm && cargo +1.99.1 install --offline --path host/wtime --root build/wtime-host --target-dir host/wtime/target --force)
   mkdir -p build
-  goosew src/main.goose --target wasm-direct -O2 --wasm-max-pages 1024 -o build/ts-goose.wasm
+  goosew src/main.goose --target wasm-direct -O2 --wasm-max-pages 65535 -o build/ts-goose.wasm
   ```
 
   Run the WASM compiler directly or use the oracle suite's persistent worker, which loads the module once per suite:

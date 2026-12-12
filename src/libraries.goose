@@ -1,56 +1,61 @@
 import dom_names;
+import worker_names;
 
-let LIB_ES5: u32 = 1;
-let LIB_COLLECTIONS: u32 = 2;
-let LIB_PROMISE: u32 = 4;
-let LIB_ITERABLE: u32 = 8;
-let LIB_BIGINT: u32 = 16;
-let LIB_DOM: u32 = 32;
-let LIB_PROMISE_SETTLED: u32 = 64;
-let LIB_AGGREGATE_ERROR: u32 = 128;
-let LIB_ERROR_OPTIONS: u32 = 256;
-let LIB_OBJECT_ENUMERATION: u32 = 512;
-let LIB_ARRAY_AT: u32 = 1024;
-let LIB_ARRAY_FLAT: u32 = 2048;
-let LIB_ARRAY_COPY: u32 = 4096;
-let LIB_PROMISE_RESOLVERS: u32 = 8192;
-let LIB_INTL_2016: u32 = 1 << 14;
-let LIB_INTL_2017: u32 = 1 << 15;
-let LIB_INTL_2018: u32 = 1 << 16;
-let LIB_INTL_2019: u32 = 1 << 17;
-let LIB_INTL_2020: u32 = 1 << 18;
-let LIB_INTL_2021: u32 = 1 << 19;
-let LIB_INTL_2022: u32 = 1 << 20;
-let LIB_INTL_2023: u32 = 1 << 21;
-let LIB_INTL_2025: u32 = 1 << 22;
-let LIB_INTL_NEXT: u32 = 1 << 23;
-let LIB_REFLECT: u32 = 1 << 24;
-let LIB_PROXY: u32 = 1 << 25;
-let LIB_WEAK_REFS: u32 = 1 << 26;
-let LIB_REGEXP_GROUPS: u32 = 1 << 27;
-let LIB_REGEXP_INDICES: u32 = 1 << 28;
-let LIB_SYMBOL: u32 = 1 << 29;
-let LIB_ES2015_CORE: u32 = 1 << 30;
-let LIB_STRING_REPLACE_ALL: u32 = 1 << 31;
-let LIB_INTL_BASE: u32 = LIB_ES5 | LIB_DOM;
-let LIB_INTL_VALUES: u32 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
+let LIB_ES5: i64 = 1;
+let LIB_COLLECTIONS: i64 = 2;
+let LIB_PROMISE: i64 = 4;
+let LIB_ITERABLE: i64 = 8;
+let LIB_BIGINT: i64 = 16;
+let LIB_DOM: i64 = 32;
+let LIB_PROMISE_SETTLED: i64 = 64;
+let LIB_AGGREGATE_ERROR: i64 = 128;
+let LIB_ERROR_OPTIONS: i64 = 256;
+let LIB_OBJECT_ENUMERATION: i64 = 512;
+let LIB_ARRAY_AT: i64 = 1024;
+let LIB_ARRAY_FLAT: i64 = 2048;
+let LIB_ARRAY_COPY: i64 = 4096;
+let LIB_PROMISE_RESOLVERS: i64 = 8192;
+let LIB_INTL_2016: i64 = 1 << 14;
+let LIB_INTL_2017: i64 = 1 << 15;
+let LIB_INTL_2018: i64 = 1 << 16;
+let LIB_INTL_2019: i64 = 1 << 17;
+let LIB_INTL_2020: i64 = 1 << 18;
+let LIB_INTL_2021: i64 = 1 << 19;
+let LIB_INTL_2022: i64 = 1 << 20;
+let LIB_INTL_2023: i64 = 1 << 21;
+let LIB_INTL_2025: i64 = 1 << 22;
+let LIB_INTL_NEXT: i64 = 1 << 23;
+let LIB_REFLECT: i64 = 1 << 24;
+let LIB_PROXY: i64 = 1 << 25;
+let LIB_WEAK_REFS: i64 = 1 << 26;
+let LIB_REGEXP_GROUPS: i64 = 1 << 27;
+let LIB_REGEXP_INDICES: i64 = 1 << 28;
+let LIB_SYMBOL: i64 = 1 << 29;
+let LIB_ES2015_CORE: i64 = 1 << 30;
+let LIB_STRING_REPLACE_ALL: i64 = 1 << 31;
+let LIB_SHARED_MEMORY: i64 = 1 << 32;
+let LIB_FLOAT16: i64 = 1 << 33;
+let LIB_WORKER: i64 = 1 << 34;
+let LIB_IMPORT_SCRIPTS: i64 = 1 << 35;
+let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
+let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
-let LIB_INTL_NAMESPACE: u32 = LIB_INTL_VALUES | LIB_INTL_2017 | LIB_INTL_2019 | LIB_INTL_2023 | LIB_INTL_NEXT;
-let LIB_ES2015: u32 = LIB_ES5 | LIB_COLLECTIONS | LIB_PROMISE | LIB_ITERABLE |
+let LIB_INTL_NAMESPACE: i64 = LIB_INTL_VALUES | LIB_INTL_2017 | LIB_INTL_2019 | LIB_INTL_2023 | LIB_INTL_NEXT;
+let LIB_ES2015: i64 = LIB_ES5 | LIB_COLLECTIONS | LIB_PROMISE | LIB_ITERABLE |
                       LIB_REFLECT | LIB_PROXY | LIB_SYMBOL | LIB_ES2015_CORE;
-let LIB_ES2016: u32 = LIB_ES2015 | LIB_INTL_2016;
-let LIB_ES2017: u32 = LIB_ES2016 | LIB_OBJECT_ENUMERATION | LIB_INTL_2017;
-let LIB_ES2018: u32 = LIB_ES2017 | LIB_INTL_2018 | LIB_REGEXP_GROUPS;
-let LIB_ES2019: u32 = LIB_ES2018 | LIB_ARRAY_FLAT | LIB_INTL_2019;
-let LIB_ES2020: u32 = LIB_ES2019 | LIB_BIGINT | LIB_PROMISE_SETTLED | LIB_INTL_2020;
-let LIB_ES2021: u32 = LIB_ES2020 | LIB_AGGREGATE_ERROR | LIB_INTL_2021 | LIB_WEAK_REFS | LIB_STRING_REPLACE_ALL;
-let LIB_ES2022: u32 = LIB_ES2021 | LIB_ERROR_OPTIONS | LIB_ARRAY_AT | LIB_INTL_2022 | LIB_REGEXP_INDICES;
-let LIB_MODERN: u32 = LIB_ES2022 | LIB_ARRAY_COPY | LIB_INTL_2023;
-let LIB_ES2024: u32 = LIB_MODERN | LIB_PROMISE_RESOLVERS;
-let LIB_ES2025: u32 = LIB_ES2024 | LIB_INTL_2025;
-let LIB_ESNEXT: u32 = LIB_ES2025 | LIB_INTL_NEXT;
+let LIB_ES2016: i64 = LIB_ES2015 | LIB_INTL_2016;
+let LIB_ES2017: i64 = LIB_ES2016 | LIB_OBJECT_ENUMERATION | LIB_INTL_2017 | LIB_SHARED_MEMORY;
+let LIB_ES2018: i64 = LIB_ES2017 | LIB_INTL_2018 | LIB_REGEXP_GROUPS;
+let LIB_ES2019: i64 = LIB_ES2018 | LIB_ARRAY_FLAT | LIB_INTL_2019;
+let LIB_ES2020: i64 = LIB_ES2019 | LIB_BIGINT | LIB_PROMISE_SETTLED | LIB_INTL_2020;
+let LIB_ES2021: i64 = LIB_ES2020 | LIB_AGGREGATE_ERROR | LIB_INTL_2021 | LIB_WEAK_REFS | LIB_STRING_REPLACE_ALL;
+let LIB_ES2022: i64 = LIB_ES2021 | LIB_ERROR_OPTIONS | LIB_ARRAY_AT | LIB_INTL_2022 | LIB_REGEXP_INDICES;
+let LIB_MODERN: i64 = LIB_ES2022 | LIB_ARRAY_COPY | LIB_INTL_2023;
+let LIB_ES2024: i64 = LIB_MODERN | LIB_PROMISE_RESOLVERS;
+let LIB_ES2025: i64 = LIB_ES2024 | LIB_INTL_2025 | LIB_FLOAT16;
+let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_INTL_NEXT;
 
-fn library_for_target(year: i64) -> u32 {
+fn library_for_target(year: i64) -> i64 {
     if year == 9999 { return LIB_ESNEXT; }
     if year >= 2025 { return LIB_ES2025; }
     if year == 2024 { return LIB_ES2024; }
@@ -66,8 +71,10 @@ fn library_for_target(year: i64) -> u32 {
     return LIB_ES5;
 }
 
-fn library_option(name: const u8[:]) -> u32 {
+fn library_option(name: const u8[:]) -> i64 {
     if name == "dom" { return LIB_DOM | LIB_ES2015; }
+    if name == "webworker" { return LIB_WORKER; }
+    if name == "webworker.importscripts" { return LIB_IMPORT_SCRIPTS; }
     if name == "es2015.core" { return LIB_ES2015_CORE; }
     if name == "es2015.collection" { return LIB_COLLECTIONS; }
     if name == "es2015.promise" { return LIB_PROMISE; }
@@ -93,6 +100,9 @@ fn library_option(name: const u8[:]) -> u32 {
     if name == "es2020.bigint" { return LIB_BIGINT | LIB_INTL_2020 | LIB_INTL_2018; }
     if name == "es2020.promise" { return LIB_PROMISE_SETTLED; }
     if name == "es2017.object" { return LIB_OBJECT_ENUMERATION; }
+    if name == "es2017.sharedmemory" || name == "es2020.sharedmemory" ||
+       name == "es2024.sharedmemory" || name == "esnext.sharedmemory" { return LIB_SHARED_MEMORY; }
+    if name == "es2025.float16" { return LIB_FLOAT16; }
     if name == "es2019.array" { return LIB_ARRAY_FLAT; }
     if name == "es2021.promise" { return LIB_AGGREGATE_ERROR; }
     if name == "es2021.string" { return LIB_STRING_REPLACE_ALL; }
@@ -115,11 +125,12 @@ fn library_option(name: const u8[:]) -> u32 {
 }
 
 // The two masks describe the type and value namespaces, respectively.
-fn standard_name_libraries(name: const u8[:]) -> u32, u32 {
+fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
     if name.len == 0 { return 0, 0; }
     match name[0] {
         'A' => {
             if name == "AggregateError" { return LIB_AGGREGATE_ERROR, LIB_AGGREGATE_ERROR; }
+            if name == "Atomics" { return LIB_SHARED_MEMORY, LIB_SHARED_MEMORY; }
             if name == "AggregateErrorConstructor" { return LIB_AGGREGATE_ERROR, 0; }
             if name == "Array" || name == "ArrayBuffer" { return LIB_ES5, LIB_ES5; }
             if name == "ArrayBufferLike" ||
@@ -148,6 +159,9 @@ fn standard_name_libraries(name: const u8[:]) -> u32, u32 {
         },
         'F' => {
             if name == "Float32Array" || name == "Float64Array" || name == "Function" { return LIB_ES5, LIB_ES5; }
+            if name == "Float16Array" { return LIB_FLOAT16, LIB_FLOAT16; }
+            if name == "Float16ArrayConstructor" { return LIB_FLOAT16, 0; }
+            if name == "FlatArray" { return LIB_ARRAY_FLAT, 0; }
             if name == "FinalizationRegistry" { return LIB_WEAK_REFS, LIB_WEAK_REFS; }
             if name == "FinalizationRegistryConstructor" { return LIB_WEAK_REFS, 0; }
         },
@@ -221,6 +235,8 @@ fn standard_name_libraries(name: const u8[:]) -> u32, u32 {
         },
         'S' => {
             if name == "Set" { return LIB_COLLECTIONS | LIB_ITERABLE, LIB_COLLECTIONS; }
+            if name == "SharedArrayBuffer" { return LIB_SHARED_MEMORY, LIB_SHARED_MEMORY; }
+            if name == "SharedArrayBufferConstructor" { return LIB_SHARED_MEMORY, 0; }
             if name == "SetConstructor" { return LIB_COLLECTIONS | LIB_ITERABLE, 0; }
             if name == "SetIterator" || name == "StringIterator" { return LIB_ITERABLE, 0; }
             if name == "String" || name == "SyntaxError" { return LIB_ES5, LIB_ES5; }
@@ -298,13 +314,28 @@ fn dom_library_property(receiver: DomLibraryType, name: const u8[:]) -> DomLibra
     return DomLibraryProperty {};
 }
 
-fn dom_contains_name(name: const u8[:], type_name: bool) -> bool {
+fn dom_global_primitive(name: const u8[:]) -> u8 {
+    if name == "name" { return TYPE_VOID; }
+    if name == "origin" || name == "status" { return TYPE_STRING; }
+    if name == "closed" || name == "crossOriginIsolated" || name == "isSecureContext" ||
+       name == "originAgentCluster" { return TYPE_BOOLEAN; }
+    if name == "devicePixelRatio" || name == "innerHeight" || name == "innerWidth" || name == "length" ||
+       name == "orientation" || name == "outerHeight" || name == "outerWidth" || name == "pageXOffset" ||
+       name == "pageYOffset" || name == "screenLeft" || name == "screenTop" || name == "screenX" ||
+       name == "screenY" || name == "scrollX" || name == "scrollY" { return TYPE_NUMBER; }
+    return TYPE_UNKNOWN;
+}
+
+fn dom_contains_name(name: const u8[:], type_name: bool, worker: bool = false) -> bool {
     if name.len == 0 { return false; }
     let initial = name[0] as i64;
     let bucket = if initial >= 'A' && initial <= 'Z' { initial - 'A' }
                  else if initial >= 'a' && initial <= 'z' { initial - 'a' + 26 }
                  else { -1 };
     if bucket < 0 { return false; }
+    if worker {
+        return contains_sorted_name(if type_name { WORKER_TYPE_NAMES[bucket] } else { WORKER_VALUE_NAMES[bucket] }, name);
+    }
     let names = if type_name { DOM_TYPE_NAMES[bucket] } else { DOM_VALUE_NAMES[bucket] };
     return contains_sorted_name(names, name);
 }
@@ -335,9 +366,9 @@ let REFLECT_NAMESPACE = StandardNamespace {
     values: "apply construct defineProperty deleteProperty get getOwnPropertyDescriptor getPrototypeOf has isExtensible ownKeys preventExtensions set setPrototypeOf",
 };
 
-fn builtin_namespace(libraries: u32, name: const u8[:]) -> const StandardNamespace&? {
+fn builtin_namespace(libraries: i64, name: const u8[:]) -> const StandardNamespace&? {
     if (libraries & LIB_REFLECT) != 0 && name == "Reflect" { return REFLECT_NAMESPACE; }
-    if (libraries & LIB_DOM) != 0 {
+    if (libraries & LIB_DOM) != 0 || ((libraries & LIB_WORKER) != 0 && name == "WebAssembly") {
         for &scope in DOM_NAMESPACES {
             if scope.name == name { return scope; }
         }
@@ -368,24 +399,27 @@ fn namespace_member_suggestion(scope: const StandardNamespace&, name: const u8[:
     return suggestion;
 }
 
-fn standard_type(libraries: u32, name: const u8[:]) -> bool {
+fn standard_type(libraries: i64, name: const u8[:]) -> bool {
     let types, _ = standard_name_libraries(name);
     return (libraries & types) != 0 ||
            ((libraries & LIB_ES5) != 0 && contains_sorted_name(ES5_TYPE_NAMES, name)) ||
            ((libraries & LIB_ES2015_CORE) != 0 && contains_sorted_name(ES2015_CORE_TYPE_NAMES, name)) ||
+           ((libraries & LIB_WORKER) != 0 && dom_contains_name(name, true, true)) ||
            ((libraries & LIB_DOM) != 0 && dom_contains_name(name, true));
 }
 
-fn standard_value(libraries: u32, name: const u8[:]) -> bool {
+fn standard_value(libraries: i64, name: const u8[:]) -> bool {
     let _, values = standard_name_libraries(name);
     return (libraries & values) != 0 ||
            ((libraries & LIB_ES5) != 0 && contains_sorted_name(ES5_VALUE_NAMES, name)) ||
+           ((libraries & LIB_WORKER) != 0 && dom_contains_name(name, false, true)) ||
+           ((libraries & LIB_IMPORT_SCRIPTS) != 0 && name == "importScripts") ||
            ((libraries & LIB_DOM) != 0 && dom_contains_name(name, false));
 }
 
 struct IntlMember {
     name: const u8[:],
-    libraries: u32,
+    libraries: i64,
     type_member: bool = true,
 }
 
@@ -478,14 +512,14 @@ let INTL_MEMBERS: IntlMember[85] = [
     IntlMember { name: "WeekInfo", libraries: LIB_INTL_NEXT },
 ];
 
-fn intl_member(libraries: u32, name: const u8[:]) -> const IntlMember&? {
+fn intl_member(libraries: i64, name: const u8[:]) -> const IntlMember&? {
     for &member in INTL_MEMBERS {
         if (libraries & member.libraries) != 0 && member.name == name { return member; }
     }
     return null;
 }
 
-fn intl_member_suggestion(libraries: u32, name: const u8[:]) -> const u8[:] {
+fn intl_member_suggestion(libraries: i64, name: const u8[:]) -> const u8[:] {
     var distance = (name.len * 2 / 5 + 1) * 10;
     var suggestion: const u8[:] = "";
     for &member in INTL_MEMBERS {

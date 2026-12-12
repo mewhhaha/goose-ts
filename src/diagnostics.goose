@@ -131,13 +131,33 @@ fn report_named_type_mismatch(message: Diagnostics&, path: const u8[:], position
     message.text.append("'.\n");
 }
 
+fn report_parameter_assignment(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                               actual: const u8[:], name: const u8[:], constraint: const u8[:]) {
+    report_named_type_mismatch(message, path, position, actual, name);
+    message.text.append("  '");
+    if constraint.len == 0 {
+        message.text.append(name);
+        message.text.append("' could be instantiated with an arbitrary type which could be unrelated to '");
+        message.text.append(actual);
+    } else {
+        message.text.append(actual);
+        message.text.append("' is assignable to the constraint of type '");
+        message.text.append(name);
+        message.text.append("', but '");
+        message.text.append(name);
+        message.text.append("' could be instantiated with a different subtype of constraint '");
+        message.text.append(constraint);
+    }
+    message.text.append("'.\n");
+}
+
 fn report_unrelated_assertion(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                              actual: u8, expected: u8) {
+                              actual: u8, expected: u8, left: const u8[:] = "", right: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2352: Conversion of type '");
-    append_type(message, actual);
+    if left.len > 0 { message.text.append(left); } else { append_type(message, actual); }
     message.text.append("' to type '");
-    append_type(message, expected);
+    if right.len > 0 { message.text.append(right); } else { append_type(message, expected); }
     message.text.append("' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.\n");
 }
 
@@ -152,26 +172,28 @@ fn report_generator_annotation(message: Diagnostics&, path: const u8[:], positio
 }
 
 fn report_jsx_excess_attribute(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                               name: const u8[:], supplied: const u8[:], expected: const u8[:]) {
+                               name: const u8[:], supplied: const u8[:], expected: const u8[:],
+                               typescript: bool) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2322: Type '");
-    message.text.append(supplied);
+    if typescript { append_diagnostic_type(message, supplied); } else { message.text.append(supplied); }
     message.text.append("' is not assignable to type '");
-    message.text.append(expected);
+    if typescript { append_diagnostic_type(message, expected); } else { message.text.append(expected); }
     message.text.append("'.\n  Property '");
     message.text.append(name);
     message.text.append("' does not exist on type '");
-    message.text.append(expected);
+    if typescript { append_diagnostic_type(message, expected); } else { message.text.append(expected); }
     message.text.append("'.\n");
 }
 
 fn report_missing_required_properties(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                       supplied: const u8[:], expected: const u8[:],
-                                      names: const u8[:], missing: const Span[:], remaining: i64 = 0) {
-    append_diagnostic_position(message, path, position);
+                                      names: const u8[:], missing: const Span[:], remaining: i64 = 0,
+                                      nested: bool = false) {
+    if !nested { append_diagnostic_position(message, path, position); }
     if missing.len == 1 {
         let name = missing[0];
-        message.text.append("TS2741: Property '");
+        message.text.append(if nested { "  Property '" } else { "TS2741: Property '" });
         message.text.append(names[name.start..name.end]);
         message.text.append("' is missing in type '");
         message.text.append(supplied);
@@ -180,7 +202,7 @@ fn report_missing_required_properties(message: Diagnostics&, path: const u8[:], 
         message.text.append("'.\n");
         return;
     }
-    message.text.append(if remaining > 0 { "TS2740: Type '" } else { "TS2739: Type '" });
+    message.text.append(if nested { "  Type '" } else if remaining > 0 { "TS2740: Type '" } else { "TS2739: Type '" });
     message.text.append(supplied);
     message.text.append("' is missing the following properties from type '");
     message.text.append(expected);
@@ -280,6 +302,138 @@ fn report_spread_overwrite(message: Diagnostics&, path: const u8[:], position: D
     message.text.append("' is specified more than once, so this usage will be overwritten.\n");
 }
 
+fn report_repeated_property(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                            name: const u8[:], previous: u8, current: u8) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2717: Subsequent property declarations must have the same type.  Property '");
+    message.text.append(name);
+    message.text.append("' must be of type '");
+    append_type(message, previous);
+    message.text.append("', but here has type '");
+    append_type(message, current);
+    message.text.append("'.\n");
+}
+
+fn report_strict_identifier(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                            name: const u8[:], class_scope: bool, module_scope: bool, restricted: bool) {
+    append_diagnostic_position(message, path, position);
+    if restricted {
+        if class_scope {
+            message.text.append("TS1210: Code contained in a class is evaluated in JavaScript's strict mode which does not allow this use of '");
+            message.text.append(name);
+            message.text.append("'. For more information, see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Strict_mode.\n");
+        } else {
+            message.text.append(if module_scope { "TS1215: Invalid use of '" } else { "TS1100: Invalid use of '" });
+            message.text.append(name);
+            message.text.append(if module_scope { "'. Modules are automatically in strict mode.\n" } else { "' in strict mode.\n" });
+        }
+        return;
+    }
+    message.text.append(if class_scope { "TS1213" } else if module_scope { "TS1214" } else { "TS1212" });
+    message.text.append(": Identifier expected. '");
+    message.text.append(name);
+    message.text.append("' is a reserved word in strict mode.");
+    if class_scope { message.text.append(" Class definitions are automatically in strict mode."); }
+    else if module_scope { message.text.append(" Modules are automatically in strict mode."); }
+    message.text.push(10);
+}
+
+fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                        source: const u8[:], issue: GrammarIssue) {
+    if issue.code == 2300 {
+        let name = scan(source, issue.first_name);
+        report_name_error(message, path, position, source[name.start..name.end], 2300);
+        return;
+    }
+    append_diagnostic_position(message, path, position);
+    match issue.code {
+        2687 => {
+            let name = scan(source, issue.first_name);
+            message.text.append("TS2687: All declarations of '");
+            append_token(source, name, message.text);
+            message.text.append("' must have identical modifiers.\n");
+        },
+        1013 => { message.text.append("TS1013: A rest parameter or binding pattern may not have a trailing comma.\n"); },
+        1014 => { message.text.append("TS1014: A rest parameter must be last in a parameter list.\n"); },
+        1030 => {
+            let modifier = scan(source, issue.start);
+            message.text.append("TS1030: '");
+            append_token(source, modifier, message.text);
+            message.text.append("' modifier already seen.\n");
+        },
+        1029 => {
+            let modifier = scan(source, issue.start);
+            message.text.append("TS1029: '");
+            message.text.append(source[modifier.start..modifier.end]);
+            message.text.append("' modifier must precede 'static' modifier.\n");
+        },
+        1031 => {
+            let modifier = scan(source, issue.start);
+            message.text.append("TS1031: '");
+            message.text.append(source[modifier.start..modifier.end]);
+            message.text.append("' modifier cannot appear on class elements of this kind.\n");
+        },
+        1042 => {
+            let modifier = scan(source, issue.start);
+            message.text.append("TS1042: '");
+            message.text.append(source[modifier.start..modifier.end]);
+            message.text.append("' modifier cannot be used here.\n");
+        },
+        1044 => {
+            let modifier = scan(source, issue.start);
+            message.text.append("TS1044: '");
+            message.text.append(source[modifier.start..modifier.end]);
+            message.text.append("' modifier cannot appear on a module or namespace element.\n");
+        },
+        1093 => { message.text.append("TS1093: Type annotation cannot appear on a constructor declaration.\n"); },
+        1101 => { message.text.append("TS1101: 'with' statements are not allowed in strict mode.\n"); },
+        2410 => { message.text.append("TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.\n"); },
+        1123 => { message.text.append("TS1123: Variable declaration list cannot be empty.\n"); },
+        1039 => { message.text.append("TS1039: Initializers are not allowed in ambient contexts.\n"); },
+        1254 => { message.text.append("TS1254: A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.\n"); },
+        1184 => { message.text.append("TS1184: Modifiers cannot appear here.\n"); },
+        1155 => { message.text.append("TS1155: 'const' declarations must be initialized.\n"); },
+        1162 => { message.text.append("TS1162: An object member cannot be declared optional.\n"); },
+        1164 => { message.text.append("TS1164: Computed property names are not allowed in enums.\n"); },
+        1015 => { message.text.append("TS1015: Parameter cannot have question mark and initializer.\n"); },
+        1016 => { message.text.append("TS1016: A required parameter cannot follow an optional parameter.\n"); },
+        1048 => { message.text.append("TS1048: A rest parameter cannot have an initializer.\n"); },
+        1163 => { message.text.append("TS1163: A 'yield' expression is only allowed in a generator body.\n"); },
+        1183 => { message.text.append("TS1183: An implementation cannot be declared in ambient contexts.\n"); },
+        1187 => { message.text.append("TS1187: A parameter property may not be declared using a binding pattern.\n"); },
+        1317 => { message.text.append("TS1317: A parameter property cannot be declared using a rest parameter.\n"); },
+        2369 => { message.text.append("TS2369: A parameter property is only allowed in a constructor implementation.\n"); },
+        2371 => { message.text.append("TS2371: A parameter initializer is only allowed in a function or constructor implementation.\n"); },
+        2392 => { message.text.append("TS2392: Multiple constructor implementations are not allowed.\n"); },
+        2393 => { message.text.append("TS2393: Duplicate function implementation.\n"); },
+        2699 => {
+            let name = scan(source, issue.first_name);
+            message.text.append("TS2699: Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function '");
+            append_token(source, name, message.text);
+            message.text.append("'.\n");
+        },
+        2378 => { message.text.append("TS2378: A 'get' accessor must return a value.\n"); },
+        _ => { abort("unknown grammar diagnostic"); },
+    }
+}
+
+fn report_excess_property(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                          name: const u8[:], target: const u8[:], suggestion: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    if suggestion.len == 0 { message.text.append("TS2353: Object literal may only specify known properties, and '"); }
+    else { message.text.append("TS2561: Object literal may only specify known properties, but '"); }
+    message.text.append(name);
+    message.text.append("' does not exist in type '");
+    message.text.append(target);
+    message.text.append("'.");
+    if suggestion.len > 0 {
+        message.text.append(" Did you mean to write '");
+        message.text.append(suggestion);
+        message.text.append("'?");
+    }
+    message.text.push(10);
+}
+
 fn report_missing_property(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                            name: const u8[:], type_name: const u8[:], suggestion: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
@@ -377,6 +531,13 @@ fn report_unknown_binding(message: Diagnostics&, path: const u8[:], position: Di
 }
 
 fn report_unknown_name(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:]) {
+    if name == "document" || name == "console" {
+        append_diagnostic_position(message, path, position);
+        message.text.append("TS2584: Cannot find name '");
+        message.text.append(name);
+        message.text.append("'. Do you need to change your target library? Try changing the 'lib' compiler option to include 'dom'.\n");
+        return;
+    }
     if name == "Buffer" || name == "module" || name == "process" || name == "require" {
         report_missing_node_types(message, path, position, name);
         return;
@@ -473,6 +634,11 @@ fn report_decorator_placement(message: Diagnostics&, path: const u8[:], position
 fn report_static_type_parameter(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2302: Static members cannot reference class type parameters.\n");
+}
+
+fn report_computed_property_key(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2464: A computed property name must be of type 'string', 'number', 'symbol', or 'any'.\n");
 }
 
 fn report_shorthand_initializer(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
@@ -669,6 +835,13 @@ fn report_invalid_delete(message: Diagnostics&, path: const u8[:], position: Dia
     } else {
         message.text.append("TS2790: The operand of a 'delete' operator must be optional.\n");
     }
+}
+
+fn report_uninitialized_field(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2564: Property '");
+    message.text.append(name);
+    message.text.append("' has no initializer and is not definitely assigned in the constructor.\n");
 }
 
 fn report_assignment_assertion(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, code: i64) {
@@ -911,15 +1084,6 @@ fn report_optional_tagged_template(message: Diagnostics&, path: const u8[:], pos
     message.text.append("TS1358: Tagged template expressions are not permitted in an optional chain.\n");
 }
 
-fn report_optional_assignment(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, update: bool) {
-    append_diagnostic_position(message, path, position);
-    if update {
-        message.text.append("TS2777: The operand of an increment or decrement operator may not be an optional property access.\n");
-    } else {
-        message.text.append("TS2779: The left-hand side of an assignment expression may not be an optional property access.\n");
-    }
-}
-
 fn report_tuple_write_literal(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                               source: const u8[:], token: Token) {
     append_diagnostic_position(message, path, position);
@@ -1036,16 +1200,17 @@ fn report_incompatible_number_index(message: Diagnostics&, path: const u8[:], po
 }
 
 fn report_incompatible_index_property(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                       name: const u8[:], key: const u8[:], actual: u8, expected: u8) {
+                                       name: const u8[:], key: const u8[:], actual: u8, expected: u8,
+                                       actual_name: const u8[:] = "", expected_name: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2411: Property '");
     message.text.append(name);
     message.text.append("' of type '");
-    append_type(message, actual);
+    if actual_name.len > 0 { message.text.append(actual_name); } else { append_type(message, actual); }
     message.text.append("' is not assignable to '");
     message.text.append(key);
     message.text.append("' index type '");
-    append_type(message, expected);
+    if expected_name.len > 0 { message.text.append(expected_name); } else { append_type(message, expected); }
     message.text.append("'.\n");
 }
 
@@ -1090,6 +1255,7 @@ fn report_enum_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     append_diagnostic_position(message, path, position);
     if code == 1061 { message.text.append("TS1061: Enum member must have initializer.\n"); }
     else if code == 1066 { message.text.append("TS1066: In ambient enum declarations member initializer must be constant expression.\n"); }
+    else if code == 2432 { message.text.append("TS2432: In an enum with multiple declarations, only one declaration can omit an initializer for its first enum element.\n"); }
     else if code == 2452 { message.text.append("TS2452: An enum member cannot have a numeric name.\n"); }
     else if code == 2474 { message.text.append("TS2474: const enum member initializers must be constant expressions.\n"); }
     else if code == 2475 { message.text.append("TS2475: 'const' enums can only be used in property or index access expressions or the right hand side of an import declaration or export assignment or type query.\n"); }
@@ -1118,7 +1284,12 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     format(message.text, code);
     if code == 2300 { message.text.append(": Duplicate identifier '"); }
     else if code == 2323 { message.text.append(": Cannot redeclare exported variable '"); }
+    else if code == 2384 { message.text.append(": Overload signatures must all be ambient or non-ambient.\n"); return; }
+    else if code == 2393 { message.text.append(": Duplicate function implementation.\n"); return; }
     else if code == 2451 { message.text.append(": Cannot redeclare block-scoped variable '"); }
+    else if code == 2567 { message.text.append(": Enum declarations can only merge with namespace or other enum declarations.\n"); return; }
+    else if code == 2813 { message.text.append(": Class declaration cannot implement overload list for '"); }
+    else if code == 2814 { message.text.append(": Function with bodies can only merge with classes that are ambient.\n"); return; }
     else { message.text.append(": Export declaration conflicts with exported declaration of '"); }
     message.text.append(name);
     message.text.append("'.\n");
@@ -1431,6 +1602,14 @@ fn report_abstract_member_body(message: Diagnostics&, path: const u8[:], positio
                         else { "' cannot have an initializer because it is marked abstract.\n" });
 }
 
+fn report_unannotated_setter(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                             name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS7032: Property '");
+    message.text.append(name);
+    message.text.append("' implicitly has type 'any', because its set accessor lacks a parameter type annotation.\n");
+}
+
 fn report_unannotated_ambient_getter(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                    name: const u8[:]) {
     append_diagnostic_position(message, path, position);
@@ -1496,6 +1675,11 @@ fn report_missing_abstract_members(message: Diagnostics&, path: const u8[:], pos
         message.text.push('\'');
     }
     message.text.append(".\n");
+}
+
+fn report_incompatible_overload(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2394: This overload signature is not compatible with its implementation signature.\n");
 }
 
 fn report_missing_overload_implementation(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
@@ -1594,6 +1778,20 @@ fn report_boolean_bitwise(message: Diagnostics&, path: const u8[:], position: Di
     message.text.append("' operator is not allowed for boolean types. Consider using '");
     message.text.append(if operator[0] == '&' { "&&" } else if operator[0] == '|' { "||" } else { "!==" });
     message.text.append("' instead.\n");
+}
+
+fn report_invalid_write(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                        update: bool, optional: bool) {
+    append_diagnostic_position(message, path, position);
+    if update {
+        message.text.append(if optional { "TS2777" } else { "TS2357" });
+        message.text.append(": The operand of an increment or decrement operator");
+    } else {
+        message.text.append(if optional { "TS2779" } else { "TS2364" });
+        message.text.append(": The left-hand side of an assignment expression");
+    }
+    if optional { message.text.append(" may not be an optional property access.\n"); }
+    else { message.text.append(" must be a variable or a property access.\n"); }
 }
 
 fn report_arithmetic_operand(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

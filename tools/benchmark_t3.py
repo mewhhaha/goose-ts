@@ -1,4 +1,4 @@
-"""Time the five T3 project checks with ts-goose AOT and the pinned ts-rust binary."""
+"""Time the five T3 project checks with ts-goose AOT and either ts-rust or TypeScript."""
 
 import argparse
 from hashlib import sha256
@@ -56,7 +56,7 @@ def benchmark_project(directory, commands, samples, project_index, flags):
                                 "sample": current.decode(errors="replace") if current is not None else None,
                             }
                             break
-    matches = observations["ts-goose"] == observations["ts-rust"]
+    matches = all(value == observations["ts-goose"] for value in observations.values())
     return {"medians": {name: median(values) for name, values in times.items()}, "stable": stable,
             "matches": matches, "runs": runs}
 
@@ -65,6 +65,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path, help="installed T3 Code checkout")
     parser.add_argument("--aot", type=Path, required=True, help="standalone ts-goose wtime executable")
+    parser.add_argument("--typescript", type=Path, metavar="TSC",
+                        help="compare --typescript mode with TypeScript 7 instead of ts-rust")
     parser.add_argument("--samples", type=int, default=3, help="measured runs after one warmup (default 3)")
     parser.add_argument("--config", choices=("tsconfig.json", "tsconfig.noeffect.json"), default="tsconfig.json",
                         help="per-project config prepared by the T3 benchmark")
@@ -77,22 +79,29 @@ def main():
     for project in PROJECTS:
         if not (checkout / project / args.config).is_file():
             parser.error(f"missing {project}/{args.config} in {checkout}")
-    oracle = native_oracle(ROOT / "build/oracle/node_modules/.bin/tsc-rs")
-    if oracle is None:
-        parser.error("install the pinned ts-rust oracle as described in README.md")
-    commands = {"ts-goose": [args.aot.resolve(strict=True), "--allow-files", checkout, "--"], "ts-rust": [oracle]}
+    candidate = [args.aot.resolve(strict=True), "--allow-files", checkout, "--"]
+    if args.typescript:
+        candidate.append("--typescript")
+        oracle = native_oracle(args.typescript) or args.typescript.resolve(strict=True)
+        reference = "typescript"
+    else:
+        oracle = native_oracle(ROOT / "build/oracle/node_modules/.bin/tsc-rs")
+        if oracle is None:
+            parser.error("install the pinned ts-rust oracle as described in README.md")
+        reference = "ts-rust"
+    commands = {"ts-goose": candidate, reference: [oracle]}
     results = {}
-    print(f"{'Project':24} {'Goose (s)':>10} {'Rust (s)':>10}  Exit G/R  Diagnostics G/R  Output/status", flush=True)
+    print(f"{'Project':24} {'Goose (s)':>10} {reference:>10} (s) Exit G/Ref  Diagnostics G/Ref  Output/status", flush=True)
     for index, project in enumerate(PROJECTS):
         row = benchmark_project(checkout / project, commands, args.samples, index, flags)
         results[project] = row
         first = {run["compiler"]: run for run in row["runs"] if run["round"] == 0}
-        goose, rust = first["ts-goose"], first["ts-rust"]
+        goose, expected = first["ts-goose"], first[reference]
         parity = "unstable" if not row["stable"] else ("match" if row["matches"] else "differ")
-        print(f"{project:24} {row['medians']['ts-goose']:10.3f} {row['medians']['ts-rust']:10.3f}  "
-              f"{goose['exit']}/{rust['exit']:<7} {goose['diagnostics']}/{rust['diagnostics']:<7}  {parity}", flush=True)
+        print(f"{project:24} {row['medians']['ts-goose']:10.3f} {row['medians'][reference]:10.3f}  "
+              f"{goose['exit']}/{expected['exit']:<7} {goose['diagnostics']}/{expected['diagnostics']:<7}  {parity}", flush=True)
     totals = {name: sum(row["medians"][name] for row in results.values()) for name in commands}
-    print(f"{'Sum of medians':24} {totals['ts-goose']:10.3f} {totals['ts-rust']:10.3f}")
+    print(f"{'Sum of medians':24} {totals['ts-goose']:10.3f} {totals[reference]:10.3f}")
     if args.json:
         args.json.write_text(json.dumps({"flags": flags, "projects": results, "sums": totals}, indent=2) + "\n")
     return 0 if all(row["stable"] and row["matches"] for row in results.values()) else 1

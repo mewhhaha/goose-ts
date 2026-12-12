@@ -86,6 +86,7 @@ fn read_parse_cache(path: const u8[:], compiler: u64, source: const u8[:], diale
     if input.pos != input.data.len { return false; }
 
     parser.has_flow = (image[13] & 1) != 0;
+    parser.has_exponent = (image[13] & 64) != 0;
     parser.has_jsx = (image[13] & 2) != 0;
     parser.has_import_expression = (image[13] & 16) != 0;
     parser.has_bare_variable = (image[14] & 4) != 0;
@@ -122,6 +123,7 @@ fn write_parse_cache(path: const u8[:], compiler: u64, source: const u8[:], dial
                     (if syntax.has_global_augmentation { 8 } else { 0 }) |
                     (if parser.has_import_expression { 16 } else { 0 }) |
                     (if syntax.script_jsx_intrinsics { 32 } else { 0 }) |
+                    (if parser.has_exponent { 64 } else { 0 }) |
                     (if syntax.global_jsx_intrinsics { 128 } else { 0 });
     image.push(flags);
     image.push((if syntax.script_jsx_attributes { 1 } else { 0 }) |

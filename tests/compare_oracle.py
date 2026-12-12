@@ -1,4 +1,4 @@
-"""Compare supported compiler cases with the pinned ts-rust CLI."""
+"""Compare supported compiler cases with the pinned ts-rust CLI or TypeScript."""
 
 import argparse
 from contextlib import contextmanager
@@ -10,6 +10,7 @@ from struct import pack, unpack
 import subprocess
 from tempfile import TemporaryDirectory
 
+from diagnostic_projects import DIAGNOSTIC_PROJECTS
 from oracle_cache import Oracle
 
 
@@ -34,11 +35,139 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "debugger_statement": "debugger;\nfunction pause(flag: boolean) { if (flag) debugger; }\n",
+    "declare_as_value": "function declare(x: number) { return x; }\nconst n = declare(1);\ndeclare(2);\n",
+    "import_duplicate_identifier": 'import { x, y as x } from "./absent";\n',
+    "import_duplicate_namespace": 'import * as C from "./absent";\nimport * as C from "./absent";\n',
+    "import_reserved_binding": 'import { default, class as name, x as const } from "./absent";\n',
+    "import_keyword_alias": 'import { default as name, class as cls } from "./absent";\n',
+    "merge_enum_bindings":
+        'enum Status { Ok = 2 }\nconst before = 1;\nenum Status { Later = Ok + 1 }\n'
+        'const val: Status = Status.Later;\n',
+    "merge_enum_implicit": 'enum E { A }\nenum E { B = 2 }\nenum E { C }\n',
+    "merge_enum_duplicate": 'enum E { A }\nenum E { A }\n',
+    "merge_enum_conflicts": 'const enum E { A }\nenum E { B }\nenum F { X }\ninterface F {}\n',
+    "merge_enum_variable": 'enum E { A }\nvar E = 1;\n',
+    "merge_class_function": 'class C {}\nfunction C() {}\n',
+    "merge_ambient_class_function": 'declare class C {}\nfunction C() { return 1; }\n',
+    "merge_duplicate_function": 'function f() {}\nfunction f() {}\n',
+    "merge_exported_function": 'export function f() {}\nexport function f() {}\n',
+    "merge_function_ambient": 'declare function f(): void;\nfunction f() {}\n',
+    "merge_duplicate_class": 'class X {}\nclass X {}\n',
+    "merge_value_class": 'let X = 1;\nclass X {}\n',
+    "generic_field_primitive": 'class C<T extends Date> { value: T = null; other: T = 1; }\n',
+    "generic_field_standard": 'class C<T extends Date> { value: T = new Date(); }\n',
+    "generic_assignment_constraint":
+        'function f<T extends string>(x: T, b: string) { const i: T = 1; const k: T = "x";\n'
+        '  const n: T = null; const p: T = b; const q: T = x; }\n',
+    "generic_assignment_local":
+        'function f<T>(a: T, b: T) { let x: T = true; x = 1; a = "x"; a = b; return x; }\n',
+    "generic_assignment_return": 'function f<T extends number>(x: T = 1): T { return 1; }\n',
+    "generic_assignment_object": 'class C<T extends object> { x: T = {}; y: T = null; z: T = undefined; }\n',
+    "generic_assignment_valid": 'function f<T extends string>(a: T): T { const copy: T = a; return copy; }\n',
+    "generic_assignment_distinct": 'function f<T,U>(x:T, y:U):T { x=y; const a:U=x; return y; }\n',
+    "generic_assignment_ancestry": 'function f<T extends string,U extends T,V extends U>(x:T,y:U,z:V) { x=z; y=z; z=x; }\n',
+    "generic_assignment_peers": 'function f<T extends Date,U extends Date>(x:T,y:U) { x=y; y=x; }\n',
+    "generic_assignment_union_bound": 'function f<T extends number|string>(x:T) { const a:Object=x; const b:{}=x; }\n',
+    "generic_assignment_primitives": 'function f<T,U extends number>(x:T,y:U) { const a:object=x; const b:string=y; const c:number=y; }\n',
+    "object_type_required": (
+        'declare function take(o:object):void;\n'
+        'take(42); take(false); take("x"); take({}); take([]);\n'
+        'const v:{value:object}={value:"no"}; const arr:object[]=[{},1];\n'
+        'let o:object = "s"; o=2; const boxed:Object=2;\n'
+    ),
+    "in_operator_generic_object": (
+        'function f<T,U extends object,V extends string>(x:T,y:U,z:V,a:unknown){\n'
+        '  "k" in x; "k" in y; "k" in z; "k" in a;\n'
+        '}\n'
+    ),
+    "grammar_empty_getters":
+        'class View { get text() {} }\n'
+        'const obj = { get key() {} };\n',
+    "grammar_ambient_accessor_body": 'declare class C { get count(): number { return 1; } }\n',
+    "grammar_object_modifier": 'const thing = { public get value() {} };\n',
+    "grammar_rest_order": 'function f(...values: number[], last: number) {}\n',
+    "grammar_ambient_initializer": 'declare class C { foo(a = 1): void; }\n',
+    "grammar_module_modifiers": 'public interface I {}\nprotected class D {}\nstatic const x = 1;\n',
+    "grammar_class_modifiers": 'class C { export run() {} declare constructor() {} static public f() {} }\n',
+    "grammar_modifier_as_key": 'class C { export = 2; static() {} declare() {} }\n',
+    "grammar_keyword_field": 'class C { var\n public = 1; }\n',
+    "implicit_any_class_fields":
+        'class C { missing; optional?; static shared; assigned; conditional;\n'
+        '  constructor(ok: boolean) { this.assigned = 1; if (ok) this.conditional = "done"; }\n'
+        '}\ndeclare class D { ambient; private erased; protected visible; }\n',
+    "grammar_repeated_static": 'class C { static static f() {} }\n',
+    "grammar_constructor_annotation": 'class C { constructor(): number {} }\n',
+    "grammar_rest_trailing_comma":
+        'function f(...values: number[],) {}\n'
+        'declare function allowed(...values: number[],): void;\n',
+    "grammar_computed_enum": 'enum E { [key] = 1 }\n',
+    "grammar_suppressed": '// @ts-expect-error\nclass C { get foo() {} }\n',
+    "syntax_unterminated_regex": "foo(/unfinished);\n",
+    "syntax_unterminated_template": 'const message = `first\n${1} more',
+    "syntax_unterminated_tagged_template": 'tag`escaped\\`',
+    "syntax_unterminated_template_type": 'type Key = `prefix-${string}',
+    "syntax_unterminated_strings": 'let s = "one\nlet t = "two',
+    "syntax_unterminated_comment": 'const x = 1; /* unfinished\n',
+    "syntax_number_exponent": 'const n = 1e+;\n',
+    "syntax_missing_member_eof": 'const value = window.  \n',
+    "syntax_missing_query_member": 'let x: typeof A.;\n',
+    "syntax_missing_rest_name": 'function f(...  ) {}\n',
+    "syntax_missing_arrow_rest_name": 'const f = (...) => true;\n',
+    "syntax_missing_shift_operand": '1 >>/**/= 2;\n',
+    "syntax_missing_relational_operand": '1 >\n> 2;\n',
+    "syntax_invalid_unicode_name": r'var \u0031x = 0;',
+    "syntax_invalid_unicode_suffix": r'var x\u003',
+    "syntax_radix_digits": 'const b = 0b2, o = 0o9, x = 0x;\n',
+    "syntax_missing_tuple_type": 'let v: [number,,];\n',
+    "syntax_missing_arrow_type": 'const f = (a: ) => {};\n',
+    "syntax_class_statements": 'class Foo { var a = 1; }\nclass Bar { function f() {} }\n',
+    "syntax_recover_missing_commas": "const points = [1 2 3];\nconst other = { a: 1 b: 2 };\n",
+    "syntax_recover_closing_braces": "function f() {} }\nclass C {} }\n",
+    "syntax_optional_shorthand": "const x = 1, y = 2; const obj = { x?, y? };\n",
+    "syntax_missing_property_value": 'const obj = { "key" };\n',
+    "syntax_missing_argument": "function f() { call(1,\n return; }\n",
+    "syntax_missing_array_comma": "const points = [1, 2\n  3];\n",
+    "syntax_missing_object_comma": "const item = { a: 1 b: 2 };\n",
+    "syntax_missing_argument_close": "function f() { call(; }\n",
+    "syntax_missing_default_expression": "function f(value: number = ) {}\n",
+    "syntax_missing_import_attributes": 'import * as f from "./mod" with {',
+    "syntax_empty_declarations": "var ;\n",
+    "syntax_async_modifier": "async class Bad {}\n",
+    "syntax_await_expression": "async function f() { const item = { [await]: 0 }; }\n",
+    "syntax_invalid_character": "function f() { ¬ return; }\n",
     "conditional_infer_extends_precedence":
         'type Constrained<T> = T extends infer U extends number ? U : never;\n'
         'type Nested<T> = T extends (infer U extends number ? 1 : 0) ? 2 : 3;\n'
         'type Parenthesized<T> = T extends (infer U extends number) ? U : never;\n'
         'const marker = 1;\n',
+    "indexed_record_array_context":
+        'interface Editor { id: "x" | "y"; label: string }\n'
+        'const names: Partial<Record<Editor["id"], ReadonlyArray<string>>> = { x: ["hey"] };\n'
+        'function run(editor: Editor) {\n'
+        '    const choices = names[editor.id] ?? [editor.label];\n'
+        '    return choices.some(x => { const wrong: number = x; return true; });\n'
+        '}\n',
+    "nullable_conditional_array_members":
+        'interface Settings { values: string[] }\n'
+        'declare function read(): Settings;\n'
+        'function run(flag: boolean) {\n'
+        '    const first = flag ? null : read();\n'
+        '    const last = flag ? read() : undefined;\n'
+        '    first?.values.map(s => { const wrong: number = s; });\n'
+        '    last?.values.map(s => { const wrong: number = s; });\n'
+        '}\n',
+    "found_and_flat_mapped_array_members":
+        'interface Row { items: string[] }\n'
+        'declare const rows: readonly Row[];\n'
+        'rows.find(row => true)?.items.map(x => { const wrong: number = x; });\n'
+        'rows.at(0)?.items.map(x => { const wrong: number = x; });\n'
+        'rows.flatMap(row => row.items).map(x => { const wrong: number = x; });\n',
+    "common_union_string_property":
+        'type Data = { tag: "a"; text: string } | { tag: "b"; text: string };\n'
+        'function run(data: Data) {\n'
+        '    data.text.split(",").map(x => { const wrong: number = x; });\n'
+        '}\n',
     "string_concatenation_array_callbacks":
         'declare const input: any;\n'
         'declare const opaque: unknown;\n'
@@ -242,6 +371,13 @@ CASES = {
         'export function shadowed(input: any, Array: { isArray(value: any): boolean }) {\n'
         '    return Array.isArray(input) && input.map(value => value);\n'
         '}\n',
+    "array_guard_module_property_paths":
+        'declare const input: {items?: unknown} | undefined;\n'
+        'declare const other: {items: any};\n'
+        'const rows = Array.isArray(input?.items) ? input["items"] : [];\n'
+        'const wrongRoot = Array.isArray(input?.items) ? other.items : [];\n'
+        'rows.map((row, i) => { const wrong: string = i; return row; });\n'
+        'wrongRoot.map(row => row);\n',
     "array_guard_member_callback_context":
         'export function visit(obj: {root: {rows: any, flag: boolean}}, test: boolean) {\n'
         '    if (Array.isArray(obj.root.rows)) {\n'
@@ -795,6 +931,10 @@ CASES = {
         'new Inherited("wrong");\n'
         'new Inherited(1);\n',
     "class_default_declaration": 'export default class Example { value = 1; }\n',
+    "class_default_local_binding":
+        'export default class Example { constructor(value: number) {} }\n'
+        'const valid: Example = new Example(1);\n'
+        'const invalid = new Example("bad");\n',
     "class_override_without_base":
         'import { Missing } from "unavailable";\n'
         'export class Plain {\n'
@@ -1697,6 +1837,31 @@ CASES = {
                       '}\n'
                       'try { throw 1; } catch { }\n',
     "catch_annotation_error": 'try { throw 1; } catch (error: number) { error; }\n',
+    "catch_binding_patterns": (
+        'try {} catch (error) { console.log(error.message); }\n'
+        'try {} catch (error) { if (error instanceof Error === false || error.message) {} }\n'
+        'try {} catch (error) { if (true === (error instanceof Error)) { error.message; } }\n'
+        'try {} catch (error) { if (error instanceof Error === false) { error.message; } }\n'
+        'try {} catch ({a: x, ...rest}) { x; rest; }\n'
+        'try {} catch ([a, b]) { a; b; }\n'
+        'try {} catch ({}) {}\n'
+        'try {} catch ({a}: number) { a; }\n'
+        'try {} catch ({nested: [x]}: any) { x; }\n'
+    ),
+    "ambient_binding_patterns": (
+        'declare var [a,b]; declare var {c,d};\n'
+        'declare const {label}: {label:string};\n'
+        'declare const [x,y]: [number,string];\n'
+        'const wrong: number = label; const bad: string = x;\n'
+    ),
+    "empty_binding_patterns": (
+        'function run(value: any) { var {} = value, [] = value; let {} = value; const { x: {} } = value; }\n'
+    ),
+    "default_interface_optional_call": (
+        'export default interface Example { (a: number): typeof a\n    <T>(): T; }\n'
+        'declare const example: Example | undefined;\n'
+        'example<string>?.();\n'
+    ),
     "finally_definite_assignment": 'function read(): number {\n'
                                    '    let result: number;\n'
                                    '    try { result = 1; } finally { result += 1; }\n'
@@ -2279,6 +2444,21 @@ CASES = {
     "local_non_recursive_inference":
         "function infer() { const unused = infer(); return 3; }\n"
         "const valid: number = infer();\n",
+    "definite_assignment_module":
+        'let title: string; title = "ready"; const label = title;\n'
+        'let data: string[]; const before = data.length; data = []; const after = data.length;\n'
+        'let maybe: string | undefined; const optional = maybe;\n',
+    "dom_script_redeclaration": 'let name: string; name = "ready"; const label = name;\n',
+    "dom_script_primitives": 'let status = 1; status = 2; const bad: string = innerWidth;\n',
+    "dom_module_shadow": 'export {}; let name: string; name = "ready"; const label: string = name;\n',
+    "definite_assignment_shapes":
+        'interface Item { value: number }\n'
+        'function check<T>(flag: boolean) { let item: Item; let result: T; let fn: () => void;\n'
+        '  if (flag) item = {value: 1}; fn(); const value = item.value; return result; }\n',
+    "definite_assignment_module_branches":
+        'declare const ready: boolean;\n'
+        'let a: number[]; if (ready) a = []; else a = [1]; const n = a.length;\n'
+        'let b: number[]; if (ready) b = []; const m = b.length;\n',
     "definite_assignment":
         "function choose(flag: boolean): number {\n"
         "    let value: number;\n"
@@ -2647,6 +2827,7 @@ STANDARD_LIBRARY_AVAILABILITY = (
 
 
 PROJECT_CASES = {
+    **DIAGNOSTIC_PROJECTS,
     "nonnull_static_predicate_and_typeof_member": (
         ["-p", "tsconfig.json"],
         "dist",
@@ -2815,6 +2996,80 @@ export class Child extends Base {
 """,
         },
     ),
+    "strict_property_initialization": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noEmit":true},"files":["main.ts"]}',
+            "main.ts": """\
+type Maybe = number | undefined;
+export class Fields {
+    missing: string;
+    initialized = 1;
+    optional?: boolean;
+    asserted!: string;
+    maybe: Maybe;
+    unknownValue: unknown;
+    static count: number;
+    readonly both: string;
+    sometimes: boolean;
+    constructor(flag: boolean) {
+        if (flag) { this.both = "yes"; this.sometimes = true; }
+        else { this.both = "no"; }
+    }
+}
+export class Throws {
+    safe: number;
+    constructor(flag: boolean) {
+        if (!flag) throw new Error();
+        this.safe = 1;
+    }
+}
+export class Early {
+    value: number;
+    constructor(flag: boolean) {
+        if (!flag) return;
+        this.value = 1;
+    }
+}
+""",
+        },
+    ),
+    "strict_property_initialization_disabled": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "base.json": '{"compilerOptions":{"strict":true,"strictPropertyInitialization":true}}',
+            "tsconfig.json": '{"extends":"./base.json","compilerOptions":{"strictPropertyInitialization":false,'
+                             '"noEmit":true},"files":["main.ts"]}',
+            "main.ts": "export class Deferred { value: number; }\n",
+        },
+    ),
+    "grammar_options_precedence": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES5","noEmit":true},"files":["main.ts"]}',
+            "main.ts": "async class Bad {}\n",
+        },
+    ),
+    "syntax_options_precedence": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES5","noEmit":true},"files":["main.ts"]}',
+            "main.ts": "const broken = ;\n",
+        },
+    ),
+    "strict_property_initialization_requires_null_checks": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strictNullChecks":false,"strictPropertyInitialization":true,'
+                             '"noEmit":true},"files":["main.ts"]}',
+            "main.ts": "export class Deferred { value: number; }\n",
+        },
+    ),
     "destructured_parameter_default_literals": (
         ["-p", "tsconfig.json"],
         "dist",
@@ -2829,6 +3084,7 @@ export const methods = { method({ alpha, beta = 1 } = {}) {} };
 export const typed: { method(opts?: { alpha?: number }): void } = { method({ alpha } = {}) {} };
 export const arrow: (opts?: { alpha?: number }) => void = ({ alpha } = {}) => {};
 export function annotated({ alpha }: { alpha?: number } = {}) {}
+export function renamed({ missing: local, z = true, a = "ok" } = {}) {}
 """,
         },
     ),
@@ -8274,6 +8530,9 @@ methods.load().pipe(recover({ missing: e => { const wrong: number = e.path; retu
                 'run({payload:{key}}, {read:wrap});\n'
                 'declare function runBroad<T extends {key:string}>(first:{payload:T}, hooks:{read:(raw:{key:string})=>Box<T>}): void;\n'
                 'runBroad({payload:seed}, {read:wrap});\n'
+                'run<{key:Key}>({payload:seed}, {read:wrap});\n'
+                'run<Narrow>({payload:{key:"local"}}, {read:wrap});\n'
+                'run<Wire>({payload:seed}, {read:wrap});\n'
                 'const narrow: { read: (raw: Wire) => Narrow } = { read: pass };\n'
                 'const ordinary: { read: (raw: Wire) => Narrow } = { read: copy };\n'
                 'const compatible: { read: (raw: Wire) => Wire } = { read: pass };\n'
@@ -8646,6 +8905,12 @@ methods.load().pipe(recover({ missing: e => { const wrong: number = e.path; retu
                 'type HiddenRow = typeof Hidden.output;\n'
                 'declare const hidden: HiddenRow;\n'
                 'hidden.rows.map(x=>{const wrong: string = x;});\n'
+                'const Rows = array(Row);\n'
+                'function direct(rows: typeof Rows.output, table: typeof Table.output) {\n'
+                '    rows.map(row=>{const wrong: number = row.id;});\n'
+                '    table.rows.map(row=>{const wrong: number = row.id;});\n'
+                '}\n'
+                'const viaArrow = (items: typeof Rows.output) => items.map(row=>{const wrong: number = row.id;});\n'
                 'function local() {\n'
                 '    type Table = { rows: boolean[] };\n'
                 '    const value = {} as Table;\n'
@@ -8919,6 +9184,16 @@ methods.load().pipe(recover({ missing: e => { const wrong: number = e.path; retu
             ),
             "app.ts": (
                 'import {gen,unrelated} from "./runtime";\n'
+                'import {readStore} from "./runtime";\n'
+                'const readItem = () => gen(function* () {\n'
+                '    const store = yield* readStore();\n'
+                '    const result = store.items.get("key");\n'
+                '    return result!;\n'
+                '});\n'
+                'function* consume() {\n'
+                '    const item = yield* readItem();\n'
+                '    item.entries.map(row => { const bad: number = row.id; });\n'
+                '}\n'
                 'interface Entry { id: string }\n'
                 'function* test() {\n'
                 '    const direct = yield* gen(function* () { const entries: Entry[]=[]; return {entries}; });\n'
@@ -8926,6 +9201,9 @@ methods.load().pipe(recover({ missing: e => { const wrong: number = e.path; retu
                 '    const build = (key: string) => gen(function* () { const entries: Entry[]=[]; return {entries}; });\n'
                 '    const harness = yield* build("x");\n'
                 '    harness.entries.find(e=>{ const wrong:number=e.id; return true; });\n'
+                '    let refreshed = yield* build("before");\n'
+                + '    if (Math.random() > 0.5) refreshed = yield* build("after");\n' * 12
+                + '    refreshed.entries.map(e=>{ const wrong:number=e.id; });\n'
                 '    const task = build("x");\n'
                 '    const selected = yield* task;\n'
                 '    selected.entries.some(e=>{ const wrong:number=e.id; return true; });\n'
@@ -8966,6 +9244,7 @@ methods.load().pipe(recover({ missing: e => { const wrong: number = e.path; retu
                 'export interface Task<T> { [Symbol.iterator](): Generator<never, T> }\n'
                 'export declare function gen<A>(f: () => Generator<never, A, unknown>): Task<A>;\n'
                 'export declare function unrelated<A>(f: () => Generator<never, A, unknown>): Task<any>;\n'
+                'export declare function readStore(): Task<{items: ReadonlyMap<string, {entries: {id:string}[]}>}>;\n'
                 'export declare const stop: (message: string) => Task<never>;\n'
                 'export declare const fallback: () => Task<{entries:any}>;\n'
             ),
@@ -10343,13 +10622,16 @@ Contracts.registerRows<string>(({ items: rows }) => {
                 '}\n'
                 'export declare const catalog: Task<Catalog>;\n'
                 'export declare function counts(): Task<readonly number[], number>;\n'
+                'export declare function retain<A, E>(input: Task<A, E>): Task<A, never>;\n'
                 'export interface Snapshot { rows: readonly { label: string }[]; ids: readonly number[]; }\n'
                 'export declare const snapshot: Snapshot;\n'
                 'export declare function count(): Task<number, number>;\n',
             "main.ts":
                 'import * as Task from "./task";\n'
                 'import { catalog, count, counts, snapshot, type Snapshot } from "./catalog";\n'
+                'import { retain } from "./catalog";\n'
                 'export function* run() {\n'
+                '    (yield* counts().pipe(retain)).map(x => { const bad: string = x; });\n'
                 '    const store = yield* catalog;\n'
                 '    const rethrow = Task.remap((error: number) => String(error));\n'
                 '    const later = function* () {\n'
@@ -15028,7 +15310,7 @@ def normalize_project_diagnostics(result, directory):
     return code, stdout.replace(prefix, b"<project>/"), stderr.replace(prefix, b"<project>/"), artifact
 
 
-def compare_projects(run_candidate, run_reference=observe_reference, cases=None):
+def compare_projects(run_candidate, run_reference=observe_reference, cases=None, label="ts-rust"):
     cases = PROJECT_CASES if cases is None else cases
     for name, (arguments, artifact, inputs) in cases.items():
         with TemporaryDirectory() as reference, TemporaryDirectory() as candidate:
@@ -15039,9 +15321,9 @@ def compare_projects(run_candidate, run_reference=observe_reference, cases=None)
             expected = run_reference(["--pretty", "false", *arguments], reference, artifact)
             actual = run_candidate(["--pretty", "false", *arguments], candidate, artifact)
             if normalize_project_diagnostics(actual, candidate) != normalize_project_diagnostics(expected, reference):
-                raise SystemExit(f"{name} (project)\n  ts-rust: {expected!r}\n  ts-goose: {actual!r}")
+                raise SystemExit(f"{name} (project)\n  {label}: {expected!r}\n  ts-goose: {actual!r}")
     if cases:
-        print(f"Matched ts-rust on {len(cases)} project cases")
+        print(f"Matched {label} on {len(cases)} project cases")
 
 
 def emitted_artifact(path):
@@ -15094,7 +15376,7 @@ def wtime_worker(host, wasm):
             raise SystemExit(f"goose-wtime worker exited with status {code}")
 
 
-def main(run_candidate, run_reference=observe_reference, cases=None):
+def main(run_candidate, run_reference=observe_reference, cases=None, label="ts-rust"):
     cases = CASES if cases is None else cases
     for name, source in cases.items():
         with TemporaryDirectory() as temporary:
@@ -15128,10 +15410,10 @@ def main(run_candidate, run_reference=observe_reference, cases=None):
                 actual = run_candidate(args, directory, candidate_artifact)
                 if actual != expected:
                     raise SystemExit(
-                        f"{name} ({mode})\n  ts-rust: {expected!r}\n  ts-goose: {actual!r}"
+                        f"{name} ({mode})\n  {label}: {expected!r}\n  ts-goose: {actual!r}"
                     )
     if cases:
-        print(f"Matched ts-rust on {len(cases)} cases across single-file emit, output-tree emit, and check-only modes")
+        print(f"Matched {label} on {len(cases)} cases across single-file emit, output-tree emit, and check-only modes")
 
 
 def run_cli():
@@ -15141,6 +15423,8 @@ def run_cli():
                          help="run the candidate WASM module with goose-wtime")
     backend.add_argument("--aot", type=Path, metavar="BINARY",
                          help="run a standalone wtime-aot candidate with each fixture directory granted")
+    parser.add_argument("--typescript", type=Path, metavar="TSC",
+                        help="compare --typescript mode with a TypeScript 7 compiler")
     parser.add_argument("--no-reference-cache", action="store_true",
                         help="run the reference compiler for every case without updating the cache")
     parser.add_argument("--full-lib-check", action="store_true",
@@ -15161,19 +15445,29 @@ def run_cli():
         return
     sources = {name: case for name, case in CASES.items() if name in selected}
     projects = {name: case for name, case in PROJECT_CASES.items() if name in selected}
-    cache_path = None if options.no_reference_cache else ROOT / "build/oracle-reference.sqlite3"
+    label = "TypeScript" if options.typescript else "ts-rust"
+    cache_name = "typescript-reference.sqlite3" if options.typescript else "oracle-reference.sqlite3"
+    cache_path = None if options.no_reference_cache else ROOT / "build" / cache_name
     reference_flags = ["--skipLibCheck", "false"] if options.full_lib_check else ["--skipLibCheck"]
 
-    with Oracle(ORACLE, cache_path) as oracle:
+    with Oracle(options.typescript.absolute() if options.typescript else ORACLE, cache_path) as oracle:
         def run_reference(arguments, directory, artifact):
             code, stdout, stderr = oracle.observe([*reference_flags, *arguments], directory)
             return code, stdout, stderr, emitted_artifact(directory / artifact)
 
+        def compare(run):
+            def candidate(arguments, directory, artifact):
+                if options.typescript:
+                    arguments = ["--typescript", *arguments]
+                return run(arguments, directory, artifact)
+
+            compare_projects(candidate, run_reference, projects, label)
+            main(candidate, run_reference, sources, label)
+
         if options.wtime:
             host, wasm = (path.resolve(strict=True) for path in options.wtime)
             with wtime_worker(host, wasm) as run_candidate:
-                compare_projects(run_candidate, run_reference, projects)
-                main(run_candidate, run_reference, sources)
+                compare(run_candidate)
         else:
             run_candidate = observe_native
             if options.aot:
@@ -15183,8 +15477,7 @@ def run_cli():
                     return observe([binary, "--allow-files", directory.resolve(), "--", *arguments],
                                    directory, artifact)
 
-            compare_projects(run_candidate, run_reference, projects)
-            main(run_candidate, run_reference, sources)
+            compare(run_candidate)
 
         if oracle.connection is not None:
             print(f"Reference cache: {oracle.hits} hits, {oracle.misses} misses")

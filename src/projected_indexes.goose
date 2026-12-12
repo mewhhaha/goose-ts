@@ -77,6 +77,105 @@ recursive fn project_index_annotation(program: Program&, checker: Checker&, sour
     return index as i32;
 }
 
+// A factory can prepend a fixed property to the fields of a mapped type.
+// Follow the property's indexed accesses to prove it forwards a type parameter.
+fn projected_tag_parameter(program: Program&, checker: Checker&, source: const u8[:], input: TypeView,
+                           key: Span, bindings: TypeViewBinding[>..<]&) -> i32 {
+    let nodes = checker.type_members;
+    var subject = input;
+    for step in 8 {
+        var properties: ValuePropertyView[>..<] = [];
+        collect_value_property_views(program, checker, source, subject, bindings, properties, 12);
+        var found = false;
+        for &property in properties {
+            if !same_projection_text(program, property.name, key) { continue; }
+            let view = resolve_type_view(checker, source, property.annotation, bindings);
+            if view.generic >= 0 { return view.generic; }
+            if view.syntax.start >= view.syntax.end { return -1; }
+            let base = nodes[view.syntax.start].base_end;
+            if base + 2 != view.syntax.end { return -1; }
+            let token = literal_type_index(checker, base, view.syntax.end);
+            if token.kind != TokenKind.String || object_member_name(source, token) != program.sources[key.start..key.end] {
+                return -1;
+            }
+            subject = type_view_slice(view, view.syntax.start, base);
+            found = true;
+            break;
+        }
+        if !found { break; }
+    }
+    return -1;
+}
+
+fn preserves_string_literal(checker: Checker&, source: const u8[:], signature: CallableAnnotation, generic: i32) -> bool {
+    var parameter = signature.generics.start;
+    for ordinal in generic { parameter = checker.type_members[parameter].end; }
+    let node .= checker.type_members[parameter];
+    return node.const_parameter || (parameter + 1 < node.base_end &&
+        (resolve_annotation(checker, source, checker.declarations, checker.type_members, parameter + 1, node.base_end) & TYPE_STRING) != 0);
+}
+
+fn tagged_record_plan(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
+                      annotation: TypeView, bindings: TypeViewBinding[>..<]&, signature: CallableAnnotation,
+                      declared: bool, result: TypeView, arrow: i64, projection: ValuePropertyProjection&) -> i32 {
+    if annotation.bindings.end != annotation.bindings.start + 1 { return -1; }
+    let binding = bindings[annotation.bindings.start];
+    let fields = resolve_projection_view(program, checker, source, binding.value, bindings);
+    if fields.generic >= 0 || fields.syntax.end <= fields.syntax.start + 3 { return -1; }
+    let nodes = checker.type_members;
+    let head .= nodes[fields.syntax.start];
+    if head.kind != TypeSyntaxKind.Object || head.end >= fields.syntax.end || head.end <= fields.syntax.start + 2 ||
+       !nodes[head.end].intersection { return -1; }
+    let tag .= nodes[fields.syntax.start + 1];
+    if tag.kind != TypeSyntaxKind.ObjectProperty || tag.optional || tag.end != head.end { return -1; }
+    let rest = resolve_type_view(checker, source, type_view_slice(fields, head.end, fields.syntax.end), bindings);
+    if rest.generic < 0 { return -1; }
+    var mapped = annotation;
+    mapped.bindings = Span { start: bindings.len, end: bindings.len + 1 };
+    bindings.push(TypeViewBinding { name: binding.name, value: rest });
+    var candidate = ValuePropertyProjection { name: projection.name, call: true, pipe_origin: projection.pipe_origin };
+    let ordinal = projected_record_plan(program, checker, source, offset, mapped, bindings, candidate, 12);
+    if ordinal != rest.generic || !candidate.mapped || candidate.optional || candidate.union_elements { return -1; }
+    let field = type_view_slice(fields, fields.syntax.start + 2, tag.end);
+    let generic = projected_tag_parameter(program, checker, source, field, candidate.member, bindings);
+    if generic < 0 || generic == ordinal || !preserves_string_literal(checker, source, signature, generic) { return -1; }
+    candidate.tag_argument = projection_argument(checker, source, signature, declared, result, bindings, generic, arrow);
+    if candidate.tag_argument < 0 { return -1; }
+    candidate.tag_name = projected_member_span(offset, tag.token);
+    projection = candidate;
+    return ordinal;
+}
+
+fn append_projected_tag(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
+                        call: const Expression&, recipe: const ValuePropertyProjection&, fields: Span) -> Span {
+    let argument = projected_call_operand(checker.expressions, call, recipe.tag_argument);
+    if argument < 0 { return fields; }
+    let value .= checker.expressions[ungroup(checker.expressions, argument)];
+    if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.String { return fields; }
+    let name = program.sources[recipe.tag_name.start..recipe.tag_name.end];
+    if named_binding_property(program.binding_properties[..], program.sources[..], fields, name) >= 0 { return fields; }
+    var token = value.token;
+    token.start += offset;
+    token.end += offset;
+    let literal = program.property_literals.len;
+    program.property_literals.push(token);
+    var start = fields.start;
+    if fields.start >= fields.end { start = program.binding_properties.len; }
+    else if fields.end != program.binding_properties.len {
+        start = program.binding_properties.len;
+        for index in fields.start..fields.end {
+            let copy = program.binding_properties[index];
+            program.binding_properties.push(copy);
+        }
+    }
+    program.binding_properties.push(BindingProperty {
+        name: recipe.tag_name, parameter: CallbackParameter { types: TYPE_STRING },
+        literals: Span { start: literal, end: literal + 1 }, readonly_property: recipe.readonly_fields,
+        object_nullish: 0,
+    });
+    return Span { start: start, end: program.binding_properties.len };
+}
+
 fn projected_call_operand(expressions: const Expression[:], call: const Expression&, position: i32) -> i64 {
     if position < 0 || position >= call.alternate { return -1; }
     var argument = call.right;

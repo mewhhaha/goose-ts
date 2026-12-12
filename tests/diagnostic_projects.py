@@ -1,0 +1,1425 @@
+"""Project fixtures for diagnostic and contextual typing regressions."""
+
+
+def strict_project(source):
+    return (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "main.ts": source,
+        },
+    )
+
+
+DIAGNOSTIC_PROJECTS = {
+    "class_field_evaluation_order": strict_project("""\
+class Base { value = 0; }
+class Derived extends Base {
+    old = this.value;
+    value = 1;
+    deferred = () => this.later;
+    early = this.later;
+    later = 2;
+    self = this.self;
+    static { console.log(this.total, Derived.total); }
+    static total = 3;
+    static ready = Derived.total;
+}
+class Initialized {
+    id: number;
+    beforeConstructor = this.id;
+    constructor() { this.id = 1; }
+}
+class Parameter { early = this.value; constructor(public value: number) {} }
+"""),
+    "class_index_property_types": strict_project("""\
+class Base {
+    [key: string]: number;
+    static [key: string]: string;
+    valid = 1;
+    static valid = "ok";
+    invalid: string = "";
+    static invalid = 1;
+}
+class Derived extends Base { other: boolean = true; }
+class Numeric { [key: number]: number; "-1": string = "x"; "01" = "y"; }
+"""),
+    "class_inherited_legacy_field": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2022","useDefineForClassFields":false},"files":["main.ts"]}',
+            "main.ts": """\
+class Base { value = 0; }
+class Derived extends Base { old = this.value; value = 1; }
+class Parameter { early = this.value; constructor(public value: number) {} }
+""",
+        },
+    ),
+    "strict_identifiers": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts","mod.ts"]}',
+            "main.ts": """\
+function let() {}
+function f(private: number) { return private; }
+class C { public = 1; method(interface: number) { return this.public; } }
+declare var protected: number;
+const allowed = { private: 1, yield: 2 };
+""",
+            "mod.ts": "export function yield() {}\n",
+        },
+    ),
+    "duplicate_signature_bindings": strict_project("""\
+interface Duplicate<T, T> { name: string; name: string }
+interface More { x: number; x: number; x: string; maybe?: number; maybe: number }
+type Bad = { "id": number; id: number };
+function read<T extends string, T>(s: T) { return s; }
+interface Methods {
+    read(x: number): string;
+    read(x: string): number;
+    get current(): number;
+    set current(value: number);
+}
+"""),
+    "projected_union_array_element": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "schema.d.ts": """\
+export interface Field<T> { readonly output: T }
+export declare const text: Field<string>, num: Field<number>;
+export declare function list<T extends Field<any>>(field: T): Field<ReadonlyArray<T["output"]>>;
+export declare function record<F extends Record<string, Field<any>>>(fields: F): Field<{[K in keyof F]: F[K]["output"]}>;
+export declare function union<const F extends readonly Field<any>[]>(fields: F): Field<{[K in keyof F]: F[K]["output"]}[number]>;
+""",
+            "model.ts": """\
+import { text, num, list, record, union } from "./schema";
+const items = union([list(text), list(num)]);
+const rows = union([list(record({id: text})), list(record({id: text}))]);
+export type Items = typeof items.output;
+export type Rows = typeof rows.output;
+""",
+            "main.ts": """\
+import type { Items, Rows } from "./model";
+function use(items: Items, rows: Rows) {
+    items.map(value => { const bad: boolean = value; return value; });
+    rows.map(row => { const bad: number = row.id; return row.id; });
+}
+""",
+        },
+    ),
+    "imported_interface_method_projection": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "carrier.d.ts": """\
+export interface Carrier<T> {
+    readonly output: T;
+    readonly rebuilt: Carrier<T>;
+    refine(): this["rebuilt"];
+    replace(): Carrier<number[]>;
+}
+export declare const text: Carrier<string>;
+""",
+            "builders.ts": """\
+import type { Carrier } from "./carrier";
+type List<E extends Carrier<any>> = Carrier<ReadonlyArray<E["output"]>>;
+export declare function list<E extends Carrier<any>>(element: E): List<E>;
+""",
+            "model.ts": """\
+import { text } from "./carrier";
+import { list } from "./builders";
+const names = list(text).refine();
+export type Names = typeof names.output;
+const labels = list(text);
+type Labels = typeof labels.output;
+function local(names: Names, labels: Labels) {
+    names.map(name => { const bad: number = name; });
+    labels.map(label => { const bad: boolean = label; });
+}
+""",
+            "main.ts": """\
+import type { Names } from "./model";
+function use(names: Names) {
+    return names.map(name => { const bad: number = name; return name; });
+}
+""",
+        },
+    ),
+    "url_static_results_and_shadowing": strict_project("""\
+let url: string | null = null;
+function latest(blob: Blob): string {
+  if (url) URL.revokeObjectURL(url);
+  url = URL.createObjectURL(blob);
+  return url;
+}
+const invalid: number = URL.createObjectURL(new Blob());
+const another: string = URL.canParse("https://example.com");
+function custom(URL: {createObjectURL(): number}): number {
+  return URL.createObjectURL();
+}
+"""),
+    "duplicate_class_and_parameter_bindings": strict_project("""\
+class Duplicate {
+    x = 1;
+    constructor(public x: number) {}
+    "label" = 1;
+    label = 2;
+    static prototype = 1;
+    foo() {}
+    foo() {}
+    get test() { return 1; }
+    test() {}
+}
+class Allowed {
+    static x = 1;
+    get x() { return 1; }
+    set x(v: number) {}
+    f(v: number): void;
+    f(v: string): void;
+    f(v: number | string) {}
+}
+function nested(a, [a, [b]], {b}) {}
+function rest(x: number, ...x: number[]) {}
+"""),
+    "unicode_identifier_bindings": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "main.ts": r"""
+const \u{0061} = 12;
+const a\u0061 = 34;
+class C\u0032 {}
+const sum: number = a + aa;
+const wrong: string = \u0061a;
+const \u{1D49C} = "x";
+const bad: number = 𝒜;
+function read(\u0062: string) {
+  const \u0063 = b;
+  const fail: number = c;
+}
+""",
+        },
+    ),
+    "ambient_defaults_and_with_statements": strict_project("""\
+declare module "library" {
+  export default class C { method(): C; }
+  export var item: C;
+}
+declare module "types" { export default interface Shape { x: number } }
+declare module "augmentation" { module "library" {} }
+with ({ x: 1 }) { x = 2; }
+with (missing) { use(); }
+// @ts-ignore
+with ({ y: 1 }) { y++; }
+const invalid: number = "bad";
+"""),
+    "primitive_alternative_narrowing": strict_project("""\
+declare const channel: "stable" | "nightly" | undefined;
+function current(): string { return typeof channel === "undefined" ? "dev" : channel; }
+function missing(): string { return channel; }
+function templateGuard(): string {
+  if (`string` === typeof channel) return channel;
+  return "local";
+}
+declare function defined<T>(x: T | null | undefined | void): x is T;
+declare function present<T>(x: T | undefined): x is T;
+declare const maybe: string | null | undefined;
+if (defined(maybe)) {
+  const yes: string = maybe;
+} else {
+  const no: null | undefined = maybe;
+}
+if (present(maybe)) {
+  const stillNullable: string = maybe;
+}
+if (present<string | null | undefined>(maybe)) {
+  const unchecked: string = maybe;
+}
+function theme(x: string | null): string {
+  if ("light" === x || x === "dark") return x;
+  return "auto";
+}
+function negative(x: string | null): string {
+  if (x !== "light" && x !== "dark") return "auto";
+  return x;
+}
+function mixed(x: string | null, y: string): string {
+  if (x === "light" || y === "dark") return x;
+  if (x === "light" || x === null) return x;
+  return "";
+}
+"""),
+    "collection_and_nullish_assertions": strict_project("""\
+interface Target { value: number }
+const a = null as Target;
+const b = undefined as string;
+const c = null as number | null;
+const d = [1] as string[];
+const e = [1, "x"] as [string, string];
+const f = [undefined, ""] as [never, string];
+const g = [1, "x"] as string[];
+const h = [1, true] as string[];
+const i = undefined as never;
+let unchecked: any = undefined;
+const j = unchecked as number;
+function viaLocal() { const local: any = null; return local as string; }
+"""),
+    "contextual_collection_elements": strict_project("""\
+const a: string[] = [1, 2, "ok"];
+const b: readonly number[] = [false];
+const c: boolean[][][] = [[[true, 1]]];
+const d: [string, number, boolean] = [1, false, "x"];
+const e: [string, number?, ...boolean[]] = ["ok", undefined, true, 1];
+const f: { [key: string]: number } = {a: 1, b: "bad"};
+const short: [number, string] = [1];
+const long: [number, string] = [1, "x", false];
+let items: string[];
+items = [false];
+function take(data: number[]) {}
+take(["bad"]);
+function produce(): number[] { return [false]; }
+"""),
+    "fresh_object_literal_fields": strict_project("""\
+interface Row { label: string }
+const a: Row = {label: "ok", extra: true};
+const b: Row = {labl: "typo"};
+const c: Row = {label: 1, extra: true};
+const d: {id:number}[] = [{id:1}, {id:2, name:"unexpected"}];
+const e: Row = {label:"x", extra:1} as Row;
+const fields = {label:"x", extra:1};
+const f: Row = fields;
+const g: Row = {...fields};
+const h: Row = {...fields, "extra": 1};
+function accept(value: Row) {}
+accept({label: "ok", extra: true});
+function make(): Row { return {label: "value", other: 2}; }
+interface Pair {label: string; done: boolean}
+declare function load(): Pair | null;
+const same: Row = load() ?? {label: "ok", done: true};
+const different: Row = load() ?? {label: "ok", done: 1};
+const i: Pair = {label: "ok"};
+const j: Pair = {done: true};
+const k: Pair = {label: false};
+const l = {label: "yes"} satisfies Pair;
+function consume(input: Pair) {}
+consume({label: "hello"});
+consume({});
+"""),
+    "required_record_fields": strict_project("""\
+interface SourceRow { key: number; value: string }
+interface TargetRow { key: number; value: number }
+interface Several { a: number; b: number; c: string; d: string; e: string; f: number; g?: number }
+declare const source: SourceRow;
+const invalid: TargetRow = source;
+const empty: Several = {};
+const partial: { key: number; missing: string } = source;
+const ok: { key: number; optional?: string } = source;
+declare const decimals: { 1.0: string; 2.50: number };
+const normalized: { 1: string; "2.5": number } = decimals;
+function read(row: TargetRow = source): TargetRow { return source; }
+"""),
+    "nullable_structural_flow": strict_project("""\
+interface Entry { id: number }
+let cached: Entry | null = null;
+const initial: Entry = cached;
+function read(): Entry {
+    if (cached !== null) return cached;
+    cached = { id: 1 };
+    return cached;
+}
+function unsafe(): Entry { return cached; }
+function argument(value: Entry | null): Entry { return value; }
+cached = { id: 2 };
+const current: Entry = cached;
+"""),
+    "structural_property_assignments": strict_project("""\
+namespace Source {
+    interface Row<K, V> { key: K; value?: V }
+    const row: Row<number, string> = { key: 1 };
+    export const copy = row;
+}
+namespace Target {
+    export let empty = { value: "" };
+    export let numbers = { key: [1] };
+    export let ok = { key: 0 };
+}
+Target.empty = Source.copy;
+Target.numbers = Source.copy;
+Target.ok = Source.copy;
+declare let names: { data: string[] };
+let counts = { data: [1, 2] };
+counts = names;
+"""),
+    "accessor_contextual_setter": strict_project("""\
+class Pair {
+    set value(next) { next = "wrong"; }
+    get value() { return 1; }
+    get title(): string { return ""; }
+    set title(next) { const n: number = next; }
+    get first() { return "wrong"; }
+    set first(next: number) {}
+    set second(next: string) {}
+    get second() { return 1; }
+    get distinct(): string { return "ok"; }
+    set distinct(next: number) {}
+    static set value(next) {}
+    set standalone(value) {}
+}
+declare class Ambient {
+    set value(next);
+    get value();
+    get label(): string;
+    set label(next);
+}
+"""),
+    "strict_structural_null_assignments": strict_project("""\
+interface Box<T> { value: T }
+class Item { box: Box<number> = null; }
+type OptionalBox<T> = Box<T> | undefined;
+let item: Item = null;
+let items: Item[] = undefined;
+let valid: OptionalBox<string> = undefined;
+let nullable: Item | null = null;
+let empty: Box<null> = { value: null };
+function read(arg: Item = null): Box<string> { return undefined; }
+function list(): string[] { return null; }
+async function done(): Promise<void> { return; }
+async function load(): Promise<Box<string>> { return null; }
+item = undefined;
+"""),
+    "mapped_class_factory_union_flow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "builder.d.ts": """\
+interface Box<T> { readonly output: T }
+interface Entry<F extends Record<string, Box<unknown>>> {
+    readonly output: { readonly [K in keyof F]: F[K]["output"] };
+}
+interface Builder<Self, S extends Box<object>> {
+    new (): S["output"];
+    readonly output: Self;
+}
+export declare const names: Box<string[]>;
+export declare function define<Self>(): <K extends string, F extends Record<string, Box<unknown>>>(
+    key: K, fields: F
+) => Builder<Self, Entry<{ readonly kind: Box<K> } & F>>;
+export declare function choice<const M extends readonly Box<unknown>[]>(items: M): {
+    readonly output: { [K in keyof M]: M[K]["output"] }[number]
+};
+""",
+            "model.ts": """\
+import { define, names, choice } from "./builder";
+export class A extends define<A>()("first", { names }) {
+    get code(): number {
+        switch (this.kind) { case "first": return 1; }
+    }
+    get incomplete(): number {
+        switch (this.kind) { case "first": break; }
+    }
+}
+export class B extends define<B>()("second", { names }) {}
+export type Either = A | B;
+const selected = choice([A, B]);
+export type Selected = typeof selected.output;
+""",
+            "main.ts": """\
+import type { A, Either, Selected } from "./model";
+function complete(s: Either): number {
+    switch (s.kind) { case "first": case "second": return 1; }
+}
+function projected(s: Selected): number {
+    switch (s.kind) { case "first": case "second": return 1; }
+}
+function incomplete(s: Either): number {
+    switch (s.kind) { case "first": return 1; }
+}
+function values(s: A, t: Selected) {
+    s.names.map(n => { const wrong: number = n; });
+    t.names.map(n => { const wrong: boolean = n; });
+}
+""",
+        },
+    ),
+    "mapped_record_pipeline_input": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "builder.d.ts": """\
+interface Box<T> { readonly output: T }
+interface Chain { pipe<B>(f: (self: this) => B): B }
+interface List<S extends Box<unknown>> extends Chain { readonly output: readonly S["output"][] }
+interface Defaulted<S extends Box<unknown>> { readonly output: S["output"] }
+interface Amount extends Box<number>, Chain {
+    readonly rebuilt: Amount;
+    refine(): this["rebuilt"];
+}
+interface Entry<F extends Record<string, Box<unknown>>> {
+    readonly output: { readonly [K in keyof F]: F[K]["output"] };
+}
+export declare const amount: Amount;
+export declare function check<S extends Amount>(): (self: S) => S["rebuilt"];
+export declare function list<S extends Box<unknown>>(item: S): List<S>;
+export declare function fallback<S extends Box<unknown>>(value: S["output"]): (self: S) => Defaulted<S>;
+export declare function entry<F extends Record<string, Box<unknown>>>(fields: F): Entry<F>;
+""",
+            "model.ts": """\
+import { amount, entry, list, fallback, check } from "./builder";
+const refined = amount.pipe(check());
+const shape = entry({ direct: list(amount), filled: list(amount).pipe(fallback([])), checked: list(refined) });
+export type Shape = typeof shape.output;
+""",
+            "main.ts": """\
+import type { Shape } from "./model";
+function run(value: Shape) {
+    value.direct.map(n => { const bad: string = n; });
+    value.filled.map(n => { const bad: string = n; });
+    value.checked.map(n => { const bad: string = n; });
+}
+""",
+        },
+    ),
+    "mapped_record_tagged_union_flow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "builder.d.ts": """\
+interface Box<T> { readonly output: T }
+interface Entry<F extends Record<string, Box<unknown>>> {
+    readonly output: { readonly [K in keyof F]: F[K]["output"] };
+}
+interface Choice<M extends readonly Box<unknown>[]> {
+    readonly output: { [K in keyof M]: M[K]["output"] }[number];
+}
+export declare const amount: Box<number>;
+export declare function entry<const K extends string, F extends Record<string, Box<unknown>>>(
+    key: K, fields: F
+): Entry<{ readonly kind: Box<K> } & F>;
+export declare function wide<K, F extends Record<string, Box<unknown>>>(
+    key: K, fields: F
+): Entry<{ readonly kind: Box<K> } & F>;
+export declare function choice<const M extends readonly Box<unknown>[]>(items: M): Choice<M>;
+""",
+            "model.ts": """\
+import { amount, entry, wide, choice } from "./builder";
+const shape = choice([entry("rect", { width: amount }), entry("circle", { radius: amount })]);
+export type Shape = typeof shape.output;
+const open = wide("rect", { width: amount });
+export type Open = typeof open.output;
+""",
+            "main.ts": """\
+import type { Open, Shape } from "./model";
+function widened(s: Open): number {
+    switch (s.kind) { case "rect": return 1; }
+}
+function complete(input: { shape: Shape }): number {
+    let result: number;
+    switch (input.shape.kind) {
+        case "rect": result = 1; break;
+        case "circle": result = 2; break;
+    }
+    return result;
+}
+function incomplete(s: Shape): number {
+    switch (s.kind) { case "rect": return 1; }
+}
+function dimensions(s: Shape) {
+    if ("width" in s) {
+        const wrong: string = s.width;
+    } else {
+        const wrong: string = s.radius;
+    }
+}
+""",
+        },
+    ),
+    "imported_property_assignment_flow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "model.ts": "export interface Fields { a?: string[]; b: number[]; }\n",
+            "main.ts": "import type {Fields} from './model';\n"
+                       "let a: Fields['a']; let b: Fields['b']; const values = [a, b];\n",
+        },
+    ),
+    "grammar_parameter_modifiers_and_const": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "main.ts": "const missing, typed: number;\n"
+                       "function f(public value) { const local: string; }\n"
+                       "const callback = (private x: string) => x;\n"
+                       "interface Factory { new (public n: number): Factory; }\n"
+                       "declare class X { constructor(readonly field: number); }\n"
+                       "class Y { constructor(public field: number) {} }\n",
+        },
+    ),
+    "file_var_in_statement": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "main.ts": "if (true) { var x = 1; } const s: string = x;\n"
+                       "function shadow(x: string): string { return x; }\n"
+                       "for (let i = 0; i < 2; i++) var y = i; y;\n"
+                       "for (let v of [1]) var bad: string = v;\n",
+        },
+    ),
+    "unused_patterns_and_merges": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"noUnusedParameters":true,"noUnusedLocals":true},"files":["main.ts"]}',
+            "main.ts": """\
+interface Merged<T> { a: number }
+interface Merged<T> { b: T }
+function f({ a, b }: { a: number, b: string }) {
+    const [x, y] = [1, 2];
+    let m, n = 1;
+    const { a: removed, ...rest } = {a: 1, b: 2};
+    return rest;
+}
+const project = ({first, second}: {first: number; second: string}) => first;
+class Secret {
+    #brand = 0;
+    has(value: object) { return #brand in value; }
+    private writeOnly = 1;
+    private set prop(value: number) { this.writeOnly = value; }
+    update() { this.prop = 2; }
+}
+""",
+        },
+    ),
+    "unused_scoped_bindings": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "base.json": '{"compilerOptions":{"noUnusedLocals":true,"noUnusedParameters":true}}',
+            "tsconfig.json": '{"extends":"./base.json","files":["main.ts"]}',
+            "main.ts": """\
+function called<T, U>(a: T, b: typeof a, _ignored: string, extra: number) {
+    let written = 0;
+    written = 1;
+    const nested = (v: T, unused: number) => v;
+    return nested(b, written + 1);
+}
+export const result = called(1, 2, "", 3);
+function neverCalled<X, Y>() { let onlyWritten: number; onlyWritten = 2; }
+export class A {
+    private x = 1;
+    private y = 2;
+    constructor(private p: number) { console.log(p); }
+    read() { return this.x; }
+}
+""",
+        },
+    ),
+    "unused_parameters_only": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"noUnusedParameters":true},"files":["main.ts"]}',
+            "main.ts": "export {}; function f<T>(unused: number, _ok: boolean) { const local = 1; }\n",
+        },
+    ),
+    "indexed_property_assignment_flow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "main.ts": "interface X { a?: Record<string, unknown>; b: object; c: object | undefined }\n"
+                       "function f() { let x: X['a']; let y: X['b']; let z: X['c']; return [x,y,z]; }\n",
+        },
+    ),
+    "script_var_assignment_flow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "main.ts": "var Array: ArrayConstructor; Array();\n"
+                       "var n: number; n; var n = 2; n;\n",
+        },
+    ),
+    "long_binary_expression_flow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "main.ts": 'function sum(n: number) { const result: string = n' + ' + 1' * 12000 + '; }\n'
+                       'const text: number = ""' + ' + "x"' * 12000 + ';\n',
+        },
+    ),
+    "required_array_in_returned_intersection": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2022","strict":true,"noEmit":true},'
+                             '"files":["main.ts"]}',
+            "model.ts": "export interface Model { labels: ReadonlyArray<string> }\n",
+            "builder.ts": """\
+import type { Model } from "./model";
+type Extended = Model & { readonly counts?: ReadonlyArray<number> };
+type RequiredCounts = { readonly counts: ReadonlyArray<number> };
+export declare function read(): Extended & RequiredCounts;
+export declare function reverse(): RequiredCounts & Extended;
+""",
+            "main.ts": """\
+import { read, reverse } from "./builder";
+const a = read();
+const b = reverse();
+a.labels.map(label => { const wrong: number = label; });
+a.counts.map(count => { const wrong: string = count; });
+b.labels.map(label => { const wrong: number = label; });
+b.counts.map(count => { const wrong: string = count; });
+""",
+        },
+    ),
+    "paired_container_callback_overloads": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2022","strict":true,"noEmit":true},'
+                             '"files":["main.ts"]}',
+            "ops.d.ts": """\
+export interface Box<T> { value: T }
+export const zip: {
+    <A, B, R>(other: Box<B>, f: (a: A, b: B) => R, options?: { async?: boolean }): (self: Box<A>) => Box<R>;
+    <A, B, R>(self: Box<A>, other: Box<B>, f: (a: A, b: B) => R, options?: { async?: boolean }): Box<R>;
+};
+export declare function join<A, B, R>(left: Box<A>, right: Box<B>, f: (a: A, b: B) => R): Box<R>;
+""",
+            "main.ts": """\
+import * as Ops from "./ops";
+declare const left: Ops.Box<number>;
+declare const right: Ops.Box<string>;
+Ops.zip(left, right, (a, b) => { const x: string = a; const y: number = b; });
+Ops.zip(right, left, (a, b) => { const x: number = a; const y: string = b; }, {});
+Ops.join(left, right, (a, b) => { const x: string = a; const y: number = b; });
+Ops.zip<number, string, void>(left, right, (a, b) => { const x: string = a; const y: number = b; });
+declare const items: Ops.Box<string[]>;
+Ops.zip(items, left, (a, b) => a.map(x => { const wrong: number = x; }));
+declare const untyped: any;
+untyped(left, right, (a, b) => [a, b]);
+""",
+        },
+    ),
+    "default_project_libraries": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noEmit":true},"files":["main.ts"]}',
+            "main.ts": """\
+interface API<T> { get(): Promise<T> }
+declare const api: API<number>;
+api.get().then(value => value + 1);
+Promise.resolve("ok").then(value => { const result: number = value; });
+""",
+        },
+    ),
+    "shadowed_promise_member": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2022","strict":true,"noEmit":true},'
+                             '"files":["main.ts"]}',
+            "main.ts": """\
+export interface Promise<T> { then: any }
+interface API { get(): Promise<number> }
+declare const api: API;
+api.get().then(value => value);
+""",
+        },
+    ),
+    "removed_options_jsonc": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": """\
+{
+  "compilerOptions": {
+    /* 📦 */ "moduleResolution": "Node",
+    "downlevelIteration": false,
+    "target": /* legacy */ "es5",
+    "module": "AMD",
+    "noEmit": true,
+  },
+  "files": ["main.ts"]
+}
+""",
+            "main.ts": 'const invalid: number = "skip semantic errors";\n',
+        },
+    ),
+    "removed_options_inherited": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "base.json": '{"compilerOptions":{"target":"ES5","moduleResolution":"classic"}}',
+            "tsconfig.json": '{"extends":"./base.json","compilerOptions":{"target":"esnext","noEmit":true},'
+                             '"files":["main.ts"]}',
+            "main.ts": "const value = 42;\n",
+        },
+    ),
+    "removed_options_emit": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es5","outDir":"dist"},"files":["main.ts"]}',
+            "main.ts": 'const answer: string = "yes";\n',
+        },
+    ),
+    "removed_options_block_emit": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"module":"System","noEmitOnError":true,"outDir":"dist"},'
+                             '"files":["main.ts"]}',
+            "main.ts": 'const answer: string = "yes";\n',
+        },
+    ),
+    "exponent_syntax_before_options_and_semantics": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es5","noEmit":true},"files":["main.ts"]}',
+            "main.ts": 'const a: string = 2; let b = -a ** 3; let c = <number>a ** 2;\n',
+        },
+    ),
+    "promise_member_context": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2022","strict":true,"noEmit":true},'
+                             '"files":["main.ts"]}',
+            "api.ts": """\
+export interface API<T> {
+    get(): Promise<T>;
+    result: Promise<T>;
+    load: () => Promise<T>;
+}
+""",
+            "main.ts": """\
+import type { API } from "./api";
+declare const api: API<number>;
+api.get().then(value => { const a: string = value; });
+api.result.then(value => { const a: string = value; });
+api.load().then(value => { const a: string = value; });
+api.get().catch(cause => void cause);
+type Later<T> = Promise<T>;
+declare function read(): Later<string>;
+read().then(v => { const a: number = v; });
+declare const blob: Blob;
+createImageBitmap(blob).then(bitmap => bitmap.width);
+function test(createImageBitmap: any) { createImageBitmap(blob).then(bitmap => bitmap.width); }
+declare const untyped: any;
+untyped.then(value => value);
+""",
+        },
+    ),
+    "namespace_definite_assignment": strict_project("""\
+let n: string;
+namespace M {
+    interface Row { id: string }
+    export var item: Row;
+    export const copy = item;
+    let n: number;
+    if (Math.random()) n = 1;
+    n;
+    n = 2;
+    const ok = n;
+    const early = later;
+    let later = 1;
+    item = { id: "ok" };
+    const assigned = item;
+}
+n;
+"""),
+    "namespace_generic_null_assignments": strict_project("""\
+namespace N {
+    export class Box<T> { empty(): Box<T> { return null; } }
+    export interface Tag { kind: string }
+    export function local(): Tag { return null; }
+    export function qualified(): N.Box<N.Tag> { return null; }
+    export function nullable(): Tag | null { return null; }
+}
+const broken: N.Box<number> = undefined;
+const valid: N.Box<number> = new N.Box<number>();
+"""),
+    "imported_homogeneous_tuple_callbacks": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "model.ts": """\
+export interface Item { id: string }
+export interface Data {
+    fixed: [number, number];
+    list: readonly [string, ...Array<string>];
+    items: readonly [Item, ...Item[]];
+    mixed: [string, number];
+}
+export type Result = { tag: "ok", values: readonly [string, ...Array<string>], rows: [Item, ...Item[]] }
+                   | { tag: "error", reason: string };
+""",
+            "main.ts": """\
+import type { Data, Result } from "./model";
+function run(d: Data, r: Result) {
+    d.fixed.map(n => { const bad: string = n; });
+    d.list.map(n => { const bad: number = n; });
+    d.items.map(item => { const bad: number = item.id; });
+    d.mixed.map(n => { const bad: boolean = n; });
+    const first: string = d.mixed[0];
+    const second: number = d.mixed[1];
+    const invalid: string = d.mixed[1];
+    const head: string = d.list[0];
+    const tail: string = d.list[1];
+    if (r.tag === "ok") r.values.map(n => { const bad: number = n; });
+    if (r.tag === "ok") r.rows.map(item => { const bad: number = item.id; });
+}
+""",
+        },
+    ),
+    "computed_key_types": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext"},"files":["main.ts"]}',
+            "main.ts": """\
+declare const flag: boolean, mixed: number | number[], nameOrId: string | number;
+declare const token: symbol, dynamic: any;
+const obj = { [nameOrId]: 0, [token]: 1, [dynamic]: 2, [flag]: 3, [mixed]: 4 };
+class C {
+    static [true]() {}
+    get [null]() { return 1; }
+    [[]]() {}
+    [Symbol.iterator]() {}
+}
+const D = class { [{}]() {} };
+function keys<T, K extends keyof T>(item: T, key: K) {
+    return { [item]: 0, [key]: 1 };
+}
+""",
+        },
+    ),
+    "enum_member_index_diagnostics": strict_project("""\
+enum Numeric { Apple }
+enum Textual { Apple = "fruit" }
+const enum Inline { Apple }
+enum Empty {}
+declare let key: string, position: number;
+const wrong: number = Empty["2"];
+const reverse: number = Numeric[position];
+Empty[0];
+Numeric[key];
+Textual[key];
+Textual[position];
+Numeric.Aple;
+Numeric["missing"];
+Numeric.toString();
+Numeric["0"];
+Numeric[0];
+Textual[4];
+Textual["missing"];
+Textual["Aple"];
+Inline["Aple"];
+Inline.Aple;
+Inline[0];
+"""),
+    "named_mappers_and_flat_map": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "source.ts": "export function convert(value: number): string { return String(value); }\n",
+            "main.ts": """\
+import { convert } from "./source";
+declare function memo<T>(make: () => T, deps: readonly unknown[]): T;
+function positive(v: number): boolean { return v > 0; }
+function test(items: number[]) {
+    items.map(positive).map(result => { const bad: string = result; });
+    items.map(convert).map(result => { const bad: number = result; });
+    items.map(String).map(result => { const bad: boolean = result; });
+    items.flatMap(item => [item]).map(result => { const bad: boolean = result; });
+    const fromFactory = memo(() => items.map(v => String(v)), []);
+    fromFactory.map(result => { const bad: boolean = result; });
+}
+function shadow(items: number[], String: (value: number) => number) {
+    items.map(String).map(result => { const good: number = result; });
+}
+""",
+        },
+    ),
+    "fallback_record_array_callbacks": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts": """\
+interface Row { labels: string[] }
+interface Store { rows: Record<string, Row> }
+declare function empty(): Row;
+function read(state: Store, key: string, row: Row | null, loose: any) {
+    const existing = state.rows[key] ?? empty();
+    existing.labels.map(label => { const wrong: number = label; });
+    const selected = row || empty();
+    selected.labels.filter(label => { const wrong: boolean = label; return true; });
+    const current = row ? row : empty();
+    current.labels.some(label => { const wrong: number = label; return true; });
+    const unchecked = loose ?? empty();
+    unchecked.labels.map(label => label);
+}
+""",
+        },
+    ),
+    "enumerated_record_loop_fields": strict_project("""\
+interface Row { labels: string[] }
+interface Store { rows: Record<string, Row> }
+function read(state: Store) {
+    for (const [key, row] of Object.entries(state.rows)) {
+        row.labels.map(value => { const bad: number = value; });
+    }
+    const values = Object.values(state.rows);
+    for (const row of values) {
+        row.labels.filter(value => { const bad: boolean = value; return !!value; });
+    }
+}
+function shadow(Object: { values(input: unknown): any[] }) {
+    for (const row of Object.values({})) row.labels.map(value => value);
+}
+"""),
+    "conflict_marker_recovery": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "main.ts": "const text = `\n<<<<<<< inside template\n`;\n"
+                       "class C {\n<<<<<<< HEAD\n    value = 1;\n||||||| common\n    value = 2;\n"
+                       "=======\n    value = 3;\n>>>>>>> incoming\n}\n",
+        },
+    ),
+    "duplicate_declaration_modifiers": strict_project("""\
+export export interface Example {}
+namespace Outer {
+    declare declare var v: number;
+    export export namespace Inner { export export class C {} }
+}
+const invalid: number = "bad";
+"""),
+    "invalid_namespaces_and_instantiations": strict_project("""\
+module { module { export const id = 1; } }
+f<string>.name;
+f<number>?.key;
+"""),
+    "yield_outside_generator": strict_project("""\
+function plain() { yield missing; }
+function* valid() { yield 1; const inner = () => yield 2; }
+class Example { method() { yield "bad"; } }
+yield value;
+const wrong: string = 7;
+"""),
+    "decorator_after_modifier": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"experimentalDecorators":true},"files":["main.ts"]}',
+            "main.ts": "class C { public @dec get value() { return 1; } static @dec method() {} }\n",
+        },
+    ),
+    "parameter_property_patterns": strict_project("""\
+class Pair {
+    constructor(public [a, b]: [number, number], readonly {x}: {x: string}) {}
+}
+class Names { constructor(private ...items: string[]) {} }
+function bad(public [x]: number[]) {}
+function defaults(x?: number = 1, ...args: string[] = []) {}
+function order(x?: number, y: string) {}
+function invalidRest(...items: string[] = []) {}
+const arrow = (n?: number = 1) => n;
+const rest = (...items: string[], n: number) => n;
+"""),
+    "worker_library_globals": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"lib":["es2020","webworker","webworker.iterable"]},"files":["main.ts"]}',
+            "main.ts": """\
+importScripts("worker.js");
+let task: Worker;
+for (const pair of new FormData()) { pair.length; }
+const invalid: number = name;
+window;
+document;
+""",
+        },
+    ),
+    "computed_key_script_flow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts","module.ts"]}',
+            **{
+                filename: """\
+let key: string;
+class Test {
+    [key]() {}
+    static current = key;
+    static { key; }
+    [missing]() {}
+}
+const methods = { [key]() {}, get [key + "x"]() { return 1; } };
+const values = { [key]: 1 };
+function local() { let inner: string; return { [inner]() {} }; }
+""" + suffix
+                for filename, suffix in (("main.ts", ""), ("module.ts", "export {};\n"))
+            },
+        },
+    ),
+    "optional_receiver_positive_guards": strict_project("""\
+function guards(a?: { value: unknown }) {
+    if (a?.value instanceof Date) return a.value;
+    if (Array.isArray(a?.value)) return a.value.map(x => x);
+    const present = a !== undefined;
+    if (present) return a.value;
+    return a.value;
+}
+function changed(a?: { value: unknown }) {
+    const present = a !== undefined;
+    a = undefined;
+    if (present) return a.value;
+}
+function equality(a: { value: object } | undefined, b: object, c?: object) {
+    const other = {};
+    if (a?.value === b) return a.value;
+    if (a?.value === other) return a.value;
+    if (a?.value === c) return a.value;
+}
+function compare(a?: { value: string }) {
+    if (a?.value === String(1)) return a.value;
+}
+"""),
+    "variable_declaration_identity": strict_project("""\
+var Symbol: { iterator: string };
+var Date: any;
+var x: typeof undefined; var x: any;
+var y = ""; var y;
+namespace Nested {
+    var x: any; var x = 2;
+    var y = ""; var y;
+}
+var same: any; var same;
+"""),
+    "receiver_type_queries": strict_project("""\
+class Example {
+    x = 1;
+    label: string = "ok";
+    method(value: typeof this.x, text: typeof this.label) {
+        const wrong: string = value;
+        const invalid: boolean = text;
+    }
+    absent(value: typeof this.missing) {}
+}
+function named(this: {v: string}, x: typeof this.v) { const n: number = x; }
+function implicit(x: typeof this) { return x; }
+"""),
+    "function_signature_assignments": strict_project("""\
+declare let f: (x: string, n?: number) => void;
+declare let g: (x: string, b?: boolean) => void;
+declare let h: () => void;
+f = g;
+h = f;
+f = h;
+declare const source: () => number;
+const bad: () => string = source;
+const nonCallable: () => boolean = "no";
+function mixed<T>(a: (x: T) => void, b: (y: number) => void) {
+    a = b;
+    b = a;
+}
+"""),
+    "overload_implementation_types": strict_project("""\
+function f(n: number): number;
+function f(n: string): string;
+function f(n: boolean): boolean;
+function f(n: number): number { return n; }
+function result(): number;
+function result(): string { return ""; }
+function takes(x: {a: number}): void;
+function takes(x: {a: string}) {}
+function pair(x: string): void;
+function pair(x: string, y: number) {}
+function strict(x: string | number): void;
+function strict(x: string) {}
+function good(x: number): string;
+function good(x: string): number;
+function good(x: number | string): number | string { return x; }
+"""),
+    "overload_implementation_bivariant": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"strictFunctionTypes":false},"files":["main.ts"]}',
+            "main.ts": """\
+function f(x: string | number): void;
+function f(x: string) {}
+function g(x: string): void;
+function g(x: number) {}
+""",
+        },
+    ),
+    "local_overload_literal_arguments": strict_project("""\
+function pick(items: {a: number}[]): number;
+function pick(items: {a: string}[]): string;
+function pick(items: any): any { return items[0].a; }
+const valid: string = pick([{a:"x"}]);
+const invalid: number = pick([{a:"x"}]);
+pick([{a:true}]);
+function keyed(o: {tag:"left"}): number;
+function keyed(o: {tag:"right"}): string;
+function keyed(o: any): any { return o.tag; }
+const wrong: number = keyed({tag:"right"});
+keyed({tag:"other"});
+declare function convert(value: string): number;
+declare function convert(value: number): string;
+convert(true);
+declare function join(value: string): string;
+declare function join(value: number, precision: number): string;
+join(1, "bad");
+"""),
+    "invalid_declarations_in_blocks_and_loops": strict_project("""\
+export {};
+var;
+let;
+const;
+{ export var x = 1; declare var y = 2; declare function f() {} }
+declare const ok = -3;
+declare const invalid = {};
+declare const annotated: number = 1;
+for (var of items) { inside; }
+for (var in missing) {}
+for (let; false;) {}
+for (var of of [1]) {}
+after;
+"""),
+    "invalid_write_targets": strict_project("""\
+declare function read(): number;
+declare const obj: {count: number};
+1 >>>= 2;
+read() = 1;
+++read();
+1--;
+++false;
+"text"++;
+++[0];
+obj?.count++;
+obj?.count = 1;
+obj.count++;
+"""),
+    "config_metadata_and_declaration_dependencies": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"experimentalDecorators":false,"declarationMap":true,'
+                             '"declaration":false,"emitDecoratorMetadata":true},"files":["main.ts"]}',
+            "main.ts": 'const bad: string = 1;\n',
+        },
+    ),
+    "config_composite_declaration_dependency": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "base.json": '{"compilerOptions":{"composite":true,"declarationMap":true}}',
+            "tsconfig.json": '{"extends":"./base.json","compilerOptions":{"declaration":false},"files":["main.ts"]}',
+            "main.ts": 'export const value = 1;\n',
+        },
+    ),
+    "class_and_array_assignment_compatibility": strict_project("""\
+class Base { x = 1 }
+class Detail extends Base { label = ""; rank = 0; extra?: boolean }
+class Same { x = 2; label = "ok"; rank = 1 }
+declare const source: Base;
+declare const items: Base[];
+declare function consume(value: Detail): void;
+declare function consumeAll(values: Detail[]): void;
+let one: Detail = new Base();
+one = source;
+consume(source);
+consume(new Same());
+const many: readonly Detail[] = items;
+consumeAll(items);
+const good: Base = new Detail();
+class Other { x = "no" }
+class Unrelated { id = "unrelated" }
+declare const others: Other[];
+const badField: Base = new Other();
+const badFields: Base[] = others;
+const missingInherited: Detail = new Unrelated();
+declare const make: { new(kind: "detail"): Detail; new(kind: string): Base; };
+const selected: Detail = new make("detail");
+"""),
+    "array_assignment_compatibility": strict_project("""\
+declare const frozen: readonly string[];
+declare const mixed: (number | string)[];
+declare function numbers(xs: number[]): void;
+const words = ["one", "two"];
+let items: Array<number> = words;
+items = frozen;
+numbers(frozen);
+numbers(words);
+numbers(["wrong"]);
+numbers(1);
+const scalar: number = words;
+const wide: readonly (string | number)[] = words;
+const narrow: string[] = mixed;
+function read(xs: string[]): ReadonlyArray<number> { return xs; }
+"""),
+    "inferred_tuple_index_types": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts": """\
+const work: Array<[string, number]> = [["start", 0]];
+const frame = work[work.length - 1]!;
+const node: string = frame[0];
+const count: number = frame[1];
+const wrong: string = frame[1];
+const values = [1, "two"] as const;
+const valid: number = values[0];
+const invalid: number = values[1];
+""",
+        },
+    ),
+    "computed_class_index_accessors": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
+            "main.ts": """\
+class Base { x: number }
+class Extended extends Base { y: string }
+class Same { x: number; y: string }
+class Table { [s: string]: Extended }
+class Derived extends Table {
+    get ["short"]() { return new Base }
+    get ["ok"]() { return new Same }
+    set ["value"](v: Base) {}
+}
+class Numeric {
+    [n: number]: number;
+    get [1]() { return "x"; }
+    set [2](v: string) {}
+    get ["other"]() { return "x"; }
+}
+""",
+        },
+    ),
+    "interface_property_heritage": strict_project("""\
+interface Root { foo: number; bar: string }
+interface Middle extends Root {}
+interface Good extends Middle { foo: number }
+interface Bad extends Middle { foo: string; bar: number }
+interface Optional extends Root { foo?: number }
+interface Other { foo: boolean }
+interface Both extends Root, Other {}
+interface Nested { data: { x: number } }
+interface Wrong extends Nested { data: { x: string } }
+interface Numeric { [index: number]: number }
+interface Text { [index: number]: string }
+interface Conflict extends Numeric, Text {}
+"""),
+    "interface_index_heritage": strict_project("""\
+interface Numeric { [n: number]: number; "1": string; "01": string; }
+interface Middle extends Numeric { ok: string; }
+interface Child extends Middle { "2": boolean; NaN: string; "-Infinity": boolean; }
+interface Fields { text: string; }
+interface Other { [s: string]: boolean; }
+interface Mixed extends Fields, Other {}
+interface Reversed extends Fields { [key: string]: number; }
+interface Further extends Mixed { more: boolean; }
+"""),
+    "mutable_array_callbacks": strict_project("""\
+let values = [1, 2];
+values = [3];
+values.map(value => { const wrong: string = value; });
+let evolving = [];
+evolving[0] = 5;
+evolving[1] = "hello";
+var rows = [{ n: 1 }, { n: 2 }];
+rows.filter(row => { const wrong: string = row.n; return row.n; });
+const fixed = [{ text: "ok" }];
+fixed.map(row => { const wrong: number = row.text; });
+function run() {
+    let rows = [{ n: true }];
+    rows.some(({ n }) => { const wrong: number = n; return n; });
+    let unchecked: any = [1];
+    unchecked.map(value => value);
+}
+"""),
+    "shared_memory_and_float16": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022","lib":["es2022","es2025.float16"]},"files":["main.ts"]}',
+            "main.ts": """\
+const memory: SharedArrayBuffer = new SharedArrayBuffer(16);
+const integers = new Int32Array(memory);
+Atomics.store(integers, 0, 1);
+const samples: Float16Array = new Float16Array(8);
+const wrong: string = samples[0];
+const wrongNumber: string = integers[0];
+const wrongBigInt: number = new BigInt64Array(4)[0];
+const ok: number = samples[0];
+""",
+        },
+    ),
+    "local_namespace_alias_scope": strict_project("""\
+namespace Outer {
+    export namespace Inner {
+        export class Item {}
+        export const n: number = 1;
+        export interface RecordType { count: number }
+        export enum Day { Monday, Tuesday }
+        export namespace Day { export const weekend = false; }
+        interface Private {}
+    }
+    export import Visible = Inner;
+}
+namespace Consumer {
+    import Local = Outer.Inner;
+    import LocalRecord = Outer.Inner.RecordType;
+    import LocalClass = Outer.Inner.Item;
+    import localNumber = Outer.Inner.n;
+    import LocalDay = Outer.Inner.Day;
+    const day: LocalDay = LocalDay.Monday;
+    const merged: boolean = Outer.Inner.Day.weekend;
+    const badDay: LocalDay = 9;
+    const badText: string = LocalDay.Tuesday;
+    const unknownDay = LocalDay.Missing;
+    const record: LocalRecord = { count: false };
+    const instance: LocalClass = new LocalClass();
+    const badNumber: string = localNumber;
+    export const item: Local.Item = new Local.Item();
+    const wrong: string = Local.n;
+    const invalid: Local.RecordType = { count: "x" };
+}
+import Visible = Outer.Visible;
+import RecordAlias = Outer.Inner.RecordType;
+const missing: Outer.Inner.RecordType = {};
+const extra: Visible.RecordType = { count: 1, other: 2 };
+const invalid: RecordAlias = { count: false };
+const item: Visible.Item = new Visible.Item();
+const bad: string = Visible.n;
+import Missing = Outer.Inner.Private;
+"""),
+}

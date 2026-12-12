@@ -1,27 +1,37 @@
 # ts-goose
 
-ts-goose is a TypeScript compiler project written in idiomatic Goose. We use
-[ts-rust](https://github.com/pingdotgg/ts-rust) as a behavioral oracle: given the same
-TypeScript input and options, compare diagnostics, exit status, and emitted files.
+ts-goose is a TypeScript compiler project written in idiomatic Goose. We compare
+diagnostics, exit status and emitted files against [ts-rust](https://github.com/pingdotgg/ts-rust)
+and TypeScript 7. Both compatibility modes are works in progress.
 
 The scanner probe prints token kinds, UTF-8 byte spans, and whether each
-token follows a line break. It handles trivia, ASCII identifiers, decimal,
-hexadecimal, binary, and octal numbers with digit separators, quoted strings,
-and punctuation. Unicode identifiers and bigint literals are pending.
+token follows a line break. It handles trivia, Unicode identifiers and
+identifier escapes, decimal, hexadecimal, binary, and octal numbers with
+digit separators, bigint literals, quoted strings, and punctuation.
 
 ## Build and run the compiler
 
-Use `goosew` and the sibling `wtime-aot` x64 build for development and
-performance iteration on Linux x86-64.
+Use the latest `main` builds of `goosew` and `wtime-aot` from the sibling
+checkouts on Linux x86-64. Use a 65,535-page WASM32 memory limit to
+fit the parser's expression arena on the long binary expression tests.
 
 ```sh
 mkdir -p build
-../goose-to-wasm/build/bin/goosew src/main.goose --target wasm-direct -O2 --wasm-max-pages 1024 -o build/ts-goose.wasm
-../wtime/tools/wtime-aot/target/release/wtime-aot build/ts-goose.wasm -o build/ts-goose-aot --backend x64
+../goose-to-wasm/build/bin/goosew src/main.goose --target wasm-direct -O2 --wasm-max-pages 65535 -o build/ts-goose.wasm
+../wtime/tools/wtime-aot/target/release/wtime-aot build/ts-goose.wasm -o build/ts-goose-aot --backend x64 --guard-pages
 build/ts-goose-aot --allow-files "$PWD" -- input.ts output.js
 build/ts-goose-aot --allow-files "$PWD" -- --noEmit input.ts
 build/ts-goose-aot --allow-files "$PWD" -- --outDir build/js input.ts
 build/ts-goose-aot --allow-files "$PWD" -- -p path/to/tsconfig.json --noEmit --pretty false
+```
+
+The default behavior follows ts-rust. Place `--typescript` first after the
+runtime separator for TypeScript 7 behavior. This selects the TypeScript
+default target, check-only exit status, generic callback inference and
+diagnostic formatting. The TypeScript CLI skips Effect plugin diagnostics.
+
+```sh
+build/ts-goose-aot --allow-files "$PWD" -- --typescript -p tsconfig.json --noEmit --pretty false
 ```
 
 Build native `ts-goose` only to measure native runtime after exhausting
@@ -294,7 +304,10 @@ Pass `-p` or `--project` a config file or a directory containing
 `tsconfig.json`. Project loading accepts comments, trailing commas, relative
 `extends` (including arrays), and `files`, `include`, and `exclude`. It resolves
 inherited paths relative to the configs that define them. Supported project
-options are `noEmit`, `noEmitOnError`, `rootDir`, and `outDir`.
+options include `noEmit`, `noEmitOnError`, `rootDir`, and `outDir`.
+The checker supports `noUnusedLocals` and `noUnusedParameters` in projects
+and on the check-only command line. Both default to false, including under
+`strict`. Detection of unused imports and members is partial.
 Check-only projects also support `allowImportingTsExtensions`. Project emission
 uses the compiler's existing modern JavaScript target. Declaration files are
 checked without emitting JavaScript.
@@ -353,6 +366,18 @@ After building `ts-goose-aot` and installing the oracle, run
 diagnostic streams, and emitted JavaScript on the current fixtures in
 single-file emit, output-tree emit, check-only, and project modes.
 
+To test the same fixtures against TypeScript 7.0.2, install the reference
+separately. Both comparison scripts accept `--typescript PATH` and select
+the corresponding candidate mode. TypeScript results use a separate cache
+in `build/typescript-reference.sqlite3`.
+
+```sh
+npm --cache build/npm-cache install --prefix build/compat \
+  --ignore-scripts --no-audit --no-fund --no-save typescript@7.0.2
+python3 tests/compare_oracle.py --aot build/ts-goose-aot \
+  --typescript build/compat/node_modules/.bin/tsc
+```
+
 The suite resolves the npm package's `tsc-rs` binary once and caches its
 results in `build/oracle-reference.sqlite3`. Changes to the reference binary,
 standard libraries, flags, or fixture files invalidate the affected results.
@@ -377,7 +402,34 @@ python3 tests/compare_conformance.py --corpus /path/to/TypeScript/tests/cases \
 
 Omit `--sample-per-directory` to check every eligible standalone input.
 The runner lists excluded inputs by harness setting, including virtual file
-layouts and references to other source files.
+layouts and references to other source files. The `exact_matches` total counts
+equal exit codes, stdout and stderr across all configurations, including those
+classified separately as reference configuration diagnostics.
+
+## Benchmark callback checking
+
+Use a larger memory limit for the callback benchmarks. The example uses
+WASM32 with x64 guard pages. The WASM64 executable below also works.
+The runner measures array callbacks, Promise callbacks, imported method
+results and callbacks on two generic inputs.
+Each case checks 1,000 calls in a file with 4,000 unrelated interfaces.
+The imported case has another 4,000 interfaces in the declaration file.
+Before timing, the runner inserts an invalid assignment in the last callback
+and checks the exact diagnostics and exit code against each reference.
+By default it then restores the valid callback and requires a clean run.
+Pass `--diagnostics` to time the failing case instead. The runner rotates
+compiler order and reports the median of nine fresh processes by default
+after one warmup.
+
+```sh
+goosew src/main.goose --target wasm-direct -O2 --wasm-max-pages 65535 -o build/ts-goose-large.wasm
+../wtime/tools/wtime-aot/target/release/wtime-aot build/ts-goose-large.wasm --backend x64 --guard-pages -o build/ts-goose-large
+python3 tools/benchmark_callbacks.py --aot build/ts-goose-large --samples 15 \
+  --typescript build/compat/node_modules/.bin/tsc
+```
+
+Passing `--typescript` measures both ts-goose modes and both references.
+Omit it to compare the default mode with the pinned ts-rust alone.
 
 ## Benchmark the five T3 projects
 
@@ -394,6 +446,10 @@ goosew src/main.goose --target wasm-direct -O2 --wasm-memory64 --wasm-max-pages 
 ../wtime/tools/wtime-aot/target/release/wtime-aot build/ts-goose-t3.wasm --backend x64 -o build/ts-goose-t3 &&
 python3 tools/benchmark_t3.py "$T3_ROOT" --aot build/ts-goose-t3 --json build/t3-timings.json
 ```
+
+Add `--typescript build/compat/node_modules/.bin/tsc` to compare with
+TypeScript 7 in either configuration. The runner resolves the native
+executable before timing so the npm launcher adds no overhead.
 
 The runner uses the checked-in Effect-enabled configs, fresh processes, one
 warmup and three alternating measured samples per compiler and project. It

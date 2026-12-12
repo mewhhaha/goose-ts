@@ -3,6 +3,7 @@ import trivia;
 import json;
 import hash_table;
 import libraries;
+import diagnostics;
 
 enum ModuleAssignmentMode { Unspecified, ESM, Preserve, CommonJS, Node }
 
@@ -57,6 +58,10 @@ struct ProjectOptions {
     no_emit_on_error: i64 = -1,
     no_emit_helpers: i64 = -1,
     experimental_decorators: i64 = -1,
+    decorator_metadata: i64 = -1,
+    declaration: i64 = -1,
+    declaration_map: i64 = -1,
+    composite: i64 = -1,
     allow_ts_extensions: i64 = -1,
     allow_js: i64 = -1,
     resolve_json_module: i64 = -1,
@@ -70,6 +75,11 @@ struct ProjectOptions {
     jsx_mode: i64 = -1,
     jsx_import_source: Span = Span { start: -1, end: -1 },
     target_year: i64 = -1,
+    define_class_fields: i64 = -1,
+    removed_target: bool = false,
+    removed_module: const u8[:] = "",
+    removed_resolution: const u8[:] = "",
+    downlevel_iteration: bool = false,
     module_await: i64 = -1,
     module_assignment: ModuleAssignmentMode = ModuleAssignmentMode.Unspecified,
     preserve_const_enums: i64 = -1,
@@ -80,12 +90,17 @@ struct ProjectOptions {
     skip_lib_check: i64 = -1,
     strict: i64 = -1,
     strict_null_checks: i64 = -1,
+    strict_function_types: i64 = -1,
+    strict_property_initialization: i64 = -1,
+    unknown_catch: i64 = -1,
     exact_optional_property_types: i64 = -1,
     effect_diagnostics: i64 = -1,
     effect_rules: EffectOptions = EffectOptions {},
     no_implicit_any: i64 = -1,
     no_implicit_this: i64 = -1,
     allow_unreachable_code: i64 = -1,
+    no_unused_locals: i64 = -1,
+    no_unused_parameters: i64 = -1,
     no_unchecked_indexed_access: i64 = -1,
     no_implicit_override: i64 = -1,
     no_property_access_from_index_signature: i64 = -1,
@@ -107,9 +122,114 @@ root struct ProjectConfig {
     mappings: PathMapping[>..] = [],
     layers: ConfigLayer[>..] = [],
     root_directory: Span = Span { start: 0, end: 0 },
+    compiler_key: i64 = -1,
+    target_value: i64 = -1,
+    module_value: i64 = -1,
+    resolution_value: i64 = -1,
+    iteration_key: i64 = -1,
+    null_checks_key: i64 = -1,
+    initialization_key: i64 = -1,
+    exact_optional_key: i64 = -1,
+    decorators_key: i64 = -1,
+    metadata_key: i64 = -1,
+    declaration_key: i64 = -1,
+    declaration_map_key: i64 = -1,
+    root_source: u8[>..] = [],
     loaded: HashTable<const u8[:], i64>&,
     options: ProjectOptions = ProjectOptions {},
     failed: bool = false,
+}
+
+// JSONC normalization preserves byte offsets. TS5108 points at the value,
+// TS5102 at the key, and inherited options at the root compilerOptions key.
+fn option_offset(text: u8[>..]&, node: json::Node?, value: bool = true) -> i64 {
+    if node == null { return -1; }
+    let start = text.range_index(node.key);
+    if start <= 0 { return -1; }
+    if !value { return start - 1; }
+    let colon = skip_trivia(text, start + node.key.len + 1).end;
+    return skip_trivia(text, colon + 1).end;
+}
+
+struct OptionDiagnostic { offset: i64, code: i64, option: const u8[:] }
+
+fn dependency_offset(dependency: i64, key: i64) -> i64 {
+    if dependency >= 0 && (key < 0 || dependency < key) { return dependency; }
+    return key;
+}
+
+fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
+    let options .= config.options;
+    var errors: OptionDiagnostic[>..] = [];
+    if options.decorator_metadata == 1 && options.experimental_decorators != 1 {
+        errors.push(OptionDiagnostic { offset: dependency_offset(config.decorators_key, config.metadata_key),
+                                       code: 5052, option: "emitDecoratorMetadata" });
+    }
+    if options.composite == 1 && options.declaration == 0 {
+        errors.push(OptionDiagnostic { offset: config.declaration_key, code: 6304, option: "declaration" });
+    } else if options.declaration_map == 1 && options.declaration != 1 && options.composite != 1 {
+        errors.push(OptionDiagnostic { offset: dependency_offset(config.declaration_key, config.declaration_map_key),
+                                       code: 5069, option: "declarationMap" });
+    }
+    if options.strict_null_checks == 0 || (options.strict_null_checks < 0 && options.strict == 0) {
+        if options.exact_optional_property_types == 1 {
+            errors.push(OptionDiagnostic { offset: dependency_offset(config.null_checks_key, config.exact_optional_key),
+                                           code: 5052, option: "exactOptionalPropertyTypes" });
+        }
+        if options.strict_property_initialization == 1 {
+            errors.push(OptionDiagnostic { offset: dependency_offset(config.null_checks_key, config.initialization_key),
+                                           code: 5052, option: "strictPropertyInitialization" });
+        }
+    }
+    if options.removed_target {
+        errors.push(OptionDiagnostic { offset: config.target_value, code: 5108, option: "target=ES5" });
+    }
+    if options.removed_module.len > 0 {
+        errors.push(OptionDiagnostic { offset: config.module_value, code: 5108, option: options.removed_module });
+        if options.bundler_resolution != 0 || options.removed_resolution.len > 0 {
+            errors.push(OptionDiagnostic { offset: config.resolution_value, code: 5095, option: "" });
+        }
+    }
+    if options.removed_resolution.len > 0 {
+        errors.push(OptionDiagnostic { offset: config.resolution_value, code: 5108, option: options.removed_resolution });
+    }
+    if options.downlevel_iteration {
+        errors.push(OptionDiagnostic { offset: config.iteration_key, code: 5102, option: "downlevelIteration" });
+    }
+    if errors.len == 0 { return; }
+    for &issue in errors {
+        if issue.offset < 0 { issue.offset = config.compiler_key; }
+    }
+    sort(errors) { a, b => a.offset < b.offset || (a.offset == b.offset && a.code < b.code) }
+    let path = config.layers[0].path;
+    var message = Diagnostics {};
+    var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
+    for issue in errors {
+        if issue.offset >= 0 {
+            advance_position(position, config.root_source, issue.offset);
+            append_diagnostic_position(message, config.text[path.start..path.end], position);
+        } else { message.text.append("error "); }
+        if issue.code == 5052 {
+            message.text.append("TS5052: Option '");
+            message.text.append(issue.option);
+            message.text.append("' cannot be specified without specifying option '");
+            message.text.append(if issue.option == "emitDecoratorMetadata" { "experimentalDecorators" } else { "strictNullChecks" });
+            message.text.append("'.\n");
+        } else if issue.code == 5069 {
+            message.text.append("TS5069: Option 'declarationMap' cannot be specified without specifying option 'declaration' or option 'composite'.\n");
+        } else if issue.code == 6304 {
+            message.text.append("TS6304: Composite projects may not disable declaration emit.\n");
+        } else if issue.code == 5095 {
+            message.text.append("TS5095: Option 'bundler' can only be used when 'module' is set to 'preserve', 'commonjs', or 'es2015' or later.\n");
+        } else {
+            message.text.append("TS");
+            format(message.text, issue.code);
+            message.text.append(": Option '");
+            message.text.append(issue.option);
+            message.text.append("' has been removed. Please remove it from your configuration.\n");
+        }
+    }
+    output.append(message.text);
 }
 
 fn config_error(config: ProjectConfig&, message: const u8[:], path: const u8[:]) {
@@ -451,14 +571,20 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let import_source, has_import_source = json::as_string(json::member(compiler, "jsxImportSource"));
     let jsx_import_source = if has_import_source { store_config_specifier(config, import_source) }
                             else { Span { start: -1, end: -1 } };
-    let target, valid_target = json::as_string(json::member(compiler, "target"));
+    let target_node = json::member(compiler, "target");
+    let target, valid_target = json::as_string(target_node);
     let target_year = if valid_target { config_target_year(target) } else { -1 };
     var module_await = -1;
     var module_assignment = ModuleAssignmentMode.Unspecified;
-    let module, valid_module = json::as_string(json::member(compiler, "module"));
+    let module_node = json::member(compiler, "module");
+    let module, valid_module = json::as_string(module_node);
+    var removed_module: const u8[:] = "";
     if valid_module {
         var lower: u8[>..] = [];
         for byte in module { lower.push(if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }); }
+        if lower == "amd" { removed_module = "module=AMD"; }
+        if lower == "umd" { removed_module = "module=UMD"; }
+        if lower == "system" { removed_module = "module=System"; }
         module_await = if lower == "es2022" || lower == "esnext" || lower == "system" ||
                           lower == "node16" || lower == "node18" || lower == "node20" ||
                           lower == "nodenext" || lower == "preserve" { 1 } else { 0 };
@@ -468,14 +594,44 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
                                 ModuleAssignmentMode.Node
                             } else { ModuleAssignmentMode.ESM };
     }
-    let resolution, has_resolution = json::as_string(json::member(compiler, "moduleResolution"));
+    let resolution_node = json::member(compiler, "moduleResolution");
+    let resolution, has_resolution = json::as_string(resolution_node);
+    var removed_resolution: const u8[:] = "";
     var bundler_resolution = -1;
     var package_self_resolution = -1;
     if has_resolution {
         var lower: u8[>..] = [];
         for byte in resolution { lower.push(byte | 32); }
+        if lower == "classic" { removed_resolution = "moduleResolution=Classic"; }
+        if lower == "node" || lower == "node10" { removed_resolution = "moduleResolution=node10"; }
         bundler_resolution = if lower == "bundler" { 1 } else { 0 };
         package_self_resolution = if lower == "bundler" || lower == "node16" || lower == "nodenext" { 1 } else { 0 };
+    }
+    let iteration = json::member(compiler, "downlevelIteration");
+    let initialization = json::member(compiler, "strictPropertyInitialization");
+    let exact_optional = json::member(compiler, "exactOptionalPropertyTypes");
+    let decorators = json::member(compiler, "experimentalDecorators");
+    let metadata = json::member(compiler, "emitDecoratorMetadata");
+    let declaration = json::member(compiler, "declaration");
+    let declaration_map = json::member(compiler, "declarationMap");
+    let removed_target = valid_target && ascii_equal_folded(target, "es5");
+    if config.layers.len == 0 && (parents.start >= 0 || removed_target || removed_module.len > 0 ||
+                                  removed_resolution.len > 0 || iteration != null ||
+                                  initialization != null || exact_optional != null || metadata != null ||
+                                  declaration != null || declaration_map != null) {
+        config.root_source.append(raw);
+        config.compiler_key = option_offset(text, compiler, false);
+        config.target_value = option_offset(text, target_node);
+        config.module_value = option_offset(text, module_node);
+        config.resolution_value = option_offset(text, resolution_node);
+        config.iteration_key = option_offset(text, iteration, false);
+        config.null_checks_key = option_offset(text, json::member(compiler, "strictNullChecks"), false);
+        config.initialization_key = option_offset(text, initialization, false);
+        config.exact_optional_key = option_offset(text, exact_optional, false);
+        config.decorators_key = option_offset(text, decorators, false);
+        config.metadata_key = option_offset(text, metadata, false);
+        config.declaration_key = option_offset(text, declaration, false);
+        config.declaration_map_key = option_offset(text, declaration_map, false);
     }
     let detection, valid_detection = json::as_string(json::member(compiler, "moduleDetection"));
     let force_modules = if !valid_detection { -1 } else if detection == "force" { 1 } else { 0 };
@@ -489,7 +645,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     if library_node != null {
         match library_node.val {
             Arr => {
-                var selected: u32 = 0;
+                var selected: i64 = 0;
                 disposable_library = 0;
                 var item = library_node.first;
                 while item {
@@ -521,7 +677,11 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             path_mappings: mappings,
             no_emit: no_emit, no_emit_on_error: no_emit_on_error,
             no_emit_helpers: read_config_bool(config, json::member(compiler, "noEmitHelpers"), path),
-            experimental_decorators: read_config_bool(config, json::member(compiler, "experimentalDecorators"), path),
+            experimental_decorators: read_config_bool(config, decorators, path),
+            decorator_metadata: read_config_bool(config, metadata, path),
+            declaration: read_config_bool(config, declaration, path),
+            declaration_map: read_config_bool(config, declaration_map, path),
+            composite: read_config_bool(config, json::member(compiler, "composite"), path),
             allow_ts_extensions: allow_ts_extensions,
             allow_js: read_config_bool(config, json::member(compiler, "allowJs"), path),
             resolve_json_module: read_config_bool(config, json::member(compiler, "resolveJsonModule"), path),
@@ -533,18 +693,27 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             module_interop: read_config_bool(config, json::member(compiler, "esModuleInterop"), path),
             check_js: read_config_bool(config, json::member(compiler, "checkJs"), path),
             jsx_mode: jsx_mode, jsx_import_source: jsx_import_source,
-            target_year: target_year, module_await: module_await, module_assignment: module_assignment,
+            target_year: target_year,
+            define_class_fields: read_config_bool(config, json::member(compiler, "useDefineForClassFields"), path),
+            removed_target: removed_target, removed_module: removed_module,
+            removed_resolution: removed_resolution, downlevel_iteration: iteration != null,
+            module_await: module_await, module_assignment: module_assignment,
             preserve_const_enums: read_config_bool(config, json::member(compiler, "preserveConstEnums"), path),
             force_modules: force_modules,
             libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
             skip_lib_check: read_config_bool(config, json::member(compiler, "skipLibCheck"), path),
             strict: strict,
             strict_null_checks: read_config_bool(config, json::member(compiler, "strictNullChecks"), path),
-            exact_optional_property_types: read_config_bool(config, json::member(compiler, "exactOptionalPropertyTypes"), path),
+            strict_function_types: read_config_bool(config, json::member(compiler, "strictFunctionTypes"), path),
+            strict_property_initialization: read_config_bool(config, initialization, path),
+            unknown_catch: read_config_bool(config, json::member(compiler, "useUnknownInCatchVariables"), path),
+            exact_optional_property_types: read_config_bool(config, exact_optional, path),
             effect_diagnostics: effect, effect_rules: effect_rules,
             no_implicit_any: no_implicit_any,
             no_implicit_this: read_config_bool(config, json::member(compiler, "noImplicitThis"), path),
             allow_unreachable_code: read_config_bool(config, json::member(compiler, "allowUnreachableCode"), path),
+            no_unused_locals: read_config_bool(config, json::member(compiler, "noUnusedLocals"), path),
+            no_unused_parameters: read_config_bool(config, json::member(compiler, "noUnusedParameters"), path),
             no_unchecked_indexed_access: no_unchecked_indexed_access,
             no_implicit_override: read_config_bool(config, json::member(compiler, "noImplicitOverride"), path),
             no_property_access_from_index_signature:
@@ -567,11 +736,18 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.no_emit_on_error >= 0 { base.no_emit_on_error = override.no_emit_on_error; }
     if override.no_emit_helpers >= 0 { base.no_emit_helpers = override.no_emit_helpers; }
     if override.experimental_decorators >= 0 { base.experimental_decorators = override.experimental_decorators; }
+    if override.decorator_metadata >= 0 { base.decorator_metadata = override.decorator_metadata; }
+    if override.declaration >= 0 { base.declaration = override.declaration; }
+    if override.declaration_map >= 0 { base.declaration_map = override.declaration_map; }
+    if override.composite >= 0 { base.composite = override.composite; }
     if override.allow_ts_extensions >= 0 { base.allow_ts_extensions = override.allow_ts_extensions; }
     if override.allow_js >= 0 { base.allow_js = override.allow_js; }
     if override.resolve_json_module >= 0 { base.resolve_json_module = override.resolve_json_module; }
     if override.preserve_symlinks >= 0 { base.preserve_symlinks = override.preserve_symlinks; }
-    if override.bundler_resolution >= 0 { base.bundler_resolution = override.bundler_resolution; }
+    if override.bundler_resolution >= 0 {
+        base.bundler_resolution = override.bundler_resolution;
+        base.removed_resolution = override.removed_resolution;
+    }
     if override.package_exports >= 0 { base.package_exports = override.package_exports; }
     if override.synthetic_default_imports >= 0 { base.synthetic_default_imports = override.synthetic_default_imports; }
     if override.module_interop >= 0 { base.module_interop = override.module_interop; }
@@ -579,9 +755,17 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.check_js >= 0 { base.check_js = override.check_js; }
     if override.jsx_mode >= 0 { base.jsx_mode = override.jsx_mode; }
     if override.jsx_import_source.start >= 0 { base.jsx_import_source = override.jsx_import_source; }
-    if override.target_year >= 0 { base.target_year = override.target_year; }
+    if override.define_class_fields >= 0 { base.define_class_fields = override.define_class_fields; }
+    if override.target_year >= 0 {
+        base.target_year = override.target_year;
+        base.removed_target = override.removed_target;
+    }
+    if override.downlevel_iteration { base.downlevel_iteration = true; }
     if override.module_await >= 0 { base.module_await = override.module_await; }
-    if override.module_assignment != ModuleAssignmentMode.Unspecified { base.module_assignment = override.module_assignment; }
+    if override.module_assignment != ModuleAssignmentMode.Unspecified {
+        base.module_assignment = override.module_assignment;
+        base.removed_module = override.removed_module;
+    }
     if override.preserve_const_enums >= 0 { base.preserve_const_enums = override.preserve_const_enums; }
     if override.force_modules >= 0 { base.force_modules = override.force_modules; }
     if override.libraries >= 0 { base.libraries = override.libraries; }
@@ -590,6 +774,9 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.skip_lib_check >= 0 { base.skip_lib_check = override.skip_lib_check; }
     if override.strict >= 0 { base.strict = override.strict; }
     if override.strict_null_checks >= 0 { base.strict_null_checks = override.strict_null_checks; }
+    if override.strict_function_types >= 0 { base.strict_function_types = override.strict_function_types; }
+    if override.strict_property_initialization >= 0 { base.strict_property_initialization = override.strict_property_initialization; }
+    if override.unknown_catch >= 0 { base.unknown_catch = override.unknown_catch; }
     if override.exact_optional_property_types >= 0 { base.exact_optional_property_types = override.exact_optional_property_types; }
     if override.effect_diagnostics >= 0 {
         base.effect_diagnostics = override.effect_diagnostics;
@@ -598,6 +785,8 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.no_implicit_any >= 0 { base.no_implicit_any = override.no_implicit_any; }
     if override.no_implicit_this >= 0 { base.no_implicit_this = override.no_implicit_this; }
     if override.allow_unreachable_code >= 0 { base.allow_unreachable_code = override.allow_unreachable_code; }
+    if override.no_unused_locals >= 0 { base.no_unused_locals = override.no_unused_locals; }
+    if override.no_unused_parameters >= 0 { base.no_unused_parameters = override.no_unused_parameters; }
     if override.no_implicit_override >= 0 { base.no_implicit_override = override.no_implicit_override; }
     if override.no_property_access_from_index_signature >= 0 {
         base.no_property_access_from_index_signature = override.no_property_access_from_index_signature;

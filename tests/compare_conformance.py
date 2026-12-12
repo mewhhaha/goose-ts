@@ -1,4 +1,4 @@
-"""Compare standalone upstream TypeScript inputs against the pinned ts-rust in check-only mode."""
+"""Compare standalone upstream TypeScript inputs against ts-rust or TypeScript in check-only mode."""
 
 import argparse
 from collections import Counter
@@ -61,7 +61,7 @@ def case_configs(path):
     return [dict(zip(variants, values)) for values in product(*variants.values())], ""
 
 
-def compare(case, binary, reference, cache):
+def compare(case, binary, reference, cache, flags):
     path, relative, options = case
     if not hasattr(WORKER, "oracle"):
         WORKER.oracle = Oracle(reference, cache)
@@ -73,7 +73,7 @@ def compare(case, binary, reference, cache):
         arguments = ["--pretty", "false", "-p", "tsconfig.json"]
         expected = WORKER.oracle.observe(arguments, directory)
         try:
-            run = subprocess.run([binary, "--allow-files", directory, "--", *arguments], cwd=directory,
+            run = subprocess.run([binary, "--allow-files", directory, "--", *flags, *arguments], cwd=directory,
                                  capture_output=True, timeout=30)
             observed = run.returncode, run.stdout, run.stderr
         except subprocess.TimeoutExpired:
@@ -89,7 +89,7 @@ def compare(case, binary, reference, cache):
             status = "candidate failure"
         if re.search(rb"(?:^|\n)(?:tsconfig.json[^\n]*?: |)error TS(?:5\d{3}):", expected[1]):
             status = "reference configuration diagnostic"
-        row = {"case": relative, "options": options, "status": status}
+        row = {"case": relative, "options": options, "status": status, "exact_match": expected == observed}
         if status != "match":
             for name, result in (("reference", expected), ("candidate", observed)):
                 row[name] = {"exit": result[0], "stdout": result[1].decode(errors="replace"),
@@ -101,6 +101,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=Path, required=True, help="TypeScript tests/cases directory")
     parser.add_argument("--aot", type=Path, required=True)
+    parser.add_argument("--typescript", type=Path, metavar="TSC", help="compare --typescript mode with TypeScript 7")
     parser.add_argument("--report", type=Path, required=True, help="write one JSON record per comparison")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--sample-per-directory", type=int, help="deterministic number of inputs per directory")
@@ -130,16 +131,21 @@ def main():
         for path, configs in group:
             cases.extend((path, str(path.relative_to(args.corpus)), options) for options in configs)
     counts = Counter()
-    reference = ROOT / "build/oracle/node_modules/.bin/tsc-rs"
+    exact_matches = 0
+    reference = args.typescript.absolute() if args.typescript else ROOT / "build/oracle/node_modules/.bin/tsc-rs"
+    cache = ROOT / "build" / ("typescript-reference.sqlite3" if args.typescript else "oracle-reference.sqlite3")
+    flags = ["--typescript"] if args.typescript else []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool, args.report.open("w") as report:
-        for result in pool.map(lambda case: compare(case, binary, reference, ROOT / "build/oracle-reference.sqlite3"), cases):
+        for result in pool.map(lambda case: compare(case, binary, reference, cache, flags), cases):
             counts[result["status"]] += 1
+            exact_matches += result["exact_match"]
             report.write(json.dumps(result, ensure_ascii=True) + "\n")
             report.flush()
     print(json.dumps({"eligible_inputs": sum(map(len, groups.values())), "tested_inputs": len({p for p, _, _ in cases}),
-                      "configurations": len(cases), "results": counts, "excluded_inputs": sum(skipped.values()),
+                      "configurations": len(cases), "exact_matches": exact_matches, "results": counts,
+                      "excluded_inputs": sum(skipped.values()),
                       "excluded_by_directive": skipped}, indent=2))
-    return int(bool(counts["mismatch"] or counts["candidate failure"]))
+    return int(exact_matches != len(cases))
 
 
 if __name__ == "__main__":

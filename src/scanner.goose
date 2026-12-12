@@ -69,13 +69,48 @@ fn unicode_identifier_width(source: const u8[:], at: i64, continuing: bool) -> i
 
 let ASCII_IDENTIFIER_PART = byte_set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$");
 
+fn escape_hex_value(byte: u8) -> i64 {
+    if byte >= '0' && byte <= '9' { return byte - '0'; }
+    let lower = byte | 32;
+    if lower >= 'a' && lower <= 'f' { return lower - 'a' + 10; }
+    return -1;
+}
+
+fn escape_digits(input: const u8[:], start: i64, count: i64) -> i64, i64 {
+    var index = start;
+    var value = 0;
+    while index < input.len && (count == 0 || index - start < count) {
+        let digit = escape_hex_value(input[index]);
+        if digit < 0 { break; }
+        value = value * 16 + digit;
+        if value > 0x10ffff { return -1, index; }
+        index += 1;
+    }
+    if count != 0 { return if index - start == count { value } else { -1 }, index; }
+    return if start < index && index < input.len && input[index] == '}' { value } else { -1 }, index + 1;
+}
+
+fn identifier_escape_width(source: const u8[:], at: i64, continuing: bool) -> i64 {
+    if at + 2 >= source.len || source[at + 1] != 'u' { return 0; }
+    let braced = source[at + 2] == '{';
+    let value, end = escape_digits(source, at + (if braced { 3 } else { 2 }), if braced { 0 } else { 4 });
+    if value < 0 { return 0; }
+    if value < 128 {
+        let byte = value as u8;
+        if identifier_start(byte) || (continuing && decimal_digit(byte)) { return end - at; }
+    } else if in_unicode_ranges(value as u32, UNICODE_IDENTIFIER_START) ||
+              (continuing && in_unicode_ranges(value as u32, UNICODE_IDENTIFIER_PART_ONLY)) { return end - at; }
+    return 0;
+}
+
 fn identifier_tail_end(source: const u8[:], start: i64) -> i64 {
     var at = start;
     while at < source.len {
         let byte = source[at];
         if ASCII_IDENTIFIER_PART.members[byte] { at += 1; }
-        else if byte >= 128 {
-            let width = unicode_identifier_width(source, at, true);
+        else if byte >= 128 || byte == '\\' {
+            let width = if byte == '\\' { identifier_escape_width(source, at, true) }
+                        else { unicode_identifier_width(source, at, true) };
             if width == 0 { break; }
             at += width;
         } else { break; }
@@ -225,6 +260,7 @@ fn scan(source: const u8[:], offset: i64) -> Token {
     var at = start + 1;
     var initial_width = if identifier_start(byte) { 1 }
                         else if byte >= 128 { unicode_identifier_width(source, start, false) }
+                        else if byte == '\\' { identifier_escape_width(source, start, false) }
                         else { 0 };
     if byte == '#' && at < source.len {
         let next = source[at];

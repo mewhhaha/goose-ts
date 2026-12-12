@@ -25,9 +25,9 @@ def check_parse_cache(binary):
         dependency = root / "dependency.ts"
         dependency.write_text("export const value: number = 1;\n")
 
-        def run(use_cache=True):
+        def run(use_cache=True, typescript=False):
             args = [binary, "--allow-files", root, "--allow-files", binary.parent,
-                    "--", "-p", "tsconfig.json", "--noEmit", "--pretty", "false"]
+                    "--", *(["--typescript"] if typescript else []), "-p", "tsconfig.json", "--noEmit", "--pretty", "false"]
             if use_cache:
                 args.extend(["--parse-cache", cache])
             result = subprocess.run(args, cwd=root, capture_output=True)
@@ -54,6 +54,26 @@ def check_parse_cache(binary):
         damaged.write_bytes(corrupted)
         assert run() == changed
         assert damaged.read_bytes() != corrupted
+
+        # A cached tree is shared by the two modes. A parse with diagnostics
+        # must never replace it with an incomplete tree or lose its errors.
+        restored = snapshot(cache)
+        assert run(typescript=True) == (1, changed[1], b"")
+        assert snapshot(cache) == restored
+        for source, code in [
+            ("export const value = [1 2 3];", b"TS1005"),
+            ("export const value = ;", b"TS1109"),
+            ("export const value = { get count() {} };", b"TS2378"),
+        ]:
+            dependency.write_text(source)
+            for typescript in (False, True):
+                result = run(typescript=typescript)
+                assert result[0] == (1 if typescript else 2) and code in result[1], result
+                assert result == run(use_cache=False, typescript=typescript)
+                assert snapshot(cache) == restored
+        dependency.write_text("export const value: number = 1;\n")
+        assert run(typescript=True) == clean
+        assert run() == clean
 
 
 if __name__ == "__main__":

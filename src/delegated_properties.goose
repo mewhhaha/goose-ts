@@ -7,7 +7,8 @@ fn delegated_property_annotation(checker: Checker&, source: const u8[:], express
     for level in 12 {
         let value .= expressions[i];
         if value.kind != ExpressionKind.Leaf { break; }
-        let origin = prior_const_initializer(checker, source, expressions, owner, i, value.token.start);
+        var origin = prior_const_initializer(checker, source, expressions, owner, i, value.token.start);
+        if origin < 0 { origin = reaching_yield_initializer(checker, source, expressions, owner, i, value.token.start); }
         if origin < 0 { return empty; }
         i = origin;
     }
@@ -176,7 +177,7 @@ recursive fn generator_call_payload(checker: Checker&, source: const u8[:], expr
     return result;
 }
 
-fn declared_generator_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+recursive fn declared_generator_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                               owner: i64, index: i64) -> CallbackParameter {
     let value .= expressions[index];
     var annotation = Span { start: 0, end: 0 };
@@ -202,6 +203,13 @@ fn declared_generator_payload(checker: Checker&, source: const u8[:], expression
     }
     var shape = CallbackParameter {};
     if annotation.start < annotation.end { set_callback_annotation(checker, source, annotation, shape); }
+    else if value.kind == ExpressionKind.NonNullAssertion || value.kind == ExpressionKind.Property ||
+            value.kind == ExpressionKind.Element || value.kind == ExpressionKind.Call ||
+            (value.kind == ExpressionKind.Leaf && local_reference(checker, index) >= 0) {
+        // The generator scope is still active, so a returned local can be
+        // resolved through its initializer, including a lookup on a yielded map.
+        shape = imported_expression_property(checker, source, checker.declarations, expressions, owner, index);
+    }
     return shape;
 }
 
