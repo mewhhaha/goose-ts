@@ -32490,7 +32490,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             checker.failed = true;
         }
         if syntax.kind == TypeSyntaxKind.ImplicitAny {
-            if checker.no_implicit_any && (syntax.arguments == 7006 || syntax.arguments == 7019 || syntax.arguments == 7008) {
+            if checker.no_implicit_any && (syntax.arguments == 7006 || syntax.arguments == 7019 ||
+                                          syntax.arguments == 7008 || syntax.arguments == 7039) {
                 let token = syntax.token;
                 seek_diagnostic(checker, source, token.start);
                 if syntax.arguments == 7006 || syntax.arguments == 7019 {

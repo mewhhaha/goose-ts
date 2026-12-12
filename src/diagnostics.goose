@@ -376,6 +376,8 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1174 => { message.text.append("TS1174: Classes can only extend a single class.\n"); },
         1175 => { message.text.append("TS1175: 'implements' clause already seen.\n"); },
         1176 => { message.text.append("TS1176: Interface declaration cannot have 'implements' clause.\n"); },
+        2499 => { message.text.append("TS2499: An interface can only extend an identifier/qualified-name with optional type arguments.\n"); },
+        2500 => { message.text.append("TS2500: A class can only implement an identifier/qualified-name with optional type arguments.\n"); },
         2687 => {
             let name = scan(source, issue.first_name);
             message.text.append("TS2687: All declarations of '");
@@ -1792,6 +1794,10 @@ fn report_implicit_any_member(message: Diagnostics&, path: const u8[:], position
         return;
     }
     append_diagnostic_position(message, path, position);
+    if code == 7039 {
+        message.text.append("TS7039: Mapped object type implicitly has an 'any' template type.\n");
+        return;
+    }
     if code == 7008 {
         message.text.append("TS7008: Member '");
         message.text.append(name);

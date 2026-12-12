@@ -197,6 +197,15 @@ tag`\8`;
     "module_identifier_line_break": strict_project("var module: string;\nmodule\n'not a module'\n{}\n"),
     "missing_type_member_separators": strict_project("interface I { foo: string bar: number baz: boolean }\n"),
     "missing_parameter_separator": strict_project("function f(a b) {}\n"),
+    "empty_parameter_recovery": strict_project("function f(a: number,, b: number) {}\n"),
+    "empty_object_member_recovery": strict_project("const x = { a: 1,, b: 2 };\n"),
+    "function_type_parameter_modifiers": strict_project("type F = (public x, readonly y: number) => void;\n"),
+    "implicit_mapped_template": strict_project("type M<T> = { readonly [K in keyof T]? };\n"),
+    "missing_mapped_template": strict_project("type M<T> = { [K in keyof T]: };\n"),
+    "incomplete_class_body": strict_project("class C { x: string;\n"),
+    "incomplete_enum_group": strict_project("enum E { A = -(3\n}\n"),
+    "numeric_import": strict_project("import 10;\n"),
+    "heritage_call_expression": strict_project("interface I extends Foo() {} class C implements Bar() {}\n"),
     "invalid_rest_parameters": strict_project("""\
 function f(...values?: number[]) { values.length; }
 const g = (...items?: string[]) => items;
