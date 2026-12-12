@@ -1133,6 +1133,17 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
     if check_object_requirement(checker, source, path, first, last, actual, offset) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 {
         let expression .= checker.expressions[ungroup(checker.expressions, value)];
+        if expression.kind == ExpressionKind.Property && last == first + 1 && checker.type_members[first].kind == TypeSyntaxKind.Name {
+            let key = guarded_unknown_key(checker, source, owner, expression.left);
+            let target = checker.type_members[first].token;
+            if key >= 0 && spells(source, expression.token, object_member_name(source, checker.expressions[key].token)) &&
+               primitive_type(source, target) != TYPE_UNKNOWN {
+                seek_diagnostic(checker, source, offset);
+                report_named_type_mismatch(checker.diagnostics, path, checker.position, "unknown", source[target.start..target.end]);
+                checker.failed = true;
+                return true;
+            }
+        }
         if expression.kind == ExpressionKind.Array {
             return check_tuple_literal(checker, source, path, Span { start: first, end: last }, expression.left, offset);
         }

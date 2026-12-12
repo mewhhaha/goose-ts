@@ -13,6 +13,40 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "overloaded_callable_guards": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "guards.ts": """\
+export declare const has: {
+    <P extends PropertyKey>(key: P): (v: unknown) => v is { [K in P]: unknown };
+    <P extends PropertyKey>(v: unknown, key: P): v is { [K in P]: unknown };
+};
+""",
+            "main.ts": """\
+import { has } from "./guards";
+import * as guards from "./guards";
+declare const test: {
+    (v: unknown): v is number;
+    (v: unknown, hint: string): v is string;
+};
+function nested(v: unknown) {
+    return guards.has(v, "x") && guards.has(v.x, "y") && v.x.y === 3;
+}
+function read(v: unknown) {
+    if (has(v, "key")) {
+        v.key;
+        const wrong: number = v.key;
+        v.missing;
+    }
+    v.key;
+    if (test(v, "a")) { const wrong: number = v; }
+    if (test(v)) { const wrong: string = v; }
+}
+""",
+        },
+    ),
     "module_initializer_const_guards": strict_project("""\
 declare const value: string | undefined;
 declare function consume(input: string): string;

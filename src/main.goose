@@ -654,6 +654,8 @@ struct ModuleExport {
 
 struct PublishedPredicate {
     parameter: i64 = -1,
+    key_parameter: i32 = -1,
+    typed_guard: bool = false,
     record_marker: i64 = -1,
     projected_shape: i32 = -1,
     class_origin: i32 = -1,
@@ -826,6 +828,7 @@ struct FlowValue {
     left: i64,
     excluded_literal: i32 = -1,
     included_literal: i32 = -1,
+    guarded_key: i32 = -1,
     // A member array guard survives only in the control flow where it was tested.
     array_guard_scope: i32 = -2,
     // Narrow values store a local predicate annotation or an encoded published shape.
@@ -4733,6 +4736,26 @@ recursive fn unknown_binding_type(checker: Checker&, source: const u8[:], declar
     if fact.array { return other; }
     let stable = declared || (slot < checker.locals.len && !checker.locals[slot].mutable);
     return unknown_flow_type(checker, fact.value, stable, declared, 16);
+}
+
+// A single property guard on unknown has a closed shape. Prior refinements can
+// contribute additional members, so only use this shortcut for an isolated guard.
+fn guarded_unknown_key(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> i64 {
+    if owner < 0 || checker.flow_facts.len == 0 { return -1; }
+    let index = ungroup(checker.expressions, receiver);
+    let slot = flow_slot(checker, source, checker.declarations[owner], checker.expressions, index);
+    if slot < 0 || slot >= checker.flow_facts.len { return -1; }
+    let fact = flow_at(checker, slot, index);
+    if fact.value < 0 { return -1; }
+    let value = checker.flow_values[fact.value];
+    if value.kind != FlowValueKind.Narrow || value.guarded_key < 0 || value.left >= 0 { return -1; }
+    if slot < checker.locals.len {
+        if !checker.local_states[slot].annotation_unknown { return -1; }
+    } else {
+        let parameter = slot - checker.locals.len;
+        if parameter >= checker.parameter_unknown.len || !checker.parameter_unknown[parameter] { return -1; }
+    }
+    return value.guarded_key;
 }
 
 recursive fn check_unknown_receiver(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -11250,7 +11273,8 @@ fn exclude_index_literal(checker: Checker&, source: const u8[:], function: const
 
 fn narrow_reference(checker: Checker&, source: const u8[:], function: const Declaration&,
                     expressions: const Expression[:], index: i64, mask: u8, structural: bool = false,
-                    predicate: i64 = -1, asserts_type: bool = false, class_origin: i32 = -1, included_literal: i32 = -1) {
+                    predicate: i64 = -1, asserts_type: bool = false, class_origin: i32 = -1, included_literal: i32 = -1,
+                    guarded_key: i32 = -1) {
     if checker.flow_facts.len == 0 { return; }
     let target = ungroup(expressions, index);
     let slot = flow_slot(checker, source, function, expressions, target);
@@ -11263,12 +11287,13 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
         let value = checker.flow_values[fact.value];
         if value.kind == FlowValueKind.Narrow && (value.mask & mask) == value.mask &&
            (!structural || value.structural) && (predicate == -1 || value.right == predicate) &&
+           (guarded_key < 0 || value.guarded_key == guarded_key) &&
            (class_origin < 0 || fact.class_origin == class_origin) &&
            (!asserts_type || value.asserts_type) && (included_literal < 0 || value.included_literal == included_literal) { return; }
     }
     let value = checker.flow_values.len;
-    checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, included_literal: included_literal, right: predicate,
-                                       mask: mask, structural: structural, asserts_type: asserts_type });
+    checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, included_literal: included_literal,
+                                       guarded_key: guarded_key, right: predicate, mask: mask, structural: structural, asserts_type: asserts_type });
     var narrowed = fact;
     narrowed.value = value;
     if class_origin >= 0 { narrowed.class_origin = class_origin; }
@@ -11938,10 +11963,16 @@ fn narrow_call_predicate(checker: Checker&, source: const u8[:], function: const
                else if truthy { types } else { TYPE_ALL & ~types };
     let projected = predicate.projected_shape >= 0;
     let annotation = if projected { -2 - predicate.projected_shape as i64 } else { marker };
+    var key: i32 = -1;
+    if truthy && predicate.key_parameter >= 0 && call.type_arguments == 0 {
+        let actual = pipeline_argument(expressions, call, predicate.key_parameter);
+        if actual >= 0 && expressions[actual].kind == ExpressionKind.Leaf &&
+           expressions[actual].token.kind == TokenKind.String { key = actual as i32; }
+    }
     narrow_reference(checker, source, function, expressions, expressions[argument].left, mask,
                      truthy && types == TYPE_UNKNOWN && predicate.structural, annotation,
-                     (predicate.assertion || projected) && types != TYPE_UNKNOWN,
-                     if truthy { predicate.class_origin } else { -1 });
+                     (predicate.assertion || projected || (truthy && predicate.typed_guard)) && types != TYPE_UNKNOWN,
+                     if truthy { predicate.class_origin } else { -1 }, -1, key);
 }
 
 fn assertion_from_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -12138,7 +12169,8 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
         let callee = expressions[callee_index];
         if callee.kind != ExpressionKind.Leaf || callee.token.kind != TokenKind.Identifier ||
            flow_slot(checker, source, function, expressions, callee_index) >= 0 {
-            if (checker.has_imported_predicates || checker.has_projected_predicates) && callee.kind == ExpressionKind.Property {
+            if callee.kind == ExpressionKind.Property &&
+               (checker.imports.count > 0 || checker.has_imported_predicates || checker.has_projected_predicates) {
                 let owner = if checker.arrow_scopes.len > 0 { checker.arrow_scopes[checker.arrow_scopes.len - 1].owner }
                             else { checker.type_owner };
                 if owner >= 0 {
@@ -12146,6 +12178,11 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                     let predicate = get(checker.published_predicates, member.value_origin);
                     if predicate != null && !predicate.assertion {
                         narrow_call_predicate(checker, source, function, expressions, expression, predicate, truthy);
+                        return;
+                    }
+                    let selected = declared_call_predicate(checker, member.value_origin, expression.alternate);
+                    if selected.parameter >= 0 {
+                        narrow_call_predicate(checker, source, function, expressions, expression, selected, truthy);
                         return;
                     }
                 }
@@ -12180,18 +12217,24 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
         let name = source[callee.token.start..callee.token.end];
         let target = get(checker.symbols, name);
         if target == null {
-            if checker.published_predicates.count == 0 { return; }
             let imported = get(checker.imports, name);
             if imported == null || imported.type_only || imported.member.value_origin < 0 { return; }
             let predicate = get(checker.published_predicates, imported.member.value_origin);
             if predicate != null && !predicate.assertion {
                 narrow_call_predicate(checker, source, function, expressions, expression, predicate, truthy);
+            } else if predicate == null {
+                let selected = declared_call_predicate(checker, imported.member.value_origin, expression.alternate);
+                narrow_call_predicate(checker, source, function, expressions, expression, selected, truthy);
             }
             return;
         }
         let binding: i64 = target;
         let predicate = checker.values[binding];
-        if predicate.predicate_argument < 0 { return; }
+        if predicate.predicate_argument < 0 {
+            let selected = declared_call_predicate(checker, checker.declaration_base + binding, expression.alternate);
+            narrow_call_predicate(checker, source, function, expressions, expression, selected, truthy);
+            return;
+        }
         let published = get(checker.published_predicates, checker.declaration_base + binding);
         if published != null && published.assertion { return; }
         if published != null && (published.projected_shape >= 0 || published.class_origin >= 0 ||
@@ -23909,6 +23952,20 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let binding = if left == TYPE_UNKNOWN { unknown_binding_type(checker, source, declarations, expressions, owner, root) }
                           else { UnknownBindingType.Other };
             let root_kind = expressions[root].kind;
+            if left == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property && root_kind == ExpressionKind.Leaf {
+                let key = guarded_unknown_key(checker, source, owner, root);
+                let name = source[token.start..token.end];
+                if key >= 0 && object_member_name(source, expressions[key].token) != name && !object_prototype_property(name) {
+                    var display = Diagnostics {};
+                    display.text.append("{ ");
+                    if append_index_property_name(source, expressions[key].token, display) {
+                        display.text.append(": unknown; }");
+                        seek_diagnostic(checker, source, token.start);
+                        report_missing_property(checker.diagnostics, path, checker.position, name, display.text);
+                        checker.failed = true;
+                    }
+                }
+            }
             let unknown_result = left == TYPE_UNKNOWN && checker.has_unknown_result_import &&
                                  (root_kind == ExpressionKind.Property ||
                                   (root_kind == ExpressionKind.Leaf && (binding != UnknownBindingType.Other ||

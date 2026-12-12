@@ -459,6 +459,56 @@ recursive fn declared_call_signature(checker: Checker&, input: DeclaredType, rem
     return selected, false;
 }
 
+// An overloaded function value can have a predicate on only one arity.
+// The selected signature owns its type syntax, including imported annotations.
+fn declared_call_predicate(checker: Checker&, origin: i64, arity: i64) -> PublishedPredicate {
+    let empty = PublishedPredicate {};
+    if origin < 0 || origin >= checker.all_declarations.len { return empty; }
+    let declaration .= checker.all_declarations[origin];
+    if declaration.function_declaration || declaration.class_declaration ||
+       declaration.type_start >= declaration.type_end { return empty; }
+    let file = declaration_source_index(checker, origin);
+    if file < 0 { return empty; }
+    let input = DeclaredType { file: file, owner: origin,
+        syntax: Span { start: declaration.type_start, end: declaration.type_end } };
+    let view, signature = declared_callable_type(checker, input, arity);
+    let start = signature.returns.start;
+    if view.file < 0 || start + 1 >= signature.returns.end { return empty; }
+    let nodes = declared_type_members(checker, view.file);
+    let marker .= nodes[start];
+    if marker.kind != TypeSyntaxKind.Predicate || marker.assertion_predicate || marker.arguments <= 0 ||
+       marker.end != signature.returns.end { return empty; }
+    let asserted .= nodes[start + 1];
+    if asserted.keyof || asserted.end != marker.end || asserted.base_end != marker.end { return empty; }
+    let text = declared_type_source(checker, view.file);
+    if asserted.kind == TypeSyntaxKind.Mapped || asserted.kind == TypeSyntaxKind.Object {
+        var result = PublishedPredicate { parameter: marker.arguments - 1, nonnull: true, structural: true };
+        // For { [K in P]: unknown }, bind P to the corresponding argument at the call site.
+        if asserted.kind == TypeSyntaxKind.Mapped && asserted.end == start + 5 &&
+           nodes[start + 2].kind == TypeSyntaxKind.MappedKey && nodes[start + 3].kind == TypeSyntaxKind.Name &&
+           nodes[start + 4].kind == TypeSyntaxKind.Name && spells(text, nodes[start + 4].token, "unknown") {
+            let key = nodes[start + 3].token;
+            let name = text[key.start..key.end];
+            var generic = signature.generics.start;
+            while generic < signature.generics.end && !spells(text, nodes[generic].token, name) { generic = nodes[generic].end; }
+            if generic == signature.generics.end { return result; }
+            var field = signature.parameters.start;
+            var position: i32 = 0;
+            while field < signature.parameters.end {
+                if nodes[field].end == field + 2 && nodes[field + 1].kind == TypeSyntaxKind.Name &&
+                   spells(text, nodes[field + 1].token, name) { result.key_parameter = position; }
+                field = nodes[field].end;
+                position += 1;
+            }
+        }
+        return result;
+    }
+    if asserted.kind != TypeSyntaxKind.Name { return empty; }
+    let types = primitive_type(text, asserted.token);
+    if types == TYPE_UNKNOWN || types == TYPE_NEVER { return empty; }
+    return PublishedPredicate { parameter: marker.arguments - 1, typed_guard: true, types: types, exact: true };
+}
+
 fn declared_callable_type(checker: Checker&, input: DeclaredType, arity: i64 = -1) -> DeclaredType, CallableAnnotation {
     let view, _ = declared_call_signature(checker, input, 12, arity);
     return view, declared_signature_annotation(checker, view);
