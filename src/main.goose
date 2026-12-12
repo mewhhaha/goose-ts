@@ -1586,6 +1586,9 @@ root struct Checker {
     javascript: bool = false,
     commonjs_javascript: bool = false,
     jsx_runtime: const u8[:] = "",
+    jsx_mode: i64 = -1,
+    jsx_factory: const u8[:] = "",
+    jsx_fragment_factory: const u8[:] = "",
     missing_jsx_runtime_at: i64 = -1,
     missing_jsx_intrinsics: bool = false,
     jsx_intrinsic_callbacks: Span = Span { start: 0, end: 0 },
@@ -18587,9 +18590,9 @@ fn check_jsx_intrinsic(checker: Checker&, source: const u8[:], path: const u8[:]
     checker.failed = true;
 }
 
-fn check_jsx_runtime(checker: Checker&, source: const u8[:], path: const u8[:]) {
+fn check_jsx_runtime(checker: Checker&, source: const u8[:], path: const u8[:], paired: bool = false) {
     seek_diagnostic(checker, source, checker.missing_jsx_runtime_at);
-    report_missing_jsx_runtime(checker.diagnostics, path, checker.position, checker.jsx_runtime);
+    report_missing_jsx_runtime(checker.diagnostics, path, checker.position, checker.jsx_runtime, paired);
     checker.missing_jsx_runtime_at = -1;
     checker.failed = true;
 }
@@ -23988,15 +23991,74 @@ fn report_bare_capture(checker: Checker&, source: const u8[:], path: const u8[:]
     checker.failed = true;
 }
 
+fn jsx_factory_in_scope(checker: Checker&, source: const u8[:], owner: i64, name: const u8[:]) -> bool {
+    return name == "this" || contains(checker.symbols, name) || contains(checker.imports, name) ||
+           global_binding(checker, name).has_value || visible_local(checker, name) >= 0 ||
+           arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 ||
+           find_parameter(checker, source, checker.declarations[owner], name) >= 0;
+}
+
+fn missing_jsx_factory(checker: Checker&, path: const u8[:], name: const u8[:], fragment: bool) {
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    if fragment { message.text.append("TS2879: Using JSX fragments requires fragment factory '"); }
+    else { message.text.append("TS2874: This JSX tag requires '"); }
+    message.text.append(name);
+    message.text.append("' to be in scope, but it could not be found.\n");
+    checker.failed = true;
+}
+
+fn check_jsx_factory(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, opening: i64) {
+    if checker.jsx_mode < 0 {
+        seek_diagnostic(checker, source, opening);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS17004: Cannot use JSX unless the '--jsx' flag is provided.\n");
+        checker.failed = true;
+        return;
+    }
+    let fragment = byte_at(source, opening + 1) == '>';
+    let factory = if checker.jsx_factory.len == 0 { "React" } else { checker.jsx_factory };
+    let fragment_name = if checker.jsx_fragment_factory.len == 0 { factory } else { checker.jsx_fragment_factory };
+    let space = get(checker.namespace_declarations, factory);
+    let type_only = space != null && !declared_namespace_has_value(checker, source, space) &&
+                    !contains(checker.symbols, factory);
+    let missing = space == null && !jsx_factory_in_scope(checker, source, owner, factory);
+    let missing_fragment = fragment && !contains(checker.namespace_declarations, fragment_name) &&
+                           !jsx_factory_in_scope(checker, source, owner, fragment_name);
+    let needs_option = fragment && checker.jsx_factory.len > 0 && checker.jsx_fragment_factory.len == 0;
+    if !missing && !missing_fragment && !needs_option && !type_only { return; }
+    seek_diagnostic(checker, source, if fragment { opening } else { opening + 1 });
+    if type_only {
+        report_namespace_as_value(checker.diagnostics, path, checker.position, factory);
+        checker.failed = true;
+    }
+    let distinct = missing_fragment && factory != fragment_name;
+    let first = distinct && compare(fragment_name, factory) < 0;
+    if first { missing_jsx_factory(checker, path, fragment_name, false); }
+    if missing { missing_jsx_factory(checker, path, factory, false); }
+    if missing_fragment {
+        if distinct && !first { missing_jsx_factory(checker, path, fragment_name, false); }
+        missing_jsx_factory(checker, path, fragment_name, true);
+    }
+    if needs_option {
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS17016: The 'jsxFragmentFactory' compiler option must be provided to use JSX fragments with the 'jsxFactory' compiler option.\n");
+        checker.failed = true;
+    }
+}
+
 fn check_jsx_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, expression: const Expression&, report: bool) {
     let token = expression.token;
-    if report && token.start == checker.missing_jsx_runtime_at { check_jsx_runtime(checker, source, path); }
+    if report && token.start == checker.missing_jsx_runtime_at {
+        check_jsx_runtime(checker, source, path, expression.alternate >= 0);
+    }
     let tag = token.start + 1;
     let missing_intrinsic = report && checker.missing_jsx_intrinsics &&
                             jsx_intrinsic_name(source[tag..jsx_name_end(source, tag)]);
     if missing_intrinsic { check_jsx_intrinsic(checker, source, path, token.start); }
+    if report && checker.jsx_mode <= 0 { check_jsx_factory(checker, source, path, owner, token.start); }
     if report && expression.type_start < expression.type_end {
         check_type_names(checker, source, path, expression.type_start, expression.type_end);
     }
@@ -33834,6 +33896,9 @@ root struct Program {
     allow_ts_extensions: bool = false,
     synthetic_default_imports: bool = true,
     jsx_preserve: bool = false,
+    jsx_mode: i64 = -1,
+    jsx_factory: u8[>..] = [],
+    jsx_fragment_factory: u8[>..] = [],
     jsx_runtime: u8[>..] = [],
     top_level_await_options: bool = true,
     libraries: i64 = LIB_MODERN | LIB_DOM,
@@ -34520,6 +34585,24 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     }
     for index in declaration_start..program.declarations.len {
         let declaration .= program.declarations[index];
+        if declaration.namespace_owner >= 0 && (declaration.interface_type || declaration.alias) {
+            let parent .= program.declarations[declaration_start + declaration.namespace_owner];
+            if (declaration.exported || parent.ambient) && spells(source, parent.name, "JSX") {
+                let factory = if program.jsx_factory.len == 0 { "React" } else { program.jsx_factory[..] };
+                let root = parent.namespace_owner;
+                if root < 0 || (program.declarations[declaration_start + root].namespace_owner < 0 &&
+                   spells(source, program.declarations[declaration_start + root].name, factory)) {
+                    if spells(source, declaration.name, "IntrinsicElements") {
+                        if declaration.global_augmentation { syntax.global_jsx_intrinsics = true; }
+                        else { syntax.script_jsx_intrinsics = true; }
+                    }
+                    if spells(source, declaration.name, "IntrinsicAttributes") {
+                        if declaration.global_augmentation { syntax.global_jsx_attributes = true; }
+                        else { syntax.script_jsx_attributes = true; }
+                    }
+                }
+            }
+        }
         has_ambient_module_body = has_ambient_module_body || declaration.ambient_module_body;
         let class_features = if !declaration.class_declaration { 0 } else if declaration.abstract_start >= 0 {
             IMPORT_CLASS | IMPORT_ABSTRACT
@@ -49874,8 +49957,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         has_abstract_classes: parsed.has_abstract_classes,
         source_paths: program.paths[..], source_files: program.files[..], cwd: resolver.cwd,
         javascript: javascript_source(input_path), commonjs_javascript: parsed.commonjs_javascript,
-        jsx_runtime: program.jsx_runtime[..], missing_jsx_runtime_at: parsed.missing_jsx_runtime_at,
-        missing_jsx_intrinsics: program.no_implicit_any && program.jsx_runtime.len > 0 && !global_jsx_intrinsics && !runtime_intrinsics,
+        jsx_runtime: program.jsx_runtime[..],
+        jsx_mode: program.jsx_mode, jsx_factory: program.jsx_factory[..], jsx_fragment_factory: program.jsx_fragment_factory[..],
+        missing_jsx_runtime_at: parsed.missing_jsx_runtime_at,
+        missing_jsx_intrinsics: program.no_implicit_any && !global_jsx_intrinsics && !runtime_intrinsics,
         jsx_intrinsic_callbacks: if runtime_intrinsics { program.parsed[parsed.jsx_runtime_file].jsx_intrinsic_callbacks }
                                  else { Span { start: 0, end: 0 } },
         check_jsx_excess_attributes: parsed.missing_jsx_runtime_at >= 0 && !global_jsx_attributes && program.strict_null_checks,
@@ -52379,7 +52464,14 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     }
     program.allow_ts_extensions = no_emit && config.options.allow_ts_extensions == 1;
     let jsx_mode = config.options.jsx_mode;
+    program.jsx_mode = jsx_mode;
     program.jsx_preserve = jsx_mode == 1;
+    if jsx_mode == 0 {
+        let factory = config.options.jsx_factory;
+        let fragment = config.options.jsx_fragment_factory;
+        if factory.start >= 0 { program.jsx_factory.append(config.text[factory.start..scan(config.text[..factory.end], factory.start).end]); }
+        if fragment.start >= 0 { program.jsx_fragment_factory.append(config.text[fragment.start..scan(config.text[..fragment.end], fragment.start).end]); }
+    }
     if jsx_mode == 2 || jsx_mode == 3 {
         let package = config.options.jsx_import_source;
         program.jsx_runtime.append(if package.start < 0 { "react" } else { config.text[package.start..package.end] });

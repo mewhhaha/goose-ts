@@ -13,6 +13,38 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "jsx_paired_intrinsic_order": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"react-jsx"},"files":["main.tsx"]}',
+            "main.tsx": 'const view = <section><span /></section>;\n',
+        },
+    ),
+    "jsx_script_namespace": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"preserve"},"files":["elements.ts","main.tsx"]}',
+            "elements.ts": 'namespace JSX { export interface IntrinsicElements { span: {}; } }\n',
+            "main.tsx": 'const view = <span></span>;\n',
+        },
+    ),
+    "jsx_classic_factory_scope": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"react"},"files":["main.tsx"]}',
+            "main.tsx": 'const view = <><div></div></>;\nfunction make(React: any) { return <section />; }\n',
+        },
+    ),
+    "jsx_custom_factory_scope": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"extends":"./base","files":["main.tsx"]}',
+            "base.json": '{"compilerOptions":{"strict":true,"jsx":"react","jsxFactory":"UI.create","jsxFragmentFactory":"Frag"}}',
+            "main.tsx": 'declare const UI: any;\nconst view = <><div /></>;\n',
+        },
+    ),
+    "jsx_missing_mode": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.tsx"]}',
+            "main.tsx": 'const view = <><div></div></>;\n',
+        },
+    ),
     "contextual_callback_mismatches": strict_project("""\
 function check<T extends (n: number) => number>(callback: T) {}
 check(x => "wrong");

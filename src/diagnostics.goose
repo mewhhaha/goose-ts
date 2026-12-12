@@ -8,6 +8,7 @@ struct DiagnosticEntry {
     consumes_expect_error: bool = true,
     effect: bool = false,
     affects_exit: bool = true,
+    extended_span: bool = false,
     start: i64,
 }
 
@@ -1438,8 +1439,11 @@ fn report_missing_jsx_intrinsics(message: Diagnostics&, path: const u8[:], posit
 }
 
 fn report_missing_jsx_runtime(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                              specifier: const u8[:]) {
+                              specifier: const u8[:], paired: bool) {
     append_diagnostic_position(message, path, position);
+    // The runtime error covers the full element, whereas TS7026 covers
+    // only the opening tag. Self-closing tags have equal spans.
+    if message.track_entries && paired { message.entries[message.entries.len - 1].extended_span = true; }
     message.text.append("TS2875: This JSX tag requires the module path '");
     message.text.append(specifier);
     message.text.append("' to exist, but none could be found. Make sure you have types for the appropriate package installed.\n");
@@ -1939,7 +1943,7 @@ fn diagnostic_sort_key(text: const u8[:], entry: const DiagnosticEntry&) -> i64 
     // At a shared start, TypeScript puts the shorter span first, then
     // orders by code. A binary expression extends beyond its left operand.
     let binary = code == 2365 || code == 2367;
-    return if binary { (1 << 32) + code } else { code };
+    return if binary || entry.extended_span { (1 << 32) + code } else { code };
 }
 
 fn finish_directive_diagnostics(diagnostics: Diagnostics&, path: const u8[:], source: const u8[:],

@@ -74,6 +74,8 @@ struct ProjectOptions {
     check_js: i64 = -1,
     jsx_mode: i64 = -1,
     jsx_import_source: Span = Span { start: -1, end: -1 },
+    jsx_factory: Span = Span { start: -1, end: -1 },
+    jsx_fragment_factory: Span = Span { start: -1, end: -1 },
     target_year: i64 = -1,
     define_class_fields: i64 = -1,
     removed_target: bool = false,
@@ -565,12 +567,17 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             jsx_mode = if mode == "preserve" { 1 }
                        else if mode == "react-jsx" { 2 }
                        else if mode == "react-jsxdev" { 3 }
+                       else if mode == "react-native" { 4 }
                        else { 0 };
         }
     }
     let import_source, has_import_source = json::as_string(json::member(compiler, "jsxImportSource"));
     let jsx_import_source = if has_import_source { store_config_specifier(config, import_source) }
                             else { Span { start: -1, end: -1 } };
+    let factory, has_factory = json::as_string(json::member(compiler, "jsxFactory"));
+    let fragment, has_fragment = json::as_string(json::member(compiler, "jsxFragmentFactory"));
+    let jsx_factory = if has_factory { store_config_specifier(config, factory) } else { Span { start: -1, end: -1 } };
+    let jsx_fragment = if has_fragment { store_config_specifier(config, fragment) } else { Span { start: -1, end: -1 } };
     let target_node = json::member(compiler, "target");
     let target, valid_target = json::as_string(target_node);
     let target_year = if valid_target { config_target_year(target) } else { -1 };
@@ -693,6 +700,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             module_interop: read_config_bool(config, json::member(compiler, "esModuleInterop"), path),
             check_js: read_config_bool(config, json::member(compiler, "checkJs"), path),
             jsx_mode: jsx_mode, jsx_import_source: jsx_import_source,
+            jsx_factory: jsx_factory, jsx_fragment_factory: jsx_fragment,
             target_year: target_year,
             define_class_fields: read_config_bool(config, json::member(compiler, "useDefineForClassFields"), path),
             removed_target: removed_target, removed_module: removed_module,
@@ -755,6 +763,8 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.check_js >= 0 { base.check_js = override.check_js; }
     if override.jsx_mode >= 0 { base.jsx_mode = override.jsx_mode; }
     if override.jsx_import_source.start >= 0 { base.jsx_import_source = override.jsx_import_source; }
+    if override.jsx_factory.start >= 0 { base.jsx_factory = override.jsx_factory; }
+    if override.jsx_fragment_factory.start >= 0 { base.jsx_fragment_factory = override.jsx_fragment_factory; }
     if override.define_class_fields >= 0 { base.define_class_fields = override.define_class_fields; }
     if override.target_year >= 0 {
         base.target_year = override.target_year;
