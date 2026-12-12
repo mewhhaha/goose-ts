@@ -23001,7 +23001,7 @@ fn append_jsx_contextual_arrow(checker: Checker&, source: const u8[:], declarati
 
 fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                    expressions: const Expression[:], props: Span, fields: Span, remote: JsxProps, tag: i64,
-                   extra: i64, missing: const JsxMissingProps&, attributes_start: i64, diagnostics_start: i64,
+                   extra: i64, missing: const JsxMissingProps&, attributes_start: i64,
                    children: JsxChildrenType) {
     let imported = remote.display.start < remote.display.end;
     if children.count > 0 {
@@ -23174,7 +23174,6 @@ fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], de
     supplied.text.push('}');
     let target = if imported { checker.jsx_type_displays[remote.display.start..remote.display.end] } else { expected.text };
     seek_diagnostic(checker, source, if extra >= 0 { extra } else { tag });
-    let start = checker.diagnostics.text.len;
     if extra >= 0 {
         report_jsx_excess_attribute(checker.diagnostics, path, checker.position, source[extra..jsx_name_end(source, extra)],
                                     supplied.text, target, checker.typescript);
@@ -23184,7 +23183,6 @@ fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], de
         report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, target,
                                            names, missing.names[..displayed], missing.count - displayed);
     }
-    move_last_diagnostic(checker.diagnostics, diagnostics_start, start);
     checker.failed = true;
 }
 
@@ -23198,7 +23196,6 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
     var props_checked = false;
     var prop_mismatch = false;
     let attributes_start = checker.jsx_attribute_count;
-    var diagnostics_start = checker.diagnostics.text.len;
     var extra = -1;
     var missing = JsxMissingProps {};
     var next = jsx.left;
@@ -23270,7 +23267,6 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
                     optional = property.optional;
                 }
             }
-            if extra >= 0 && part.alternate == extra { diagnostics_start = checker.diagnostics.text.len; }
             let actual = if literal {
                 if part.token.kind == TokenKind.String { TYPE_STRING } else { TYPE_BOOLEAN }
             } else {
@@ -23301,7 +23297,7 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
     if (extra >= 0 || missing.count > 0) && !prop_mismatch {
         let children = jsx_children_type(checker, source, declarations, expressions, owner, jsx);
         check_jsx_shape(checker, source, path, declarations, expressions, props, fields, remote, jsx.token.start + 1,
-                        extra, missing, attributes_start, diagnostics_start, children);
+                        extra, missing, attributes_start, children);
     }
     checker.jsx_attribute_count = attributes_start;
 }
@@ -49025,12 +49021,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if effect_directives.len > 0 { enable_directed_rules(active_rules, effect_directives); }
     }
     let unstable = if check_effect && program.unstable_severity != EffectSeverity.Off { active_rules.unstable.severity } else { EffectSeverity.Off };
-    let effect_calls = check_effect && program.effect_apis.count > 0;
     let track_reads = (program.no_unused_locals || program.no_unused_parameters) && parsed.check_diagnostics &&
                       !declaration_source(input_path);
     var read_bindings = HashTable<i64, bool> {};
-    var diagnostics = Diagnostics { track_entries: track_reads || has_directives || effect_directives.len > 0 || (parsed.has_bare_variable && program.no_implicit_any) ||
-                                                    unstable != EffectSeverity.Off || effect_calls || parsed.grammar.start < parsed.grammar.end };
+    // Checks can visit the right operand or a declaration body before the
+    // earlier site that receives the enclosing assignment's diagnostic.
+    var diagnostics = Diagnostics { track_entries: true };
     var checker_dynamic_namespaces = HashTable<i64, DynamicNamespace> {};
     var checker_enum_sites = HashTable<i64, EnumConstant> {};
     var checker_missing_runtime_modules = HashTable<i64, bool> {};

@@ -4,6 +4,7 @@ import libraries;
 
 struct DiagnosticEntry {
     position: DiagnosticPosition,
+    code_start: i64 = 0,
     consumes_expect_error: bool = true,
     effect: bool = false,
     affects_exit: bool = true,
@@ -220,18 +221,6 @@ fn report_missing_required_properties(message: Diagnostics&, path: const u8[:], 
     message.text.push(10);
 }
 
-fn move_last_diagnostic(message: Diagnostics&, before: i64, start: i64) {
-    if message.track_entries || before == start { return; }
-    var last: u8[>..] = [];
-    last.append(message.text[start..]);
-    var index = start;
-    while index > before {
-        index -= 1;
-        message.text[index + last.len] = message.text[index];
-    }
-    for index in last.len { message.text[before + index] = last[index]; }
-}
-
 fn append_diagnostic_position(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                               consumes_expect_error: bool = true, severity: const u8[:] = "error", effect: bool = false,
                               affects_exit: bool = true) {
@@ -247,6 +236,7 @@ fn append_diagnostic_position(message: Diagnostics&, path: const u8[:], position
     message.text.append("): ");
     message.text.append(severity);
     message.text.push(' ');
+    if message.track_entries { message.entries[message.entries.len - 1].code_start = message.text.len; }
 }
 
 fn report_missing_node_types(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
@@ -1875,6 +1865,21 @@ fn report_compound_plus(message: Diagnostics&, path: const u8[:], position: Diag
 }
 
 
+fn diagnostic_sort_key(text: const u8[:], entry: const DiagnosticEntry&) -> i64 {
+    let start = entry.code_start;
+    if entry.effect || start + 2 >= text.len || text[start] != 'T' || text[start + 1] != 'S' { return 0; }
+    var code = 0;
+    var at = start + 2;
+    while at < text.len && decimal_digit(text[at]) {
+        code = code * 10 + (text[at] - '0');
+        at += 1;
+    }
+    // At a shared start, TypeScript puts the shorter span first, then
+    // orders by code. A binary expression extends beyond its left operand.
+    let binary = code == 2365 || code == 2367;
+    return if binary { (1 << 32) + code } else { code };
+}
+
 fn finish_directive_diagnostics(diagnostics: Diagnostics&, path: const u8[:], source: const u8[:],
                                  directives: const CommentDirective[:], lines: const i64[:],
                                  report_unused: bool) -> bool {
@@ -1924,10 +1929,13 @@ fn finish_directive_diagnostics(diagnostics: Diagnostics&, path: const u8[:], so
     }
 
     let entries = diagnostics.entries[..];
+    let messages = diagnostics.text[..];
     sort(retained) { a, b =>
         let left = entries[a].position.offset;
         let right = entries[b].position.offset;
-        left < right || (left == right && a < b)
+        let first = if left == right { diagnostic_sort_key(messages, entries[a]) } else { 0 };
+        let second = if left == right { diagnostic_sort_key(messages, entries[b]) } else { 0 };
+        left < right || (left == right && (first < second || (first == second && a < b)))
     }
     var text: u8[>..] = [];
     var failed = false;

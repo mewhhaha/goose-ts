@@ -13,6 +13,11 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "diagnostics_at_argument_position": strict_project("""\
+declare function consume(value: object): void;
+let input: boolean;
+consume(input);
+"""),
     "nonprimitive_scalar_targets": strict_project("""\
 declare const source: object;
 let flag = true;
