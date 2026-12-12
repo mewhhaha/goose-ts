@@ -13,6 +13,16 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "incomplete_accessor_signatures": strict_project("""\
+const a = { get item() };
+const b = { set value(x) };
+const c = { method(x: number): void };
+class C { get count(): number; }
+"""),
+    "object_missing_generator_name": strict_project("const obj = { *<T>() {} };\n"),
+    "class_missing_generator_name": strict_project("class C { *() {} }\n"),
+    "invalid_template_parameter": strict_project("function read(`test`);\n"),
+    "property_before_declaration": strict_project("const x = value. // incomplete\nvar y = 1;\n"),
     "literal_choices_and_overloads": strict_project("""\
 type Key = "up" | "down";
 declare function move(k: Key): void;

@@ -1477,7 +1477,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 name = advance(parser, source);
             }
             let generator = spells(source, name, "*");
-            if generator { name = advance(parser, source); }
+            if generator {
+                if !valid_method_name(source, parser.current) { return missing_identifier(parser, parser.current, name.end); }
+                name = advance(parser, source);
+            }
             name.line_break = line_break;
             if spells(source, name, "...") {
                 object_spread = true;
@@ -1504,7 +1507,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                         generator: generator, class_member: true, computed_key: key,
                         async_function: async_method, accessor: accessor,
                     };
-                    if !parse_function(parser, source, method) { return -1; }
+                    if !parse_function(parser, source, method, false, true) { return -1; }
                     method.method_body = method_function_expression(parser, method);
                     let method_index = parser.local_classes.len;
                     parser.local_classes.push(method);
@@ -1673,6 +1676,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if !optional { advance(parser, source); }
             let name = advance(parser, source);
             if name.kind != TokenKind.Identifier { return missing_identifier(parser, name, separator_end); }
+            if name.line_break && !parser.current.line_break && parser.current.kind == TokenKind.Identifier &&
+               (spells(source, name, "var") || spells(source, name, "let") || spells(source, name, "const") ||
+                spells(source, name, "function") || spells(source, name, "namespace") || spells(source, name, "class") ||
+                spells(source, name, "enum") || spells(source, name, "interface")) {
+                return syntax_error(parser, separator_end, "TS1003: Identifier expected.");
+            }
             left = add_expression(parser, Expression {
                 kind: ExpressionKind.Property, token: name, left: left, optional: optional,
             });
@@ -3589,7 +3598,13 @@ fn check_parameter_names(parser: Parser&, source: const u8[:], start: i64, end: 
     }
 }
 
-fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration&, optional_method: bool = false) -> bool {
+fn valid_method_name(source: const u8[:], token: Token) -> bool {
+    return token.kind == TokenKind.Identifier || token.kind == TokenKind.String ||
+           token.kind == TokenKind.Number || spells(source, token, "[");
+}
+
+fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration&, optional_method: bool = false,
+                  object_method: bool = false) -> bool {
     let previous_top_level_await = parser.top_level_await;
     let previous_static_block = parser.class_static_block;
     let previous_new_target = parser.new_target_allowed;
@@ -3644,7 +3659,12 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         } else if spells(source, name, "[") {
             pattern = parse_array_binding(parser, source, name, true, true, name.start);
             if pattern < 0 { return false; }
-        } else if name.kind != TokenKind.Identifier { return false; }
+        } else if name.kind != TokenKind.Identifier {
+            if name.kind == TokenKind.Number || name.kind == TokenKind.String || spells(source, name, "`") {
+                missing_identifier(parser, name, name.start);
+            }
+            return false;
+        }
         let binding_end = parser.locals.len;
         let optional = spells(source, parser.current, "?");
         if rest && optional { return false; }
@@ -3693,7 +3713,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     declaration.parameter_end = parser.parameters.len;
     if !spells(source, parser.current, ")") { return false; }
     check_parameter_names(parser, source, declaration.parameter_start, declaration.parameter_end);
-    advance(parser, source);
+    let close = advance(parser, source);
     declaration.type_start = parser.type_members.len;
     if spells(source, parser.current, ":") {
         advance(parser, source);
@@ -3701,6 +3721,21 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         if !parse_return_type(parser, source) { return false; }
     }
     declaration.type_end = if constructor { declaration.type_start } else { parser.type_members.len };
+    if (object_method || declaration.accessor != 0) && !declaration.ambient && declaration.abstract_start < 0 &&
+       !optional_method && (spells(source, parser.current, "}") || spells(source, parser.current, ";") ||
+                            (object_method && spells(source, parser.current, ","))) {
+        var end = close.end;
+        while end < parser.current.start {
+            let next = scan(source, end);
+            if next.start >= parser.current.start || next.end <= end { break; }
+            end = next.end;
+        }
+        if spells(source, parser.current, ";") { end = parser.current.end; }
+        // A missing method body is a grammar diagnostic. Its signature is
+        // still checked, including implicit any and unresolved return types.
+        parser.grammar.push(GrammarIssue { start: end - 1, code: 1005 });
+        declaration.ambient = true;
+    }
     if !declaration.ambient && !declaration.anonymous && declaration.accessor == 0 &&
        declaration.abstract_start < 0 && !optional_method &&
        !spells(source, parser.current, "{") &&
@@ -3728,6 +3763,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             return true;
         }
         return parser.current.kind == TokenKind.End || parser.current.line_break ||
+               (object_method && spells(source, parser.current, ",")) ||
                ((declaration.class_member || parser.global_augmentation || parser.namespace_body) &&
                 spells(source, parser.current, "}"));
     }
@@ -3954,7 +3990,13 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         }
         if auto_accessor { parser.has_decorator_syntax = true; }
         let generator = spells(source, name, "*");
-        if generator { name = advance(parser, source); }
+        if generator {
+            if !valid_method_name(source, parser.current) {
+                missing_identifier(parser, parser.current, name.end);
+                return false;
+            }
+            name = advance(parser, source);
+        }
         var accessor: u8 = 0;
         if (parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String ||
              parser.current.kind == TokenKind.Number || spells(source, parser.current, "[")) &&

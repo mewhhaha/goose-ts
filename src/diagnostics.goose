@@ -347,6 +347,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
     }
     append_diagnostic_position(message, path, position);
     match issue.code {
+        1005 => { message.text.append("TS1005: '{' expected.\n"); },
         2687 => {
             let name = scan(source, issue.first_name);
             message.text.append("TS2687: All declarations of '");

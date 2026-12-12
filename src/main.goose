@@ -23726,7 +23726,27 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     if expression.kind == ExpressionKind.ObjectMethod {
         let method .= checker.local_classes[expression.alternate];
-        if report && method.method_body >= 0 && (checker.track_reads || method.generator ||
+        if report && method.ambient {
+            if checker.no_implicit_any && method.accessor == 'g' && method.type_start == method.type_end {
+                seek_diagnostic(checker, source, method.name.start);
+                report_unannotated_ambient_getter(checker.diagnostics, path, checker.position, object_member_name(source, method.name));
+                checker.failed = true;
+            }
+            for parameter in checker.parameters[method.parameter_start..method.parameter_end] {
+                if checker.no_implicit_any && parameter.type_start == parameter.type_end && parameter.default_value < 0 {
+                    if method.accessor == 's' {
+                        seek_diagnostic(checker, source, method.name.start);
+                        report_unannotated_setter(checker.diagnostics, path, checker.position, object_member_name(source, method.name));
+                    }
+                    seek_diagnostic(checker, source, parameter.name.start);
+                    report_implicit_any_parameter(checker.diagnostics, path, checker.position,
+                                                  source[parameter.name.start..parameter.name.end], parameter.rest);
+                    checker.failed = true;
+                }
+                check_type_names(checker, source, path, parameter.type_start, parameter.type_end);
+            }
+            check_type_names(checker, source, path, method.type_start, method.type_end);
+        } else if report && method.method_body >= 0 && (checker.track_reads || method.generator ||
            (contextual_types.overload_context && imported_context.start >= 0)) {
             check_method_function(checker, source, path, declarations, expressions, owner, method, -1,
                                   context, imported_context, contextual_types);
