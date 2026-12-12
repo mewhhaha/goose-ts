@@ -532,6 +532,23 @@ CASES = {
         '    [...new Set(loose())].sort((left, right) => left - right);\n'
         '    [...new Set<any>(loose())].sort((left, right) => left - right);\n'
         '}\n',
+    "literal_overload_callback_types":
+        'interface Events<T> {\n'
+        '  on(key: string, cb: (...args: any[]) => void): void;\n'
+        '  on(key: "data", cb: (row: T) => void): void;\n'
+        '  on(key: "text", cb: (msg: string) => void): void;\n'
+        '}\n'
+        'interface Child<T> extends Events<T> {}\n'
+        'declare const events: Child<number>; const key = "data";\n'
+        'events.on(key, x => { const bad: string = x; });\n'
+        'events["on"]("text", x => { const bad: number = x; });\n'
+        'declare class Log<T> {\n'
+        '  read(k: "data", cb: (x: T) => void): void;\n'
+        '  read(k: "text", cb: (x: string) => void): void;\n'
+        '}\n'
+        'declare const log: Log<number>; log.read("data", x => { const bad: boolean = x; });\n'
+        'type Hooks<T> = { on: { (k: "data", cb: (x: T) => void): void; (k: "text", cb: (x: string) => void): void; } };\n'
+        'declare const hooks: Hooks<number>; hooks.on("data", x => { const bad: boolean = x; });\n',
     "aliased_typeof_assignment":
         'function stable(x: unknown) {\n'
         '  const isString = typeof x === "string";\n'

@@ -18592,15 +18592,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         contextual_types.declared_callback = false;
         var arity_error = CallbackArityError {};
         let explicit_callback = explicit_function >= 0 && expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow;
+        let keyed_callback = index > 0 && imported_context.start >= 0 && contextual_types.overload_context &&
+                             (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) &&
+                             expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow;
         if report && (context.start == context.end || explicit_callback) && imported_object.start == imported_object.end &&
-           imported_context.start < 0 && array_context.parameters == 0 && !call.construct && !call.spread_arguments &&
+           (imported_context.start < 0 || keyed_callback) && array_context.parameters == 0 && !call.construct && !call.spread_arguments &&
            (explicit_callback || (call.type_arguments > 0 && imported_origin >= 0) ||
             ((checker.has_class_binding || checker.imports.count > 0 || checker.aliases.count > 0) &&
              (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element)) ||
             (call.type_arguments == 0 && checker.imports.count > 0 && callee.kind == ExpressionKind.Leaf)) {
+            let previous = imported_context;
             arity_error = apply_declared_call_context(checker, source, owner, callee_index, call, index, argument.left,
                                                      if explicit_callback { explicit_function } else { imported_origin },
                                                      imported_context, contextual_types);
+            if keyed_callback && imported_context.start < 0 && arity_error.callable.file < 0 { imported_context = previous; }
         }
         let argument_expression = if report && !signature_known && !call.construct && !call.spread_arguments &&
                                      array_context.parameters == 0 && imported_context.start < 0 {

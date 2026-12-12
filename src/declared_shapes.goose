@@ -266,7 +266,17 @@ fn equivalent_declared_syntax(checker: Checker&, first: DeclaredType, second: De
            source[members[b.start].token.start..members[b.end - 1].token.end];
 }
 
-fn declared_class_member(checker: Checker&, view: DeclaredType, name: const u8[:], arity: i64, static: bool = false) -> DeclaredMember {
+fn matches_overload_key(checker: Checker&, file: i64, first: i64, last: i64, key: i64) -> bool {
+    if first < 0 || last != first + 1 { return false; }
+    let node .= declared_type_members(checker, file)[first];
+    let source = declared_type_source(checker, file);
+    let actual = checker.expressions[key].token;
+    return node.kind == TypeSyntaxKind.Name && node.token.kind == actual.kind && plain_discriminant_literal(source, node.token) &&
+           object_member_name(source, node.token) == object_member_name(declared_type_source(checker, checker.file_id), actual);
+}
+
+fn declared_class_member(checker: Checker&, view: DeclaredType, name: const u8[:], arity: i64,
+                         static: bool = false, key: i64 = -1) -> DeclaredMember {
     let declaration .= checker.all_declarations[view.owner];
     let parsed .= checker.parsed_files[view.file];
     let source = declared_type_source(checker, view.file);
@@ -286,13 +296,17 @@ fn declared_class_member(checker: Checker&, view: DeclaredType, name: const u8[:
         if object_member_name(source, member.name) != name { continue; }
         let method = member.function_declaration && member.accessor == 0;
         if method && arity < 0 { return DeclaredMember { present: true }; }
-        selected.present = true;
+        if key < 0 { selected.present = true; }
         if method {
             if has_overload && !member.overload_signature { break; }
             has_overload = has_overload || member.overload_signature;
             let parameters = checker.all_parameters[parsed.parameters.start + member.parameter_start..parsed.parameters.start + member.parameter_end];
             let first = if parameters.len > 0 && spells(source, parameters[0].name, "this") { 1 } else { 0 };
             if arity < max(0, member.minimum_arguments - first) || (!member.rest_parameter && arity > parameters.len - first) {
+                continue;
+            }
+            if key >= 0 && (first >= parameters.len || parameters[first].rest ||
+               !matches_overload_key(checker, view.file, parameters[first].type_start, parameters[first].type_end, key)) {
                 continue;
             }
         }
@@ -476,7 +490,8 @@ recursive fn declared_index_target(checker: Checker&, view: DeclaredType, remain
     return target;
 }
 
-recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const u8[:], arity: i64, remaining: i64) -> DeclaredMember {
+recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const u8[:], arity: i64,
+                             remaining: i64, key: i64 = -1) -> DeclaredMember {
     if remaining <= 0 { return DeclaredMember {}; }
     var view = resolve_declared_type(checker, input);
     let nonnull = nonnull_declared_type(checker, view);
@@ -485,12 +500,12 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
     }
     if view.file < 0 { return DeclaredMember {}; }
     if view.nominal && checker.all_declarations[view.owner].class_declaration {
-        let member = declared_class_member(checker, view, name, arity);
+        let member = declared_class_member(checker, view, name, arity, false, key);
         if member.present { return member; }
         let heritage = get(checker.class_heritage, view.owner);
         if heritage == null || heritage.base < 0 || checker.all_declarations[heritage.base].generic_count > 0 { return member; }
         let base = bind_declared_type(checker, view, heritage.base, Span { start: 0, end: 0 });
-        return declared_member(checker, base, name, arity, remaining - 1);
+        return declared_member(checker, base, name, arity, remaining - 1, key);
     }
     if view.syntax.start >= view.syntax.end { return DeclaredMember {}; }
     let nodes = declared_type_members(checker, view.file);
@@ -500,7 +515,7 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
        root.base_end > view.syntax.start && root.base_end + 2 <= view.syntax.end &&
        nodes[root.base_end].kind == TypeSyntaxKind.IndexSuffix {
         let target = declared_index_target(checker, view, remaining);
-        return declared_member(checker, target, name, arity, remaining - 1);
+        return declared_member(checker, target, name, arity, remaining - 1, key);
     }
     if !view.nominal && root.end < view.syntax.end && nodes[root.end].intersection {
         var next = root.end;
@@ -512,7 +527,7 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
         var at = view.syntax.start;
         while at < view.syntax.end {
             let end = nodes[at].end;
-            let piece = declared_member(checker, declared_type_slice(view, at, end), name, arity, remaining - 1);
+            let piece = declared_member(checker, declared_type_slice(view, at, end), name, arity, remaining - 1, key);
             if piece.present {
                 if selected.present { return DeclaredMember { present: true }; }
                 selected = piece;
@@ -530,8 +545,14 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
         let field .= nodes[index];
         if field.kind == TypeSyntaxKind.ObjectProperty && field.object_accessor != 's' &&
            object_member_name(source, field.token) == name {
+            var annotation = declared_type_slice(view, index + 1, field.end);
+            if key >= 0 {
+                let signature, _ = declared_call_signature(checker, annotation, 12, arity, key);
+                if signature.file < 0 { index = field.end; continue; }
+                annotation = signature;
+            }
             if selected.present { return DeclaredMember { present: true }; }
-            selected = DeclaredMember { annotation: declared_type_slice(view, index + 1, field.end),
+            selected = DeclaredMember { annotation: annotation,
                                         optional: field.optional, present: true };
         }
         index = field.end;
@@ -541,7 +562,7 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
         var base = view.syntax.start;
         while base < view.syntax.end && (nodes[base].kind == TypeSyntaxKind.Name ||
                  nodes[base].kind == TypeSyntaxKind.Generic || nodes[base].kind == TypeSyntaxKind.Qualified) {
-            let inherited = declared_member(checker, declared_type_slice(view, base, nodes[base].end), name, arity, remaining - 1);
+            let inherited = declared_member(checker, declared_type_slice(view, base, nodes[base].end), name, arity, remaining - 1, key);
             if inherited.present { return inherited; }
             base = nodes[base].end;
         }
@@ -575,7 +596,7 @@ fn declared_weak_object(checker: Checker&, owner: i64, syntax: Span) -> bool {
     return true;
 }
 
-fn declared_signature_fits(checker: Checker&, view: DeclaredType, arity: i64) -> bool {
+fn declared_signature_fits(checker: Checker&, view: DeclaredType, arity: i64, key: i64 = -1) -> bool {
     if arity < 0 { return true; }
     let nodes = declared_type_members(checker, view.file);
     let source = declared_type_source(checker, view.file);
@@ -588,6 +609,8 @@ fn declared_signature_fits(checker: Checker&, view: DeclaredType, arity: i64) ->
     while index < view.syntax.end && nodes[index].kind == TypeSyntaxKind.SignatureParameter {
         let parameter .= nodes[index];
         if !spells(source, parameter.token, "this") {
+            if key >= 0 && count == 0 && (parameter.rest ||
+               !matches_overload_key(checker, view.file, index + 1, parameter.end, key)) { return false; }
             if parameter.rest { return minimum <= arity; }
             count += 1;
             if !parameter.optional { minimum = count; }
@@ -598,7 +621,8 @@ fn declared_signature_fits(checker: Checker&, view: DeclaredType, arity: i64) ->
 }
 
 // Unsupported or competing call signatures cannot provide parameter context.
-recursive fn declared_call_signature(checker: Checker&, input: DeclaredType, remaining: i64, arity: i64) -> DeclaredType, bool {
+recursive fn declared_call_signature(checker: Checker&, input: DeclaredType, remaining: i64, arity: i64,
+                                     key: i64 = -1) -> DeclaredType, bool {
     if remaining == 0 { return DeclaredType {}, true; }
     let view = resolve_declared_type(checker, input);
     if view.file < 0 || view.syntax.start >= view.syntax.end { return DeclaredType {}, false; }
@@ -611,7 +635,7 @@ recursive fn declared_call_signature(checker: Checker&, input: DeclaredType, rem
             return DeclaredType {}, true;
         }
         if syntax.kind == TypeSyntaxKind.Function || syntax.kind == TypeSyntaxKind.GenericFunction {
-            return if !spells(source, syntax.token, "new") && declared_signature_fits(checker, view, arity) { view } else { DeclaredType {} }, false;
+            return if !spells(source, syntax.token, "new") && declared_signature_fits(checker, view, arity, key) { view } else { DeclaredType {} }, false;
         }
         if syntax.kind != TypeSyntaxKind.Object { return DeclaredType {}, true; }
     }
@@ -624,11 +648,11 @@ recursive fn declared_call_signature(checker: Checker&, input: DeclaredType, rem
                                       node.kind == TypeSyntaxKind.Qualified);
         var signature = DeclaredType {};
         if inherited {
-            let base, ambiguous = declared_call_signature(checker, field, remaining - 1, arity);
+            let base, ambiguous = declared_call_signature(checker, field, remaining - 1, arity, key);
             if ambiguous { return DeclaredType {}, true; }
             signature = base;
         } else if (node.kind == TypeSyntaxKind.Function || node.kind == TypeSyntaxKind.GenericFunction) &&
-                  !spells(source, node.token, "new") && declared_signature_fits(checker, field, arity) {
+                  !spells(source, node.token, "new") && declared_signature_fits(checker, field, arity, key) {
             signature = field;
         }
         if selected.file >= 0 && signature.file >= 0 &&
@@ -1379,7 +1403,18 @@ fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64
     let property = member_key(expressions, callee, true);
     if property.kind == TokenKind.End { return DeclaredType {}; }
     let receiver = declared_value_type(checker, source, owner, expressions[callee].left, 12);
-    let member = declared_member(checker, receiver, object_member_name(source, property), call.alternate, 12);
+    let name = object_member_name(source, property);
+    var member = DeclaredMember {};
+    if position > 0 && call.type_arguments == 0 {
+        let key = overload_literal_input(checker, source, owner, pipeline_argument(expressions, call, 0));
+        if key >= 0 && expressions[key].kind == ExpressionKind.Leaf && plain_discriminant_literal(source, expressions[key].token) {
+            member = declared_member(checker, receiver, name, call.alternate, 12, key);
+            if member.method < 0 && member.annotation.file >= 0 {
+                return signature_argument(checker, member.annotation, call.alternate, position);
+            }
+        }
+    }
+    if !member.present { member = declared_member(checker, receiver, name, call.alternate, 12); }
     if member.ambiguous_parameters { return DeclaredType {}; }
     let file = declaration_source_index(checker, member.method);
     if file < 0 { return DeclaredType {}; }
@@ -1736,7 +1771,11 @@ fn contextual_callable_argument(checker: Checker&, source: const u8[:], owner: i
                                 call: const Expression&, position: i64) -> DeclaredType {
     var value = imported_declared_value(checker, source, owner, callee, false);
     if value.file < 0 { value = declared_value_type(checker, source, owner, callee, 12); }
-    let view, signature = declared_callable_type(checker, value, call.alternate);
+    return signature_argument(checker, value, call.alternate, position);
+}
+
+fn signature_argument(checker: Checker&, value: DeclaredType, arity: i64, position: i64) -> DeclaredType {
+    let view, signature = declared_callable_type(checker, value, arity);
     if view.file < 0 || signature.generic_count > 0 { return DeclaredType {}; }
     let nodes = declared_type_members(checker, view.file);
     let text = declared_type_source(checker, view.file);
@@ -1770,7 +1809,7 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
     if origin >= 0 && (call.type_arguments > 0 || kind == ExpressionKind.Object) {
         annotation = contextual_function_argument(checker, owner, origin, call, position);
     }
-    if annotation.file < 0 && (checker.has_class_binding || checker.class_heritage.count > 0) &&
+    if annotation.file < 0 && (position > 0 || checker.has_class_binding || checker.class_heritage.count > 0) &&
        (checker.expressions[callee].kind == ExpressionKind.Property || checker.expressions[callee].kind == ExpressionKind.Element) {
         annotation = contextual_method_argument(checker, source, owner, callee, call, position);
     }
