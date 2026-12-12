@@ -13,6 +13,49 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "enum_object_receivers": strict_project("""\
+namespace Palette { export enum Color { Red, Blue } }
+const colors = Palette.Color;
+const red = colors.Red;
+colors.Green;
+function use(c: typeof Palette.Color) { return c.Red + c.Invalid; }
+const typed: typeof Palette.Color = Palette.Color;
+typed.Blue;
+let pending: typeof Palette.Color;
+pending.Red;
+pending = typed;
+pending.Blue;
+Palette.Color.Red.Blue;
+"""),
+    "primitive_member_errors": strict_project("""\
+function invalid(n: number, s: string, opt?: boolean) {
+    n.length;
+    n.toFixd();
+    s.lenght;
+    s.toFixed();
+    opt.name;
+    opt?.name;
+    n.toFixed(2);
+    s.toLocaleLowerCase();
+    s.slice(0).toUpperCase();
+}
+const greeting = "hi";
+greeting.nope;
+const mask = 1n;
+mask.invalid;
+[1, 2].map(n => n.length);
+function constrained<T extends number>(n: T) { return n.length; }
+function union(value: number | string) { return value.length; }
+"""),
+    "enum_member_receivers": strict_project("""\
+enum Color { Red, Blue }
+const red = Color.Red;
+red.toFixed();
+red.Blue;
+Color.Blue.Red;
+function read(color: Color) { return color.Blue; }
+function generic<T extends Color>(color: T) { return color.Red; }
+"""),
     "projected_property_access": strict_project("""\
 interface Item { title?: string; age: number; code: string }
 function details(item: Pick<Item, "title" | "code"> | null) {

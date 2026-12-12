@@ -993,7 +993,9 @@ fn declared_array_annotation(checker: Checker&, input: DeclaredType) -> Declared
 
 fn declared_primitive_type(checker: Checker&, input: DeclaredType) -> u8 {
     let view = resolve_declared_type(checker, input);
-    if view.file < 0 || view.syntax.start >= view.syntax.end { return TYPE_UNKNOWN; }
+    // A class's syntax span may contain only the type argument of its base.
+    // That argument describes the heritage, not the instance.
+    if view.file < 0 || view.nominal || view.syntax.start >= view.syntax.end { return TYPE_UNKNOWN; }
     let syntax = declared_type_members(checker, view.file);
     let source = declared_type_source(checker, view.file);
     if view.syntax.end == view.syntax.start + 1 && syntax[view.syntax.start].kind == TypeSyntaxKind.Name &&

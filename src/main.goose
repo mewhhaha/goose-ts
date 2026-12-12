@@ -2,6 +2,7 @@ import json;
 import os;
 import diagnostics;
 import comparisons;
+import primitive_members;
 import type_identity;
 import generic_assignments;
 import class_contracts;
@@ -14182,11 +14183,59 @@ fn enum_reverse_index(definition: const EnumDefinition?) -> bool {
            (definition.members.start == definition.members.end || (definition.types & TYPE_NUMBER) != 0);
 }
 
+fn enum_object_origin(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                      owner: i64, receiver: i64) -> i64 {
+    let origin = enum_value_origin(checker, source, expressions, owner, receiver);
+    if origin >= 0 || owner < 0 { return origin; }
+    let index = ungroup(expressions, receiver);
+    let value .= expressions[index];
+    if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return -1; }
+    let identifier = source[value.token.start..value.token.end];
+    let binding = local_reference(checker, index);
+    var first = 0;
+    var last = 0;
+    if binding >= 0 {
+        let local .= checker.locals[binding];
+        if local.binding_root >= 0 { return -1; }
+        first = local.type_start;
+        last = local.type_end;
+    } else {
+        if arrow_parameter(checker, source, expressions, owner, identifier) >= 0 { return -1; }
+        let parameter = find_parameter(checker, source, checker.declarations[owner], identifier);
+        if parameter >= 0 {
+            first = checker.parameters[parameter].type_start;
+            last = checker.parameters[parameter].type_end;
+        } else {
+            let symbol = get(checker.symbols, identifier);
+            if symbol == null { return -1; }
+            let declaration .= checker.declarations[symbol];
+            if declaration.function_declaration || declaration.class_declaration || declaration.binding_leaf { return -1; }
+            first = declaration.type_start;
+            last = declaration.type_end;
+        }
+    }
+    if first < last {
+        let query .= checker.type_members[first];
+        if query.kind != TypeSyntaxKind.Query || query.keyof || query.base_end != last { return -1; }
+        let name = source[query.token.start..query.token.end];
+        let local = if first + 1 == last { lexical_namespace_member(checker, source, name, false) }
+                    else { local_qualified_member(checker, source, checker.type_members, query.token, first + 1, last, false) };
+        if local >= 0 && checker.declarations[local].enum_declaration { return checker.declaration_base + local; }
+        if first + 1 == last {
+            let symbol = get(checker.symbols, name);
+            if symbol != null && checker.declarations[symbol].enum_declaration { return checker.declaration_base + symbol; }
+        }
+        return -1;
+    }
+    let initial = prior_const_initializer(checker, source, expressions, owner, index, value.token.start);
+    return if initial < 0 { -1 } else { enum_value_origin(checker, source, expressions, owner, initial) };
+}
+
 fn enum_member_reference(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                          owner: i64, index: i64) -> EnumReference {
     if !checker.has_enum_bindings { return EnumReference {}; }
     let expression .= expressions[index];
-    let origin = enum_value_origin(checker, source, expressions, owner, expression.left);
+    let origin = enum_object_origin(checker, source, expressions, owner, expression.left);
     let definition = get(checker.enum_definitions, origin);
     if definition == null { return EnumReference {}; }
     let key = member_key(expressions, index);
@@ -24062,6 +24111,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
        checker.has_enum_bindings {
         let member = enum_member_reference(checker, source, expressions, owner, index);
         if member.origin >= 0 {
+            // An alias of the enum object is an ordinary variable read.
+            if report && enum_value_origin(checker, source, expressions, owner, expression.left) < 0 {
+                check_expression(checker, source, path, declarations, expressions, owner, expression.left, true);
+            }
             var wide = TYPE_UNKNOWN;
             if expression.kind == ExpressionKind.Element && member_key(expressions, index, true).kind == TokenKind.End {
                 let types = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
@@ -24540,6 +24593,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                (left == TYPE_UNKNOWN || (left & TYPE_NULLISH) != 0) {
                 check_nullish_access(checker, source, path, declarations, expressions, owner, expression.left, root, left,
                                      receiver_annotation);
+            }
+            if expression.kind == ExpressionKind.Property && (left != TYPE_UNKNOWN ||
+               (root_kind == ExpressionKind.Leaf && checker.generic_start < checker.generic_end)) {
+                check_primitive_member(checker, source, path, owner, root, left & ~TYPE_NULLISH, token);
             }
         }
         let receiver = if expression.optional { left & ~TYPE_NULLISH } else { left };
@@ -29486,7 +29543,7 @@ recursive fn resolve_type_query(checker: Checker&, source: const u8[:],
     if checker.namespace_declarations.count > 0 && !syntax.keyof {
         let scoped = if child_start == syntax.base_end { lexical_namespace_member(checker, source, name, false) }
                      else { local_qualified_member(checker, source, members, token, child_start, syntax.base_end, false) };
-        if scoped >= 0 { return checker.values[scoped].annotation; }
+        if scoped >= 0 { return if declarations[scoped].enum_declaration { TYPE_UNKNOWN } else { checker.values[scoped].annotation }; }
     }
     let entry = get(checker.symbols, name);
     if entry == null {
