@@ -1,6 +1,15 @@
 enum RequestParameter { None, Input, Init }
 
-fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, annotation: Span, arrow: const Expression&) -> Span {
+struct QueryCallbackResult {
+    types: u8 = TYPE_UNKNOWN,
+    response: bool = false,
+    required: i64 = 0,
+    signature: const u8[:] = "",
+    parameters: Span = Span { start: 0, end: 0 },
+}
+
+fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, annotation: Span,
+                          arrow: const Expression&, result: QueryCallbackResult&) -> Span {
     let absent = Span { start: -1, end: -1 };
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
     if span.start >= span.end { return absent; }
@@ -21,6 +30,7 @@ fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, an
             if declaration.function_declaration {
                 if declaration.generic_count > 0 || checker.values[symbol].first_overload >= 0 { return absent; }
                 let first = runtime_parameters(source, checker.parameters, declaration);
+                result.types = ambient_primitive_type(source, checker.type_members, declaration.type_start, declaration.type_end);
                 for param in checker.parameters[first..declaration.parameter_end] {
                     var parameter = CallbackParameter { rest: param.rest };
                     set_callback_annotation(checker, source, Span { start: param.type_start, end: param.type_end },
@@ -30,6 +40,10 @@ fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, an
             } else {
                 var index = contextual_signature(checker, source, declaration.type_start, declaration.type_end);
                 if index < 0 { return absent; }
+                let signature = callable_annotation(checker, source, declaration.type_start, declaration.type_end);
+                if signature.returns.start < signature.returns.end {
+                    result.types = ambient_primitive_type(source, checker.type_members, signature.returns.start, signature.returns.end);
+                }
                 while index < declaration.type_end && checker.type_members[index].kind == TypeSyntaxKind.SignatureParameter {
                     let param .= checker.type_members[index];
                     var parameter = CallbackParameter { rest: param.rest };
@@ -44,26 +58,38 @@ fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, an
     if name == "fetch" && (standard_web_declaration(checker, name, "/@types/node/web-globals/fetch.d.ts", true) ||
                             ((checker.libraries & LIB_WORKER) != 0 && !global_binding(checker, name).has_value)) {
         checker.has_request_context = true;
+        result.response = true;
+        result.signature = if checker.strict_null_checks {
+            "(input: URL | RequestInfo, init?: RequestInit | undefined) => Promise<Response>"
+        } else { "(input: URL | RequestInfo, init?: RequestInit) => Promise<Response>" };
         checker.imported_context_types.push(CallbackParameter { request: RequestParameter.Input });
         checker.imported_context_types.push(CallbackParameter { request: RequestParameter.Init });
     } else {
         if !standard_value(checker.libraries, name) || global_binding(checker, name).has_value { return absent; }
         if name == "parseInt" || name == "parseFloat" {
+            result.types = TYPE_NUMBER;
+            result.signature = if name == "parseFloat" { "(string: string) => number" }
+                               else if checker.strict_null_checks { "(string: string, radix?: number | undefined) => number" }
+                               else { "(string: string, radix?: number) => number" };
             checker.imported_context_types.push(CallbackParameter { types: TYPE_STRING });
             if name == "parseInt" { checker.imported_context_types.push(CallbackParameter { types: TYPE_NUMBER | TYPE_UNDEFINED }); }
         } else if name == "isNaN" || name == "isFinite" {
+            result.types = TYPE_BOOLEAN;
+            result.signature = "(number: number) => boolean";
             checker.imported_context_types.push(CallbackParameter { types: TYPE_NUMBER });
         } else if name == "setTimeout" || name == "setInterval" {
             checker.imported_context_types.push(CallbackParameter {});
             checker.imported_context_types.push(CallbackParameter { types: TYPE_NUMBER | TYPE_UNDEFINED });
             checker.imported_context_types.push(CallbackParameter { rest: true, array: true });
         } else {
-            let types, _ = primitive_conversion_signature(name);
+            let types, returns = primitive_conversion_signature(name);
             if types == TYPE_UNKNOWN { return absent; }
+            result.types = returns;
             checker.imported_context_types.push(CallbackParameter { types: types });
         }
     }
     let end = checker.imported_context_types.len;
+    result.parameters = Span { start: start, end: end };
     if !checker.imported_context_types[end - 1].rest {
         var next = arrow.right;
         var required = 0;
@@ -72,7 +98,7 @@ fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, an
             if !parameter.rest && !parameter.optional && parameter.default_value < 0 { required += 1; }
             next = parameter.right;
         }
-        if required > end - start { return absent; }
+        if required > end - start { result.required = required; return absent; }
     }
     return Span { start: start, end: end };
 }
@@ -160,4 +186,106 @@ fn request_property(checker: Checker&, source: const u8[:], path: const u8[:], o
         checker.failed = true;
     }
     return TYPE_UNKNOWN;
+}
+
+fn append_query_arrow(checker: Checker&, source: const u8[:], arrow: const Expression&,
+                      result: QueryCallbackResult, returns: const u8[:], display: Diagnostics&) -> bool {
+    var next = arrow.right;
+    var slot = result.parameters.start;
+    display.text.push('(');
+    while next >= 0 {
+        let parameter .= checker.expressions[next];
+        if parameter.binding >= 0 || parameter.rest || parameter.left != parameter.alternate ||
+           parameter.default_value >= 0 || parameter.optional { return false; }
+        if next != arrow.right { display.text.append(", "); }
+        append_token(source, parameter.token, display.text);
+        display.text.append(": ");
+        if result.required > 0 { display.text.append("any"); }
+        else {
+            if slot >= result.parameters.end { return false; }
+            let context .= checker.imported_context_types[slot];
+            if context.request == RequestParameter.Input { display.text.append("URL | RequestInfo"); }
+            else if context.request == RequestParameter.Init {
+                display.text.append(if checker.strict_null_checks { "RequestInit | undefined" } else { "RequestInit" });
+            } else { append_type(display, context.types); }
+        }
+        next = parameter.right;
+        slot += 1;
+    }
+    display.text.append(") => ");
+    display.text.append(returns);
+    return true;
+}
+
+fn check_query_callback_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               index: i64, inferred: u8, result: QueryCallbackResult) {
+    if result.types == TYPE_VOID || inferred == TYPE_NEVER { return; }
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    let concise = arrow.body < 0;
+    var actual = inferred;
+    var promise = arrow.async_function;
+    var response = false;
+    if concise && actual == TYPE_UNKNOWN {
+        var value = ungroup(expressions, arrow.left);
+        let expression .= expressions[value];
+        if expression.kind == ExpressionKind.Call && !expression.construct {
+            let known, resolved = promise_callback_receiver(checker, source, checker.declarations, expressions, owner, value);
+            if known {
+                promise = true;
+                actual = resolved;
+                if expression.right >= 0 && spells(source, expressions[expression.left].token, "resolve") {
+                    value = ungroup(expressions, expressions[expression.right].left);
+                }
+            }
+        }
+        let call .= expressions[value];
+        response = call.kind == ExpressionKind.Call && call.construct &&
+                   standard_static_receiver(checker, source, checker.declarations, expressions, owner, call.left, "Response");
+    }
+    if actual == TYPE_NEVER || (actual == TYPE_UNKNOWN && !response) ||
+       (!checker.strict_null_checks && actual != TYPE_UNKNOWN && (actual & ~TYPE_NULLISH) == 0) { return; }
+    let mismatch = if result.response { !promise || !response }
+                   else { promise || response || !assignable(actual, result.types, checker.strict_null_checks) };
+    if !mismatch && result.required == 0 { return; }
+    var returns = Diagnostics {};
+    if promise { returns.text.append("Promise<"); }
+    if response { returns.text.append("Response"); } else { append_type(returns, actual); }
+    if promise { returns.text.push('>'); }
+    let expected = if result.response { "Promise<Response>" } else { primitive_name(result.types) };
+    if concise && mismatch {
+        let offset = expression_start(expressions, arrow.left);
+        if response && result.response {
+            seek_diagnostic(checker, source, offset);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2739: Type 'Response' is missing the following properties from type 'Promise<Response>': then, catch, [Symbol.toStringTag], finally\n");
+            checker.failed = true;
+            return;
+        }
+        report_assignment_difference(checker, source, path, offset, returns.text, expected, false);
+        if promise && result.response {
+            checker.diagnostics.text.append("  Type '");
+            append_type(checker.diagnostics, actual);
+            checker.diagnostics.text.append("' is not assignable to type 'Response'.\n");
+        }
+        return;
+    }
+    let declaration .= checker.declarations[owner];
+    if result.signature.len == 0 || declaration.initializer < 0 || ungroup(expressions, declaration.initializer) != index { return; }
+    var display = Diagnostics {};
+    if !append_query_arrow(checker, source, arrow, result, returns.text, display) { return; }
+    report_assignment_difference(checker, source, path, declaration.name.start, display.text, result.signature, false);
+    if result.required > 0 {
+        checker.diagnostics.text.append("  Target signature provides too few arguments. Expected ");
+        format(checker.diagnostics.text, result.required);
+        checker.diagnostics.text.append(" or more, but got ");
+        format(checker.diagnostics.text, result.parameters.end - result.parameters.start);
+        checker.diagnostics.text.append(".\n");
+    } else {
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(returns.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(expected);
+        checker.diagnostics.text.append("'.\n");
+    }
 }

@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "query_callback_returns_and_arity": strict_project("""\
+function original(x: number): number { return x; }
+const invalid: typeof original = x => "wrong";
+const parse: typeof parseFloat = text => { return true; };
+const invalidRequest: typeof fetch = (a, b) => 42;
+const wrongAsync: typeof fetch = async (input, init) => "text";
+const wrongPromise: typeof fetch = (input, init) => Promise.resolve(1);
+const missingPromise: typeof fetch = (input, init) => new Response();
+const tooMany: typeof fetch = async (input, init, more) => new Response();
+const valid: typeof fetch = (input, init) => Promise.resolve(new Response());
+"""),
     "callback_value_queries": strict_project("""\
 function original(a: number, b: string) {}
 const copy: typeof original = (a, b) => {

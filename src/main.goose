@@ -18257,6 +18257,7 @@ fn expression_start(expressions: const Expression[:], index: i64) -> i64 {
     var current = index;
     loop {
         let expression .= expressions[current];
+        if expression.kind == ExpressionKind.Call && expression.construct { return expression.token.start; }
         if expression.kind == ExpressionKind.Call || expression.kind == ExpressionKind.TaggedTemplate ||
            expression.kind == ExpressionKind.Binary || expression.kind == ExpressionKind.Instantiation ||
            expression.kind == ExpressionKind.Assignment ||
@@ -24433,8 +24434,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if callback_context.start < 0 && contextual_start < 0 && context.start < context.end {
             callback_context = annotated_declared_callback(checker, owner, context, declared_context);
         }
+        var query_result = QueryCallbackResult {};
         if callback_context.start < 0 && contextual_start < 0 && context.start < context.end {
-            callback_context = query_callback_context(checker, source, owner, context, expression);
+            callback_context = query_callback_context(checker, source, owner, context, expression, query_result);
         }
         if callback_context.start < 0 && checker.initializer_contexts.count > 0 {
             let initializer = get(checker.initializer_contexts, index);
@@ -24604,6 +24606,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
             }
+        }
+        if !expression.generator && expression.type_start == expression.type_end &&
+           (query_result.types != TYPE_UNKNOWN || query_result.response) {
+            check_query_callback_result(checker, source, path, owner, index, return_types, query_result);
         }
         if !expression.generator && expression.type_start == expression.type_end &&
            (expression.async_function || expression.generic_start == expression.generic_end) {
