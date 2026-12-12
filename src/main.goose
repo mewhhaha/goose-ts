@@ -26433,7 +26433,8 @@ fn check_numeric_operand(checker: Checker&, source: const u8[:], path: const u8[
 
 recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: const u8[:],
                                 declarations: const Declaration[:], expressions: const Expression[:],
-                                owner: i64, expression: const Expression&, report: bool, left: u8) -> u8 {
+                                owner: i64, expression: const Expression&, report: bool, left_type: u8) -> u8 {
+    let left = operand_types(left_type, checker.strict_null_checks);
     let token = expression.token;
     let precedence = binary_precedence(source, token);
     let bitwise = precedence >= PRECEDENCE_BITWISE_OR && precedence <= PRECEDENCE_BITWISE_AND;
@@ -26442,13 +26443,14 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     if report && shift_or_bitwise && !arithmetic_operand(left) && left != TYPE_UNKNOWN {
         if bitwise && left == TYPE_BOOLEAN {
             let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, false);
-            boolean_bitwise = right == TYPE_BOOLEAN;
+            boolean_bitwise = operand_types(right, checker.strict_null_checks) == TYPE_BOOLEAN;
         }
         if !boolean_bitwise {
             check_arithmetic_operand(checker, source, path, expressions, expression.left, left, 2362);
         }
     }
-    let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
+    let right_type = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
+    let right = operand_types(right_type, checker.strict_null_checks);
     if report && (precedence == PRECEDENCE_RELATIONAL || shift_or_bitwise || precedence >= PRECEDENCE_ADDITIVE) &&
        (left == TYPE_UNKNOWN || right == TYPE_UNKNOWN || (!shift_or_bitwise && ((left | right) & TYPE_NULLISH) != 0)) {
         let addition = spells(source, token, "+");
@@ -26517,17 +26519,16 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
         let relational = precedence == PRECEDENCE_RELATIONAL;
         let a = left & ~TYPE_NULLISH;
         let b = right & ~TYPE_NULLISH;
-        let primitives = TYPE_NUMBER | TYPE_BOOLEAN | TYPE_STRING | TYPE_BIGINT | TYPE_VOID;
-        if report && (a & primitives) != 0 && (b & primitives) != 0 && (a & (a - 1)) == 0 && (b & (b - 1)) == 0 &&
-           (if relational { a != b && !mixed_bigint(a, b) } else { ((a | b) & (TYPE_BOOLEAN | TYPE_VOID)) != 0 }) {
-            seek_diagnostic(checker, source, expression_start(expressions, expression.left));
-            report_incompatible_operator(checker.diagnostics, path, checker.position, source[token.start..token.end],
-                                         primitive_name(a), primitive_name(b));
-            checker.failed = true;
+        if report && incompatible_primitive_operator(a, b, relational) {
+            incompatible_operands(checker, source, path, owner, expression, a, b, false);
         }
         if relational { return TYPE_BOOLEAN; }
         if report && !checker.strict_null_checks && ((left | right) & TYPE_NULLISH) != 0 &&
-           left != TYPE_UNKNOWN && right != TYPE_UNKNOWN && (left & (left - 1)) == 0 && (right & (right - 1)) == 0 {
+           left != TYPE_UNKNOWN && right != TYPE_UNKNOWN {
+            if (left & (left - 1)) != 0 || (right & (right - 1)) != 0 {
+                incompatible_operands(checker, source, path, owner, expression, left, right, false);
+                return TYPE_UNKNOWN;
+            }
             let l = bigint_operand_name(source, expressions, expression.left, left, true);
             let r = bigint_operand_name(source, expressions, expression.right, right, true);
             seek_diagnostic(checker, source, expression_start(expressions, expression.left));

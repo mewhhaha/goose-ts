@@ -1440,6 +1440,18 @@ CASES = {
                                     '    value |= globalThis.BigInt(4);\n'
                                     '    return value++;\n'
                                     '}\n',
+    "mixed_literal_overlap":
+        'type Flag = "active" | 2 | true;\n'
+        'function check(x: Flag, y: string | 1) {\n'
+        '  x === "unknown"; 0 === x; x !== false; y === 0;\n'
+        '  x === "active"; 2 === x; x !== true; y === 1; y === "unknown";\n'
+        '}\n',
+    "union_operator_compatibility":
+        'type Key = string | number;\n'
+        'function check(key: Key, a: string | number, b: boolean | number, n: number | bigint) {\n'
+        '  key > 0; a > 0; a < b; a === false; key !== true; a + 0; a + ""; n > 1; n + 1;\n'
+        '  if (typeof a === "number") { a > 0; a + 0; }\n'
+        '}\n',
     "bigint_operator_errors": 'export const mixed = 1n + 2;\n'
                               'export const unsigned = 1n >>> 2n;\n'
                               'export const conversion: number = BigInt(false);\n'
@@ -4615,6 +4627,18 @@ export const deliberate = Effect.gen(function* () {
                 '}\n'
                 'export function optionalProperty(entry: model.Entry): Result {\n'
                 '    switch (entry.status) { case "done": return { id: 1 }; }\n'
+                '}\n',
+        },
+    ),
+    "union_operator_loose_nulls": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strictNullChecks":false},"files":["input.ts"]}',
+            "input.ts":
+                'type Key = number | string | null;\n'
+                'function check(key: Key, a: string | number | undefined) {\n'
+                '  key > 0; a !== false; a + null; a > undefined; key + ""; a > "";\n'
                 '}\n',
         },
     ),

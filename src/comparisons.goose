@@ -61,7 +61,7 @@ fn comparison_annotation(checker: Checker&, source: const u8[:], owner: i64, inp
     let value .= checker.expressions[ungroup(checker.expressions, input)];
     let literal .= checker.expressions[ungroup(checker.expressions, other)];
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier ||
-       literal.kind != ExpressionKind.Leaf || (literal.token.kind != TokenKind.String && literal.token.kind != TokenKind.Number) {
+       literal.kind != ExpressionKind.Leaf || (literal_type(source, literal.token) & ~TYPE_NULLISH) == 0 {
         return Span { start: 0, end: 0 };
     }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
@@ -191,34 +191,106 @@ fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input:
     return comparison_token(source, literal.token, display);
 }
 
+// Widen literal constituents for operator diagnostics. A named union keeps
+// its alias when neither widening nor a flow guard changed the constituents.
+fn operand_alias(checker: Checker&, source: const u8[:], owner: i64, input: i64, types: u8) -> i64 {
+    let node .= checker.expressions[ungroup(checker.expressions, input)];
+    if (types & (types - 1)) != 0 && (types & TYPE_BOOLEAN) == 0 &&
+       node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+        if first >= 0 && last == first + 1 {
+            let span = contextual_type_span(checker, source, first, last);
+            var declared = TYPE_UNKNOWN;
+            for i in span.start..span.end {
+                let part .= checker.type_members[i];
+                let kind = primitive_type(source, part.token);
+                if part.kind != TypeSyntaxKind.Name || part.end != i + 1 || part.intersection || kind == TYPE_UNKNOWN {
+                    declared = TYPE_UNKNOWN;
+                    break;
+                }
+                declared |= kind;
+            }
+            if operand_types(declared, checker.strict_null_checks) == types { return first; }
+        }
+    }
+    return -1;
+}
+
+fn incompatible_operands(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         expression: const Expression&, left: u8, right: u8, equality: bool) {
+    let first = operand_alias(checker, source, owner, expression.left, left);
+    let second = operand_alias(checker, source, owner, expression.right, right);
+    var a = Diagnostics {};
+    var b = Diagnostics {};
+    if first < 0 { append_type(a, left); } else { append_token(source, checker.type_members[first].token, a.text); }
+    if second < 0 { append_type(b, right); } else { append_token(source, checker.type_members[second].token, b.text); }
+    seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
+    if equality {
+        report_disjoint_comparison(checker.diagnostics, path, checker.position, a.text, b.text);
+    } else {
+        let token = expression.token;
+        report_incompatible_operator(checker.diagnostics, path, checker.position, source[token.start..token.end], a.text, b.text);
+    }
+    checker.failed = true;
+}
+
+fn operand_types(types: u8, strict_null_checks: bool) -> u8 {
+    let defined = types & ~TYPE_NULLISH;
+    return if strict_null_checks || defined == TYPE_UNKNOWN { types } else { defined };
+}
+
+fn incompatible_primitive_operator(a: u8, b: u8, relational: bool) -> bool {
+    let numeric = TYPE_NUMBER | TYPE_BIGINT;
+    let primitives = numeric | TYPE_BOOLEAN | TYPE_STRING | TYPE_VOID;
+    if a == TYPE_UNKNOWN || b == TYPE_UNKNOWN || ((a | b) & ~primitives) != 0 { return false; }
+    if relational {
+        // A numeric operand requires all possibilities on the other side
+        // to be numeric too. Other comparisons need overlapping types.
+        let left_numeric = (a & ~numeric) == 0;
+        let right_numeric = (b & ~numeric) == 0;
+        if left_numeric || right_numeric { return left_numeric != right_numeric; }
+        return (a & b) == 0;
+    }
+    if a == TYPE_STRING || b == TYPE_STRING { return false; }
+    return a != b || (a != TYPE_NUMBER && a != TYPE_BIGINT);
+}
+
 fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           expression: const Expression&, left: u8, right: u8) {
     let allowed = TYPE_NUMBER | TYPE_BOOLEAN | TYPE_STRING | TYPE_BIGINT;
-    if (left == TYPE_UNKNOWN && right == TYPE_UNKNOWN) || ((left | right) & ~allowed) != 0 ||
-       (left != 0 && (left & (left - 1)) != 0) || (right != 0 && (right & (right - 1)) != 0) { return; }
+    if (left & allowed) != 0 && (right & allowed) != 0 && (left & right) == 0 &&
+       ((left | right) & ~(allowed | TYPE_NULLISH)) == 0 {
+        incompatible_operands(checker, source, path, owner, expression, left, right, true);
+        return;
+    }
+    if (left == TYPE_UNKNOWN && right == TYPE_UNKNOWN) || ((left | right) & ~allowed) != 0 { return; }
+    let mixed = (left != 0 && (left & (left - 1)) != 0) || (right != 0 && (right & (right - 1)) != 0);
+    if mixed && (left & right) == 0 { return; }
     let a_type = comparison_annotation(checker, source, owner, expression.left, expression.right);
     let b_type = comparison_annotation(checker, source, owner, expression.right, expression.left);
     var a = Diagnostics {};
     var b = Diagnostics {};
-    if left == right || left == TYPE_UNKNOWN || right == TYPE_UNKNOWN {
-        let left_known = comparison_literal(checker, source, owner, expression.left, a_type, a);
-        let right_known = comparison_literal(checker, source, owner, expression.right, b_type, b);
-        if !left_known && !right_known { return; }
+    let left_known = comparison_literal(checker, source, owner, expression.left, a_type, a);
+    let right_known = comparison_literal(checker, source, owner, expression.right, b_type, b);
+    if !left_known && !right_known { return; }
+    if mixed {
+        if !left_known && !disjoint_mixed_union(checker, source, owner, ungroup(checker.expressions, expression.left),
+                                                a_type, b.text, right, a) { return; }
+        if !right_known && !disjoint_mixed_union(checker, source, owner, ungroup(checker.expressions, expression.right),
+                                                 b_type, a.text, left, b) { return; }
+    } else {
         if !left_known && !disjoint_literal_union(checker, source, owner, expression.left, expression.right, a_type, a) { return; }
         if !right_known && !disjoint_literal_union(checker, source, owner, expression.right, expression.left, b_type, b) { return; }
-        if a.text == b.text { return; }
-    } else {
-        append_type(a, left);
-        append_type(b, right);
     }
+    if a.text == b.text { return; }
     seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
     report_disjoint_comparison(checker.diagnostics, path, checker.position, a.text, b.text);
     checker.failed = true;
 }
 
-// A literal in a switch type keeps case labels narrow, even across primitive
-// kinds. Broad constituents absorb matching labels before formatting TS2678.
-fn disjoint_switch_union(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span,
+// Broad constituents absorb matching literals before the remaining
+// alternatives are formatted for a case label or equality comparison.
+fn disjoint_mixed_union(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span,
                          value: const u8[:], actual: u8, display: Diagnostics&) -> bool {
     if annotation.start < 0 || annotation.start >= annotation.end { return false; }
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
@@ -329,7 +401,7 @@ fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], 
         append_token(source, branch.token, supplied.text);
     } else if fixed && literal {
         if expected.text == supplied.text || left == TYPE_UNKNOWN || right == TYPE_UNKNOWN { return; }
-    } else if fixed || !literal || !disjoint_switch_union(checker, source, owner, ungroup(expressions, input),
+    } else if fixed || !literal || !disjoint_mixed_union(checker, source, owner, ungroup(expressions, input),
                                                          annotation, supplied.text, right, expected) {
         if left == TYPE_UNKNOWN || right == TYPE_UNKNOWN || (left & right) != 0 { return; }
         if !fixed { append_type(expected, left); }
