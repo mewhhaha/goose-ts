@@ -473,6 +473,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2393 => { message.text.append("TS2393: Duplicate function implementation.\n"); },
         1262 => { message.text.append("TS1262: Identifier expected. 'await' is a reserved word at the top-level of a module.\n"); },
         1359 => { message.text.append("TS1359: Identifier expected. 'await' is a reserved word that cannot be used here.\n"); },
+        2524 => { message.text.append("TS2524: 'await' expressions cannot be used in a parameter initializer.\n"); },
         18010 => { message.text.append("TS18010: An accessibility modifier cannot be used with a private identifier.\n"); },
         18012 => { message.text.append("TS18012: '#constructor' is a reserved word.\n"); },
         18016 => { message.text.append("TS18016: Private identifiers are not allowed outside class bodies.\n"); },

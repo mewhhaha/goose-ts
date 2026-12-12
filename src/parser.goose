@@ -441,6 +441,7 @@ root struct Parser {
     has_flow: bool = false,
     has_exponent: bool = false,
     await_allowed: bool = false,
+    await_parameter: bool = false,
     top_level_await: bool = false,
     yield_allowed: bool = false,
     new_target_allowed: bool = false,
@@ -1149,6 +1150,17 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
     });
 }
 
+fn parse_parameter_initializer(parser: Parser&, source: const u8[:], async_function: bool) -> i64 {
+    let enclosing = parser.await_allowed;
+    let parameter = parser.await_parameter;
+    parser.await_allowed = async_function;
+    parser.await_parameter = async_function;
+    let value = parse_expression(parser, source, 1);
+    parser.await_allowed = enclosing;
+    parser.await_parameter = parameter;
+    return value;
+}
+
 recursive fn check_async_binding(parser: Parser&, source: const u8[:], name: Token, pattern: i64 = -1) {
     if pattern < 0 {
         if spells(source, name, "await") { parser.grammar.push(GrammarIssue { start: name.start, code: 1359 }); }
@@ -1459,7 +1471,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             var default_value = -1;
             if !bare_arrow && spells(source, parser.current, "=") {
                 advance(parser, source);
-                default_value = parse_expression(parser, source, 1);
+                default_value = parse_parameter_initializer(parser, source, async_function);
                 if default_value < 0 { return -1; }
             }
             check_parameter_order(parser, order, name, rest, optional, default_value >= 0);
@@ -1495,6 +1507,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             advance(parser, source);
         }
         let previous_await = parser.await_allowed;
+        let previous_parameter = parser.await_parameter;
+        parser.await_parameter = false;
         let previous_yield = parser.yield_allowed;
         parser.await_allowed = async_function;
         parser.yield_allowed = generator;
@@ -1505,6 +1519,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         let body = if signature { -1 } else if block_body { parse_function_body(parser, source) }
                    else { parse_expression(parser, source, 1, allow_in) };
         parser.await_allowed = previous_await;
+        parser.await_parameter = previous_parameter;
         parser.yield_allowed = previous_yield;
         parser.top_level_await = previous_top_level_await;
         parser.class_static_block = previous_static_block;
@@ -1724,6 +1739,9 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
     } else if unary_operator(source, first) || (spells(source, first, "await") &&
               (parser.await_allowed || ((parser.top_level_await || parser.class_static_block) &&
                                        await_operand_follows(source, parser.current)))) {
+        if parser.await_parameter && spells(source, first, "await") {
+            parser.grammar.push(GrammarIssue { start: first.start, code: 2524 });
+        }
         let operand = parse_expression(parser, source, PRECEDENCE_UNARY);
         if operand < 0 { return -1; }
         left = add_expression(parser, Expression {
@@ -2973,8 +2991,12 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     };
     if name.kind != TokenKind.Identifier { return binding, false; }
     if source[name.start] == '#' {
-        parser.recovered.push(ParseIssue { start: name.start,
-            message: "TS18029: Private identifiers are not allowed in variable declarations." });
+        if spells(source, keyword, "let") {
+            parser.recovered.push(ParseIssue { start: keyword.start, message: "TS1440: Variable declaration not allowed at this location." });
+        } else {
+            parser.recovered.push(ParseIssue { start: name.start,
+                message: "TS18029: Private identifiers are not allowed in variable declarations." });
+        }
     }
     if !parser.current.line_break && spells(source, parser.current, "!") {
         binding.assignment_assertion = advance(parser, source).start;
@@ -3611,13 +3633,19 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
     });
 }
 
+fn let_declaration_follows(source: const u8[:], keyword: Token) -> bool {
+    let next = scan(source, keyword.end);
+    if next.kind == TokenKind.Identifier { return !reserved_binding_name(source[next.start..next.end]); }
+    return spells(source, next, "[") || spells(source, next, "{");
+}
+
 fn parse_simple_statement(parser: Parser&, source: const u8[:], allow_local: bool,
                            for_initializer: bool = false, allow_comma: bool = false, ambient: bool = false) -> i64 {
     let token = parser.current;
     let resource = if allow_local { resource_declaration_kind(source, token, for_initializer) } else { ResourceKind.None };
     let variable = spells(source, token, "var");
     let function_scoped = variable && parser.function_variable_scope;
-    let lexical = spells(source, token, "let") && (for_initializer || !scan_spells(source, token.end, ";"));
+    let lexical = spells(source, token, "let") && (for_initializer || let_declaration_follows(source, token));
     if allow_local && (resource != ResourceKind.None || lexical || spells(source, token, "const") ||
        ((for_initializer || function_scoped) && variable)) {
         if function_scoped {
@@ -4116,7 +4144,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         var default_value = -1;
         if spells(source, parser.current, "=") {
             advance(parser, source);
-            default_value = parse_expression(parser, source, 1);
+            default_value = parse_parameter_initializer(parser, source, declaration.async_function);
             if default_value < 0 { return false; }
         }
         check_parameter_order(parser, order, name, rest, optional, default_value >= 0);
@@ -4210,6 +4238,8 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         return false;
     }
     let previous_await = parser.await_allowed;
+    let previous_parameter = parser.await_parameter;
+    parser.await_parameter = false;
     let previous_yield = parser.yield_allowed;
     parser.await_allowed = declaration.async_function;
     parser.yield_allowed = declaration.generator;
@@ -4222,6 +4252,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         parser.grammar.push(GrammarIssue { start: declaration.name.start, code: 2378 });
     }
     parser.await_allowed = previous_await;
+    parser.await_parameter = previous_parameter;
     parser.yield_allowed = previous_yield;
     parser.top_level_await = previous_top_level_await;
     parser.class_static_block = previous_static_block;
@@ -5063,7 +5094,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
        !declare_modifier && !spells(source, first, "function") && !starts_async &&
        !type_alias && !spells(source, first, "interface") && !spells(source, first, "class") && !abstract_declaration && !quoted_module &&
        !spells(source, first, "const") && !spells(source, first, "enum") &&
-       (!spells(source, first, "let") || scan_spells(source, first.end, ";")) && !spells(source, first, "var") &&
+       (!spells(source, first, "let") || !let_declaration_follows(source, first)) && !spells(source, first, "var") &&
        resource_declaration_kind(source, first) == ResourceKind.None {
         let local_start = parser.locals.len;
         let body = parse_function_body(parser, source);

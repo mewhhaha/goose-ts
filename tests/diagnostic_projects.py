@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "let_expression_and_iteration_bindings": strict_project("""\
+let = 1;
+for (let let of [1]) {}
+for (var let in [1]) {}
+for (const let in [1]) {}
+function f() { let(1); }
+let
+"""),
+    "async_parameter_missing_operand": strict_project("async function f(a = await) {}\n"),
+    "async_parameter_await_expression": strict_project("""\
+async function f(a = await Promise.resolve(1)) {}
+const arrow = async (value = await 1) => value;
+async function nested(fn = async () => await 1) {}
+"""),
     "module_await_bindings": strict_project("""\
 export {};
 const { value: await } = { value: 1 };

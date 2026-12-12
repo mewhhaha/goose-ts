@@ -27069,7 +27069,8 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                 expected = TYPE_UNKNOWN;
             }
         }
-        let code = if token.start < binding.initialization_end && runs_in_current_flow(checker, checker.local_states[local].function_expression) { 2448 } else { 0 };
+        let code = if !binding.function_scoped && token.start < binding.initialization_end &&
+                      runs_in_current_flow(checker, checker.local_states[local].function_expression) { 2448 } else { 0 };
         return expected, code;
     }
     let parameter = find_parameter(checker, source, declarations[owner], name);
@@ -27848,6 +27849,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         expected, code = assignment_target(checker, source, declarations, expressions, owner, target_index, accessor_target);
     }
     let reads_target = operator != '=' && code != 2630;
+    if report && !reads_target && target_expression.kind == ExpressionKind.Leaf {
+        check_strict_identifier(checker, source, path, owner, target_expression.token, true);
+    }
     if report && property && optional_assignment_target(expressions, target_index) {
         seek_diagnostic(checker, source, expression_start(expressions, statement.child));
         report_invalid_write(checker.diagnostics, path, checker.position, update, true);
@@ -29501,6 +29505,11 @@ recursive fn check_iteration_head(checker: Checker&, source: const u8[:], path: 
     }
     let binding .= checker.statements[statement.for_initializer];
     if binding.child == binding.alternate && binding.iteration_pattern < 0 { return; }
+    let lexical = spells(source, binding.token, "let") || spells(source, binding.token, "const");
+    for local in checker.locals[binding.child..binding.alternate] {
+        check_strict_identifier(checker, source, path, owner, local.name, true, lexical);
+        check_local_await_binding(checker, source, path, owner, local.name);
+    }
     let property_iteration = statement.kind == StatementKind.ForIn;
     if !property_iteration { check_iteration_pattern(checker, source, path, owner, statement, binding.iteration_pattern); }
     if binding.resource != ResourceKind.None {
