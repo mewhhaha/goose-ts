@@ -3165,6 +3165,11 @@ fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: con
                 }
             }
         }
+        if value.kind == ExpressionKind.Property && spells(source, value.token, "data") &&
+           (checker.libraries & (LIB_DOM | LIB_WORKER)) != 0 &&
+           dom_expression_type(checker, source, expressions, owner, value.left, 16) == DomLibraryType.ImageData {
+            return TYPE_NUMBER;
+        }
         if value.kind != ExpressionKind.Call { return TYPE_UNKNOWN; }
         let target = ungroup(expressions, value.left);
         let callee .= expressions[target];
@@ -12999,7 +13004,9 @@ recursive fn flow_type(checker: Checker&, source: const u8[:], declarations: con
         }
     } else if node.kind == FlowValueKind.Loop {
         types = flow_type(checker, source, declarations, expressions, owner, slot, node.left);
-        if node.right != -2 {
+        // Unknown absorbs every union. Visiting a back edge after reaching
+        // that fixed point can re-enter an initializer still being inferred.
+        if node.right != -2 && types != TYPE_UNKNOWN {
             checker.solving_loops += 1;
             checker.flow_values[index].active = true;
             checker.flow_values[index].types = types;
@@ -20884,6 +20891,72 @@ fn computed_context_name(checker: Checker&, source: const u8[:], expressions: co
     return checker.published_sources[text.start..text.end];
 }
 
+fn contextual_tag_matches(checker: Checker&, source: const u8[:], owner: i64, value: i64,
+                          tags: Span, optional: bool) -> bool, bool {
+    if value < 0 { return optional, optional; }
+    let index = ungroup(checker.expressions, value);
+    let item .= checker.expressions[index];
+    if item.kind == ExpressionKind.Template {
+        var text = Diagnostics {};
+        if !comparison_template(source, checker.expressions, index, text) { return true, false; }
+        for &tag in checker.type_members[tags.start..tags.end] {
+            if tag.token.kind == TokenKind.String && object_member_name(source, tag.token) == text.text[1..text.text.len - 1] {
+                return true, true;
+            }
+        }
+        return false, false;
+    }
+    if item.kind != ExpressionKind.Leaf { return true, false; }
+    if owner >= 0 && undefined_guard(checker, source, checker.declarations[owner], checker.expressions, index) {
+        return optional, optional;
+    }
+    if !plain_discriminant_literal(source, item.token) { return true, false; }
+    for &tag in checker.type_members[tags.start..tags.end] {
+        if discriminant_literal_equal(source, tag.token, item.token) { return true, true; }
+    }
+    return false, false;
+}
+
+// Resolve the complete object before checking its callbacks. A discriminant
+// may appear after the callback, or be absent on the optional branch.
+fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, first: i64, union: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if union.start >= union.end || checker.type_members[union.start].end >= union.end { return empty; }
+    var child = first;
+    while child >= 0 {
+        let field .= checker.expressions[child];
+        if field.alternate >= 0 || spells(source, field.token, "...") { return empty; }
+        child = field.right;
+    }
+    var selected = empty;
+    var start = union.start;
+    while start < union.end {
+        let branch .= checker.type_members[start];
+        if branch.intersection || branch.end <= start || branch.end > union.end { return empty; }
+        var i, end = object_member_span(checker, source, checker.declarations, start, branch.end);
+        if i >= end { return empty; }
+        var matched = false;
+        var possible = true;
+        while i < end {
+            let field .= checker.type_members[i];
+            let tags = Span { start: i + 1, end: field.end };
+            i = field.end;
+            if field.kind != TypeSyntaxKind.ObjectProperty || !discriminant_literals(checker, source, tags) { continue; }
+            let name = object_member_name(source, field.token);
+            let value = object_literal_property(source, checker.expressions, first, name);
+            let accepted, known = contextual_tag_matches(checker, source, owner, value, tags, field.optional);
+            if !accepted { possible = false; break; }
+            matched = matched || known;
+        }
+        if possible {
+            if !matched || selected.start < selected.end { return empty; }
+            selected = Span { start: start, end: branch.end };
+        }
+        start = branch.end;
+    }
+    return selected;
+}
+
 recursive fn check_collection_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                          declarations: const Declaration[:], expressions: const Expression[:],
                                          owner: i64, expression: const Expression&, report: bool, context: Span,
@@ -20904,6 +20977,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     var partial = false;
     if report && expression.kind == ExpressionKind.Object && context.start < context.end {
         let span = contextual_type_span(checker, source, context.start, context.end);
+        let branch = contextual_object_branch(checker, source, owner, expression.left, span);
+        if branch.start < branch.end { object_annotation = branch; }
         var operand = partial_operand(checker, source, span);
         for level in 16 {
             if operand.start >= operand.end { break; }
@@ -21098,7 +21173,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
     if excess >= 0 && !incompatible &&
        (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
-        check_excess_property(checker, source, path, owner, context, expressions[excess].token);
+        check_excess_property(checker, source, path, owner, if partial { context } else { object_annotation }, expressions[excess].token);
     }
 }
 
@@ -23768,6 +23843,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             check_type_names(checker, source, path, method.type_start, method.type_end);
         } else if report && method.method_body >= 0 && (checker.track_reads || method.generator ||
+           contextual_signature_start(checker, source, context.start, context.end) >= 0 ||
            (contextual_types.overload_context && imported_context.start >= 0)) {
             check_method_function(checker, source, path, declarations, expressions, owner, method, -1,
                                   context, imported_context, contextual_types);
@@ -25423,9 +25499,22 @@ recursive fn dom_expression_type(checker: Checker&, source: const u8[:], express
         }
     } else if value.kind == ExpressionKind.Call && !value.construct && value.type_arguments == 0 {
         let method .= expressions[ungroup(expressions, value.left)];
-        if method.kind == ExpressionKind.Property && spells(source, method.token, "createElement") &&
-           dom_expression_type(checker, source, expressions, owner, method.left, remaining - 1) == DomLibraryType.Document {
-            return DomLibraryType.DatasetElement;
+        if method.kind == ExpressionKind.Property {
+            let name = source[method.token.start..method.token.end];
+            if name == "createElement" || name == "getContext" || name == "getImageData" || name == "createImageData" {
+                let base = dom_expression_type(checker, source, expressions, owner, method.left, remaining - 1);
+                let first = pipeline_argument(expressions, value, 0);
+                let literal = if first >= 0 && expressions[first].token.kind == TokenKind.String {
+                    object_member_name(source, expressions[first].token)
+                } else { "" };
+                if name == "createElement" && base == DomLibraryType.Document {
+                    return if literal == "canvas" { DomLibraryType.Canvas } else { DomLibraryType.DatasetElement };
+                }
+                if name == "getContext" && base == DomLibraryType.Canvas && literal == "2d" { return DomLibraryType.Canvas2D; }
+                if (name == "getImageData" || name == "createImageData") && base == DomLibraryType.Canvas2D {
+                    return DomLibraryType.ImageData;
+                }
+            }
         }
     }
     let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
@@ -30184,7 +30273,16 @@ recursive fn resolve_annotation_member(checker: Checker&, source: const u8[:],
     if syntax.kind == TypeSyntaxKind.Name && indexed {
         let token = syntax.token;
         let name = source[token.start..token.end];
-        if contains(checker.imports, name) || local_type_alias(checker, name, token.start) >= 0 { return TYPE_UNKNOWN; }
+        if local_type_alias(checker, name, token.start) >= 0 { return TYPE_UNKNOWN; }
+        if contains(checker.imports, name) {
+            let fields = checker.published_binding_properties;
+            let span = Span { start: child_start - 1, end: syntax.end };
+            let slot = indexed_binding_property(checker, source, span, fields, false);
+            if slot < 0 { return TYPE_UNKNOWN; }
+            let field .= fields[slot];
+            let types = field.parameter.types;
+            return if field.optional && checker.strict_null_checks { union_types(types, TYPE_UNDEFINED) } else { types };
+        }
         let entry = get(checker.aliases, name);
         if entry == null { return TYPE_UNKNOWN; }
         let target: i64 = entry;

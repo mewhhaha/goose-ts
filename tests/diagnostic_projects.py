@@ -13,6 +13,67 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "canvas_pixel_callbacks": strict_project("""\
+function render(data: ImageData) {
+    data.data.some(v => { const wrong: string = v; return true; });
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (ctx) ctx.getImageData(0, 0, 8, 8).data.some((v, i) => {
+        const wrong: string = v;
+        const index: string = i;
+        return i > v;
+    });
+}
+function shadow(data: { data: any }) { data.data.some(v => !!v); }
+"""),
+    "method_body_loop_context": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "model.ts": """\
+export interface State { offset: number }
+export interface Parser {
+    read(text: string, options: { state?: State }): string[];
+    next(tokens: string[]): State;
+}
+export interface Input { mode: "light" | "dark"; enabled: boolean }
+""",
+            "main.ts": """\
+import { State, Parser, Input } from "./model";
+function create(parser: Parser): { run(input: Input): void } {
+    let mode: Input["mode"] | null = null;
+    let enabled: Input["enabled"] = true;
+    return {
+        run(input) {
+            mode = input.mode;
+            enabled = "bad";
+            let state: State | undefined;
+            while (Math.random()) {
+                const tokens = parser.read("", { state });
+                state = parser.next(tokens);
+            }
+        }
+    };
+}
+""",
+        },
+    ),
+    "discriminated_callback_context": strict_project("""\
+type A = { d: "a", cb: (n: number) => void };
+type B = { d?: "b", cb: (s: string) => void };
+type Choice = A | B;
+declare function accept(p: Choice): void;
+accept({ d: "a", cb: x => { const wrong: string = x; } });
+accept({ cb: x => { const wrong: number = x; } });
+accept({ cb: x => { const wrong: number = x; }, d: "b" });
+accept({ d: "a", cb(x) { const wrong: string = x; } });
+accept({ d: `${"a"}`, cb: x => { const wrong: string = x; } });
+accept({ d: undefined, cb: x => { const good: string = x; } });
+accept({ d: "a", cb: x => {}, extra: 1 });
+declare const d: "a" | "b";
+accept({ d, cb: x => x });
+"""),
     "local_variable_redeclarations": strict_project("""\
 class A { foo() {} }
 class B { bar() {} }

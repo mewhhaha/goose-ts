@@ -280,7 +280,7 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
     return 0, 0;
 }
 
-enum DomLibraryType { Unknown, Window, Document, DatasetElement, StringMap, StringOrUndefined }
+enum DomLibraryType { Unknown, Window, Document, DatasetElement, Canvas, Canvas2D, ImageData, StringMap, StringOrUndefined }
 
 struct DomLibraryProperty {
     kind: DomLibraryType = DomLibraryType.Unknown,
@@ -292,6 +292,9 @@ fn dom_library_type(name: const u8[:]) -> DomLibraryType {
     if name == "Window" { return DomLibraryType.Window; }
     if name == "Document" || name == "HTMLDocument" || name == "XMLDocument" { return DomLibraryType.Document; }
     if name == "DOMStringMap" { return DomLibraryType.StringMap; }
+    if name == "HTMLCanvasElement" { return DomLibraryType.Canvas; }
+    if name == "CanvasRenderingContext2D" || name == "OffscreenCanvasRenderingContext2D" { return DomLibraryType.Canvas2D; }
+    if name == "ImageData" { return DomLibraryType.ImageData; }
     if name.len > 7 && name[name.len - 7..] == "Element" &&
        (starts_with(name, "HTML") || starts_with(name, "SVG") || starts_with(name, "MathML")) &&
        dom_contains_name(name, true) { return DomLibraryType.DatasetElement; }
@@ -305,7 +308,7 @@ fn dom_library_property(receiver: DomLibraryType, name: const u8[:]) -> DomLibra
     if receiver == DomLibraryType.Document && (name == "documentElement" || name == "body" || name == "head") {
         return DomLibraryProperty { kind: DomLibraryType.DatasetElement, readonly_property: name != "body" };
     }
-    if receiver == DomLibraryType.DatasetElement && name == "dataset" {
+    if (receiver == DomLibraryType.DatasetElement || receiver == DomLibraryType.Canvas) && name == "dataset" {
         return DomLibraryProperty { kind: DomLibraryType.StringMap, readonly_property: true };
     }
     if receiver == DomLibraryType.StringMap {
