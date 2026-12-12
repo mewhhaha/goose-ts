@@ -1,0 +1,238 @@
+// Check the public instance side separately from constructor and static members.
+fn class_contract_type(checker: Checker&, source: const u8[:], index: i64) -> u8, bool {
+    let field .= checker.all_declarations[index];
+    if !field.function_declaration { return class_field_primitive(checker, source, index), false; }
+    let method = field.accessor == 0;
+    if field.parameter_start != field.parameter_end || field.generator || field.async_function ||
+       field.generic_count != 0 { return TYPE_UNKNOWN, method; }
+    if field.type_start < field.type_end {
+        return ambient_primitive_type(source, checker.type_members, field.type_start, field.type_end), method;
+    }
+    if field.body < 0 { return TYPE_UNKNOWN, method; }
+    if checker.statements[field.body].child < 0 { return TYPE_VOID, method; }
+    let returned = sole_block_return(checker, field.body);
+    if returned < 0 { return TYPE_UNKNOWN, method; }
+    let literal = literal_assignment_field(checker, source, returned);
+    return if literal.array { TYPE_UNKNOWN } else { literal.types }, method;
+}
+
+fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: Token,
+                         parent: Token, index: i64, expected: u8, method: bool, optional: bool = false) -> bool {
+    if expected == TYPE_UNKNOWN { return false; }
+    var actual, callable = class_contract_type(checker, source, index);
+    let name = checker.all_declarations[index].name;
+    if source[name.start] == '#' { return false; }
+    if !optional && !callable && actual != TYPE_UNKNOWN && checker.strict_null_checks &&
+       !checker.exact_optional_property_types && scan_spells(source, name.end, "?") { actual |= TYPE_UNDEFINED; }
+    if actual == TYPE_UNKNOWN || (method == callable && ((method && expected == TYPE_VOID) ||
+       assignable(actual, expected, checker.strict_null_checks))) { return false; }
+    seek_diagnostic(checker, source, name.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2416: Property '");
+    message.text.append(object_member_name(source, name));
+    message.text.append("' in type '");
+    append_token(source, owner, message.text);
+    message.text.append("' is not assignable to the same property in base type '");
+    append_token(source, parent, message.text);
+    message.text.append("'.\n  Type '");
+    if callable { message.text.append("() => "); }
+    append_type(message, actual);
+    message.text.append("' is not assignable to type '");
+    if method { message.text.append("() => "); }
+    append_type(message, expected);
+    message.text.append("'.\n");
+    if method && callable {
+        message.text.append("    Type '");
+        append_type(message, actual);
+        message.text.append("' is not assignable to type '");
+        append_type(message, expected);
+        message.text.append("'.\n");
+    } else if !method && !callable && (actual & (actual - 1)) != 0 {
+        message.text.append("  ");
+        append_union_mismatch(message, actual, expected);
+    }
+    checker.failed = true;
+    return true;
+}
+
+fn check_implemented_interface(checker: Checker&, source: const u8[:], path: const u8[:],
+                               owner: i64, base: i64) {
+    let declaration .= checker.declarations[owner];
+    let parent .= checker.declarations[base];
+    let members = checker.type_members;
+    let shape = declaration_type_shape(members, parent);
+    let origin = checker.declaration_base + owner;
+    collect_class_members(checker, origin);
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var restricted = -1;
+    var private = false;
+    var incompatible = false;
+    var missing_index = TYPE_UNKNOWN;
+    var index = interface_heritage_end(members, shape.start, shape.end);
+    var weak = index == shape.start && index < shape.end;
+    var common = false;
+    while index < shape.end {
+        let item .= members[index];
+        index = item.end;
+        if item.kind != TypeSyntaxKind.ObjectProperty || !item.optional { weak = false; }
+        if item.kind == TypeSyntaxKind.IndexSignature {
+            let key = broad_index_keys(source, members, item.base_end - item.arguments, item.base_end);
+            if key == TYPE_NUMBER || key == TYPE_STRING {
+                let _, found = class_index_type(checker, source, origin, false, key, "");
+                if !found && missing_index == TYPE_UNKNOWN { missing_index = key; }
+            }
+            continue;
+        }
+        if item.kind != TypeSyntaxKind.ObjectProperty { continue; }
+        let name = object_member_name(source, item.token);
+        if object_prototype_property(name) { continue; }
+        var found = false;
+        for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if member.static_member || member.name != name { continue; }
+            found = true;
+            if member.declaration <= origin || member.declaration > origin + declaration.class_member_count { break; }
+            let field .= checker.all_declarations[member.declaration];
+            var start = field.statement_start;
+            while start < field.name.start {
+                let token = scan(source, start);
+                if token.end <= start || token.start >= field.name.start { break; }
+                if restricted < 0 && (spells(source, token, "private") || spells(source, token, "protected")) {
+                    restricted = member.declaration;
+                    private = spells(source, token, "private");
+                }
+                start = token.end;
+            }
+            var expected = ambient_primitive_type(source, members, item.base_end, item.end);
+            let method = item.base_end < item.end && members[item.base_end].kind == TypeSyntaxKind.Function;
+            if method {
+                let signature = callable_annotation(checker, source, item.base_end, item.end);
+                if signature.parameters.start == signature.parameters.end {
+                    expected = ambient_primitive_type(source, members, signature.returns.start, signature.returns.end);
+                }
+            }
+            if check_contract_member(checker, source, path, declaration.name, parent.name, member.declaration, expected, method, item.optional) {
+                incompatible = true;
+            }
+            break;
+        }
+        common = common || found;
+        if !found && !item.optional && checker.class_members_complete {
+            if count < missing.len { missing[count] = Span { start: item.token.start, end: item.token.end }; }
+            count += 1;
+        }
+    }
+    if weak && !common && checker.class_members_complete && declaration.initializer < 0 {
+        for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if member.static_member { continue; }
+            seek_diagnostic(checker, source, declaration.name.start);
+            let message = checker.diagnostics;
+            append_diagnostic_position(message, path, checker.position);
+            message.text.append("TS2559: Type '");
+            append_token(source, declaration.name, message.text);
+            message.text.append("' has no properties in common with type '");
+            append_token(source, parent.name, message.text);
+            message.text.append("'.\n");
+            checker.failed = true;
+            return;
+        }
+    }
+    if incompatible || (count == 0 && restricted < 0 && missing_index == TYPE_UNKNOWN) { return; }
+    let class_name = source[declaration.name.start..declaration.name.end];
+    let interface_name = source[parent.name.start..parent.name.end];
+    seek_diagnostic(checker, source, declaration.name.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2420: Class '");
+    message.text.append(class_name);
+    message.text.append("' incorrectly implements interface '");
+    message.text.append(interface_name);
+    message.text.append("'.\n");
+    if count > 0 {
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(message, path, checker.position, class_name, interface_name,
+                                           source, missing[..shown], count - shown, true);
+    } else if restricted >= 0 {
+        message.text.append("  Property '");
+        append_token(source, checker.all_declarations[restricted].name, message.text);
+        message.text.append(if private { "' is private in type '" } else { "' is protected in type '" });
+        message.text.append(class_name);
+        message.text.append(if private { "' but not in type '" } else { "' but public in type '" });
+        message.text.append(interface_name);
+        message.text.append("'.\n");
+    } else {
+        message.text.append("  Index signature for type '");
+        append_type(message, missing_index);
+        message.text.append("' is missing in type '");
+        message.text.append(class_name);
+        message.text.append("'.\n");
+    }
+    checker.failed = true;
+}
+
+fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
+    let origin = checker.declaration_base + owner;
+    let parent = checker.declaration_base + base;
+    let comparison = compare_class_fields(checker, source, origin, parent);
+    let declaration .= checker.declarations[owner];
+    let name = declaration.name;
+    let target = checker.declarations[base].name;
+    if comparison.incompatible >= 0 {
+        let expected = checker.all_declarations[comparison.incompatible].name;
+        for index in origin + 1..origin + 1 + declaration.class_member_count {
+            let field .= checker.all_declarations[index];
+            if field.static_member || field.computed_key >= 0 ||
+               object_member_name(source, field.name) != object_member_name(source, expected) { continue; }
+            if check_contract_member(checker, source, path, name, target, index, comparison.expected, false) { return; }
+        }
+    }
+    if comparison.count == 0 { return; }
+    seek_diagnostic(checker, source, name.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2720: Class '");
+    append_token(source, name, message.text);
+    message.text.append("' incorrectly implements class '");
+    append_token(source, target, message.text);
+    message.text.append("'. Did you mean to extend '");
+    append_token(source, target, message.text);
+    message.text.append("' and inherit its members as a subclass?\n");
+    let shown = if comparison.count > 5 { 4 } else { comparison.count };
+    report_missing_required_properties(message, path, checker.position, source[name.start..name.end], source[target.start..target.end],
+                                       source, comparison.missing[..shown], comparison.count - shown, true);
+    checker.failed = true;
+}
+
+fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
+    let declaration .= checker.declarations[owner];
+    var entry = declaration.implements_start;
+    while entry >= 0 && entry < declaration.type_end {
+        let next = checker.type_members[entry].end;
+        let target = local_record_declaration(checker, source, Span { start: entry, end: next }, owner);
+        if target >= 0 && checker.declarations[target].interface_type && checker.declarations[target].generic_count == 0 {
+            check_implemented_interface(checker, source, path, owner, target);
+        } else if target >= 0 && checker.declarations[target].class_declaration && checker.declarations[target].generic_count == 0 {
+            check_implemented_class(checker, source, path, owner, target);
+        }
+        entry = next;
+    }
+    if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len ||
+       checker.all_declarations[base].generic_count != 0 { return; }
+    collect_class_members(checker, base);
+    for index in owner + 1..owner + 1 + declaration.class_member_count {
+        let field .= checker.declarations[index];
+        if field.computed_key >= 0 || field.static_member || field.static_block || spells(source, field.name, "constructor") { continue; }
+        let name = object_member_name(source, field.name);
+        for &prior in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if prior.static_member || prior.name != name { continue; }
+            if prior.declaration >= checker.declaration_base && prior.declaration < checker.declaration_base + checker.declarations.len {
+                let expected, method = class_contract_type(checker, source, prior.declaration);
+                check_contract_member(checker, source, path, declaration.name, checker.all_declarations[base].name,
+                                      checker.declaration_base + index, expected, method,
+                                      scan_spells(source, checker.all_declarations[prior.declaration].name.end, "?"));
+            }
+            break;
+        }
+    }
+}

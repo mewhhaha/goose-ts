@@ -89,6 +89,7 @@ struct Declaration {
     abstract_start: i64 = -1,
     class_member_count: i64 = 0,
     class_index_start: i64 = -1,
+    implements_start: i64 = -1,
     accessor: u8 = 0,
     async_function: bool = false,
     ambient: bool = false,
@@ -3883,6 +3884,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
     }
     if spells(source, parser.current, "implements") {
         advance(parser, source);
+        declaration.implements_start = parser.type_members.len;
         loop {
             if !parse_type_members(parser, source) { return false; }
             if !spells(source, parser.current, ",") { break; }

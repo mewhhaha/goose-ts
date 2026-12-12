@@ -1324,6 +1324,25 @@ class Numeric {
 """,
         },
     ),
+    "class_interface_contracts": strict_project("""\
+interface Shape { x: number; label?: string; size(): number }
+class Missing implements Shape {}
+class Hidden implements Shape { private x = 1; size() { return 1 } }
+class Wrong implements Shape { x = "no"; size() { return false } }
+class Good implements Shape { constructor(public x: number) {} size() { return 1 } }
+class Inherited extends Good implements Shape {}
+class Derived extends Good { size() { return "no" } }
+interface Indexed { [n: number]: string }
+class Absent implements Indexed {}
+class Present implements Indexed { [n: number]: string }
+class Base { #slot = 1; field = 1 }
+class DerivedSlot extends Base { #slot = "ok" }
+class AbsentField implements Base {}
+interface Optional { value?: string }
+class Unrelated implements Optional { field = true }
+interface RequiredField { value: number }
+class Maybe implements RequiredField { value?: number }
+"""),
     "inherited_interface_methods": strict_project("""\
 interface Root { run(s: string): number; size(): number }
 interface Narrow extends Root { run(s: "ok"): number }

@@ -2,6 +2,7 @@ import json;
 import os;
 import diagnostics;
 import generic_assignments;
+import class_contracts;
 import unused;
 import callable_results;
 import carrier_readers;
@@ -49382,6 +49383,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             class_base = if heritage == null { -1 } else { heritage.base };
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
             check_missing_abstract_members(checker, source, input_path, declaration, members, class_base);
+            if !declaration.anonymous && declaration.generic_count == 0 &&
+               (declaration.implements_start >= 0 || class_base >= 0) {
+                check_class_contracts(checker, source, input_path, index, class_base);
+            }
             class_without_base = true;
             if declaration.initializer >= 0 {
                 let heritage = declaration.initializer;
