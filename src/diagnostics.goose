@@ -364,6 +364,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             message.text.append(if issue.code == 1070 { "' modifier cannot appear on a type member.\n" }
                                 else { "' modifier cannot appear on a parameter.\n" });
         },
+        1098 => { message.text.append("TS1098: Type parameter list cannot be empty.\n"); },
         1182 => { message.text.append("TS1182: A destructuring declaration must have an initializer.\n"); },
         1197 => { message.text.append("TS1197: Catch clause variable cannot have an initializer.\n"); },
         1242 => { message.text.append("TS1242: 'abstract' modifier can only appear on a class, method, or property declaration.\n"); },

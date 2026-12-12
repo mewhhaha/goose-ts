@@ -13,6 +13,23 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "empty_type_parameters_and_trailing_variables": strict_project("""\
+class A<> { method<>() {} }
+interface I<> { fn<>(): void; }
+type Alias<> = string;
+function empty<>() { var x,; }
+let [a] = [1],;
+const b = 2,
+"""),
+    "async_declaration_modifiers": strict_project("""\
+async interface Invalid {}
+async class Wrong {}
+class Accessors {
+    async get value() { return 1; }
+    async set value(x: number) {}
+}
+async type => type;
+"""),
     "destructuring_without_initializer": strict_project("""\
 declare const { allowed }: { allowed: number };
 var [left, right], { key: renamed }, initialized = 1;

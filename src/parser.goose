@@ -2499,6 +2499,9 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             let method_kind = if generic { TypeSyntaxKind.GenericFunction } else { TypeSyntaxKind.Function };
             parser.type_members.push(TypeSyntax { kind: method_kind, token: open });
             if generic {
+                if spells(source, parser.current, ">") {
+                    parser.grammar.push(GrammarIssue { start: open.start, code: 1098 });
+                }
                 let count = parse_type_parameters(parser, source, true);
                 if count < 0 || !spells(source, parser.current, "(") { return false; }
                 parser.type_members[method].arguments = count;
@@ -2818,6 +2821,16 @@ fn resource_declaration_kind(source: const u8[:], first: Token, for_initializer:
     if name.line_break || (name.kind != TokenKind.Identifier &&
        !(for_initializer && (spells(source, name, "[") || spells(source, name, "{")))) { return ResourceKind.None; }
     return if asynchronous { ResourceKind.Async } else { ResourceKind.Sync };
+}
+
+fn variable_list_continues(parser: Parser&, source: const u8[:]) -> bool {
+    if !spells(source, parser.current, ",") { return false; }
+    let comma = advance(parser, source);
+    if parser.current.kind == TokenKind.End || spells(source, parser.current, ";") || spells(source, parser.current, "}") {
+        parser.grammar.push(GrammarIssue { start: comma.start, code: 1009 });
+        return false;
+    }
+    return true;
 }
 
 fn parse_variable_binding(parser: Parser&, source: const u8[:],
@@ -3548,8 +3561,7 @@ fn parse_simple_statement(parser: Parser&, source: const u8[:], allow_local: boo
                 binding.function_scoped = function_scoped;
                 parser.locals.push(binding);
             }
-            if !spells(source, parser.current, ",") { break; }
-            advance(parser, source);
+            if !variable_list_continues(parser, source) { break; }
         }
         return add_statement(parser, Statement {
             kind: StatementKind.Local, resource: resource, token: token, child: start, alternate: parser.locals.len,
@@ -3737,6 +3749,10 @@ recursive fn parse_loop(parser: Parser&, source: const u8[:]) -> i64 {
 
 fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed: bool = false) -> i64 {
     if !opening_consumed { advance(parser, source); }
+    if spells(source, parser.current, ">") {
+        advance(parser, source);
+        return 0;
+    }
     let first = parser.type_members.len;
     var count = 0;
     loop {
@@ -3786,9 +3802,14 @@ fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed:
 
 fn parse_declaration_type_parameters(parser: Parser&, source: const u8[:], declaration: Declaration&) -> bool {
     if !spells(source, parser.current, "<") { return true; }
+    let opening = parser.current;
     declaration.generic_start = parser.type_members.len;
     declaration.generic_count = parse_type_parameters(parser, source);
     if declaration.generic_count < 0 { return false; }
+    if declaration.generic_count == 0 && !spells(source, declaration.keyword, "type") &&
+       !spells(source, declaration.keyword, "interface") {
+        parser.grammar.push(GrammarIssue { start: opening.start, code: 1098 });
+    }
     declaration.generic_end = parser.type_members.len;
     return true;
 }
@@ -4247,6 +4268,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         var declare_start = -1;
         var abstract_start = -1;
         var const_member = false;
+        var async_start = -1;
         while (class_modifier(source, name) || spells(source, name, "accessor") || spells(source, name, "const") ||
                spells(source, name, "declare") || spells(source, name, "export")) &&
               (parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String ||
@@ -4266,7 +4288,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             const_member = const_member || spells(source, name, "const");
             static_member = static_member || spells(source, name, "static");
             override_member = override_member || spells(source, name, "override");
-            async_function = async_function || spells(source, name, "async");
+            if spells(source, name, "async") {
+                async_start = name.start;
+                async_function = true;
+            }
             readonly_member = readonly_member || spells(source, name, "readonly");
             auto_accessor = auto_accessor || spells(source, name, "accessor");
             if spells(source, name, "declare") {
@@ -4297,6 +4322,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
            (spells(source, name, "get") || spells(source, name, "set")) {
             accessor = if spells(source, name, "get") { 'g' } else { 's' };
             name = advance(parser, source);
+            if async_start >= 0 { parser.grammar.push(GrammarIssue { start: async_start, code: 1042 }); }
         }
         var computed_key = -1;
         if spells(source, name, "[") {
@@ -4808,6 +4834,11 @@ fn parse_ambient_enum(parser: Parser&, source: const u8[:]) -> bool {
     return true;
 }
 
+fn async_declaration_keyword(source: const u8[:], token: Token) -> bool {
+    return !token.line_break && (spells(source, token, "function") || spells(source, token, "interface") ||
+           spells(source, token, "class") || (spells(source, token, "type") && scan(source, token.end).kind == TokenKind.Identifier));
+}
+
 fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool {
     let statement_start = parser.current.start;
     let starts_statement = !parser.continuing_list;
@@ -4824,7 +4855,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
     var starts_async = false;
     if spells(source, first, "async") {
         let next = scan(source, first.end);
-        starts_async = !next.line_break && spells(source, next, "function");
+        starts_async = async_declaration_keyword(source, next);
     }
     var import_declaration = false;
     if starts_statement && spells(source, first, "import") {
@@ -4881,9 +4912,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
         offset
     } else { -1 };
     var async_function = false;
-    if spells(source, keyword, "async") && !parser.current.line_break &&
-       spells(source, parser.current, "function") {
-        async_function = true;
+    if spells(source, keyword, "async") && async_declaration_keyword(source, parser.current) {
+        async_function = spells(source, parser.current, "function");
+        if !async_function { parser.grammar.push(GrammarIssue { start: keyword.start, code: 1042 }); }
         keyword = advance(parser, source);
     }
     let generator = spells(source, keyword, "function") && spells(source, parser.current, "*");
@@ -5222,8 +5253,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
         }
         declaration.local_end = parser.locals.len;
         collect_binding_declarations(parser, declaration, pattern);
-        if spells(source, parser.current, ",") {
-            advance(parser, source);
+        if variable_list_continues(parser, source) {
             parser.continuing_list = true;
             declaration.ends_statement = false;
             return declaration, true;
@@ -5259,8 +5289,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
         declaration.initializer = binding.initializer;
         declaration.bare_variable = binding.bare_variable;
         declaration.assignment_assertion = binding.assignment_assertion;
-        if spells(source, parser.current, ",") {
-            advance(parser, source);
+        if variable_list_continues(parser, source) {
             parser.continuing_list = true;
             declaration.ends_statement = false;
             return declaration, true;
