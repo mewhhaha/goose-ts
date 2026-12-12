@@ -110,7 +110,48 @@ fn disjoint_literal_union(checker: Checker&, source: const u8[:], owner: i64, in
     return true;
 }
 
-fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input: i64, display: Diagnostics&) -> bool {
+// A literal initializer narrows a union at the point of declaration, but a
+// deferred function can observe later writes. A join has no single source.
+fn assigned_comparison_value(checker: Checker&, source: const u8[:], owner: i64, index: i64,
+                             annotation: Span, slot: i64, flow: i64) -> i64 {
+    if annotation.start < 0 || annotation.start >= annotation.end { return -1; }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if !string_literal_union_annotation(source, checker.type_members, span.start, span.end) { return -1; }
+    var initial = -1;
+    if flow >= 0 {
+        let write .= checker.flow_values[flow];
+        if write.kind != FlowValueKind.Assignment || write.operator != '=' { return -1; }
+        initial = write.left;
+    } else {
+        let local = local_reference(checker, index);
+        if local >= 0 {
+            if checker.locals[local].mutable && !runs_in_current_flow(checker, checker.local_states[local].function_expression) { return -1; }
+            initial = checker.locals[local].initializer;
+        } else {
+            let token = checker.expressions[index].token;
+            let name = source[token.start..token.end];
+            if arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 ||
+               find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return -1; }
+            let symbol = get(checker.symbols, name);
+            if symbol == null { return -1; }
+            let declaration .= checker.declarations[symbol];
+            if !spells(source, declaration.keyword, "const") && (slot < 0 || !mutable_module_slot(checker, slot) ||
+               checker.declarations[owner].function_declaration || !runs_in_current_flow(checker, -1)) { return -1; }
+            initial = declaration.initializer;
+        }
+    }
+    if initial < 0 { return -1; }
+    let start = ungroup(checker.expressions, initial);
+    let literal .= checker.expressions[start];
+    if literal.kind != ExpressionKind.Leaf || literal.token.kind != TokenKind.String ||
+       literal.token.start >= checker.expressions[index].token.start { return -1; }
+    for i in span.start..span.end {
+        if object_member_name(source, checker.type_members[i].token) == object_member_name(source, literal.token) { return start; }
+    }
+    return -1;
+}
+
+fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span, display: Diagnostics&) -> bool {
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
     let value .= expressions[index];
@@ -119,8 +160,9 @@ fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input:
     if literal_type(source, value.token) != TYPE_UNKNOWN { return comparison_token(source, value.token, display); }
     if value.token.kind != TokenKind.Identifier { return false; }
     let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    var current = -1;
     if slot >= 0 {
-        var current = flow_at(checker, slot, index).value;
+        current = flow_at(checker, slot, index).value;
         while current >= 0 {
             let flow .= checker.flow_values[current];
             if flow.kind != FlowValueKind.Narrow { break; }
@@ -129,9 +171,10 @@ fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input:
         }
     }
     let local = local_reference(checker, index);
-    let initial = if local >= 0 && !checker.locals[local].mutable && checker.locals[local].binding_source < 0 &&
+    var initial = if local >= 0 && !checker.locals[local].mutable && checker.locals[local].binding_source < 0 &&
                      checker.locals[local].type_start == checker.locals[local].type_end { checker.locals[local].initializer }
                   else { prior_const_initializer(checker, source, expressions, owner, index, value.token.start) };
+    if initial < 0 { initial = assigned_comparison_value(checker, source, owner, index, annotation, slot, current); }
     if initial < 0 { return false; }
     let literal .= expressions[initial];
     if literal.kind == ExpressionKind.Template { return comparison_template(source, expressions, initial, display); }
@@ -150,8 +193,8 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
     var a = Diagnostics {};
     var b = Diagnostics {};
     if left == right || left == TYPE_UNKNOWN || right == TYPE_UNKNOWN {
-        let left_known = comparison_literal(checker, source, owner, expression.left, a);
-        let right_known = comparison_literal(checker, source, owner, expression.right, b);
+        let left_known = comparison_literal(checker, source, owner, expression.left, a_type, a);
+        let right_known = comparison_literal(checker, source, owner, expression.right, b_type, b);
         if !left_known && !right_known { return; }
         if !left_known && !disjoint_literal_union(checker, source, owner, expression.left, expression.right, a_type, a) { return; }
         if !right_known && !disjoint_literal_union(checker, source, owner, expression.right, expression.left, b_type, b) { return; }

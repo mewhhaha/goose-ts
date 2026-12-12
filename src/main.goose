@@ -49438,10 +49438,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                            declaration.type_start < declaration.type_end &&
                            (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) &&
                            annotation_nullish_type(checker, source, declaration.type_start, declaration.type_end) != 0;
+            let literals = types == TYPE_STRING && string_literal_union_annotation(source, type_members,
+                                                    declaration.type_start, declaration.type_end);
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
-               (uninitialized || nullable || (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
+               (uninitialized || nullable || literals || (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
-                checker.module_assignment_flow = checker.module_assignment_flow || uninitialized || nullable;
+                checker.module_assignment_flow = checker.module_assignment_flow || uninitialized || nullable || literals;
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.mutable_module_types.push(types);
                 flow_slots += 1;

@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "assigned_literal_comparison_flow": strict_project("""\
+declare const flag: boolean;
+let state: "open" | "closed" = "open";
+state === "closed";
+state = "closed";
+state === "open";
+if (flag) state = "open";
+state === "closed";
+state === "invalid";
+function later() {
+    state === "closed";
+    let local: "a" | "b" = "a";
+    local === "b";
+    local = "b";
+    local === "a";
+}
+function update(mode: "a" | "b") {
+    mode = "b";
+    mode === "a";
+}
+"""),
     "disjoint_comparisons": strict_project("""\
 type Mode = "a" | "b";
 function check<T extends "a" | "b">(mode: Mode, input: T, count: number) {
