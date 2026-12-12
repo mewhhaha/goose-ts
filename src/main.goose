@@ -19178,6 +19178,7 @@ fn check_prototype_initializer(checker: Checker&, source: const u8[:], path: con
 struct ClassFieldComparison {
     missing: Span[5] = default<Span[5]>(),
     count: i64 = 0,
+    restriction: ClassRestriction = ClassRestriction {},
     incompatible: i64 = -1,
     actual: u8 = TYPE_UNKNOWN,
     expected: u8 = TYPE_UNKNOWN,
@@ -19237,6 +19238,7 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
         current = heritage.base;
         remaining -= 1;
     }
+    if result.count == 0 { result.restriction = class_restriction(checker, actual, target, false); }
     return result;
 }
 
@@ -19303,7 +19305,7 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
             }
             if instance < checker.declaration_base || instance >= checker.declaration_base + checker.declarations.len { continue; }
             let comparison = compare_class_fields(checker, source, instance, target);
-            if comparison.count == 0 && comparison.incompatible < 0 { continue; }
+            if comparison.count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 { continue; }
             let from = checker.all_declarations[instance].name;
             let to = checker.all_declarations[target].name;
             actual_name = source[from.start..from.end];
@@ -49498,7 +49500,7 @@ fn publish_class_interfaces(program: Program&, checker: Checker&, file_id: i64, 
     checker.class_interface_name_mask = program.class_interface_name_mask;
 }
 
-fn collect_class_members(checker: Checker&, origin: i64) {
+fn collect_class_members(checker: Checker&, origin: i64, retain_previous: bool = false) {
     if checker.class_members_origin == origin { return; }
     checker.class_members_origin = origin;
     let use_cache = checker.class_member_collections >= 8;
@@ -49510,7 +49512,7 @@ fn collect_class_members(checker: Checker&, origin: i64) {
             checker.class_members_complete = cached.complete;
             return;
         }
-    } else {
+    } else if !retain_previous {
         checker.class_members.resize(0, ClassPropertyName { name: "" });
     }
     let first = checker.class_members.len;

@@ -321,6 +321,77 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
     checker.failed = true;
 }
 
+// Indices into the two collected member lists, consumed before the next collection.
+struct ClassRestriction {
+    supplied: i64 = -1,
+    required: i64 = -1,
+}
+
+fn class_restriction(checker: Checker&, actual: i64, target: i64, static_side: bool) -> ClassRestriction {
+    collect_class_members(checker, actual);
+    let from = checker.class_members_range;
+    collect_class_members(checker, target, true);
+    let to = checker.class_members_range;
+    for i in to.start..to.end {
+        let expected .= checker.class_members[i];
+        if expected.static_member != static_side || expected.declaring_class < 0 || expected.name.len == 0 { continue; }
+        for j in from.start..from.end {
+            let member .= checker.class_members[j];
+            if member.static_member != static_side || member.name != expected.name { continue; }
+            if member.declaring_class == expected.declaring_class || member.declaring_class < 0 { break; }
+            var conflict = expected.visibility == 1 || member.visibility == 1;
+            if expected.name[0] == '#' || (!conflict && expected.visibility == 2) {
+                conflict = !derives_from_class(checker, actual, expected.declaring_class);
+            } else if member.visibility == 2 {
+                conflict = true;
+            }
+            if !conflict { break; }
+            // A nearer declaration in the target can hide this inherited member.
+            var hidden = false;
+            for k in to.start..i {
+                let prior .= checker.class_members[k];
+                if prior.static_member == static_side && prior.name == expected.name { hidden = true; break; }
+            }
+            if !hidden { return ClassRestriction { supplied: j, required: i }; }
+            break;
+        }
+    }
+    return ClassRestriction {};
+}
+
+fn append_class_restriction(checker: Checker&, conflict: ClassRestriction, actual: i64, target: i64) {
+    let member .= checker.class_members[conflict.supplied];
+    let expected .= checker.class_members[conflict.required];
+    let message = checker.diagnostics;
+    if member.visibility == 1 && expected.visibility == 1 {
+        message.text.append("  Types have separate declarations of a private property '");
+        message.text.append(member.name);
+    } else {
+        message.text.append("  Property '");
+        message.text.append(member.name);
+        if member.name[0] == '#' {
+            message.text.append("' in type '");
+            message.text.append(class_display_name(checker, actual));
+            message.text.append("' refers to a different member that cannot be accessed from within type '");
+            message.text.append(class_display_name(checker, target));
+        } else if expected.visibility == 2 && member.visibility != 1 {
+            message.text.append("' is protected but type '");
+            message.text.append(class_display_name(checker, actual));
+            message.text.append("' is not a class derived from '");
+            message.text.append(class_display_name(checker, expected.declaring_class));
+        } else {
+            let protected = member.visibility == 2 && expected.visibility == 0;
+            message.text.append(if protected { "' is protected in type '" } else { "' is private in type '" });
+            if expected.static_member { message.text.append("typeof "); }
+            message.text.append(class_display_name(checker, if expected.visibility == 1 { expected.declaring_class } else { member.declaring_class }));
+            message.text.append(if protected { "' but public in type '" } else { "' but not in type '" });
+            if expected.static_member { message.text.append("typeof "); }
+            message.text.append(class_display_name(checker, if expected.visibility == 1 { actual } else { target }));
+        }
+    }
+    message.text.append("'.\n");
+}
+
 fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let origin = checker.declaration_base + owner;
     let parent = checker.declaration_base + base;
@@ -337,7 +408,7 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
             if check_contract_member(checker, source, path, name, target, index, comparison.expected, false) { return; }
         }
     }
-    if comparison.count == 0 { return; }
+    if comparison.count == 0 && comparison.restriction.supplied < 0 { return; }
     seek_diagnostic(checker, source, name.start);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
@@ -348,9 +419,13 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
     message.text.append("'. Did you mean to extend '");
     append_token(source, target, message.text);
     message.text.append("' and inherit its members as a subclass?\n");
-    let shown = if comparison.count > 5 { 4 } else { comparison.count };
-    report_missing_required_properties(message, path, checker.position, source[name.start..name.end], source[target.start..target.end],
-                                       source, comparison.missing[..shown], comparison.count - shown, true);
+    if comparison.count > 0 {
+        let shown = if comparison.count > 5 { 4 } else { comparison.count };
+        report_missing_required_properties(message, path, checker.position, source[name.start..name.end], source[target.start..target.end],
+                                           source, comparison.missing[..shown], comparison.count - shown, true);
+    } else {
+        append_class_restriction(checker, comparison.restriction, origin, parent);
+    }
     checker.failed = true;
 }
 
@@ -370,6 +445,7 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
     if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len ||
        checker.all_declarations[base].generic_count != 0 { return; }
     collect_class_members(checker, base);
+    var incompatible = false;
     for index in owner + 1..owner + 1 + declaration.class_member_count {
         let field .= checker.declarations[index];
         if field.computed_key >= 0 || field.static_member || field.static_block || spells(source, field.name, "constructor") { continue; }
@@ -378,11 +454,29 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
             if prior.static_member || prior.name != name { continue; }
             if prior.declaration >= checker.declaration_base && prior.declaration < checker.declaration_base + checker.declarations.len {
                 let expected, method = class_contract_type(checker, source, prior.declaration);
-                check_contract_member(checker, source, path, declaration.name, checker.all_declarations[base].name,
+                if check_contract_member(checker, source, path, declaration.name, checker.all_declarations[base].name,
                                       checker.declaration_base + index, expected, method,
-                                      scan_spells(source, checker.all_declarations[prior.declaration].name.end, "?"));
+                                      scan_spells(source, checker.all_declarations[prior.declaration].name.end, "?")) {
+                    incompatible = true;
+                }
             }
             break;
         }
     }
+    if incompatible { return; }
+    let actual = checker.declaration_base + owner;
+    var conflict = class_restriction(checker, actual, base, false);
+    let static_side = conflict.supplied < 0;
+    if static_side { conflict = class_restriction(checker, actual, base, true); }
+    if conflict.supplied < 0 { return; }
+    seek_diagnostic(checker, source, declaration.name.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append(if static_side { "TS2417: Class static side 'typeof " } else { "TS2415: Class '" });
+    append_token(source, declaration.name, message.text);
+    message.text.append(if static_side { "' incorrectly extends base class static side 'typeof " } else { "' incorrectly extends base class '" });
+    append_token(source, checker.all_declarations[base].name, message.text);
+    message.text.append("'.\n");
+    append_class_restriction(checker, conflict, actual, base);
+    checker.failed = true;
 }

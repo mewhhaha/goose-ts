@@ -3549,6 +3549,49 @@ obj.count++;
             "main.ts": 'export const value = 1;\n',
         },
     ),
+    "class_private_origins": strict_project("""\
+class Base { private x = 1 }
+class Left extends Base {}
+class Right extends Base {}
+class Other { private x = 1 }
+class Visible { x = 1 }
+const shared: Left = new Right();
+const distinct: Left = new Other();
+const hidden: Visible = new Other();
+const exposed: Base = new Visible();
+declare const items: Other[];
+const list: Base[] = items;
+declare function consume(input: Base): void;
+consume(new Other());
+"""),
+    "class_private_identifiers": strict_project("""\
+class First { #key = 1 }
+class Second { #key = 1 }
+class Derived extends First { #key = 1 }
+const inherited: First = new Derived();
+const separate: First = new Second();
+"""),
+    "class_protected_origins": strict_project("""\
+class Base { protected x = 1 }
+class Derived extends Base {}
+class Other { protected x = 1 }
+class Public { x = 1 }
+const inherited: Base = new Derived();
+const unrelated: Derived = new Other();
+const exposed: Public = new Other();
+const hidden: Base = new Public();
+"""),
+    "class_visibility_inheritance": strict_project("""\
+class Base { private x = 1 }
+class Own extends Base { private x = 1 }
+class Visible extends Base { x = 2 }
+class Different extends Base { private x = "" }
+class Contract implements Base { private x = 1 }
+class StaticBase { static x = 1 }
+class StaticDerived extends StaticBase { private static x = 1 }
+class Param { constructor(private x: number) {} }
+const distinct: Param = new Base();
+"""),
     "class_and_array_assignment_compatibility": strict_project("""\
 class Base { x = 1 }
 class Detail extends Base { label = ""; rank = 0; extra?: boolean }

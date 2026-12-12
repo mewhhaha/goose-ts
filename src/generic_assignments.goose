@@ -1109,7 +1109,7 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
        many != array || (readonly && !frozen) || checker.all_declarations[instance].generic_count > 0 { return false; }
     let comparison = compare_class_fields(checker, source, instance, target);
     let count = comparison.count;
-    if count == 0 && comparison.incompatible < 0 { return false; }
+    if count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 { return false; }
     let from = checker.all_declarations[instance].name;
     let to = checker.all_declarations[target].name;
     let shown = if count > 5 { 4 } else { count };
@@ -1137,6 +1137,11 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
             message.text.append("' is not assignable to type '");
             append_token(source, to, message.text);
             message.text.append("'.\n  ");
+        }
+        if comparison.restriction.supplied >= 0 {
+            append_class_restriction(checker, comparison.restriction, instance, target);
+            checker.failed = true;
+            return true;
         }
         message.text.append("  Types of property '");
         append_token(source, checker.all_declarations[comparison.incompatible].name, message.text);
