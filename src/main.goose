@@ -891,8 +891,13 @@ struct IterationElement {
     array: bool = false,
 }
 
+enum StaticCallback { None, JsonParse, JsonStringify, ObjectGroup, MapGroup }
+
 struct ArrayCallbackContext {
     parameters: i64 = 0,
+    static_callback: StaticCallback = StaticCallback.None,
+    group_key: u8 = TYPE_UNKNOWN,
+    invalid_group_input: bool = false,
     observer: ObserverKind = ObserverKind.None,
     observer_element: ObserverKind = ObserverKind.None,
     element: u8 = TYPE_UNKNOWN,
@@ -18092,21 +18097,33 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
             imported_context = checker.string_replacer_context;
         }
-        let from = report && index == 1 && !call.spread_arguments && !call.construct && !handled_callee &&
-                   callee.kind == ExpressionKind.Property && spells(source, callee.token, "from") &&
-                   (checker.libraries & LIB_ITERABLE) != 0;
+        let second = report && index == 1 && !call.spread_arguments && !call.construct && !handled_callee &&
+                     callee.kind == ExpressionKind.Property;
+        if second && expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
+            array_context.static_callback = static_callback_kind(checker, source, owner, callee);
+        }
+        let group = array_context.static_callback == StaticCallback.ObjectGroup ||
+                    array_context.static_callback == StaticCallback.MapGroup;
+        let from = second && spells(source, callee.token, "from") && (checker.libraries & LIB_ITERABLE) != 0;
         let typed_from = if from { typed_array_constructor(checker, source, expressions, owner, callee.left) } else { TYPE_UNKNOWN };
-        if from && (typed_from != TYPE_UNKNOWN ||
-           standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Array")) {
+        if group || (from && (typed_from != TYPE_UNKNOWN ||
+           standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Array"))) {
             let input = expressions[call.right].left;
             let known, element = array_callback_receiver(checker, source, declarations, expressions, owner, input);
             array_context.parameters = 2;
             array_context.typed_from_result = typed_from;
             if call.type_arguments == 2 || (typed_from != TYPE_UNKNOWN && call.type_arguments == 1) {
-                let first = call.type_start;
+                let first = if group {
+                    checker.type_members[call.type_start].argument_end
+                } else { call.type_start };
                 array_context.element_annotation = Span { start: first, end: checker.type_members[first].argument_end };
                 array_context.element = resolve_annotation(checker, source, declarations, checker.type_members,
                                                            first, checker.type_members[first].argument_end);
+                if group {
+                    array_context.group_key = resolve_annotation(checker, source, declarations, checker.type_members,
+                                                                 call.type_start, first);
+                    array_context.invalid_group_input = check_group_types(checker, source, path, call, array_context, input, element);
+                }
             } else if known {
                 array_context.element = element;
                 if element == TYPE_UNKNOWN {
@@ -18136,6 +18153,27 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
             array_context.unknown_element = array_context.unknown_element ||
                                             annotation_is_unknown(checker, source, array_context.element_annotation);
+        }
+        if array_context.static_callback != StaticCallback.None {
+            if group && call.type_arguments > 0 && call.type_arguments != 2 {
+                array_context.invalid_group_input = true;
+                seek_diagnostic(checker, source, checker.type_members[call.type_start].token.start);
+                report_generic_call_argument_count(checker.diagnostics, path, checker.position, 2, 2, call.type_arguments);
+                checker.failed = true;
+            }
+            if !group {
+                let reviver = array_context.static_callback == StaticCallback.JsonParse &&
+                              !checker.typescript && (checker.libraries & LIB_JSON_CONTEXT) != 0;
+                array_context.parameters = if reviver { 3 } else { 2 };
+                array_context.element = TYPE_STRING;
+                array_context.second_element = TYPE_UNKNOWN;
+            }
+            let arrow .= expressions[ungroup(expressions, argument.left)];
+            let signature = arrow_call_signature(checker, source, declarations, expressions, arrow);
+            if signature.known && signature.minimum > array_context.parameters {
+                check_static_callback_arity(checker, source, path, arrow, array_context, signature.minimum);
+                array_context.parameters = 0;
+            }
         }
         if report && index == 0 && !call.spread_arguments && !call.construct && !handled_callee &&
            callee.kind == ExpressionKind.Property && array_callback_method(source, callee.token) &&
@@ -25011,6 +25049,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             check_contextual_arrow(checker, source, path, owner, index, callback,
                                    contextual_types, arity, return_types);
         }
+        if (array_context.static_callback == StaticCallback.ObjectGroup || array_context.group_key != TYPE_UNKNOWN) &&
+           array_context.parameters > 0 && !array_context.invalid_group_input &&
+           !expression.generator && !expression.async_function && expression.type_start == expression.type_end {
+            check_group_key(checker, source, path, expression, array_context, return_types);
+        }
         if array_context.typed_from_result != TYPE_UNKNOWN && !expression.generator && !expression.async_function &&
            expression.type_start == expression.type_end {
             check_typed_from_result(checker, source, path, expression, array_context, return_types);
@@ -25629,6 +25672,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     property = contextual_row_property(checker, source, expressions, formal, object_member_name(source, key));
                 }
             }
+        }
+        if property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property && spells(source, token, "source") &&
+           json_reviver_context(checker, source, owner, ungroup(expressions, expression.left)) {
+            property = if checker.strict_null_checks { TYPE_STRING | TYPE_UNDEFINED } else { TYPE_STRING };
         }
         if property == TYPE_UNKNOWN && checker.dom_event_scopes > 0 {
             property = dom_event_property_type(checker, source, expressions, owner, expression);

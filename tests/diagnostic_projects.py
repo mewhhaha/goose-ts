@@ -13,6 +13,44 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "group_by_callbacks": strict_project("""\
+interface Row { id: number }
+declare const rows: Set<Row>;
+declare const items: Row[];
+Map.groupBy(rows, row => { const wrong: string = row.id; return row; });
+Object.groupBy(rows, row => row.id);
+Object.groupBy(items, row => row);
+Object.groupBy("hi", (value, index) => {
+    const wrong: number = value;
+    const alsoWrong: string = index;
+    return index;
+});
+Object.groupBy([1], x => ({ count: 1 }));
+Object.groupBy([1], x => { return true; });
+Object.groupBy([1], x => x ? "a" : false);
+Map.groupBy([1], (x, y, z) => z);
+Map.groupBy<string, number>([1], x => x);
+Object.groupBy<boolean, string>(["a"], x => true);
+Object.groupBy<number, string>([1], x => 1);
+Map.groupBy<string, number>(["a"], x => { const ok: number = x; return 0; });
+Map.groupBy<number>([1], x => x);
+"""),
+    "json_callbacks": strict_project("""\
+JSON.parse("{}", (key, value) => { const wrong: number = key; const ok: number = value; return value; });
+JSON.stringify({}, (key, value) => { const wrong: number = key; return value; });
+JSON.stringify({}, ["ok", 1], 2);
+JSON.stringify({}, (key, value, extra) => value);
+JSON.parse("{}", (key, value, extra) => extra);
+JSON.parse("{}", (key, value, context) => {
+    const wrong: number = context.source;
+    const object: number = context;
+    return value;
+});
+JSON.parse("{}", (key, value, ctx, extra) => extra);
+function local(JSON: { parse(s: string, f: (id: number) => string): string }) {
+    JSON.parse("", id => { const ok: number = id; return ""; });
+}
+"""),
     "indexed_callback_in_generic_intersection": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',

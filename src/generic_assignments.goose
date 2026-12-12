@@ -1508,6 +1508,9 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     var supplied = Diagnostics {};
     if standard.len > 0 { supplied.text.append(standard); }
     else if object { supplied.text.append("object"); }
+    else if json_reviver_context(checker, source, owner, input) {
+        supplied.text.append(if checker.strict_null_checks { "{ source?: string | undefined; }" } else { "{ source?: string; }" });
+    }
     else if !append_collection_source(checker, source, input, supplied) { return false; }
     var expected = Diagnostics {};
     if symbol { expected.text.append("symbol"); }

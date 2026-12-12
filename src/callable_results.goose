@@ -117,6 +117,213 @@ fn signature_parameter_difference(checker: Checker&, source: const u8[:], signat
     return false;
 }
 
+fn json_reviver_context(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    if checker.typescript || (checker.libraries & LIB_JSON_CONTEXT) == 0 || checker.arrow_scopes.len == 0 { return false; }
+    let expressions = checker.expressions;
+    let leaf .= expressions[input];
+    if leaf.kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { return false; }
+    for &scope in checker.arrow_scopes {
+        if scope.array_context.static_callback != StaticCallback.JsonParse ||
+           scope.array_context.parameters != 3 || scope.first_parameter < 0 { continue; }
+        let second = expressions[scope.first_parameter].right;
+        if second < 0 || expressions[second].right < 0 { continue; }
+        let third = expressions[second].right;
+        let formal .= expressions[third];
+        if formal.left == formal.alternate && formal.binding < 0 && !formal.rest &&
+           arrow_parameter(checker, source, expressions, owner, source[leaf.token.start..leaf.token.end]) == third { return true; }
+    }
+    return false;
+}
+
+fn static_callback_kind(checker: Checker&, source: const u8[:], owner: i64, callee: const Expression&) -> StaticCallback {
+    let name = source[callee.token.start..callee.token.end];
+    if name == "groupBy" {
+        if (checker.libraries & LIB_OBJECT_GROUP_BY) != 0 &&
+           standard_static_receiver(checker, source, checker.declarations, checker.expressions, owner, callee.left, "Object") {
+            return StaticCallback.ObjectGroup;
+        }
+        if (checker.libraries & LIB_MAP_GROUP_BY) != 0 &&
+           standard_static_receiver(checker, source, checker.declarations, checker.expressions, owner, callee.left, "Map") {
+            return StaticCallback.MapGroup;
+        }
+    } else if (name == "parse" || name == "stringify") &&
+              standard_static_receiver(checker, source, checker.declarations, checker.expressions, owner, callee.left, "JSON") {
+        return if name == "parse" { StaticCallback.JsonParse } else { StaticCallback.JsonStringify };
+    }
+    return StaticCallback.None;
+}
+
+fn append_group_input(checker: Checker&, source: const u8[:], context: const ArrayCallbackContext&, display: Diagnostics&) -> bool {
+    if context.element == TYPE_UNKNOWN {
+        let span = context.element_annotation;
+        if span.start < 0 || span.start + 1 != span.end { return false; }
+        // For T[] the element span stops before the suffix on the same node.
+        let node .= checker.type_members[span.start];
+        if node.kind != TypeSyntaxKind.Name || node.base_end != span.end || node.keyof { return false; }
+        append_token(source, node.token, display.text);
+        return true;
+    }
+    append_type(display, context.element);
+    return true;
+}
+
+fn check_static_callback_arity(checker: Checker&, source: const u8[:], path: const u8[:], arrow: const Expression&,
+                               context: const ArrayCallbackContext&, required: i64) {
+    if arrow.async_function || arrow.type_start != arrow.type_end { return; }
+    var result = arrow.left;
+    if arrow.body >= 0 {
+        result = -1;
+        single_value_return(checker, arrow.body, result, false);
+        if result < 0 { return; }
+    }
+    let body .= checker.expressions[ungroup(checker.expressions, result)];
+    if body.kind != ExpressionKind.Leaf { return; }
+    var returns = Diagnostics {};
+    let kind = annotation_member_type(source, body.token);
+    if kind == TYPE_UNKNOWN {
+        var index = arrow.right;
+        while index >= 0 && !spells(source, checker.expressions[index].token, source[body.token.start..body.token.end]) {
+            index = checker.expressions[index].right;
+        }
+        if index < 0 { return; }
+        returns.text.append("any");
+    } else { append_type(returns, kind); }
+    var supplied = Diagnostics {};
+    if !append_query_arrow(checker, source, arrow, QueryCallbackResult { required: required }, returns.text, supplied) { return; }
+    let message = checker.diagnostics;
+    if context.static_callback == StaticCallback.JsonStringify {
+        begin_last_overload_error(checker, source, path, arrow.token.start);
+        message.text.append("Argument of type '");
+        message.text.append(supplied.text);
+        message.text.append("' is not assignable to parameter of type '(string | number)[]'.\n");
+        return;
+    }
+    var expected = Diagnostics {};
+    if context.static_callback == StaticCallback.JsonParse {
+        expected.text.append("(this: any, key: string, value: any) => any");
+    } else {
+        expected.text.append("(item: ");
+        if !append_group_input(checker, source, context, expected) { return; }
+        expected.text.append(", index: number) => ");
+        expected.text.append(returns.text);
+    }
+    if context.static_callback == StaticCallback.JsonParse && context.parameters == 3 {
+        begin_last_overload_error(checker, source, path, arrow.token.start);
+        message.text.append("Argument of type '");
+        message.text.append(supplied.text);
+        message.text.append("' is not assignable to parameter of type '");
+        message.text.append(expected.text);
+        message.text.append("'.\n    ");
+    } else { report_assignment_difference(checker, source, path, arrow.token.start, supplied.text, expected.text, true); }
+    message.text.append("  Target signature provides too few arguments. Expected ");
+    format(message.text, required);
+    message.text.append(" or more, but got 2.\n");
+}
+
+fn check_group_types(checker: Checker&, source: const u8[:], path: const u8[:], call: const Expression&,
+                     context: const ArrayCallbackContext&, input: i64, element: u8) -> bool {
+    let message = checker.diagnostics;
+    if context.static_callback == StaticCallback.ObjectGroup && context.group_key != TYPE_UNKNOWN &&
+       !assignable(context.group_key, TYPE_STRING | TYPE_NUMBER, checker.strict_null_checks) {
+        seek_diagnostic(checker, source, checker.type_members[call.type_start].token.start);
+        report_primitive_alias_constraint(message, path, checker.position, context.group_key,
+                                          TYPE_STRING | TYPE_NUMBER, "PropertyKey");
+        checker.failed = true;
+        return true;
+    }
+    let expected = context.element;
+    if element == TYPE_UNKNOWN || expected == TYPE_UNKNOWN || (element & (element - 1)) != 0 ||
+       (expected & (expected - 1)) != 0 || assignable(element, expected, checker.strict_null_checks) ||
+       checker.expressions[ungroup(checker.expressions, input)].kind != ExpressionKind.Array { return false; }
+    var supplied = Diagnostics {};
+    append_type(supplied, element);
+    supplied.text.append("[]");
+    var wanted = Diagnostics {};
+    wanted.text.append("Iterable<");
+    append_type(wanted, expected);
+    wanted.text.push('>');
+    report_assignment_difference(checker, source, path, expression_start(checker.expressions, input),
+                                 supplied.text, wanted.text, true);
+    message.text.append("  The types returned by '[Symbol.iterator]().next(...)' are incompatible between these types.\n");
+    for level in 3 {
+        message.text.append("    ");
+        for i in level { message.text.append("  "); }
+        message.text.append(if level == 0 { "Type 'IteratorResult<" } else { "Type 'IteratorYieldResult<" });
+        append_type(message, element);
+        if level == 0 { message.text.append(", undefined"); }
+        message.text.append(">' is not assignable to type '");
+        message.text.append(if level == 2 { "IteratorYieldResult<" } else { "IteratorResult<" });
+        append_type(message, expected);
+        if level != 2 { message.text.append(", any"); }
+        message.text.append(">'.\n");
+    }
+    message.text.append("          Type '");
+    append_type(message, element);
+    message.text.append("' is not assignable to type '");
+    append_type(message, expected);
+    message.text.append("'.\n");
+    return true;
+}
+
+fn check_group_key(checker: Checker&, source: const u8[:], path: const u8[:], arrow: const Expression&,
+                   context: const ArrayCallbackContext&, actual: u8) {
+    let inferred = context.group_key == TYPE_UNKNOWN;
+    let allowed = if inferred { TYPE_STRING | TYPE_NUMBER } else { context.group_key };
+    var target = Diagnostics {};
+    if inferred { target.text.append("PropertyKey"); } else { append_type(target, allowed); }
+    var supplied = Diagnostics {};
+    let expressions = checker.expressions;
+    if actual != TYPE_UNKNOWN {
+        if assignable(actual, allowed, checker.strict_null_checks) { return; }
+        append_type(supplied, actual);
+    } else {
+        if arrow.body >= 0 { return; }
+        let value = ungroup(expressions, arrow.left);
+        let node .= expressions[value];
+        if node.kind == ExpressionKind.Leaf && arrow.right >= 0 &&
+           spells(source, expressions[arrow.right].token, source[node.token.start..node.token.end]) {
+            let span = context.element_annotation;
+            if span.start < 0 || span.start >= span.end { return; }
+            let first, last = object_member_span(checker, source, checker.declarations, span.start, span.end, true);
+            if first >= last || !append_group_input(checker, source, context, supplied) { return; }
+        } else if !append_collection_source(checker, source, value, supplied) { return; }
+    }
+    if arrow.body < 0 {
+        report_assignment_difference(checker, source, path, expression_start(expressions, arrow.left),
+                                     supplied.text, target.text, false);
+        append_union_mismatch(checker.diagnostics, actual, allowed, false, target.text);
+        return;
+    }
+    var signature = Diagnostics {};
+    signature.text.push('(');
+    var next = arrow.right;
+    while next >= 0 {
+        let item .= expressions[next];
+        if item.binding >= 0 || item.rest || item.left != item.alternate || item.optional || item.default_value >= 0 { return; }
+        if next != arrow.right { signature.text.append(", "); }
+        append_token(source, item.token, signature.text);
+        signature.text.append(": ");
+        if next == arrow.right {
+            if !append_group_input(checker, source, context, signature) { return; }
+        } else { signature.text.append("number"); }
+        next = item.right;
+    }
+    signature.text.append(") => ");
+    signature.text.append(supplied.text);
+    var expected = Diagnostics {};
+    expected.text.append("(item: ");
+    if !append_group_input(checker, source, context, expected) { return; }
+    expected.text.append(", index: number) => ");
+    expected.text.append(target.text);
+    report_assignment_difference(checker, source, path, arrow.token.start, signature.text, expected.text, true);
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(supplied.text);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    checker.diagnostics.text.append(target.text);
+    checker.diagnostics.text.append("'.\n");
+    append_union_mismatch(checker.diagnostics, actual, allowed, false, target.text, "  ");
+}
+
 fn callback_arity_mismatch(checker: Checker&, source: const u8[:], arrow: const Expression&,
                            expected: const CallableAnnotation&) -> bool {
     if expected.generic_count != 0 || expected.returns.start >= expected.returns.end { return false; }

@@ -42,6 +42,9 @@ let LIB_STRING_TRIM: i64 = 1 << 37;
 let LIB_STRING_MATCH_ALL: i64 = 1 << 38;
 let LIB_STRING_AT: i64 = 1 << 39;
 let LIB_STRING_WELL_FORMED: i64 = 1 << 40;
+let LIB_OBJECT_GROUP_BY: i64 = 1 << 41;
+let LIB_MAP_GROUP_BY: i64 = 1 << 42;
+let LIB_JSON_CONTEXT: i64 = 1 << 43;
 let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
 let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
@@ -56,12 +59,13 @@ let LIB_ES2020: i64 = LIB_ES2019 | LIB_BIGINT | LIB_PROMISE_SETTLED | LIB_INTL_2
 let LIB_ES2021: i64 = LIB_ES2020 | LIB_AGGREGATE_ERROR | LIB_INTL_2021 | LIB_WEAK_REFS | LIB_STRING_REPLACE_ALL;
 let LIB_ES2022: i64 = LIB_ES2021 | LIB_ERROR_OPTIONS | LIB_ARRAY_AT | LIB_INTL_2022 | LIB_REGEXP_INDICES | LIB_STRING_AT;
 let LIB_MODERN: i64 = LIB_ES2022 | LIB_ARRAY_COPY | LIB_INTL_2023;
-let LIB_ES2024: i64 = LIB_MODERN | LIB_PROMISE_RESOLVERS | LIB_STRING_WELL_FORMED;
+let LIB_ES2024: i64 = LIB_MODERN | LIB_PROMISE_RESOLVERS | LIB_STRING_WELL_FORMED | LIB_OBJECT_GROUP_BY | LIB_MAP_GROUP_BY;
 let LIB_ES2025: i64 = LIB_ES2024 | LIB_INTL_2025 | LIB_FLOAT16;
-let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_INTL_NEXT;
+let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT;
 
 fn library_for_target(year: i64) -> i64 {
     if year == 9999 { return LIB_ESNEXT; }
+    if year >= 2026 { return LIB_ES2025 | LIB_JSON_CONTEXT; }
     if year >= 2025 { return LIB_ES2025; }
     if year == 2024 { return LIB_ES2024; }
     if year == 2023 { return LIB_MODERN; }
@@ -122,6 +126,9 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2022.array" { return LIB_ARRAY_AT; }
     if name == "es2023.array" { return LIB_ARRAY_COPY; }
     if name == "es2024.promise" { return LIB_PROMISE_RESOLVERS; }
+    if name == "es2024.object" { return LIB_OBJECT_GROUP_BY; }
+    if name == "es2024.collection" { return LIB_MAP_GROUP_BY; }
+    if name == "es2026.json" { return LIB_JSON_CONTEXT; }
     if name == "esnext" { return LIB_ESNEXT; }
     if name == "es6" { return LIB_ES2015; }
     if name == "es5" { return LIB_ES5; }
