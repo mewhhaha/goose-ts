@@ -18461,7 +18461,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if report && context.start == context.end && imported_object.start == imported_object.end &&
            imported_context.start < 0 && array_context.parameters == 0 && !call.construct && !call.spread_arguments &&
            ((call.type_arguments > 0 && imported_origin >= 0) ||
-            (checker.class_heritage.count > 0 && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element)) ||
+            ((checker.class_heritage.count > 0 || checker.imports.count > 0) &&
+             (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element)) ||
             (call.type_arguments == 0 && checker.imports.count > 0 && callee.kind == ExpressionKind.Leaf)) {
             apply_declared_call_context(checker, source, owner, callee_index, call, index, argument.left,
                                         imported_origin, imported_context, contextual_types);

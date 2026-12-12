@@ -68,22 +68,24 @@ fn declared_type_origin(checker: Checker&, file: i64, syntax: i64, name: const u
     return origin;
 }
 
-fn scan_declared_origin(checker: Checker&, file: i64, name: const u8[:], qualifier: const u8[:]) -> i64 {
+fn scan_declared_origin(checker: Checker&, file: i64, name: const u8[:], qualifier: const u8[:],
+                        type_name: bool = true) -> i64 {
     let parsed .= checker.parsed_files[file];
     let source = declared_type_source(checker, file);
     for &declaration, local in checker.all_declarations[parsed.declarations.start..parsed.declarations.end] {
         if declaration.namespace_owner >= 0 { continue; }
-        if qualifier.len == 0 && (declaration.alias || declaration.class_declaration) &&
+        let matches = if type_name { declaration.alias || declaration.class_declaration } else { declaration.function_declaration };
+        if qualifier.len == 0 && matches &&
            spells(source, declaration.name, name) { return parsed.declarations.start + local; }
         if !declaration.named_import || declaration.dependency < 0 { continue; }
         for &specifier in checker.all_specifiers[parsed.specifiers.start + declaration.export_start..parsed.specifiers.start + declaration.export_end] {
             if !spells(source, specifier.public_name, name) { continue; }
             if qualifier.len > 0 {
-                return if specifier.namespace_specifier { declared_export_origin(checker, declaration.dependency, qualifier, true) } else { -1 };
+                return if specifier.namespace_specifier { declared_export_origin(checker, declaration.dependency, qualifier, type_name) } else { -1 };
             }
             if specifier.namespace_specifier { return -1; }
             let imported = if specifier.default_import { "default" } else { object_member_name(source, specifier.local) };
-            return declared_export_origin(checker, declaration.dependency, imported, true);
+            return declared_export_origin(checker, declaration.dependency, imported, type_name);
         }
     }
     return -1;
@@ -816,6 +818,17 @@ fn infer_constructor_argument(checker: Checker&, source: const u8[:], expression
     return result;
 }
 
+fn explicit_factory_result(checker: Checker&, owner: i64, origin: i64, call: const Expression&) -> DeclaredType {
+    if origin < 0 || origin >= checker.all_declarations.len || contains(checker.call_overload_ranges, origin) {
+        return DeclaredType {};
+    }
+    let function .= checker.all_declarations[origin];
+    if !function.function_declaration || function.generic_count != call.type_arguments ||
+       function.type_start >= function.type_end || function.generator { return DeclaredType {}; }
+    let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
+    return bind_declared_type(checker, caller, origin, Span { start: call.type_start, end: call.type_end });
+}
+
 recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: i64, expression: i64, remaining: i64) -> DeclaredType {
     if remaining <= 0 { return DeclaredType {}; }
     let expressions = checker.expressions;
@@ -946,8 +959,27 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
             }
             return returned;
         }
-        let view, signature = declared_callable_type(checker, method.annotation);
-        if signature.generic_count == 0 { return declared_type_slice(view, signature.returns.start, signature.returns.end); }
+        let field = method.annotation;
+        if node.type_arguments > 0 && field.file >= 0 && field.syntax.start + 1 == field.syntax.end {
+            let query .= declared_type_members(checker, field.file)[field.syntax.start];
+            if query.kind == TypeSyntaxKind.Query && !query.keyof {
+                let text = declared_type_source(checker, field.file);
+                let origin = scan_declared_origin(checker, field.file, text[query.token.start..query.token.end], "", false);
+                return explicit_factory_result(checker, owner, origin, node);
+            }
+        }
+        let view, signature = declared_callable_type(checker, field);
+        if view.file >= 0 && signature.generic_count == 0 { return declared_type_slice(view, signature.returns.start, signature.returns.end); }
+        if view.file >= 0 && signature.generic_count == node.type_arguments {
+            let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
+            let bound = instantiate_declared_signature(checker, view, caller, Span { start: node.type_start, end: node.type_end });
+            return declared_type_slice(bound, signature.returns.start, signature.returns.end);
+        }
+    }
+    if node.type_arguments > 0 {
+        let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, callee_index);
+        let returned = explicit_factory_result(checker, owner, member.value_origin, node);
+        if returned.file >= 0 { return returned; }
     }
     let imported = imported_declared_value(checker, source, owner, callee_index, true);
     if imported.file >= 0 { return imported; }
@@ -1199,8 +1231,56 @@ recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, 
     return declared_member(checker, view, name, -1, remaining).annotation;
 }
 
+// Resolve conditional wrappers when the type argument is a plain call
+// signature. Such a value cannot satisfy a construct signature, and always
+// satisfies a function accepting arbitrary arguments and returning any.
+fn callback_branch(checker: Checker&, input: DeclaredType) -> DeclaredType {
+    var view = resolve_declared_type(checker, input);
+    for step in 8 {
+        let at = view.syntax.start;
+        if view.file < 0 || view.nominal || at + 2 >= view.syntax.end { break; }
+        let nodes = declared_type_members(checker, view.file);
+        let condition .= nodes[at + 1];
+        if nodes[at].kind != TypeSyntaxKind.Name || condition.kind != TypeSyntaxKind.Conditional ||
+           condition.end != view.syntax.end { break; }
+        let subject = resolve_declared_type(checker, declared_type_slice(view, at, at + 1));
+        if subject.file < 0 || subject.nominal || subject.syntax.start >= subject.syntax.end { break; }
+        let value .= declared_type_members(checker, subject.file)[subject.syntax.start];
+        if value.kind != TypeSyntaxKind.Function || value.base_end != subject.syntax.end ||
+           spells(declared_type_source(checker, subject.file), value.token, "new") { break; }
+        let bound = resolve_declared_type(checker, declared_type_slice(view, at + 2, condition.base_end));
+        if bound.file < 0 || bound.syntax.start >= bound.syntax.end { break; }
+        let pattern = declared_type_members(checker, bound.file);
+        let source = declared_type_source(checker, bound.file);
+        let start = bound.syntax.start;
+        let end = bound.syntax.end;
+        if pattern[start].kind != TypeSyntaxKind.Function || pattern[start].end != end { break; }
+        if spells(source, pattern[start].token, "new") {
+            view = resolve_declared_type(checker, declared_type_slice(view, condition.arguments, condition.end));
+        } else if start + 5 == end && pattern[start + 1].rest && spells(source, pattern[start + 2].token, "any") &&
+                  pattern[start + 3].kind == TypeSyntaxKind.ArraySuffix && spells(source, pattern[start + 4].token, "any") {
+            view = resolve_declared_type(checker, declared_type_slice(view, condition.base_end, condition.arguments));
+        } else { break; }
+    }
+    return view;
+}
+
 fn contextual_declared_callback(checker: Checker&, input: DeclaredType) -> Span {
-    let view, signature = declared_callable_type(checker, input);
+    let view, signature = declared_callable_type(checker, callback_branch(checker, input));
+    if view.file >= 0 && signature.parameters.start < signature.parameters.end {
+        let first = signature.parameters.start;
+        let parameter .= declared_type_members(checker, view.file)[first];
+        if parameter.rest && parameter.end == signature.parameters.end {
+            let tuple = declared_type_slice(view, first + 1, parameter.end);
+            let target = declared_wrapper_argument(checker, tuple, "Parameters");
+            if target.file >= 0 {
+                let original, original_signature = declared_callable_type(checker, target);
+                if original.file >= 0 && original_signature.generic_count == 0 {
+                    return contextual_declared_signature_callback(checker, original, original_signature);
+                }
+            }
+        }
+    }
     return contextual_declared_signature_callback(checker, view, signature);
 }
 

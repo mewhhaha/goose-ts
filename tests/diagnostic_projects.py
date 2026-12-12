@@ -2413,6 +2413,41 @@ async function done(): Promise<void> { return; }
 async function load(): Promise<Box<string>> { return null; }
 item = undefined;
 """),
+    "imported_factory_callback_parameters": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "factory.d.ts": """\
+type Fn = (...args: any[]) => any;
+interface Builder { new (...args: any[]): any; }
+type Implementation<T extends Fn> =
+    T extends Builder ? never :
+    T extends Fn ? (...args: Parameters<T>) => ReturnType<T> : never;
+interface Options<T extends Fn> {
+    replace(impl: Implementation<T>): void;
+    listen(handler: (...args: Parameters<T>) => void): void;
+    set(handler: T): void;
+}
+type Callback<T extends Fn> = Options<T> & T;
+export declare function create<T extends Fn>(): Callback<T>;
+export declare const api: { create: typeof create };
+""",
+            "main.ts": """\
+import { create, api } from "./factory";
+interface Input { id: string; count: number }
+const a = api.create<(input: Input) => string>();
+a.replace(input => {
+    const wrong: number = input.id;
+    const other: string = input.count;
+    return input.id;
+});
+const b = create<(key: string, value: number) => boolean>();
+b.listen((k, v) => { const x: number = k; const y: string = v; });
+b.set((k, v) => { const good: string = k; const bad: string = v; return true; });
+""",
+        },
+    ),
     "mapped_class_factory_union_flow": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
