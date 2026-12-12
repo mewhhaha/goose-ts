@@ -2,6 +2,7 @@ import json;
 import os;
 import diagnostics;
 import comparisons;
+import index_keys;
 import primitive_members;
 import query_callbacks;
 import dom_observers;
@@ -2806,13 +2807,23 @@ fn make_predicate(checker: Checker&, source: const u8[:], declarations: const De
     let assertion = checker.type_members[start - 1].assertion_predicate;
     if start >= end { return PublishedPredicate { parameter: parameter, assertion: assertion, condition: assertion }; }
     let asserted .= checker.type_members[start];
-    let types = resolve_annotation(checker, source, declarations, checker.type_members, start, end);
+    var types = resolve_annotation(checker, source, declarations, checker.type_members, start, end);
     let record = record_annotation_span(checker, source, start, end);
     let is_record = record.start < record.end;
     let origin, _ = class_annotation_origin(checker, source, start, end);
     let class_origin = if origin >= 0 && origin < checker.all_declarations.len &&
                           checker.all_declarations[origin].class_declaration { origin as i32 } else { -1 as i32 };
     let imported .= imported_type_reference(checker, source, Span { start: start, end: end });
+    if types == TYPE_UNKNOWN && imported.origin >= 0 {
+        let literals = get(checker.published_literal_types, imported.origin);
+        if literals != null && literals.end <= checker.published_property_literals.len {
+            for token in checker.published_property_literals[literals.start..literals.end] {
+                let part = annotation_member_type(checker.published_sources, token);
+                if part == TYPE_UNKNOWN { types = TYPE_UNKNOWN; break; }
+                types |= part;
+            }
+        }
+    }
     let imported_record = imported.properties.start < imported.properties.end &&
                           (imported.nonnull_query || imported.object_nullish == 0);
     let structural = class_origin >= 0 || is_record || imported_record || asserted.kind == TypeSyntaxKind.Object ||
@@ -7588,6 +7599,7 @@ recursive fn builtin_instance_receiver(checker: Checker&, source: const u8[:], d
                                       expressions: const Expression[:], owner: i64, index: i64,
                                       expected: const u8[:], limit: i64 = 9223372036854775807) -> bool {
     let value = expressions[ungroup(expressions, index)];
+    if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.RegExp { return expected == "RegExp"; }
     if value.kind == ExpressionKind.Call && value.construct {
         return standard_static_receiver(checker, source, declarations, expressions, owner, value.left, expected);
     }
@@ -10622,6 +10634,10 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
         }
         let callee .= expressions[ungroup(expressions, expression.left)];
         let name = source[callee.token.start..callee.token.end];
+        if name == "exec" && (checker.libraries & LIB_ES5) != 0 &&
+           builtin_instance_receiver(checker, source, declarations, expressions, owner, callee.left, "RegExp") {
+            return true, TYPE_STRING;
+        }
         if name == "from" && expression.right >= 0 && !expression.spread_arguments &&
            (checker.libraries & LIB_ITERABLE) != 0 &&
            standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Array") {
@@ -24242,6 +24258,21 @@ fn imported_this_context(checker: Checker&, source: const u8[:], context: Span) 
 recursive fn fixed_element_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                owner: i64, receiver: i64, token: Token, remaining: i64 = 8) -> u8 {
     if remaining == 0 { return TYPE_UNKNOWN; }
+    // RegExpExecArray declares the full match at 0. Only the captures
+    // use the numeric index signature under noUncheckedIndexedAccess.
+    if checker.no_unchecked_indexed_access && tuple_index_position(source, token) == 0 {
+        let target = ungroup(expressions, receiver);
+        let initial = prior_variable_initializer(checker, source, expressions, owner, target,
+                                                  expressions[target].token.start, false);
+        let call .= expressions[if initial < 0 { target } else { initial }];
+        if call.kind == ExpressionKind.Call && !call.construct {
+            let callee .= expressions[ungroup(expressions, call.left)];
+            if callee.kind == ExpressionKind.Property && spells(source, callee.token, "exec") &&
+               builtin_instance_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "RegExp") {
+                return TYPE_STRING;
+            }
+        }
+    }
     let array, _, frozen = const_literal_source(checker, source, expressions, owner, receiver);
     let value .= expressions[array];
     if value.kind == ExpressionKind.Conditional {
@@ -25369,10 +25400,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 }
             }
         }
+        var check_key = report;
         if report {
             let root = ungroup(expressions, expression.left);
             let binding = if left == TYPE_UNKNOWN { unknown_binding_type(checker, source, declarations, expressions, owner, root) }
                           else { UnknownBindingType.Other };
+            if binding == UnknownBindingType.Unknown && !expression.optional { check_key = false; }
             let root_kind = expressions[root].kind;
             if left == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property && root_kind == ExpressionKind.Leaf {
                 let key = guarded_unknown_key(checker, source, owner, root);
@@ -25443,6 +25476,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let key = check_expression(checker, source, path, declarations, expressions,
                                        owner, expression.right, report);
             let key_index = ungroup(expressions, expression.right);
+            if check_key && key != TYPE_STRING && key != TYPE_NUMBER && key != TYPE_NEVER {
+                check_index_key(checker, source, path, owner, expression.right, key);
+            }
             let index .= expressions[key_index];
             let static_index = index.kind == ExpressionKind.Leaf && tuple_index_position(source, index.token) >= 0;
             let numeric_index = key == TYPE_NUMBER || (key == TYPE_STRING &&
@@ -32207,6 +32243,11 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         }
         if syntax.kind == TypeSyntaxKind.IndexSignature {
             check_index_signature_key(checker, source, path, syntax, mapped_keys);
+            continue;
+        }
+        if syntax.kind == TypeSyntaxKind.IndexSuffix && start + index + 1 < syntax.end {
+            let first = start + index + 1;
+            check_key_annotation(checker, source, path, first, syntax.end, checker.type_members[first].token.start, true);
             continue;
         }
         if syntax.kind == TypeSyntaxKind.MappedKey {

@@ -546,6 +546,23 @@ namespace Scoped {
     new Child(1);
 }
 """),
+    "invalid_index_keys": strict_project("""\
+declare const table: any;
+declare const key: string | null | undefined;
+declare const flag: boolean;
+declare const list: string[];
+table[key];
+if (key != null) table[key];
+table[flag];
+table[null] = 3;
+table[list];
+table[{}];
+table[() => {}];
+table[Symbol.iterator];
+type Invalid = any[[]];
+type UnknownKey = any[unknown];
+type Valid = any[string | number];
+"""),
     "union_argument_literal_display": strict_project("""\
 declare function flag(value?: boolean): void;
 declare function key(value: string | number | null): void;
@@ -1322,6 +1339,27 @@ function reduce(rows: (string | null)[]) {
     return rows.reduce((a, b) => a > b! ? a : b!, "");
 }
 """),
+    "regex_match_index_flow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts": """\
+function parse(pattern: RegExp, data: string, rows: Record<string, string[]>) {
+    let key: string | null = null;
+    let match = pattern.exec(data);
+    if (match) {
+        const whole: string = match[0];
+        const optional: string = match[1];
+        key = match[1]!;
+        rows[key] = [];
+        const invalid: number = key;
+    }
+    rows[key] = [];
+}
+""",
+        },
+    ),
     "fixed_tuple_arithmetic": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
