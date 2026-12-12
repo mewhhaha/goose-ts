@@ -166,7 +166,7 @@ fn constructor_literal_tag(nodes: const TypeSyntax[:], text: const u8[:], return
 }
 
 fn named_arm_tag(checker: Checker&, source: const u8[:], syntax: TypeView, tag: const u8[:], name: const u8[:]) -> bool {
-    let imported .= imported_named_type(checker, source, syntax.syntax, true);
+    let imported .= imported_type_reference(checker, source, syntax.syntax, true);
     if imported.properties.end > imported.properties.start {
         let field = named_binding_property(checker.published_binding_properties, checker.published_sources, imported.properties, tag);
         if field >= 0 {
@@ -228,6 +228,46 @@ recursive fn select_tagged_binding(checker: Checker&, shape: Span, tag: const u8
     return selected, alternatives;
 }
 
+// A wrapper <E>(error: E) => Job<never, E> carries the actual class
+// instance into a handler even when the call has no explicit annotation.
+fn wrapped_instance_fields(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+                           operand: i64, container: DelegationContainer) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let call .= expressions[ungroup(expressions, operand)];
+    if call.kind != ExpressionKind.Call || call.construct || call.spread_arguments || call.optional ||
+       call.type_arguments != 0 || call.alternate != 1 || container.parameter < 0 { return empty; }
+    let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+    let origin = member.value_origin;
+    let file = declaration_source_index(checker, origin);
+    if file < 0 { return empty; }
+    let declaration .= checker.all_declarations[origin];
+    if declaration.function_declaration || declaration.type_start >= declaration.type_end { return empty; }
+    let view, signature = declared_callable_type(checker, DeclaredType { file: file, owner: origin,
+        syntax: Span { start: declaration.type_start, end: declaration.type_end } }, 1);
+    let first = signature.returns.start;
+    let input = signature.parameters.start;
+    if view.file < 0 || first >= signature.returns.end || signature.parameters.end != input + 2 ||
+       signature.generic_count != 1 { return empty; }
+    let nodes = declared_type_members(checker, view.file);
+    let text = declared_type_source(checker, view.file);
+    let result .= nodes[first];
+    if result.kind != TypeSyntaxKind.Generic || result.arguments <= container.parameter ||
+       result.base_end != signature.returns.end || result.end != result.base_end ||
+       declared_type_origin(checker, view.file, first, object_member_name(text, result.token)) != container.origin { return empty; }
+    var arg = first + 1;
+    for i in container.parameter { arg = nodes[arg].argument_end; }
+    let name = object_member_name(text, nodes[signature.generics.start].token);
+    if nodes[arg].argument_end != arg + 1 || nodes[arg].kind != TypeSyntaxKind.Name || nodes[arg].keyof ||
+       !spells(text, nodes[arg].token, name) || nodes[input].rest || nodes[input + 1].kind != TypeSyntaxKind.Name ||
+       nodes[input + 1].keyof || !spells(text, nodes[input + 1].token, name) { return empty; }
+    let value = pipeline_argument(expressions, call, 0);
+    if value < 0 { return empty; }
+    var annotation = empty;
+    let instance, _ = class_instance_origin(checker, source, expressions, owner, value, annotation);
+    let heritage = get(checker.class_heritage, instance);
+    return if heritage != null { heritage.interface_properties } else { empty };
+}
+
 fn apply_tagged_handlers(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
                          call: const Expression&, signature: TaggedHandler, operand: i64, cases: i32) {
     if signature.container.origin < 0 || operand < 0 || call.construct || call.optional || call.spread_arguments ||
@@ -235,9 +275,12 @@ fn apply_tagged_handlers(checker: Checker&, source: const u8[:], expressions: co
     let index = pipeline_argument(expressions, call, cases);
     if index < 0 || expressions[index].kind != ExpressionKind.Object { return; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, operand);
-    let published = if first == last {
+    var published = if first == last {
         published_pipe_argument(checker, source, expressions, owner, operand, signature.container).properties
     } else { Span { start: 0, end: 0 } };
+    if first == last && published.start >= published.end {
+        published = wrapped_instance_fields(checker, source, expressions, owner, operand, signature.container);
+    }
     var bindings: TypeViewBinding[>..<] = [];
     let view = resolve_type_view(checker, source, TypeView { syntax: Span { start: first, end: last }, owner: owner }, bindings);
     let union = if delegation_container_origin(checker, source, view) == signature.container.origin {
@@ -280,7 +323,7 @@ fn apply_tagged_handlers(checker: Checker&, source: const u8[:], expressions: co
         if matched.start < matched.end {
             let origin, _ = class_annotation_origin(checker, source, matched.start, matched.end);
             let base = get(checker.class_constructor_results, origin);
-            let fields = if base == null { Span { start: 0, end: 0 } } else { base.fields };
+            let fields = if base == null { imported_type_reference(checker, source, matched, true).properties } else { base.fields };
             insert(checker.tagged_handler_inputs, arrow, ArrayCallbackContext { parameters: 1, element_properties: fields, element_annotation: matched });
         }
     }

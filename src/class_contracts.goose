@@ -39,6 +39,61 @@ fn factory_instance_argument(checker: Checker&, source: const u8[:], call: const
     return Span { start: start, end: end };
 }
 
+// In make("kind")<Fields>, the tag is inferred by the outer call and the
+// payload is supplied to the returned constructor. Resolve both scopes before
+// publishing a discriminator for an intersection like { kind: K } & Readonly<F>.
+fn tagged_constructor_projection(checker: Checker&, source: const u8[:], part: const Declaration&) -> ValuePropertyProjection {
+    let empty = ValuePropertyProjection { name: Span { start: 0, end: 0 } };
+    let call .= checker.expressions[ungroup(checker.expressions, part.initializer)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments != 0 || call.alternate != 1 { return empty; }
+    let factory, _ = class_factory_import(checker, source, call.left);
+    let file = declaration_source_index(checker, factory.value_origin);
+    if file < 0 { return empty; }
+    let declaration .= checker.all_declarations[factory.value_origin];
+    let nodes = declared_type_members(checker, file);
+    let text = declared_type_source(checker, file);
+    var view = DeclaredType { file: file, syntax: Span { start: declaration.type_start, end: declaration.type_end } };
+    if view.syntax.start >= view.syntax.end || nodes[view.syntax.start].kind != TypeSyntaxKind.GenericFunction ||
+       nodes[view.syntax.start].end != view.syntax.end || spells(text, nodes[view.syntax.start].token, "new") { return empty; }
+    let outer = declared_signature_annotation(checker, view);
+    let key = outer.generics.start;
+    let arg = outer.parameters.start;
+    if outer.generic_count != 1 || outer.parameters.end != arg + 2 || nodes[arg + 1].kind != TypeSyntaxKind.Name ||
+       !spells(text, nodes[arg + 1].token, object_member_name(text, nodes[key].token)) ||
+       (!nodes[key].const_parameter && (nodes[key].base_end != key + 2 || !spells(text, nodes[key + 1].token, "string"))) {
+        return empty;
+    }
+    view.syntax = outer.returns;
+    if view.syntax.start >= view.syntax.end || nodes[view.syntax.start].kind != TypeSyntaxKind.GenericFunction ||
+       nodes[view.syntax.start].end != view.syntax.end || !spells(text, nodes[view.syntax.start].token, "new") { return empty; }
+    let inner = declared_signature_annotation(checker, view);
+    if inner.generic_count != 1 { return empty; }
+    let payload = object_member_name(text, nodes[inner.generics.start].token);
+    if spells(text, nodes[key].token, payload) { return empty; }
+    var result = empty;
+    var fields = false;
+    var i = inner.returns.start;
+    while i < inner.returns.end {
+        let item .= nodes[i];
+        if (i > inner.returns.start && !item.intersection) || item.end <= i || item.end > inner.returns.end { return empty; }
+        if item.kind == TypeSyntaxKind.Object && item.end == i + 3 && nodes[i + 1].kind == TypeSyntaxKind.ObjectProperty &&
+           !nodes[i + 1].optional && nodes[i + 2].kind == TypeSyntaxKind.Name && !nodes[i + 2].keyof &&
+           spells(text, nodes[i + 2].token, object_member_name(text, nodes[key].token)) {
+            result.tag_name = projected_member_span(checker.parsed_files[file].source.start, nodes[i + 1].token);
+            result.readonly_fields = nodes[i + 1].readonly_property;
+            result.tag_argument = 0;
+            result.literal_tag = true;
+        } else if !item.keyof && ((item.kind == TypeSyntaxKind.Name && item.end == i + 1 && spells(text, item.token, payload)) ||
+                  (item.kind == TypeSyntaxKind.Generic && item.end == i + 2 && spells(text, item.token, "Readonly") &&
+                   nodes[i + 1].kind == TypeSyntaxKind.Name && !nodes[i + 1].keyof && spells(text, nodes[i + 1].token, payload))) {
+            fields = true;
+        }
+        i = item.end;
+    }
+    return if fields { result } else { empty };
+}
+
 fn factory_instance_record(checker: Checker&, source: const u8[:], index: i64) -> Span, bool {
     let empty = Span { start: 0, end: 0 };
     let expressions = checker.expressions;

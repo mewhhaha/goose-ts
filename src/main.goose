@@ -47976,9 +47976,15 @@ fn publish_class_interfaces(program: Program&, checker: Checker&, file_id: i64, 
         checker.type_owner = index;
         var annotation = Span { start: part.type_start, end: part.type_end };
         var complete = false;
+        var tag = ValuePropertyProjection { name: Span { start: 0, end: 0 } };
         if factory {
             annotation, complete = factory_instance_record(checker, source, part.initializer);
-            if annotation.start >= annotation.end { continue; }
+            if annotation.start >= annotation.end {
+                tag = tagged_constructor_projection(checker, source, part);
+                if tag.tag_argument < 0 { continue; }
+                annotation = Span { start: part.type_start, end: if part.implements_start >= 0 { part.implements_start } else { part.type_end } };
+                if annotation.start >= annotation.end || checker.type_members[annotation.start].argument_end != annotation.end { continue; }
+            }
             var field = annotation.start + 1;
             while complete && field < annotation.end {
                 let item .= checker.type_members[field];
@@ -47986,8 +47992,11 @@ fn publish_class_interfaces(program: Program&, checker: Checker&, file_id: i64, 
                 field = item.end;
             }
         }
-        let shape, _ = publish_binding_properties(program, checker, source, declarations, offset,
+        var shape, _ = publish_binding_properties(program, checker, source, declarations, offset,
             annotation, active, properties, !factory);
+        if tag.tag_argument >= 0 {
+            shape = append_projected_tag(program, checker, source, offset, checker.expressions[ungroup(checker.expressions, part.initializer)], tag, shape);
+        }
         let origin = checker.declaration_base + class;
         let heritage = get(checker.class_heritage, origin);
         if heritage == null { continue; }
@@ -47996,6 +48005,12 @@ fn publish_class_interfaces(program: Program&, checker: Checker&, file_id: i64, 
         updated.interface_properties = merge_binding_properties(program, heritage.interface_properties, shape);
         insert(checker.class_heritage, origin, updated);
         let fields = updated.interface_properties;
+        if tag.tag_argument >= 0 {
+            checker.has_projected_classes = true;
+            checker.values[index].projected_class_type = checker.derived_types.len as i32;
+            checker.derived_types.push(ExportedType { properties: fields, origin: origin, object_nullish: 0 });
+            checker.published_property_literals = program.property_literals[..];
+        }
         // A forwarded shape may gain properties after this interface is published.
         if fields.end == fields.start + 1 && program.binding_properties[fields.start].name.start == BINDING_FORWARD {
             program.class_interface_name_mask = ~(0 as u64);

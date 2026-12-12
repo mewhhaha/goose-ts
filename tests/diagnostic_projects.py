@@ -13,6 +13,46 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "tagged_constructor_handler_inputs": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Pipeable {
+    pipe<S, A>(this: S, stage: (self: S) => A): A;
+}
+export interface Job<out A, out E> extends Pipeable {
+    [Symbol.iterator](): Generator<never, A, unknown>;
+    readonly error: E;
+}
+export declare const tagged: <K extends string>(kind: K) =>
+    new <F extends object = {}>(fields: F) => Error & { readonly kind: K } & Readonly<F>;
+export declare const reject: <E>(error: E) => Job<never, E>;
+export declare const recover: {
+    <E, Cases extends { [K in Extract<E, { kind: string }>["kind"]]?: (error: Extract<E, { kind: K }>) => number }>(cases: Cases): <A>(job: Job<A, E>) => Job<A, never>;
+    <A, E, Cases extends { [K in Extract<E, { kind: string }>["kind"]]?: (error: Extract<E, { kind: K }>) => number }>(job: Job<A, E>, cases: Cases): Job<A, never>;
+};
+""",
+            "model.ts": """\
+import { tagged, Job } from "./api";
+export class Failure extends tagged("denied")<{ code: number }> {}
+export declare function load(): Job<true, Failure>;
+""",
+            "main.ts": """\
+import { tagged, Job, recover, reject } from "./api";
+import { Failure, load } from "./model";
+class Missing extends tagged("missing")<{ path: string }> {}
+declare const source: Job<number, Missing | Failure>;
+source.pipe(recover({
+    missing: e => { const wrong: number = e.path; return 0; },
+    denied: e => { const wrong: string = e.code; return e.code; },
+}));
+recover(load(), { denied: e => { const wrong: string = e.code; return 0; } });
+reject(new Missing({ path: "x" })).pipe(recover({ missing: e => { const wrong: number = e.path; return 0; } }));
+""",
+        },
+    ),
     "generic_property_access": strict_project("""\
 function read<T>(x: T) {
     x.missing;
