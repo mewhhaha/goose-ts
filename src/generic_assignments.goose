@@ -1406,6 +1406,52 @@ fn inference_literal(checker: Checker&, source: const u8[:], owner: i64, item: I
     append_argument_literal(checker, source, owner, input, item.types, display);
 }
 
+fn inferred_primitive_result(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                             generics: Span, ordinal: i64, base: i64) -> u8 {
+    var count = 0;
+    var types = TYPE_NEVER;
+    var first = -1;
+    var distinct = false;
+    var literals = true;
+    for at in base..checker.inference_arguments.len {
+        let item = checker.inference_arguments[at];
+        if item.ordinal != ordinal { continue; }
+        if item.types == TYPE_UNKNOWN || item.types == TYPE_VOID { return TYPE_UNKNOWN; }
+        count += 1;
+        if item.types == TYPE_NEVER { continue; }
+        let primitive = item.types & ~TYPE_NULLISH;
+        if primitive != 0 {
+            if first < 0 { first = at; }
+            else if (checker.inference_arguments[first].types & primitive) == 0 {
+                types = checker.inference_arguments[first].types;
+                distinct = false;
+                break;
+            }
+            if literals && (primitive == TYPE_NUMBER || primitive == TYPE_STRING) {
+                let node .= checker.expressions[overload_literal_input(checker, source, owner, item.value)];
+                if node.kind == ExpressionKind.Call && contains(checker.literal_union_calls, node.left) { distinct = true; }
+                else if node.kind != ExpressionKind.Leaf || literal_type(source, node.token) != primitive { literals = false; }
+                else if at != first {
+                    let initial = overload_literal_input(checker, source, owner, checker.inference_arguments[first].value);
+                    if !discriminant_literal_equal(source, checker.expressions[initial].token, node.token) { distinct = true; }
+                }
+            }
+        }
+        types = union_types(types, item.types);
+    }
+    if count < 2 { return TYPE_UNKNOWN; }
+    var parameter = generics.start;
+    for i in ordinal { parameter = checker.type_members[parameter].end; }
+    let end = checker.type_members[parameter].base_end;
+    if parameter + 1 < end {
+        let constraint = resolve_annotation(checker, source, checker.declarations, checker.type_members, parameter + 1, end);
+        if constraint != TYPE_UNKNOWN && !assignable(types, constraint, checker.strict_null_checks) { return constraint; }
+    }
+    if literals && distinct { insert(checker.literal_union_calls, call.left, true); }
+    if !checker.strict_null_checks && (types & ~TYPE_NULLISH) != 0 { types &= ~TYPE_NULLISH; }
+    return types;
+}
+
 // Direct occurrences of T share a candidate set. Different literals of
 // one primitive form a union, but mixing primitive kinds makes inference
 // fall back to the first non-nullish primitive candidate.

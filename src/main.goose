@@ -1539,6 +1539,7 @@ root struct Checker {
     reported_bare_variables: HashTable<i64, bool>&,
     scope_names: HashTable<const u8[:], i64>&,
     guard_binding_writes: HashTable<i64, bool>&,
+    literal_union_calls: HashTable<i64, bool>&,
     destructured_arrow_slots: HashTable<i64, i64>&,
     tagged_handler_inputs: HashTable<i64, ArrayCallbackContext>&,
     field_mapper_inputs: HashTable<i64, CallbackParameter>&,
@@ -17635,7 +17636,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if mismatch.offset < 0 && ((call.construct && function.class_declaration) ||
                        (!call.construct && function.function_declaration)) && function.generic_count > 0 {
                         local_generics = Span { start: function.generic_start, end: function.generic_end };
-                        if report && !call.construct && call.alternate >= 2 && call.type_arguments == 0 {
+                        if !call.construct && call.alternate >= 2 && call.type_arguments == 0 {
                             returned_generic = type_parameter_index(source, checker.type_members, local_generics,
                                 Span { start: function.type_start, end: function.type_end });
                             if function.type_start == function.type_end && function.body >= 0 {
@@ -17938,7 +17939,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 generator = arrow.generator;
                 let returned = if generic_count > 0 { arrow_return_annotation(checker, source, expressions, arrow) }
                                else { Span { start: arrow.type_start, end: arrow.type_end } };
-                if report && generic_count > 0 && call.alternate >= 2 && call.type_arguments == 0 {
+                if generic_count > 0 && call.alternate >= 2 && call.type_arguments == 0 {
                     returned_generic = type_parameter_index(source, checker.type_members, arrow_generic, returned);
                 }
                 result = arrow_call_type(checker, source, declarations, arrow_generic, call, returned.start, returned.end);
@@ -18534,6 +18535,28 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 return_constraint
             } else { actual };
         }
+        if (report || returned_generic >= 0) && signature_known && generic_count > 0 && !call.construct &&
+           call.type_arguments == 0 && call.alternate >= 2 && !rest_parameter && !call.spread_arguments &&
+           call.alternate >= minimum_arguments && call.alternate <= parameter_count &&
+           ((local_generic && local_signature) || (arrow_signature_known && arrow_parameter_index >= 0)) {
+            let annotation = if arrow_signature_known {
+                let formal .= expressions[arrow_parameter_index];
+                Span { start: formal.left, end: formal.alternate }
+            } else {
+                let formal .= checker.parameters[parameter_start + index];
+                Span { start: formal.type_start, end: formal.type_end }
+            };
+            let ordinal = type_parameter_index(source, checker.type_members, arrow_generic, annotation);
+            if ordinal >= 0 {
+                let bound = call_parameter_bound(checker, source, arrow_generic, call, annotation);
+                if bound.start == bound.end || primitive_constraint(source, checker.type_members, bound.start, bound.end) {
+                    checker.inference_arguments.push(InferenceArgument {
+                        ordinal: ordinal, value: argument.left, types: actual, offset: argument.token.start,
+                        preserve: returned_generic == ordinal || bound.start < bound.end,
+                    });
+                }
+            }
+        }
         if report && signature_known && !invalid_arrow_types && !invalid_arrow_constraint && !call.spread_arguments &&
            call.alternate >= minimum_arguments &&
            (rest_parameter || call.alternate <= parameter_count) {
@@ -18582,16 +18605,6 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     annotation = Span { start: parameter.left, end: parameter.alternate };
                 }
                 let bound = call_parameter_bound(checker, source, arrow_generic, call, annotation);
-                if call.type_arguments == 0 && !call.construct && call.alternate >= 2 && !rest_parameter &&
-                   (bound.start == bound.end || primitive_constraint(source, checker.type_members, bound.start, bound.end)) {
-                    let ordinal = type_parameter_index(source, checker.type_members, arrow_generic, annotation);
-                    if ordinal >= 0 {
-                        checker.inference_arguments.push(InferenceArgument {
-                            ordinal: ordinal, value: argument.left, types: actual, offset: argument.token.start,
-                            preserve: returned_generic == ordinal || bound.start < bound.end,
-                        });
-                    }
-                }
                 if bound.start < bound.end && (primitive_constraint(source, checker.type_members, bound.start, bound.end) ||
                    discriminant_literals(checker, source, bound) || (bound.start + 1 == bound.end &&
                    (checker.type_members[bound.start].kind == TypeSyntaxKind.Object ||
@@ -18639,7 +18652,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         index += 1;
     }
     if checker.inference_arguments.len > inference_start {
-        check_inference_arguments(checker, source, path, owner, inference_start);
+        if report { check_inference_arguments(checker, source, path, owner, inference_start); }
+        if returned_generic >= 0 && result == TYPE_UNKNOWN {
+            result = inferred_primitive_result(checker, source, owner, call, arrow_generic, returned_generic, inference_start);
+        }
         while checker.inference_arguments.len > inference_start { checker.inference_arguments.pop(); }
     }
     if receiver >= 0 { checker.call_pipeline_depth -= 1; }
@@ -26542,9 +26558,11 @@ fn callback_property_string_union(checker: Checker&, fields: Span, name: const u
 
 fn contextual_literal_union(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                             owner: i64, expression: i64, types: u8) -> bool {
-    if expression < 0 || (types != TYPE_NUMBER && types != TYPE_STRING) || checker.arrow_scopes.len == 0 { return false; }
+    if expression < 0 || (types != TYPE_NUMBER && types != TYPE_STRING) { return false; }
     var index = ungroup(expressions, expression);
     var value = expressions[index];
+    if value.kind == ExpressionKind.Call { return contains(checker.literal_union_calls, value.left); }
+    if checker.arrow_scopes.len == 0 { return false; }
     var key = source[0..0];
     if value.kind == ExpressionKind.Property {
         key = object_member_name(source, value.token);
@@ -50460,6 +50478,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var checker_binding_members = HashTable<BindingMemberKey, Span> {};
     var checker_scope_names = HashTable<const u8[:], i64> {};
     var guard_binding_writes = HashTable<i64, bool> {};
+    var literal_union_calls = HashTable<i64, bool> {};
     var tagged_handler_inputs = HashTable<i64, ArrayCallbackContext> {};
     var field_mapper_inputs = HashTable<i64, CallbackParameter> {};
     var destructured_arrow_slots = HashTable<i64, i64> {};
@@ -50528,6 +50547,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         bare_last_writes: bare_last_writes, reported_bare_variables: reported_bare_variables,
         scope_names: checker_scope_names,
         guard_binding_writes: guard_binding_writes,
+        literal_union_calls: literal_union_calls,
         destructured_arrow_slots: destructured_arrow_slots, tagged_handler_inputs: tagged_handler_inputs, field_mapper_inputs: field_mapper_inputs,
         callback_literal_rows: callback_literal_rows, callback_type_arguments: callback_type_arguments, indexed_callback_elements: indexed_callback_elements,
         local_method_objects: local_method_objects,
@@ -52094,7 +52114,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if !enum_error && !annotation_error && !declaration.function_declaration && annotation != TYPE_UNKNOWN &&
            actual != TYPE_UNKNOWN && !assignable(actual, annotation, checker.strict_null_checks) {
             seek_diagnostic(checker, source, declaration.name.start);
-            report_type_mismatch(checker.diagnostics, input_path, checker.position, actual, annotation);
+            let literals = contextual_literal_union(checker, source, expressions, index, declaration.initializer, actual);
+            report_type_mismatch(checker.diagnostics, input_path, checker.position, actual, annotation, literals);
             checker.failed = true;
         }
         if declaration.exported && !declaration.function_declaration && !declaration.default_export {

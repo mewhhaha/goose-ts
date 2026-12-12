@@ -779,6 +779,20 @@ type Invalid = any[[]];
 type UnknownKey = any[unknown];
 type Valid = any[string | number];
 """),
+    "repeated_generic_argument_results": strict_project("""\
+declare function choose<T>(a: T, b: T): T;
+declare function bounded<T extends number>(a: T, b: T): T;
+const a: string = choose(1, 2);
+const b: string = choose(1, 1);
+const c: string = choose(1, null);
+const d: boolean = choose(choose("s", "t"), "u");
+const ok: 1 | 2 = choose(1, 2);
+const e: number = bounded("bad", 1);
+function local() {
+    const result: string = choose(true, false);
+    const n: number = choose("one", "two");
+}
+"""),
     "repeated_generic_argument_inference": strict_project("""\
 declare function choose<T>(a: T, b: T): T;
 function consume<T>(a: T, b: T) {}
