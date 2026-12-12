@@ -1,3 +1,25 @@
+// The parser appends each pattern member after its default and the whole
+// pattern before the RHS. Only completed bindings can supply later defaults.
+recursive fn completed_binding(expressions: const Expression[:], pattern: i64, name: i64, read: i64) -> bool {
+    let node .= expressions[pattern];
+    if node.kind == ExpressionKind.Leaf { return node.token.start == name && pattern < read; }
+    if node.kind == ExpressionKind.BindingDefault {
+        if expressions[node.left].kind == ExpressionKind.Leaf && pattern >= read { return false; }
+        return completed_binding(expressions, node.left, name, read);
+    }
+    var member = node.left;
+    while member >= 0 {
+        let part .= expressions[member];
+        if part.left >= 0 && completed_binding(expressions, part.left, name, read) { return true; }
+        member = part.right;
+    }
+    return false;
+}
+
+fn earlier_binding(expressions: const Expression[:], pattern: i64, name: i64, read: i64) -> bool {
+    return read < pattern && name < expressions[read].token.start && completed_binding(expressions, pattern, name, read);
+}
+
 fn binding_key_token(expressions: const Expression[:], item: const Expression&) -> Token {
     if item.alternate < 0 { return item.token; }
     let key .= expressions[ungroup(expressions, item.alternate)];

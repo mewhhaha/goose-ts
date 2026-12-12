@@ -1748,6 +1748,7 @@ fn report_class_call(message: Diagnostics&, path: const u8[:], position: Diagnos
 fn report_constructor_as_function(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                    annotation: const u8[:]) {
     append_diagnostic_position(message, path, position);
+    if message.track_entries { message.entries[message.entries.len - 1].extended_span = true; }
     message.text.append("TS2348: Value of type '");
     message.text.append(annotation);
     message.text.append("' is not callable. Did you mean to include 'new'?\n");

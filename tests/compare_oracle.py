@@ -2448,6 +2448,42 @@ CASES = {
         'let title: string; title = "ready"; const label = title;\n'
         'let data: string[]; const before = data.length; data = []; const after = data.length;\n'
         'let maybe: string | undefined; const optional = maybe;\n',
+    "definite_assignment_dynamic":
+        'var dynamicValue: any; dynamicValue = 10; dynamicValue(); dynamicValue.fn();\n'
+        'let value: unknown; if (typeof value === "number") { const bad: string = value; }\n',
+    "definite_assignment_constructors":
+        'interface Ctor { new (): object; }\n'
+        'let ctor: Ctor; new ctor(); ctor(); new ctor!();\n'
+        'function build() { let make: new () => object; new make(); if (make) new make(); }\n',
+    "definite_assignment_non_null":
+        'let label: string; const invalid: number = label!; label;\n'
+        'function check() { let x: string; if (x!) { x; } (x)!; x!; return x; }\n',
+    "definite_assignment_binding_order":
+        'const { a = 1, b = a, c = d, d = d } = {} as any;\n'
+        'function check() { const [{ x }, y = x] = [] as any; }\n'
+        'const { first: { id = 1, next = id } = {}, last = id } = {} as any;\n',
+    "definite_assignment_guards":
+        'let value: string | number;\n'
+        'if (typeof value === "number") { const bad: string = value; } else { value; }\n'
+        'function check(label: string) {\n'
+        '  let x: string | number;\n'
+        '  if (typeof x === "string") { const ok: string = x; } else { const bad: number = x; }\n'
+        '  if (x === label) { const same: string = x; }\n'
+        '  if (x !== null) { x; }\n'
+        '  if (Array.isArray(x)) { x; }\n'
+        '  if (ArrayBuffer.isView(x)) { x; }\n'
+        '  return x;\n'
+        '}\n',
+    "definite_assignment_expression_paths":
+        'declare const ready: boolean;\n'
+        'let item: string | number; ready ? item = 1 : item = 2;\n'
+        'const ok: number = item; const bad: string = item;\n'
+        'function choose(b: boolean) {\n'
+        '  let x: number; b ? x = 1 : 0; x;\n'
+        '  let y: number; y || (y = 1); y;\n'
+        '  let z: number; z === undefined ? z = 2 : 0; z;\n'
+        '  let w: number; w && (w = 3); w;\n'
+        '}\n',
     "dom_script_redeclaration": 'let name: string; name = "ready"; const label = name;\n',
     "dom_script_primitives": 'let status = 1; status = 2; const bad: string = innerWidth;\n',
     "dom_module_shadow": 'export {}; let name: string; name = "ready"; const label: string = name;\n',
