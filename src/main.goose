@@ -3,6 +3,7 @@ import os;
 import diagnostics;
 import comparisons;
 import index_keys;
+import index_properties;
 import binding_members;
 import primitive_members;
 import name_suggestions;
@@ -19164,11 +19165,15 @@ fn class_index_signature(checker: Checker&, source: const u8[:], origin: i64,
                 let signature = members[index];
                 if signature.static_index == static {
                     let keys = broad_index_keys(text, members, index + 1, signature.base_end);
+                    if exact && key == INDEX_SYMBOL_KEY && (keys & INDEX_SYMBOL_KEY) != 0 {
+                        return ambient_primitive_type(text, members, signature.base_end, signature.end), true,
+                               if local { index } else { -1 };
+                    }
                     if numeric && (keys & TYPE_NUMBER) != 0 {
                         return ambient_primitive_type(text, members, signature.base_end, signature.end), true,
                                if local { index } else { -1 };
                     }
-                    if !found && (!exact || !numeric) && (keys & TYPE_STRING) != 0 {
+                    if !found && (!exact || (!numeric && key != INDEX_SYMBOL_KEY)) && (keys & TYPE_STRING) != 0 {
                         result = ambient_primitive_type(text, members, signature.base_end, signature.end);
                         signature_index = if local { index } else { -1 };
                         found = true;
@@ -19285,10 +19290,14 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
     let expressions = checker.expressions;
     var end = field.name.end;
     var numeric = numeric_index_property(source, field.name);
+    var symbol = false;
     if field.computed_key >= 0 {
         let computed .= expressions[field.computed_key];
         if computed.kind == ExpressionKind.Leaf && computed.token.kind != TokenKind.Identifier {
             numeric = numeric_index_property(source, computed.token);
+        } else if computed.kind == ExpressionKind.Property && computed.left >= 0 &&
+                  standard_static_receiver(checker, source, checker.declarations, expressions, index, computed.left, "Symbol") {
+            symbol = true;
         } else if computed.kind == ExpressionKind.Binary {
             numeric = check_expression(checker, source, path, checker.declarations, expressions,
                                        index, field.computed_key, false) == TYPE_NUMBER;
@@ -19302,18 +19311,20 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
             end = token.end;
         }
     }
-    let keys: u8[2] = [TYPE_STRING, TYPE_NUMBER];
+    let keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];
     for key in keys {
+        if (key == INDEX_SYMBOL_KEY) != symbol { continue; }
         if key == TYPE_NUMBER && !numeric { continue; }
         let expected, found, signature = class_index_signature(checker, source, origin, field.static_member, key, "", true);
         if !found { continue; }
+        let key_name = if symbol { "symbol" } else if key == TYPE_NUMBER { "number" } else { "string" };
+        let optional = checker.strict_null_checks && !checker.exact_optional_property_types && scan_spells(source, end, "?");
         var start_type = field.type_start;
         var end_type = field.type_end;
         var value = field.initializer;
         var actual = checker.values[index].types;
         var actual_name = source[0..0];
         var expected_name = source[0..0];
-        var method = false;
         if field.accessor == 's' && field.parameter_start < field.parameter_end {
             let parameter .= checker.parameters[field.parameter_start];
             start_type = parameter.type_start;
@@ -19323,12 +19334,25 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
             value = sole_block_return(checker, field.body);
             if start_type == end_type && value >= 0 { actual = literal_type(source, expressions[value].token); }
         } else if field.function_declaration && field.accessor == 0 {
-            if field.parameter_start != field.parameter_end || field.body < 0 ||
-               checker.statements[field.body].child >= 0 || start_type != end_type { continue; }
-            method = true;
+            var display = Diagnostics {};
+            if optional { display.text.push('('); }
+            if expected == TYPE_UNKNOWN || !index_method_type(checker, source, field, display) { continue; }
+            if optional { display.text.append(") | undefined"); }
+            seek_diagnostic(checker, source, field.name.start);
+            report_incompatible_index_property(checker.diagnostics, path, checker.position, source[field.name.start..end],
+                                               key_name, TYPE_UNKNOWN, expected, display.text);
+            checker.failed = true;
+            continue;
+        }
+        if optional && actual != TYPE_UNKNOWN { actual |= TYPE_UNDEFINED; }
+        if signature >= 0 && ((actual == TYPE_UNKNOWN) != (expected == TYPE_UNKNOWN)) {
+            check_structured_index(checker, source, path, field.name.start, source[field.name.start..end], key_name,
+                                   Span { start: start_type, end: end_type }, actual, checker.type_members[signature],
+                                   expected, optional);
+            continue;
         }
         if expected != TYPE_UNKNOWN {
-            if !method && (actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks)) { continue; }
+            if actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { continue; }
         } else {
             if signature < 0 { continue; }
             let item .= checker.type_members[signature];
@@ -19347,10 +19371,21 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
             actual_name = source[from.start..from.end];
             expected_name = source[to.start..to.end];
         }
+        var literal = Diagnostics {};
+        if actual != TYPE_UNKNOWN {
+            let _, readonly = member_modifiers(source, field.statement_start, field.name.start);
+            if end_type == start_type + 1 {
+                append_assignment_literal(source, checker.type_members[start_type].token, literal);
+            } else if readonly && start_type == end_type && field.initializer >= 0 {
+                let initializer .= expressions[ungroup(expressions, field.initializer)];
+                if initializer.kind == ExpressionKind.Leaf { append_assignment_literal(source, initializer.token, literal); }
+            }
+            if literal.text.len > 0 && optional { literal.text.append(" | undefined"); }
+        }
         seek_diagnostic(checker, source, field.name.start);
         report_incompatible_index_property(checker.diagnostics, path, checker.position,
-            source[field.name.start..end], if key == TYPE_NUMBER { "number" } else { "string" },
-            actual, expected, if method { "() => void" } else { actual_name }, expected_name);
+            source[field.name.start..end], key_name, actual, expected,
+            if literal.text.len > 0 { literal.text } else { actual_name }, expected_name);
         checker.failed = true;
     }
 }
@@ -23329,7 +23364,7 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
         if member.optional { display.text.push('?'); }
         display.text.append(": ");
         let annotation = Span { start: property + 1, end: member.end };
-        let optional = member.optional && !checker.exact_optional_property_types;
+        let optional = member.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
         width += object_member_name(source, member.token).len + 1;
         let start = display.text.len;
         let syntax .= checker.type_members[annotation.start];
@@ -32383,6 +32418,16 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
         while index < end {
             let next = members[index].end;
             let base = local_record_declaration(checker, source, Span { start: index, end: next }, current.declaration);
+            if base >= 0 && checker.declarations[base].class_declaration {
+                for slot in 2 {
+                    if signatures[slot] >= 0 { continue; }
+                    let key = if slot == 0 { TYPE_NUMBER } else { TYPE_STRING };
+                    let _, _, signature = class_index_signature(checker, source, checker.declaration_base + base,
+                                                                false, key, "", true);
+                    signatures[slot] = signature;
+                    branches[slot] = if current.branch < 0 { base } else { current.branch };
+                }
+            }
             if base >= 0 && checker.declarations[base].interface_type {
                 var seen = false;
                 for prior in bases { if prior.declaration == base { seen = true; break; } }
@@ -32457,25 +32502,36 @@ fn check_index_member_compatibility(checker: Checker&, source: const u8[:], path
                                    member: TypeSyntax) {
     let members = checker.type_members;
     var value = resolve_annotation(checker, source, checker.declarations, members, member.base_end, member.end);
-    if value == TYPE_UNKNOWN { return; }
-    if member.optional { value |= TYPE_UNDEFINED; }
-    let signature_indices: i64[2] = [member.number_index, member.string_index];
+    let optional = member.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
+    if optional && value != TYPE_UNKNOWN { value |= TYPE_UNDEFINED; }
+    let symbol = member.kind == TypeSyntaxKind.ComputedProperty;
+    let signature_indices: i64[3] = [member.number_index, member.string_index, if symbol { member.argument_end - 1 } else { -1 }];
     for index in signature_indices.len {
         let target = signature_indices[index];
         if target < 0 { continue; }
         let signature = members[target];
         let expected = resolve_annotation(checker, source, checker.declarations, members,
                                            signature.base_end, signature.end);
-        if expected == TYPE_UNKNOWN || assignable(value, expected, checker.strict_null_checks) { continue; }
-        seek_diagnostic(checker, source, member.index_signature_start);
-        let key = if index == 0 { "number" } else { "string" };
+        let key = if symbol { "symbol" } else if index == 0 { "number" } else { "string" };
         if member.kind == TypeSyntaxKind.IndexSignature {
+            if expected == TYPE_UNKNOWN || value == TYPE_UNKNOWN ||
+               assignable(value, expected, checker.strict_null_checks) { continue; }
+            seek_diagnostic(checker, source, member.index_signature_start);
             report_incompatible_number_index(checker.diagnostics, path, checker.position, value, expected);
+            checker.failed = true;
         } else {
-            let name = source[member.token.start..member.token.end];
-            report_incompatible_index_property(checker.diagnostics, path, checker.position, name, key, value, expected);
+            let start = member.token.start - member.arguments;
+            var end = member.token.end;
+            if member.arguments > 0 {
+                var close = scan(source, end);
+                while spells(source, close, ".") { close = scan(source, scan(source, close.end).end); }
+                if !spells(source, close, "]") { continue; }
+                end = close.end;
+            }
+            let offset = if symbol { start } else { member.index_signature_start };
+            check_structured_index(checker, source, path, offset, source[start..end], key,
+                                   Span { start: member.base_end, end: member.end }, value, signature, expected, optional);
         }
-        checker.failed = true;
     }
 }
 
@@ -32795,6 +32851,12 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         if syntax.kind == TypeSyntaxKind.ComputedProperty {
             let token = syntax.token;
             if token.kind != TokenKind.Identifier { continue; }
+            if syntax.argument_end > 0 && (exact_optional_key(checker, source, syntax) ||
+               (spells(source, token, "Symbol") && scan_spells(source, token.end, ".") &&
+                standard_value(checker.libraries, "Symbol") && !contains(checker.symbols, "Symbol") &&
+                !contains(checker.imports, "Symbol"))) {
+                check_index_member_compatibility(checker, source, path, syntax);
+            }
             if syntax.index_signature_start >= 0 {
                 var argument = scan(source, syntax.index_signature_start + 1);
                 while argument.kind == TokenKind.Identifier {

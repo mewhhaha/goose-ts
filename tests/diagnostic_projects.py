@@ -293,6 +293,24 @@ type Rest = [values: ...number[]];
 type Both = [...values: number[]?];
 type ArrayRest<T> = [...T[]?];
 """),
+    "structured_index_values": strict_project("""\
+interface Rows { [key: string]: { name: string; count: number } }
+interface Summary extends Rows {
+    valid: { name: string; count: number; extra: number };
+    incomplete: { name: string };
+    wrong: { name: string; count: boolean };
+}
+class Numeric { [key: number]: RegExp; 0!: number; }
+class Base { [key: string]: number; }
+interface Derived extends Base { key: string; }
+"""),
+    "methods_and_index_signatures": strict_project("""\
+type Fields = { [name: string]: number; readonly kind: 'hi'; data: string[]; read(): string; };
+interface Callables { [name: string]: () => string; wrong(): number; ok(): string; }
+class Counts { [key: string]: number; read(flag: boolean) {} }
+class Settings { [key: string]: number; readonly title = 'label'; optional?: number; }
+interface Symbols { [key: symbol]: number; [Symbol.iterator]: string; title: string; }
+"""),
     "suggest_visible_names": strict_project("""\
 type ItemCount = number;
 type State = { count: Itemcount, values: array<string> };

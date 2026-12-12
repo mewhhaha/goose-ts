@@ -2636,6 +2636,7 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
         if call_signature || construct_signature {
             kind = if generic_signature { TypeSyntaxKind.GenericFunction } else { TypeSyntaxKind.Function };
         } else if spells(source, property, "[") {
+            let bracket = property.start;
             if index_parameters_follow(source, parser.current) {
                 kind = TypeSyntaxKind.IndexSignature;
                 if !parse_index_parameters(parser, source, index, property_start) { return false; }
@@ -2684,6 +2685,11 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                 }
             }
             if !spells(source, parser.current, "]") { return false; }
+            if kind != TypeSyntaxKind.IndexSignature {
+                // Preserve the opening bracket for diagnostics on computed keys.
+                parser.type_members[index].arguments = property.start - bracket;
+                parser.type_members[index].base_end = index + 1;
+            }
             advance(parser, source);
         }
         if !call_signature && kind != TypeSyntaxKind.IndexSignature && property.kind != TokenKind.Identifier && property.kind != TokenKind.String &&
@@ -2697,7 +2703,7 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
         parser.type_members[index].readonly_property = readonly_modifier || getter;
         parser.type_members[index].object_accessor = accessor;
         if kind == TypeSyntaxKind.ObjectProperty {
-            parser.type_members[index].index_signature_start = property_start;
+            parser.type_members[index].index_signature_start = property.start - parser.type_members[index].arguments;
             parser.type_members[index].base_end = index + 1;
         }
         var method = -1;
@@ -2817,7 +2823,7 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             index = setter.end;
         }
     }
-    if seen_signatures[0] >= 0 || seen_signatures[1] >= 0 {
+    if seen_signatures[0] >= 0 || seen_signatures[1] >= 0 || seen_signatures[2] >= 0 {
         var index = first_property;
         while index < parser.type_members.len {
             let property = parser.type_members[index];
@@ -2826,6 +2832,9 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                 if seen_signatures[1] >= 0 && numeric_index_property(source, property.token) {
                     parser.type_members[index].number_index = seen_signatures[1];
                 }
+            } else if property.kind == TypeSyntaxKind.ComputedProperty && seen_signatures[2] >= 0 {
+                // Computed names can refer to a unique symbol. Resolve the name during checking.
+                parser.type_members[index].argument_end = seen_signatures[2] + 1;
             } else if property.kind == TypeSyntaxKind.IndexSignature && index == seen_signatures[1] &&
                       index != seen_signatures[0] {
                 parser.type_members[index].string_index = seen_signatures[0];

@@ -1,0 +1,165 @@
+// An index signature constrains each named property as a whole. Preserve
+// complete annotations for object, tuple and function types in TS2411.
+fn index_property_display(checker: Checker&, source: const u8[:], syntax: Span, types: u8,
+                          optional: bool, display: Diagnostics&) -> bool {
+    if syntax.start < syntax.end {
+        let node .= checker.type_members[syntax.start];
+        if node.kind == TypeSyntaxKind.Tuple && node.base_end == syntax.end {
+            return append_simple_tuple_type(checker, source, syntax, display.text);
+        }
+        if node.kind == TypeSyntaxKind.Name && syntax.start + 1 == syntax.end && !node.keyof {
+            if types == TYPE_UNKNOWN {
+                append_token(source, node.token, display.text);
+                if optional { display.text.append(" | undefined"); }
+                return true;
+            }
+            if append_assignment_literal(source, node.token, display) {
+                if optional { display.text.append(" | undefined"); }
+                return true;
+            }
+        }
+    }
+    if types != TYPE_UNKNOWN {
+        let strip = !checker.strict_null_checks && (types & ~TYPE_NULLISH) != 0;
+        append_type(display, if strip { types & ~TYPE_NULLISH } else { types });
+        return true;
+    }
+    return append_jsx_prop_annotation(checker, source, checker.declarations, syntax, optional, display);
+}
+
+fn index_object_mismatch(checker: Checker&, source: const u8[:], value: Span, target: Span) -> bool {
+    let nodes = checker.type_members;
+    var shared = false;
+    var weak = false;
+    var at = target.start + 1;
+    while at < target.end {
+        let field .= nodes[at];
+        if field.kind == TypeSyntaxKind.ObjectProperty {
+            let name = object_member_name(source, field.token);
+            let first, last = own_property_annotation(checker, source, name, value.start + 1, value.end);
+            if first == last {
+                if field.optional { weak = true; }
+                if !field.optional && name != "toString" && name != "valueOf" { return true; }
+            } else {
+                shared = true;
+                if nodes[first - 1].optional && !field.optional { return true; }
+                let actual = ambient_primitive_type(source, nodes, first, last);
+                let expected = ambient_primitive_type(source, nodes, field.base_end, field.end);
+                if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN &&
+                   !assignable(actual, expected, checker.strict_null_checks) { return true; }
+            }
+        }
+        at = field.end;
+    }
+    return weak && !shared && value.start + 1 < value.end;
+}
+
+fn index_object_type(checker: Checker&, source: const u8[:], syntax: Span, target: bool) -> bool {
+    if syntax.start >= syntax.end { return false; }
+    let head .= checker.type_members[syntax.start];
+    if head.end != syntax.end || head.keyof { return false; }
+    if head.base_end < syntax.end { return checker.type_members[syntax.end - 1].kind == TypeSyntaxKind.ArraySuffix; }
+    if head.kind == TypeSyntaxKind.Object {
+        if !target { return true; }
+        var index = syntax.start + 1;
+        while index < syntax.end {
+            let member .= checker.type_members[index];
+            if member.kind == TypeSyntaxKind.ObjectProperty {
+                let key = object_member_name(source, member.token);
+                if key != "toString" && key != "valueOf" && !contains_sorted_name(STRING_MEMBERS, key) &&
+                   !contains_sorted_name(NUMBER_MEMBERS, key) { return true; }
+            }
+            index = member.end;
+        }
+        return false;
+    }
+    if head.kind == TypeSyntaxKind.Function || head.kind == TypeSyntaxKind.Tuple { return true; }
+    if head.kind != TypeSyntaxKind.Name { return false; }
+    let name = source[head.token.start..head.token.end];
+    if name == "object" || (!target && name == "unknown") { return true; }
+    if standard_assignment_annotation(checker, source, syntax).len > 0 {
+        return !target || boxed_primitive(name).len == 0;
+    }
+    let alias = get(checker.aliases, name);
+    if alias == null { return false; }
+    let declaration .= checker.declarations[alias];
+    if !target { return declaration.class_declaration || declaration.interface_type; }
+    if declaration.class_declaration {
+        for index in alias + 1..alias + 1 + declaration.class_member_count {
+            let field .= checker.declarations[index];
+            if field.static_member || field.computed_key >= 0 || scan_spells(source, field.name.end, "?") { continue; }
+            let key = object_member_name(source, field.name);
+            if key != "constructor" && key != "toString" && key != "valueOf" &&
+               !contains_sorted_name(STRING_MEMBERS, key) && !contains_sorted_name(NUMBER_MEMBERS, key) { return true; }
+        }
+    }
+    return false;
+}
+
+fn index_method_type(checker: Checker&, source: const u8[:], field: const Declaration&, display: Diagnostics&) -> bool {
+    if field.generator || field.async_function || field.generic_count != 0 { return false; }
+    display.text.push('(');
+    for index in field.parameter_start..field.parameter_end {
+        let parameter .= checker.parameters[index];
+        if parameter.binding >= 0 || parameter.default_value >= 0 { return false; }
+        if index > field.parameter_start { display.text.append(", "); }
+        if parameter.rest { display.text.append("..."); }
+        append_token(source, parameter.name, display.text);
+        if parameter.optional { display.text.push('?'); }
+        display.text.append(": ");
+        let annotation = Span { start: parameter.type_start, end: parameter.type_end };
+        if annotation.start == annotation.end { display.text.append("any"); }
+        else if !append_jsx_prop_annotation(checker, source, checker.declarations, annotation,
+                                             parameter.optional && checker.strict_null_checks, display) { return false; }
+    }
+    display.text.append(") => ");
+    if field.type_start < field.type_end {
+        let result = Span { start: field.type_start, end: field.type_end };
+        return append_jsx_prop_annotation(checker, source, checker.declarations, result, false, display);
+    }
+    if field.body < 0 { return false; }
+    if checker.statements[field.body].child < 0 { display.text.append("void"); return true; }
+    let returned = sole_block_return(checker, field.body);
+    if returned < 0 { return false; }
+    let literal = literal_assignment_field(checker, source, returned);
+    if literal.types == TYPE_UNKNOWN { return false; }
+    append_assignment_field(display, literal);
+    return true;
+}
+
+fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                          name: const u8[:], key: const u8[:], syntax: Span, actual: u8,
+                          signature: TypeSyntax, expected: u8, optional: bool) {
+    let target = Span { start: signature.base_end, end: signature.end };
+    if target.start >= target.end { return; }
+    if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN {
+        if assignable(actual, expected, checker.strict_null_checks) { return; }
+    } else if actual != TYPE_UNKNOWN {
+        if actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & ~TYPE_NULLISH) == 0) ||
+           !index_object_type(checker, source, target, true) { return; }
+    } else if expected != TYPE_UNKNOWN {
+        if !index_object_type(checker, source, syntax, false) { return; }
+    } else {
+        if syntax.start >= syntax.end { return; }
+        let left .= checker.type_members[syntax.start];
+        let right .= checker.type_members[target.start];
+        if left.base_end != syntax.end || right.base_end != target.end { return; }
+        if left.kind == TypeSyntaxKind.Object && right.kind == TypeSyntaxKind.Object {
+            if !index_object_mismatch(checker, source, syntax, target) { return; }
+        } else if left.kind == TypeSyntaxKind.Function && right.kind == TypeSyntaxKind.Function {
+            var detail = Diagnostics {};
+            let item = TypeSyntax { kind: TypeSyntaxKind.ObjectProperty, token: left.token,
+                                    base_end: syntax.start, end: syntax.end };
+            if !inherited_signature_difference(checker, source, item, signature, detail) { return; }
+        } else if left.kind != TypeSyntaxKind.Function || right.kind != TypeSyntaxKind.Object ||
+                  !index_object_mismatch(checker, source, Span { start: 0, end: 0 }, target) { return; }
+    }
+    var supplied = Diagnostics {};
+    var required = Diagnostics {};
+    if !index_property_display(checker, source, syntax, actual, optional, supplied) ||
+       !index_property_display(checker, source, target, expected, false, required) { return; }
+    seek_diagnostic(checker, source, offset);
+    report_incompatible_index_property(checker.diagnostics, path, checker.position, name, key,
+                                       actual, expected, supplied.text, required.text);
+    checker.failed = true;
+}
