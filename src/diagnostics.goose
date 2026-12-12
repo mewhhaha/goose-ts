@@ -1593,15 +1593,19 @@ fn report_overload_arity_gap(message: Diagnostics&, path: const u8[:], position:
     message.text.append(" arguments.\n");
 }
 
+fn argument_target(actual: u8, expected: u8) -> u8 {
+    let non_nullable = expected & ~TYPE_NULLISH;
+    let single_target = non_nullable != TYPE_UNKNOWN && non_nullable != TYPE_BOOLEAN && (non_nullable & (non_nullable - 1)) == 0;
+    return if (actual & TYPE_NULLISH) == 0 && single_target { non_nullable } else { expected };
+}
+
 fn report_argument_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                        actual: u8, expected: u8) {
+                        actual: u8, expected: u8, literal: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2345: Argument of type '");
-    append_type(message, actual);
+    if literal.len > 0 { message.text.append(literal); } else { append_type(message, actual); }
     message.text.append("' is not assignable to parameter of type '");
-    let non_nullable = expected & ~TYPE_NULLISH;
-    let single_target = non_nullable != TYPE_UNKNOWN && (non_nullable & (non_nullable - 1)) == 0;
-    append_type(message, if (actual & TYPE_NULLISH) == 0 && single_target { non_nullable } else { expected });
+    append_type(message, argument_target(actual, expected));
     message.text.append("'.\n");
     append_union_mismatch(message, actual, expected);
 }

@@ -2550,6 +2550,26 @@ fn overload_literal_input(checker: Checker&, source: const u8[:], owner: i64, va
     return index;
 }
 
+fn argument_literal_display(checker: Checker&, source: const u8[:], owner: i64, value: i64,
+                            actual: u8, expected: u8, display: Diagnostics&) {
+    // TypeScript widens literals for a comparison against at most two
+    // constituents. Boolean itself contributes true and false.
+    let target = argument_target(actual, expected);
+    if target == 0 || value < 0 { return; }
+    let rest = target & (target - 1);
+    if rest == 0 || ((target & TYPE_BOOLEAN) == 0 && (rest & (rest - 1)) == 0) { return; }
+    let input = overload_literal_input(checker, source, owner, value);
+    let node .= checker.expressions[input];
+    if node.kind == ExpressionKind.Leaf && literal_type(source, node.token) == actual {
+        append_assignment_literal(source, node.token, display);
+    } else if node.kind == ExpressionKind.Unary && spells(source, node.token, "-") &&
+              checker.expressions[node.left].kind == ExpressionKind.Leaf &&
+              checker.expressions[node.left].token.kind == TokenKind.Number {
+        display.text.push('-');
+        append_token(source, checker.expressions[node.left].token, display.text);
+    }
+}
+
 fn annotated_constructor(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                           start: i64, end: i64, arguments: i64 = -1, owner: i64 = -1, input: i64 = -1) -> ConstructSignature {
     let span = contextual_type_span(checker, source, start, end);
@@ -15293,11 +15313,13 @@ recursive fn select_overload(checker: Checker&, source: const u8[:], declaration
 
 recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                     expressions: const Expression[:], owner: i64, call: const Expression&,
-                                    implementation: i64) -> i64, OverloadMismatch {
-    let first = checker.values[implementation].first_overload;
+                                    implementation: i64, constructors: Span = Span { start: -1, end: -1 }) -> i64, OverloadMismatch {
+    let construct = constructors.start >= 0;
+    let first = if construct { constructors.start } else { checker.values[implementation].first_overload };
     if first < 0 || call.spread_arguments { return implementation, OverloadMismatch {}; }
     let name = declarations[implementation].name;
-    let end = if declarations[implementation].ambient { implementation + 1 } else { implementation };
+    let end = if construct { constructors.end }
+              else if declarations[implementation].ambient { implementation + 1 } else { implementation };
     var mismatch = OverloadMismatch {};
     var candidates = 0;
     var last_candidate = first;
@@ -15309,7 +15331,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
         let count = signature.parameter_end - start;
         if call.alternate < max(0, signature.minimum_arguments - (start - signature.parameter_start)) ||
            (!signature.rest_parameter && call.alternate > count) ||
-           (call.type_arguments > 0 && call.type_arguments > signature.generic_count) { continue; }
+           (!construct && call.type_arguments > 0 && call.type_arguments > signature.generic_count) { continue; }
         candidates += 1;
         last_candidate = index;
         var argument = call.right;
@@ -15351,6 +15373,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
         if argument < 0 { return index, OverloadMismatch {}; }
     }
     if candidates == 1 { return last_candidate, OverloadMismatch {}; }
+    if construct { return -2, mismatch; }
     return implementation, mismatch;
 }
 
@@ -15386,25 +15409,42 @@ fn check_runtime_module(checker: Checker&, source: const u8[:], path: const u8[:
 
 // Returns -1 for the default constructor and -2 when the signature is unknown.
 recursive fn local_constructor(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                                expressions: const Expression[:], class_index: i64) -> i64, NamespaceMember {
+                                expressions: const Expression[:], class_index: i64) -> i64, NamespaceMember, Span {
     let no_import = NamespaceMember { name: "", member: EMPTY_MODULE_EXPORT };
+    let none = Span { start: -1, end: -1 };
     var current = class_index;
     var remaining = declarations.len;
     while remaining > 0 {
         let declaration = declarations[current];
         var constructor = -1;
+        var first = -1;
         for index in current + 1..current + 1 + declaration.class_member_count {
             let member = declarations[index];
             if member.static_member || !member.function_declaration ||
                member.accessor != 0 || !spells(source, member.name, "constructor") { continue; }
-            if constructor >= 0 { return -2, no_import; }
+            if constructor >= 0 && (index != constructor + 1 || declarations[constructor].body >= 0) {
+                return -2, no_import, none;
+            }
+            if first < 0 { first = index; }
             constructor = index;
         }
-        if constructor >= 0 || declaration.initializer < 0 { return constructor, no_import; }
+        if first != constructor {
+            let end = if declarations[constructor].body < 0 { constructor + 1 } else { constructor };
+            return -2, no_import, Span { start: first, end: end };
+        }
+        if constructor >= 0 || declaration.initializer < 0 { return constructor, no_import, none; }
         let base = expressions[ungroup(expressions, declaration.initializer)];
         if base.kind == ExpressionKind.Leaf {
-            if spells(source, base.token, "null") { return -1, no_import; }
+            if spells(source, base.token, "null") { return -1, no_import, none; }
             let name = source[base.token.start..base.token.end];
+            if declaration.namespace_owner >= 0 {
+                let scoped = scoped_namespace_member(checker, source, declaration.namespace_owner, name, false);
+                if scoped >= 0 && declarations[scoped].class_declaration {
+                    current = scoped;
+                    remaining -= 1;
+                    continue;
+                }
+            }
             let local = get(checker.symbols, name);
             if local != null && declarations[local].class_declaration {
                 current = local;
@@ -15413,16 +15453,16 @@ recursive fn local_constructor(checker: Checker&, source: const u8[:], declarati
             }
             let imported = get(checker.imports, name);
             if imported != null && !imported.type_only && imported.member.construct_only {
-                return -2, NamespaceMember { name: "", member: store_resolved_export(checker, imported.member), parameter_start: imported.parameter_start };
+                return -2, NamespaceMember { name: "", member: store_resolved_export(checker, imported.member), parameter_start: imported.parameter_start }, none;
             }
         } else if base.kind == ExpressionKind.Property {
             let member, _ = namespace_property(checker, source, "", declaration, expressions, current, base, false);
-            if member != null && member.member.construct_only { return -2, member; }
+            if member != null && member.member.construct_only { return -2, member, none; }
         }
         let fallback = if unresolved_class_heritage(checker, source, expressions, declaration.initializer) { -1 } else { -2 };
-        return fallback, no_import;
+        return fallback, no_import, none;
     }
-    return -2, no_import;
+    return -2, no_import, none;
 }
 
 recursive fn untyped_annotation(checker: Checker&, source: const u8[:], start: i64, end: i64,
@@ -16507,23 +16547,36 @@ fn matching_call_overload(checker: Checker&, source: const u8[:], expressions: c
 }
 
 fn check_overload_arity(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
-                        call: const Expression&, token: Token, range: Span) {
+                        call: const Expression&, token: Token, range: Span, constructors: bool = false) {
     var lower = -1;
     var upper = 9223372036854775807;
     var minimum = upper;
     var maximum = 0;
     var unbounded = false;
-    for &signature in checker.call_overloads[range.start..range.end] {
-        let count = signature.parameters.end - signature.parameters.start;
-        let arity = if signature.rest { 9223372036854775807 } else { count };
-        if call.alternate >= signature.minimum && call.alternate <= arity { return; }
+    for index in range.start..range.end {
+        var count = 0;
+        var required = 0;
+        var rest = false;
+        if constructors {
+            let signature .= checker.declarations[index];
+            count = signature.parameter_end - signature.parameter_start;
+            required = signature.minimum_arguments;
+            rest = signature.rest_parameter;
+        } else {
+            let signature .= checker.call_overloads[index];
+            count = signature.parameters.end - signature.parameters.start;
+            required = signature.minimum;
+            rest = signature.rest;
+        }
+        let arity = if rest { 9223372036854775807 } else { count };
+        if call.alternate >= required && call.alternate <= arity { return; }
         if arity < call.alternate { lower = max(lower, arity); }
-        else { upper = min(upper, signature.minimum); }
-        minimum = min(minimum, signature.minimum);
+        else { upper = min(upper, required); }
+        minimum = min(minimum, required);
         maximum = max(maximum, count);
-        unbounded = unbounded || signature.rest;
+        unbounded = unbounded || rest;
     }
-    var position = token.start;
+    var position = if constructors && call.construct { call.token.start } else { token.start };
     if !unbounded && call.alternate > maximum {
         var argument = call.right;
         for index in maximum { argument = expressions[argument].right; }
@@ -17360,6 +17413,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var async_function = false;
     var generator = false;
     var construct_arrow = false;
+    var constructed_class = -1;
     var imported_constructor = ExportedConstructor {};
     var builtin_map = false;
     var builtin_promise = false;
@@ -17464,7 +17518,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             } else {
                 let local = get(checker.symbols, name);
-                if local != null {
+                let scoped = if report && call.construct { lexical_namespace_member(checker, source, name, false) } else { -1 };
+                if scoped >= 0 && declarations[scoped].class_declaration {
+                    constructed_class = scoped;
+                    handled_callee = true;
+                    generic_count = declarations[scoped].generic_count;
+                } else if local != null {
                     let paired = checker.values[local].paired_class_function;
                     let callee_declaration = if paired >= 0 && !call.construct { paired as i64 } else { local as i64 };
                     let target, mismatch = resolve_local_overload(checker, source, declarations, expressions, owner, call, callee_declaration);
@@ -17477,26 +17536,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         if report { report_overload_mismatch(checker, source, path, mismatch); }
                         handled_callee = true;
                     } else if report && call.construct && function.class_declaration {
-                        let constructor, inherited = local_constructor(checker, source, declarations, expressions, target);
+                        constructed_class = target;
                         handled_callee = true;
                         generic_count = function.generic_count;
-                        if constructor == -1 {
-                            parameter_start = 0;
-                        } else if constructor >= 0 {
-                            let signature .= declarations[constructor];
-                            parameter_start = signature.parameter_start;
-                            parameter_count = signature.parameter_end - signature.parameter_start;
-                            minimum_arguments = signature.minimum_arguments;
-                            rest_parameter = signature.rest_parameter;
-                            rest_element = checker.values[constructor].rest_element;
-                            local_signature = true;
-                        } else if inherited.parameter_start >= 0 {
-                            parameter_start = inherited.parameter_start;
-                            parameter_count = inherited.member.parameter_end - inherited.member.parameter_start;
-                            minimum_arguments = inherited.member.minimum_arguments;
-                            rest_parameter = inherited.member.rest_parameter;
-                            rest_element = inherited.member.rest_element;
-                        }
                     } else if report && !call.construct && function.class_declaration {
                         handled_callee = true;
                         seek_diagnostic(checker, source, token.start);
@@ -17553,6 +17595,46 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     builtin_promise = true;
                 }
             }
+        }
+    }
+    if report && !call.construct && callee.kind == ExpressionKind.Leaf && spells(source, token, "super") &&
+       is_constructor(source, declarations[owner]) && checker.arrow_scopes.len == 0 && call.type_arguments == 0 {
+        let parent = class_this_owner(checker, source, expressions, owner);
+        if parent >= 0 {
+            let heritage = get(checker.class_heritage, checker.declaration_base + parent);
+            if heritage != null && heritage.base >= checker.declaration_base &&
+               heritage.base < checker.declaration_base + declarations.len {
+                constructed_class = heritage.base - checker.declaration_base;
+                check_super_expression(checker, source, path, owner, callee_index, token);
+                handled_callee = true;
+            }
+        }
+    }
+    if constructed_class >= 0 {
+        var constructor, inherited, signatures = local_constructor(checker, source, declarations, expressions, constructed_class);
+        if signatures.start >= 0 && !call.spread_arguments {
+            let selected, mismatch = resolve_local_overload(checker, source, declarations, expressions, owner,
+                                                            call, signatures.start, signatures);
+            constructor = selected;
+            if mismatch.offset >= 0 { report_overload_mismatch(checker, source, path, mismatch); }
+            else if selected < 0 { check_overload_arity(checker, source, path, expressions, call, token, signatures, true); }
+        }
+        if constructor == -1 {
+            parameter_start = 0;
+        } else if constructor >= 0 {
+            let signature .= declarations[constructor];
+            parameter_start = signature.parameter_start;
+            parameter_count = signature.parameter_end - signature.parameter_start;
+            minimum_arguments = signature.minimum_arguments;
+            rest_parameter = signature.rest_parameter;
+            rest_element = checker.values[constructor].rest_element;
+            local_signature = true;
+        } else if inherited.parameter_start >= 0 {
+            parameter_start = inherited.parameter_start;
+            parameter_count = inherited.member.parameter_end - inherited.member.parameter_start;
+            minimum_arguments = inherited.member.minimum_arguments;
+            rest_parameter = inherited.member.rest_parameter;
+            rest_element = inherited.member.rest_element;
         }
     }
     var annotation_parameter = -1;
@@ -18399,7 +18481,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 check_literal_target(checker, source, path, owner, context, argument.left, actual, argument.token.start, true);
             if !literal_error && expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, accepted, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, argument.token.start);
-                report_argument_type(checker.diagnostics, path, checker.position, actual, expected);
+                var display = Diagnostics {};
+                argument_literal_display(checker, source, owner, argument.left, actual, expected, display);
+                report_argument_type(checker.diagnostics, path, checker.position, actual, expected, display.text[..]);
                 checker.failed = true;
             } else if expected == TYPE_UNKNOWN && !rest_argument && actual != TYPE_UNDEFINED {
                 check_object_requirement(checker, source, path, context.start, context.end, actual, argument.token.start, true);
@@ -37786,7 +37870,7 @@ fn publish_exported_constructor(program: Program&, checker: Checker&, source: co
         publish_callable_class_statics(program, checker, source, index, member);
     }
     member.generic_count = checker.declarations[index].generic_count;
-    let constructor, inherited = local_constructor(checker, source, checker.declarations, checker.expressions, index);
+    let constructor, inherited, _ = local_constructor(checker, source, checker.declarations, checker.expressions, index);
     if constructor == -1 {
         member.parameter_start = program.signature_types.len;
         member.parameter_end = member.parameter_start;

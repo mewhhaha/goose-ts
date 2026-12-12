@@ -525,6 +525,40 @@ class Arguments extends Base {
     }
 }
 """),
+    "inherited_constructor_signatures": strict_project("""\
+class Base {
+    constructor(a: number);
+    constructor(a: string, b?: boolean);
+    constructor(a: string | number, b?: boolean) {}
+}
+class Derived extends Base {}
+new Derived();
+new Derived("ok", true);
+new Derived(false);
+new Derived(1, true, "extra");
+class Child extends Derived {
+    constructor() { super("key", 1); }
+}
+namespace Scoped {
+    class Parent { constructor(n: number) {} }
+    class Child extends Parent {}
+    new Child();
+    new Child(1);
+}
+"""),
+    "union_argument_literal_display": strict_project("""\
+declare function flag(value?: boolean): void;
+declare function key(value: string | number | null): void;
+const one = 1;
+let variable = 2;
+flag(one);
+flag(variable);
+flag(-3);
+flag("false");
+flag(undefined);
+key(true);
+key(null);
+"""),
     "bare_super_syntax": strict_project("""\
 class C { method() { return super; } }
 function f() { return super?.x; }
