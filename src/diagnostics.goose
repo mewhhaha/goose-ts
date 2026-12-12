@@ -394,6 +394,11 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1254 => { message.text.append("TS1254: A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.\n"); },
         1184 => { message.text.append("TS1184: Modifiers cannot appear here.\n"); },
         1155 => { message.text.append("TS1155: 'const' declarations must be initialized.\n"); },
+        1156 => {
+            message.text.append("TS1156: '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' declarations can only be declared inside a block.\n");
+        },
         1162 => { message.text.append("TS1162: An object member cannot be declared optional.\n"); },
         1164 => { message.text.append("TS1164: Computed property names are not allowed in enums.\n"); },
         1015 => { message.text.append("TS1015: Parameter cannot have question mark and initializer.\n"); },

@@ -32978,6 +32978,11 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             parser.global_augmentation = false;
             continue;
         }
+        if !parser.continuing_list && spells(source, parser.current, "}") {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            advance(parser, source);
+            continue;
+        }
         if !parser.continuing_list && !parser.global_augmentation && namespace_index < 0 && spells(source, parser.current, "declare") {
             let name = scan(source, parser.current.end);
             if spells(source, name, "global") {

@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "embedded_lexical_declarations": strict_project("""\
+if (true) let a = 1; else const b = 2;
+while (false) const c = 3;
+for (;;) let d = 4;
+"""),
+    "embedded_declaration_syntax_precedence": strict_project("function f() { if (true) const x = 1; } }\n"),
+    "class_member_inside_method": strict_project("class C { f() { static x = 1; static g() {} } }\n"),
+    "missing_method_close": strict_project("class C { f() { private g() {} }\n"),
+    "missing_function_close": strict_project("function f() { const n = 1;\n"),
+    "missing_condition_close": strict_project("class C { f() { if (x.y\n} }\n"),
+    "unfinished_if_condition": strict_project("if (x\n"),
     "incomplete_accessor_signatures": strict_project("""\
 const a = { get item() };
 const b = { set value(x) };
