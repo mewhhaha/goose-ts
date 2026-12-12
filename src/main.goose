@@ -30023,14 +30023,16 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         flow.bare_return = !has_expression;
         flow.unknown_return = actual == TYPE_UNKNOWN;
     } else if statement.kind == StatementKind.Switch {
+        var target = TYPE_UNKNOWN;
         if report {
-            check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true);
+            target = check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true);
         }
         var clause = statement.child;
         while clause >= 0 {
             let branch = checker.statements[clause];
             if report && branch.expression >= 0 {
-                check_expression(checker, source, path, declarations, expressions, owner, branch.expression, true);
+                let actual = check_expression(checker, source, path, declarations, expressions, owner, branch.expression, true);
+                check_switch_case(checker, source, path, owner, statement.expression, branch.expression, target, actual);
             }
             var child = branch.child;
             while child >= 0 {

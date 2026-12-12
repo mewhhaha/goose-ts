@@ -779,6 +779,28 @@ type Invalid = any[[]];
 type UnknownKey = any[unknown];
 type Valid = any[string | number];
 """),
+    "switch_case_comparability": strict_project("""\
+class Constructor {}
+switch (0) {
+    case 0: break;
+    case 1: break;
+    case Constructor: break;
+    case "hello": break;
+}
+switch (`abc${0}`) { case `abc0`: break; case "abc": break; }
+function choose(kind: "open" | "closed", count: number | "many", name: string | null) {
+    switch (kind) { case "open": break; case "unknown": break; }
+    switch (count) { case 42: break; case "many": break; case false: break; }
+    switch (name) { case true: break; case null: break; case "a": break; }
+    if (kind === "closed") return;
+    switch (kind) { case "closed": break; }
+}
+function compare(x: 4 | 2, y: string | number, z: true | false) {
+    switch (x) { case 1: break; case 4: break; }
+    switch (y) { case false: break; case 1: break; }
+    switch (z) { case true: break; case "a": break; }
+}
+"""),
     "structural_property_access": strict_project("""\
 declare const entry: {test: string} | {};
 if (`test` in entry) entry.test.slice(0);

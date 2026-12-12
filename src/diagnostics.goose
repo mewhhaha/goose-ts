@@ -985,6 +985,16 @@ fn report_assertion_target(message: Diagnostics&, path: const u8[:], position: D
     }
 }
 
+fn report_incomparable_case(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                            actual: const u8[:], expected: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2678: Type '");
+    message.text.append(actual);
+    message.text.append("' is not comparable to type '");
+    message.text.append(expected);
+    message.text.append("'.\n");
+}
+
 fn report_disjoint_comparison(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                 left: const u8[:], right: const u8[:]) {
     append_diagnostic_position(message, path, position);

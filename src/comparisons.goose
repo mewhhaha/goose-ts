@@ -215,3 +215,128 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
     report_disjoint_comparison(checker.diagnostics, path, checker.position, a.text, b.text);
     checker.failed = true;
 }
+
+// A literal in a switch type keeps case labels narrow, even across primitive
+// kinds. Broad constituents absorb matching labels before formatting TS2678.
+fn disjoint_switch_union(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span,
+                         value: const u8[:], actual: u8, display: Diagnostics&) -> bool {
+    if annotation.start < 0 || annotation.start >= annotation.end { return false; }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, input);
+    let flow = if slot < 0 { -1 } else { flow_at(checker, slot, input).value };
+    var primitives = TYPE_UNKNOWN;
+    var nullable = TYPE_UNKNOWN;
+    var literals: Token[>..<] = [];
+    var booleans = 0;
+    var narrowed = false;
+    for i in span.start..span.end {
+        let part .= checker.type_members[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i + 1 { return false; }
+        let kind = primitive_type(source, part.token);
+        if kind != TYPE_UNKNOWN {
+            if (kind & actual) != 0 { return false; }
+            primitives |= kind & ~TYPE_NULLISH;
+            if checker.strict_null_checks { nullable |= kind & TYPE_NULLISH; }
+            continue;
+        }
+        if comparison_excluded(checker, source, flow, part.token) { narrowed = true; continue; }
+        var literal = Diagnostics {};
+        if !comparison_token(source, part.token, literal) || literal.text == value { return false; }
+        if spells(source, part.token, "true") { booleans |= 1; }
+        if spells(source, part.token, "false") { booleans |= 2; }
+        literals.push(part.token);
+    }
+    if booleans == 3 { primitives |= TYPE_BOOLEAN; }
+    sort(literals) { a, b =>
+        if a.kind != b.kind { literal_type(source, a) < literal_type(source, b) }
+        else if a.kind == TokenKind.Number { read_enum_number(source, a).number < read_enum_number(source, b).number }
+        else { compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
+    }
+    var options = Diagnostics {};
+    var count = 0;
+    for i in literals.len {
+        let token = literals[i];
+        if (literal_type(source, token) & primitives) != 0 ||
+           (i > 0 && discriminant_literal_equal(source, token, literals[i - 1])) { continue; }
+        if count > 0 { options.text.append(" | "); }
+        if !comparison_token(source, token, options) { return false; }
+        count += 1;
+    }
+    let multiple = (primitives != 0 && (primitives & (primitives - 1)) != 0) ||
+                   (primitives == TYPE_BOOLEAN && nullable != 0) || count > 1 || (count > 0 && primitives != 0);
+    if count == 0 {
+        if nullable == 0 && (primitives & TYPE_BOOLEAN) == 0 { return false; }
+        if !multiple && primitives != 0 { return false; }
+    }
+    if !narrowed && multiple && annotation.end == annotation.start + 1 && span.end > span.start + 1 {
+        append_token(source, checker.type_members[annotation.start].token, display.text);
+        return true;
+    }
+    append_type(display, primitives & ~TYPE_BOOLEAN);
+    if count > 0 {
+        if display.text.len > 0 { display.text.append(" | "); }
+        display.text.append(options.text);
+    }
+    let trailing = (primitives & TYPE_BOOLEAN) | (if multiple || (count == 0 && primitives == 0) { nullable } else { TYPE_UNKNOWN });
+    if trailing != TYPE_UNKNOWN {
+        if display.text.len > 0 { display.text.append(" | "); }
+        append_type(display, trailing);
+    }
+    return true;
+}
+
+fn switch_literal(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span,
+                  display: Diagnostics&) -> bool {
+    let node .= checker.expressions[ungroup(checker.expressions, input)];
+    if node.kind == ExpressionKind.Unary && spells(source, node.token, "-") {
+        let operand .= checker.expressions[ungroup(checker.expressions, node.left)];
+        if operand.kind != ExpressionKind.Leaf || operand.token.kind != TokenKind.Number { return false; }
+        let number = read_enum_number(source, operand.token);
+        if !number.known { return false; }
+        emit_enum_number(-number.number, display.text);
+        return true;
+    }
+    return comparison_literal(checker, source, owner, input, annotation, display);
+}
+
+fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                     input: i64, label: i64, target: u8, actual: u8) {
+    let expressions = checker.expressions;
+    let value .= expressions[ungroup(expressions, input)];
+    if value.kind != ExpressionKind.Leaf && value.kind != ExpressionKind.Template && value.kind != ExpressionKind.Unary { return; }
+    let allowed = TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN | TYPE_STRING;
+    if ((target | actual) & ~(allowed | TYPE_NULLISH)) != 0 { return; }
+    let branch .= expressions[ungroup(expressions, label)];
+    let left = target & allowed;
+    let right = actual & allowed;
+    if actual != TYPE_UNKNOWN && right == TYPE_UNKNOWN { return; }
+    let constructor = right == TYPE_UNKNOWN && branch.kind == ExpressionKind.Leaf &&
+                      class_value_origin(checker, source, expressions, owner, label) >= 0;
+    if right == TYPE_UNKNOWN && !constructor { return; }
+    let empty = Span { start: 0, end: 0 };
+    var annotation = empty;
+    if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+        annotation = Span { start: first, end: last };
+    }
+    var expected = Diagnostics {};
+    var supplied = Diagnostics {};
+    let fixed = switch_literal(checker, source, owner, input, annotation, expected);
+    let literal = switch_literal(checker, source, owner, label, empty, supplied);
+    if constructor {
+        if !fixed { return; }
+        supplied.text.append("typeof ");
+        append_token(source, branch.token, supplied.text);
+    } else if fixed && literal {
+        if expected.text == supplied.text || left == TYPE_UNKNOWN || right == TYPE_UNKNOWN { return; }
+    } else if fixed || !literal || !disjoint_switch_union(checker, source, owner, ungroup(expressions, input),
+                                                         annotation, supplied.text, right, expected) {
+        if left == TYPE_UNKNOWN || right == TYPE_UNKNOWN || (left & right) != 0 { return; }
+        if !fixed { append_type(expected, left); }
+        supplied.text.clear();
+        append_type(supplied, right);
+    }
+    seek_diagnostic(checker, source, expression_start(expressions, label));
+    report_incomparable_case(checker.diagnostics, path, checker.position, supplied.text, expected.text);
+    checker.failed = true;
+}
