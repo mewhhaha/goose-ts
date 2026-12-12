@@ -340,6 +340,15 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
     match issue.code {
         1005 => { message.text.append("TS1005: '{' expected.\n"); },
         1009 => { message.text.append("TS1009: Trailing comma not allowed.\n"); },
+        2335 => { message.text.append("TS2335: 'super' can only be referenced in a derived class.\n"); },
+        2336 => { message.text.append("TS2336: 'super' cannot be referenced in constructor arguments.\n"); },
+        2337 => { message.text.append("TS2337: Super calls are not permitted outside constructors or in nested functions inside constructors.\n"); },
+        2377 => { message.text.append("TS2377: Constructors for derived classes must contain a 'super' call.\n"); },
+        2466 => { message.text.append("TS2466: 'super' cannot be referenced in a computed property name.\n"); },
+        2660 => { message.text.append("TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.\n"); },
+        2754 => { message.text.append("TS2754: 'super' may not use type arguments.\n"); },
+        17005 => { message.text.append("TS17005: A constructor cannot contain a 'super' call when its class extends 'null'.\n"); },
+        17011 => { message.text.append("TS17011: 'super' must be called before accessing a property of 'super' in the constructor of a derived class.\n"); },
         1097 => {
             message.text.append("TS1097: '");
             append_token(source, scan(source, issue.first_name), message.text);

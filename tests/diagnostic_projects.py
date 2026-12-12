@@ -13,6 +13,29 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "super_member_and_constructor_scopes": strict_project("""\
+super();
+function f() { return super.x; }
+class Base {
+    constructor() { super(); }
+    key() { return "name"; }
+}
+class Derived extends Base {
+    constructor() { const nested = () => super(); nested(); }
+    [super.key()]() {}
+    method() {
+        function nested() { return super.key(); }
+        const valid = () => super.key();
+        super();
+    }
+}
+class Direct extends Base { constructor() { super(); super.key(); } }
+class NoPrototype extends null { constructor() { super(); } }
+"""),
+    "bare_super_syntax": strict_project("""\
+class C { method() { return super; } }
+function f() { return super?.x; }
+"""),
     "computed_type_member_expressions": strict_project("""\
 function key<T>() { return "key"; }
 interface Methods<T> {

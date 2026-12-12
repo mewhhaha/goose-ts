@@ -1651,6 +1651,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             parser.recovered.push(ParseIssue { start: end, message: "TS1124: Digit expected." });
             scan_next(parser, source, end);
         }
+        if spells(source, first, "super") && !spells(source, parser.current, "(") &&
+           !spells(source, parser.current, "[") && !spells(source, parser.current, ".") &&
+           !spells(source, parser.current, "<") {
+            parser.recovered.push(ParseIssue { start: parser.current.start,
+                message: "TS1034: 'super' must be followed by an argument list or member access." });
+        }
         parser.has_import_expression = parser.has_import_expression || spells(source, first, "import");
         left = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
     } else {
