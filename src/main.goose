@@ -24432,10 +24432,21 @@ fn check_strict_identifier(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
-fn super_error(checker: Checker&, source: const u8[:], path: const u8[:], start: i64, code: i64) {
+fn grammar_error_at(checker: Checker&, source: const u8[:], path: const u8[:], start: i64, code: i64) {
     seek_diagnostic(checker, source, start);
     report_grammar_issue(checker.diagnostics, path, checker.position, source, GrammarIssue { start, code });
     checker.failed = true;
+}
+
+fn check_local_await_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, name: Token) {
+    if !spells(source, name, "await") { return; }
+    let arrow = checker.arrow_scopes.len > 0;
+    let declaration .= checker.declarations[owner];
+    let async = if arrow { checker.arrow_scopes[checker.arrow_scopes.len - 1].async_function }
+                else { declaration.async_function };
+    if async || (!arrow && checker.is_module && declaration.executable_statement && declaration.namespace_owner < 0) {
+        grammar_error_at(checker, source, path, name.start, if async { 1359 } else { 1262 });
+    }
 }
 
 fn is_constructor(source: const u8[:], member: const Declaration&) -> bool {
@@ -24459,26 +24470,26 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
     let member .= checker.declarations[owner];
     let constructor = parent >= 0 && is_constructor(source, member);
     if parent < 0 && checker.computed_key_depth > 0 {
-        super_error(checker, source, path, token.start, 2466);
+        grammar_error_at(checker, source, path, token.start, 2466);
     } else if call && (!constructor || checker.arrow_scopes.len > 0) {
-        super_error(checker, source, path, token.start, 2337);
+        grammar_error_at(checker, source, path, token.start, 2337);
     } else if parent < 0 {
         if checker.static_local_class < 0 && !generator_method_this(checker, source, checker.expressions) {
-            super_error(checker, source, path, token.start, 2660);
+            grammar_error_at(checker, source, path, token.start, 2660);
         }
     } else if checker.declarations[parent].initializer < 0 {
-        super_error(checker, source, path, token.start, 2335);
+        grammar_error_at(checker, source, path, token.start, 2335);
     } else {
         let base = checker.expressions[checker.declarations[parent].initializer].token;
         if constructor && member.body >= 0 && token.start < checker.statements[member.body].token.start {
-            super_error(checker, source, path, token.start, 2336);
+            grammar_error_at(checker, source, path, token.start, 2336);
         } else if call {
             checker.super_call_owner = owner;
-            if spells(source, base, "null") { super_error(checker, source, path, token.start, 17005); }
-            if generic { super_error(checker, source, path, next.start, 2754); }
+            if spells(source, base, "null") { grammar_error_at(checker, source, path, token.start, 17005); }
+            if generic { grammar_error_at(checker, source, path, next.start, 2754); }
         }
         if !call && before_super(checker, source, owner, index) {
-            super_error(checker, source, path, token.start, 17011);
+            grammar_error_at(checker, source, path, token.start, 17011);
         }
     }
 }
@@ -24490,7 +24501,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     if token.kind == TokenKind.RegExp { return TYPE_UNKNOWN; }
     if report { check_strict_identifier(checker, source, path, owner, token); }
     if spells(source, token, "this") {
-        if report && before_super(checker, source, owner, index) { super_error(checker, source, path, token.start, 17009); }
+        if report && before_super(checker, source, owner, index) { grammar_error_at(checker, source, path, token.start, 17009); }
         return check_this_expression(checker, source, path, declarations, expressions, owner, token, report);
     }
     if spells(source, token, "super") {
@@ -26454,6 +26465,7 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
     let text = source[name.start..name.end];
     check_strict_identifier(checker, source, path, owner, name, true,
                             !declaration.function_scoped && !declaration.catch_parameter && !declaration.parameter_binding);
+    if !declaration.parameter_binding { check_local_await_binding(checker, source, path, owner, name); }
     infer_local(checker, source, declarations, expressions, owner, index);
     let state = checker.local_states[index];
     if resource != ResourceKind.None {
@@ -29610,6 +29622,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         include_return_types(flow, child);
     } else if statement.kind == StatementKind.Class {
         if report {
+            check_local_await_binding(checker, source, path, owner, checker.local_classes[statement.expression].name);
             check_local_class(checker, source, path, declarations, expressions, owner, statement.expression);
         }
     } else if statement.kind == StatementKind.Enum {
@@ -29647,6 +29660,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             }
             if report && statement.catch_binding >= 0 {
                 let binding = checker.statements[statement.catch_binding];
+                for local in checker.locals[binding.child..binding.alternate] {
+                    if local.catch_parameter { check_local_await_binding(checker, source, path, owner, local.name); }
+                }
                 check_catch_binding(checker, source, path, expressions, binding);
                 check_pattern_expressions(checker, source, path, declarations, expressions, owner, binding.expression);
             }
@@ -51321,6 +51337,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
            !declaration.export_list && !declaration.export_assignment && !declaration.anonymous {
             check_strict_identifier(checker, source, input_path, index, declaration.name,
                 !declaration.alias, spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "const"));
+            if checker.is_module && !declaration.ambient && declaration.namespace_owner < 0 &&
+               spells(source, declaration.name, "await") &&
+               (declaration.class_declaration || declaration.function_declaration || declaration.binding_leaf ||
+                spells(source, declaration.keyword, "var") || spells(source, declaration.keyword, "let") ||
+                spells(source, declaration.keyword, "const")) {
+                grammar_error_at(checker, source, input_path, declaration.name.start, 1262);
+            }
         }
         if declaration.class_member && current_class >= 0 && !declaration.static_member && declaration.generic_count > 0 {
             let enclosing .= declarations[current_class];
@@ -51439,6 +51462,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             continue;
         }
         if declaration.qualified_import {
+            if checker.is_module && declaration.namespace_owner < 0 && spells(source, declaration.name, "await") {
+                grammar_error_at(checker, source, input_path, declaration.name.start, 1262);
+            }
             check_qualified_import(program, checker, resolver, source, input_path, declaration);
             continue;
         }
@@ -51447,6 +51473,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 for specifier in export_specifiers[declaration.export_start..declaration.export_end] {
                     let local = specifier.public_name;
                     let name = source[local.start..local.end];
+                    if checker.is_module && !declaration.reexport && name == "await" {
+                        grammar_error_at(checker, source, input_path, local.start, 1262);
+                    }
                     let binding = get(checker.imports, name);
                     if binding != null && binding.duplicate { export_error(checker, source, input_path, local.start, name, 2300); }
                 }
@@ -51856,7 +51885,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if declaration.body >= 0 && is_constructor(source, declaration) && current_class >= 0 &&
                checker.super_call_owner != index && declarations[current_class].initializer >= 0 &&
                !spells(source, expressions[declarations[current_class].initializer].token, "null") {
-                super_error(checker, source, input_path, declaration.name.start, 2377);
+                grammar_error_at(checker, source, input_path, declaration.name.start, 2377);
             }
         } else if declaration.initializer >= 0 {
             let context = Span { start: declaration.type_start, end: declaration.type_end };

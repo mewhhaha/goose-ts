@@ -13,6 +13,26 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "module_await_bindings": strict_project("""\
+export {};
+const { value: await } = { value: 1 };
+function read(await: number) { return await; }
+class Example { await = 1; }
+try {} catch (await) {}
+"""),
+    "module_await_import_alias": strict_project("""\
+export {};
+declare namespace values { const await: string; }
+import await = values.await;
+"""),
+    "async_await_bindings": strict_project("""\
+async function read(await: string) {}
+const arrow = async (await: string) => 0;
+const named = async function await() {};
+class Example { async read({ await }: { await: number }) {} }
+async function local() { const await = 1; }
+async function nested() { class await {} }
+"""),
     "legacy_numeric_literals": strict_project("""\
 00; 0005; -077; - 010; 008; 09.5; 00.3; 07e5; 0_8;
 const value: 01 = 01;

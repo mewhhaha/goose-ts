@@ -1149,6 +1149,26 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
     });
 }
 
+recursive fn check_async_binding(parser: Parser&, source: const u8[:], name: Token, pattern: i64 = -1) {
+    if pattern < 0 {
+        if spells(source, name, "await") { parser.grammar.push(GrammarIssue { start: name.start, code: 1359 }); }
+        return;
+    }
+    let binding = parser.expressions[pattern];
+    if binding.kind == ExpressionKind.Leaf {
+        check_async_binding(parser, source, binding.token);
+    } else if binding.kind == ExpressionKind.BindingDefault {
+        check_async_binding(parser, source, name, binding.left);
+    } else {
+        var next = binding.left;
+        while next >= 0 {
+            let member = parser.expressions[next];
+            if member.left >= 0 { check_async_binding(parser, source, name, member.left); }
+            next = member.right;
+        }
+    }
+}
+
 recursive fn parse_binding_default(parser: Parser&, source: const u8[:], binding: i64, rest: bool) -> i64 {
     if !spells(source, parser.current, "=") { return binding; }
     if rest { return -1; }
@@ -1397,6 +1417,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if generator { advance(parser, source); }
         if function_expression {
             if parser.current.kind == TokenKind.Identifier {
+                if async_function { check_async_binding(parser, source, parser.current); }
                 self_name = add_expression(parser, Expression {
                     kind: ExpressionKind.Leaf, token: advance(parser, source),
                 });
@@ -1425,6 +1446,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 binding = parse_object_binding(parser, source, name, false, false);
                 if binding < 0 { return -1; }
             } else if name.kind != TokenKind.Identifier { return -1; }
+            if async_function && !bare_arrow { check_async_binding(parser, source, name, binding); }
             let optional = !bare_arrow && spells(source, parser.current, "?");
             if rest && optional { return -1; }
             if optional { advance(parser, source); }
@@ -4073,6 +4095,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             }
             return false;
         }
+        if declaration.async_function { check_async_binding(parser, source, name, pattern); }
         let binding_end = parser.locals.len;
         let optional = spells(source, parser.current, "?");
         if rest && optional { return false; }
