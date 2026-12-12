@@ -13,6 +13,61 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "loose_overload_record_types": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
+            "main.ts": """\
+function read(): {key: number};
+function read(): {key: string} { return {key: ""}; }
+function write(item: {key: number}): void;
+function write(item: {key: string}) {}
+""",
+        },
+    ),
+    "optional_signature_constituents": strict_project("""\
+declare let named: (key?: "id") => void;
+declare let numeric: (key: number) => void;
+declare let flag: (value?: boolean) => void;
+declare let absent: (value?: undefined) => void;
+named = numeric;
+numeric = named;
+flag = absent;
+absent = flag;
+absent = named;
+named = absent;
+named = flag;
+flag = named;
+"""),
+    "call_and_construct_assignability": strict_project("""\
+declare let make: { new (): number };
+declare let call: { (): void };
+make = call;
+call = make;
+make = () => 1;
+function factory(): new () => number { return function () { return; }; }
+declare function use(ctor: new () => number): void;
+use(() => 1);
+declare const abstractFactory: abstract new () => number;
+make = abstractFactory;
+declare const oneArg: new (x: number) => number;
+declare let optArg: new (x?: number) => number;
+make = oneArg;
+optArg = oneArg;
+optArg = make;
+"""),
+    "callable_interface_parameter_types": strict_project("""\
+interface Read { (input: number, data: string): void; }
+interface Methods { get(delimiter?: string): Read; }
+declare const methods: Methods;
+const direct: Read = methods.get;
+const called: Read = methods.get();
+declare let left: (key?: number) => void;
+declare let right: (name?: string) => void;
+left = right;
+right = left;
+"""),
     "signature_scope_and_nullish_defaults": strict_project("""\
 declare function constrained<T extends typeof item>({item}: {item: T}): void;
 type Constraint = <T extends typeof item>(item: T) => void;

@@ -2465,7 +2465,8 @@ recursive fn contextual_callable_span(checker: Checker&, source: const u8[:], st
             remaining -= 1;
             continue;
         }
-        if syntax.kind == TypeSyntaxKind.Function && syntax.end == span.end && syntax.base_end == span.end && !syntax.keyof {
+        if syntax.kind == TypeSyntaxKind.Function && syntax.end == span.end && syntax.base_end == span.end &&
+           !syntax.keyof && !spells(source, syntax.token, "new") {
             return span;
         }
         if syntax.kind == TypeSyntaxKind.Generic && syntax.end == span.end && syntax.end - syntax.base_end >= 2 &&
@@ -15439,6 +15440,10 @@ fn report_overload_mismatch(checker: Checker&, source: const u8[:], path: const 
 recursive fn signature_accepts(checker: Checker&, source: const u8[:], actual: Span, expected: Span,
                                a: u8, b: u8, depth: i64 = 8) -> bool {
     if a != TYPE_UNKNOWN && b != TYPE_UNKNOWN && !assignable(a, b, checker.strict_null_checks) { return false; }
+    // An optional literal parameter accepts undefined independently of
+    // the literal named by its annotation.
+    if a == TYPE_UNDEFINED && (b & TYPE_UNDEFINED) != 0 { return true; }
+    if !checker.strict_null_checks && a != TYPE_UNKNOWN && (a & ~TYPE_NULLISH) == 0 { return true; }
     if actual.start >= actual.end || expected.start >= expected.end || depth == 0 { return true; }
     let nodes = checker.type_members;
     let left .= nodes[actual.start];
