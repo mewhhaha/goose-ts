@@ -658,7 +658,8 @@ fn report_unknown_binding(message: Diagnostics&, path: const u8[:], position: Di
     message.text.append("' is of type 'unknown'.\n");
 }
 
-fn report_unknown_name(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:]) {
+fn report_unknown_name(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:],
+                       suggestion: const u8[:] = "", shorthand: bool = false) {
     if name == "document" || name == "console" {
         append_diagnostic_position(message, path, position);
         message.text.append("TS2584: Cannot find name '");
@@ -676,6 +677,20 @@ fn report_unknown_name(message: Diagnostics&, path: const u8[:], position: Diagn
         return;
     }
     append_diagnostic_position(message, path, position);
+    if suggestion.len > 0 {
+        message.text.append("TS2552: Cannot find name '");
+        message.text.append(name);
+        message.text.append("'. Did you mean '");
+        message.text.append(suggestion);
+        message.text.append("'?\n");
+        return;
+    }
+    if shorthand {
+        message.text.append("TS18004: No value exists in scope for the shorthand property '");
+        message.text.append(name);
+        message.text.append("'. Either declare one or provide an initializer.\n");
+        return;
+    }
     message.text.append("TS2304: Cannot find name '");
     message.text.append(name);
     message.text.append("'.\n");

@@ -5,6 +5,7 @@ import comparisons;
 import index_keys;
 import binding_members;
 import primitive_members;
+import name_suggestions;
 import query_callbacks;
 import dom_observers;
 import type_identity;
@@ -22328,7 +22329,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                   object_context.start == object_context.end &&
                                   (value.kind == ExpressionKind.Arrow || value.kind == ExpressionKind.Object ||
                                    value.kind == ExpressionKind.Group);
-            let actual = if declared_object || (expression.kind == ExpressionKind.Object && contextual_types.declared_object >= 0) {
+            let shorthand = expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Leaf &&
+                            member.token.start == value.token.start;
+            let actual = if shorthand {
+                check_leaf_expression(checker, source, path, declarations, expressions, owner, member.left, report, true)
+            } else if declared_object || (expression.kind == ExpressionKind.Object && contextual_types.declared_object >= 0) {
                 check_declared_object_child(checker, source, path, owner, member.left, member.token.start, name, object_annotation,
                                             report, property_context, tagged_context, callback_context, object_context,
                                             contextual_types, nested_array)
@@ -24728,7 +24733,8 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
 }
 
 recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
-                                   expressions: const Expression[:], owner: i64, index: i64, report: bool) -> u8 {
+                                   expressions: const Expression[:], owner: i64, index: i64, report: bool,
+                                   shorthand: bool = false) -> u8 {
     let expression .= expressions[index];
     let token = expression.token;
     if token.kind == TokenKind.RegExp { return TYPE_UNKNOWN; }
@@ -24898,7 +24904,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             if standard_type(checker.libraries, name) {
                 report_invalid_import_value(checker.diagnostics, path, checker.position, name, false, false);
             } else {
-                report_unknown_name(checker.diagnostics, path, checker.position, name);
+                unresolved_name(checker, source, path, owner, name, false, shorthand);
             }
             checker.failed = true;
         }
@@ -32869,7 +32875,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                !contains(checker.symbols, name) && !contains(checker.imports, name) &&
                !global_binding(checker, name).has_value && !standard_value(checker.libraries, name) {
                 seek_diagnostic(checker, source, token.start);
-                report_unknown_name(checker.diagnostics, path, checker.position, name);
+                unresolved_name(checker, source, path, checker.type_owner, name, false);
                 checker.failed = true;
             }
             continue;
@@ -32974,7 +32980,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         } else if standard_value(checker.libraries, name) {
             report_value_as_type(checker.diagnostics, path, checker.position, name);
         } else {
-            report_unknown_name(checker.diagnostics, path, checker.position, name);
+            unresolved_name(checker, source, path, checker.type_owner, name, true);
         }
         checker.failed = true;
     }

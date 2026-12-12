@@ -293,6 +293,16 @@ type Rest = [values: ...number[]];
 type Both = [...values: number[]?];
 type ArrayRest<T> = [...T[]?];
 """),
+    "suggest_visible_names": strict_project("""\
+type ItemCount = number;
+type State = { count: Itemcount, values: array<string> };
+function read(blob: string) {
+    const tuple = [1, 2];
+    return [bob, tupel];
+}
+const adjust = (amount: number) => amoun;
+const record = { missing, explicit: missing };
+"""),
     "rest_type_constraints": strict_project("""\
 type F<T> = (...args: T) => T;
 type G = <T>(...args: T) => T;
