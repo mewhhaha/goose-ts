@@ -11709,11 +11709,25 @@ fn optional_chain_receiver(expressions: const Expression[:], index: i64) -> i64 
 recursive fn nonundefined_comparison(checker: Checker&, source: const u8[:], function: const Declaration&,
                                      expressions: const Expression[:], index: i64, strict: bool,
                                      remaining: i64 = 8) -> bool {
-    if remaining == 0 || optional_chain_receiver(expressions, index) >= 0 { return false; }
+    if remaining == 0 { return false; }
     let expression .= expressions[index];
     let literal = if expression.kind == ExpressionKind.Leaf { literal_type(source, expression.token) } else { TYPE_UNKNOWN };
     let excluded = TYPE_UNDEFINED | TYPE_VOID | TYPE_NEVER | (if strict { 0 } else { TYPE_NULL });
     if literal != TYPE_UNKNOWN { return (literal & excluded) == 0; }
+    // A prior guard can establish that the other side of a comparison is
+    // defined, even when its declared type or an optional chain permits undefined.
+    if checker.flow_facts.len > 0 {
+        let root = guarded_path_root(checker, source, expressions, index);
+        let slot = if root < 0 { -1 } else { saved_flow_slot(checker, source, function, expressions, root) };
+        if slot >= 0 {
+            let value = flow_at(checker, slot, root).value;
+            let nullish = excluded & TYPE_NULLISH;
+            if narrow_member_nullish_type(checker, source, expressions, index, value, nullish, 32, false, true) == 0 {
+                return true;
+            }
+        }
+    }
+    if optional_chain_receiver(expressions, index) >= 0 { return false; }
     if expression.kind == ExpressionKind.Object || expression.kind == ExpressionKind.Array ||
        expression.kind == ExpressionKind.Arrow || expression.kind == ExpressionKind.Template { return true; }
     let owner = checker.type_owner;
@@ -25923,7 +25937,7 @@ recursive fn narrow_member_nullish_type(checker: Checker&, source: const u8[:], 
         } else { types };
     }
     if flow.kind == FlowValueKind.Assignment || flow.kind == FlowValueKind.Loop { return fallback; }
-    let leaf = require_guard && expressions[path].kind == ExpressionKind.Leaf;
+    let leaf = expressions[path].kind == ExpressionKind.Leaf;
     let matches = (leaf && flow.kind == FlowValueKind.Narrow) ||
                   (flow.kind == FlowValueKind.MemberNarrow && same_guarded_path(checker, source, expressions, flow.right, path));
     if require_guard && matches && (flow.structural || ((TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID)) & ~flow.mask) != 0) {

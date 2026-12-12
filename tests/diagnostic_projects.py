@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "optional_comparison_flow": strict_project("""\
+function match(a?: { x: string }, b?: string) {
+    if (b && (a?.x !== b || a.x.length)) return true;
+    if (a?.x === b) return a.x;
+    if (b === undefined) return;
+    if (a?.x === b) return a.x;
+    b = undefined;
+    if (a?.x === b) return a.x;
+}
+function compare(a?: { x: string }, b?: { x?: string }) {
+    if (b?.x === "s" && a?.x === b?.x) return a.x;
+    if (b?.x) {
+        b.x = undefined;
+        if (a?.x === b.x) return a.x;
+    }
+}
+function nullable(a?: { x: string }, b?: string | null) {
+    if (b !== undefined && a?.x === b) return a.x;
+    if (b !== undefined && a?.x == b) return a.x;
+}
+"""),
     "embedded_lexical_declarations": strict_project("""\
 if (true) let a = 1; else const b = 2;
 while (false) const c = 3;
