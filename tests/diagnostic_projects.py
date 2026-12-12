@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nested_literal_array_callbacks": strict_project("""\
+const users = [{ name: "one" }];
+const rows = [{ users, ids: [1] }, { users: [{ name: 2 }], ids: [2] }];
+rows.map(row => row.users.map(user => { const wrong: boolean = user.name; }));
+rows.map(({ ids }) => ids.filter(id => { const wrong: string = id; return true; }));
+rows[0].users.map(({ name }) => { const wrong: boolean = name; });
+for (const row of rows) {
+    row.ids.map(id => { const wrong: string = id; });
+}
+const groups = [{ users }, { users: [] }];
+groups.map(group => group.users.map(user => { const wrong: number = user.name; }));
+groups.map(group => group.users.map(user => { const ok: string = user.name; }));
+groups.map((group: any) => group.users.map(user => user.name));
+"""),
     "let_expression_and_iteration_bindings": strict_project("""\
 let = 1;
 for (let let of [1]) {}

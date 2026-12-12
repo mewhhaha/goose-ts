@@ -2994,7 +2994,7 @@ recursive fn contextual_row_property(checker: Checker&, source: const u8[:], exp
             return types;
         }
         let rows = iteration_expression(expressions, context.literal_rows);
-        if rows.kind != ExpressionKind.Element && rows.kind != ExpressionKind.Property {
+        if rows.kind == ExpressionKind.Array || rows.kind == ExpressionKind.Object {
             return literal_row_property(source, expressions, rows, key);
         }
         let receiver = context.literal_rows;
@@ -3007,6 +3007,7 @@ recursive fn contextual_row_property(checker: Checker&, source: const u8[:], exp
             let array, _ = selected_literal_array(checker, source, expressions, owner, selection, index);
             if array == -2 { continue; }
             if array < 0 { return TYPE_UNKNOWN; }
+            if selection.rows && expressions[array].left < 0 { continue; }
             let types = literal_row_property(source, expressions, expressions[array], key);
             if types == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
             result = union_types(result, types);
@@ -10819,6 +10820,13 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
         let array, types = published_array_property(checker, source, declarations, expressions, owner, index);
         if array { return true, types; }
     }
+    if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element ||
+       (expression.kind == ExpressionKind.Leaf && checker.contextual_row_scopes > 0) {
+        let selection = nested_literal_arrays(checker, source, expressions, owner, index);
+        if selection.object >= 0 {
+            return selected_array_type(checker, source, expressions, owner, selection, initializer_limit);
+        }
+    }
     var first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, receiver);
     // A mutable binding still has the array type inferred from its initializer.
     // Limit this lookup to unannotated variables so explicit any wins.
@@ -17260,7 +17268,8 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
                     }
                 }
                 let kind = expressions[base].kind;
-                if kind == ExpressionKind.Array || ((kind == ExpressionKind.Property || kind == ExpressionKind.Element) &&
+                if kind == ExpressionKind.Array || ((kind == ExpressionKind.Property || kind == ExpressionKind.Element ||
+                   (kind == ExpressionKind.Leaf && checker.contextual_row_scopes > 0)) &&
                    receiver_literal_index(checker, source, expressions, owner, base).object >= 0) {
                     array_context.literal_rows = base;
                 }

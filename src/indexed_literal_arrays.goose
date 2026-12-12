@@ -7,6 +7,7 @@ struct LiteralIndex {
     keys: Span = Span { start: 0, end: 0 },
     published: bool = false,
     object_keys: bool = false,
+    rows: bool = false,
     flow: i64 = -1,
     field: Token = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false },
 }
@@ -64,10 +65,71 @@ fn literal_index(checker: Checker&, source: const u8[:], expressions: const Expr
     return LiteralIndex { object: object, frozen: frozen, keys: literals, published: true, flow: flow };
 }
 
+// Project a field from every possible row. Keep the row list so a second
+// callback can read properties of its elements without choosing a sample row.
+fn nested_literal_arrays(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                         owner: i64, receiver: i64) -> LiteralIndex {
+    let access .= expressions[receiver];
+    let destructured = access.kind == ExpressionKind.Leaf;
+    if !destructured && access.kind != ExpressionKind.Property && access.kind != ExpressionKind.Element {
+        return LiteralIndex {};
+    }
+    let base = if destructured { receiver } else { ungroup(expressions, access.left) };
+    let target .= expressions[base];
+    var field = if destructured { access.token } else { member_key(expressions, receiver, true) };
+    if field.kind == TokenKind.End { return LiteralIndex {}; }
+    var rows = -1;
+    var frozen = false;
+    if !destructured && target.kind == ExpressionKind.Element {
+        let key .= expressions[ungroup(expressions, target.right)];
+        if key.kind != ExpressionKind.Leaf || tuple_index_position(source, key.token) < 0 { return LiteralIndex {}; }
+        let array, _, tuple = const_literal_source(checker, source, expressions, owner, target.left);
+        if tuple { return LiteralIndex {}; }
+        rows = array;
+    } else if target.kind == ExpressionKind.Leaf && target.token.kind == TokenKind.Identifier {
+        let local = local_reference(checker, base);
+        if local >= 0 {
+            let binding .= checker.locals[local];
+            if destructured || binding.iteration_source < 0 || binding.property_iteration || binding.mutable ||
+               binding.binding_root >= 0 || binding.type_start < binding.type_end { return LiteralIndex {}; }
+            let array, _, exact = const_literal_source(checker, source, expressions, owner, binding.iteration_source);
+            rows = array;
+            frozen = exact;
+        } else if checker.contextual_row_scopes > 0 {
+            let name = source[target.token.start..target.token.end];
+            let parameter = arrow_parameter(checker, source, expressions, owner, name);
+            if parameter < 0 { return LiteralIndex {}; }
+            let formal .= expressions[parameter];
+            if formal.kind != ExpressionKind.ArrowParameter || formal.left != formal.alternate ||
+               destructured != (formal.binding >= 0) { return LiteralIndex {}; }
+            if destructured {
+                let entry = direct_object_binding_member(source, expressions, formal.binding, name);
+                if entry < 0 { return LiteralIndex {}; }
+                field = expressions[entry].token;
+            }
+            for scope in checker.arrow_scopes {
+                let context .= scope.array_context;
+                let first = scope.first_parameter;
+                if first < 0 || context.literal_rows < 0 { continue; }
+                if (parameter == first && context.parameters != 4) ||
+                   (parameter == expressions[first].right && (context.parameters == 4 || context.compare_elements)) {
+                    rows = context.literal_rows;
+                    break;
+                }
+            }
+        }
+    }
+    if rows < 0 || expressions[rows].kind != ExpressionKind.Array || expressions[rows].left < 0 { return LiteralIndex {}; }
+    return LiteralIndex { object: rows, frozen: frozen, keys: Span { start: expressions[rows].left, end: expressions.len },
+                          rows: true, field: field };
+}
+
 fn receiver_literal_index(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
                           receiver: i64) -> LiteralIndex {
     let index, _, _ = const_literal_source(checker, source, expressions, owner, receiver);
     let access .= expressions[index];
+    let nested = nested_literal_arrays(checker, source, expressions, owner, index);
+    if nested.object >= 0 { return nested; }
     if access.kind != ExpressionKind.Property && access.kind != ExpressionKind.Element { return LiteralIndex {}; }
     let field = member_key(expressions, index, true);
     if field.kind != TokenKind.End {
@@ -84,13 +146,24 @@ fn receiver_literal_index(checker: Checker&, source: const u8[:], expressions: c
 fn next_index_key(expressions: const Expression[:], selection: const LiteralIndex&, cursor: i64&) -> i64 {
     let key = cursor;
     if key < 0 || key >= selection.keys.end { return -1; }
-    cursor = if selection.object_keys { expressions[key].right } else { key + 1 };
+    cursor = if selection.object_keys || selection.rows { expressions[key].right } else { key + 1 };
     return key;
 }
 
 // A negative result distinguishes a key excluded by flow (-2) from a missing array (-1).
 fn selected_literal_array(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
                           selection: const LiteralIndex&, index: i64) -> i64, bool {
+    if selection.rows {
+        let item .= expressions[index];
+        if item.left < 0 || spells(source, item.token, "...") { return -1, false; }
+        let row = iteration_expression(expressions, item.left);
+        if row.kind != ExpressionKind.Object { return -1, false; }
+        let value = object_literal_property(source, expressions, row.left, object_member_name(source, selection.field));
+        if value < 0 { return -1, false; }
+        let array, named, asserted = const_literal_source(checker, source, expressions, owner, value);
+        if expressions[array].kind != ExpressionKind.Array { return -1, false; }
+        return array, asserted || (selection.frozen && !named);
+    }
     var token: Token;
     if selection.literal >= 0 { token = expressions[selection.literal].token; }
     else if selection.object_keys {
@@ -137,6 +210,11 @@ recursive fn indexed_literal_array_type(checker: Checker&, source: const u8[:], 
     var selection = literal_index(checker, source, expressions, owner, access);
     if selection.object < 0 { return false, TYPE_UNKNOWN; }
     if field != null { selection.field = field; }
+    return selected_array_type(checker, source, expressions, owner, selection, limit);
+}
+
+recursive fn selected_array_type(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+                                 selection: const LiteralIndex&, limit: i64) -> bool, u8 {
     var types = TYPE_NEVER;
     var cursor = selection.keys.start;
     loop {
