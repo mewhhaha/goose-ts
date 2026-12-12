@@ -61,7 +61,15 @@ recursive fn distinct_interfaces(checker: Checker&, source: const u8[:], left: T
                                  comparison: IdentityComparison&, depth: i64) -> bool {
     let a = type_view_declaration(checker, source, left);
     let b = type_view_declaration(checker, source, right);
-    if a < 0 || b < 0 || !checker.declarations[a].interface_type || !checker.declarations[b].interface_type { return false; }
+    if a < 0 || b < 0 { return false; }
+    if checker.declarations[a].class_declaration && checker.declarations[b].class_declaration {
+        let x = checker.declaration_base + a;
+        let y = checker.declaration_base + b;
+        let forward = compare_class_fields(checker, source, x, y);
+        let reverse = compare_class_fields(checker, source, y, x);
+        return forward.count > 0 || reverse.count > 0 || forward.incompatible >= 0 || reverse.incompatible >= 0;
+    }
+    if !checker.declarations[a].interface_type || !checker.declarations[b].interface_type { return false; }
     let l = bind_type_view(checker, left, a, comparison.bindings);
     let r = bind_type_view(checker, right, b, comparison.bindings);
     var i = l.syntax.start;
@@ -153,10 +161,52 @@ fn append_identity_type(checker: Checker&, source: const u8[:], view: TypeView, 
     return count >= 0;
 }
 
+fn local_identity(checker: Checker&, source: const u8[:], owner: i64, local: i64, parameter: i64 = -1)
+    -> Span, u8, const u8[:] {
+    var span = Span { start: 0, end: 0 };
+    var types = TYPE_UNKNOWN;
+    if local >= 0 {
+        let binding .= checker.locals[local];
+        span = Span { start: binding.type_start, end: binding.type_end };
+        if binding.bare_variable { return span, TYPE_UNKNOWN, "any"; }
+        infer_local(checker, source, checker.declarations, checker.expressions, owner, local);
+        let state .= checker.local_states[local];
+        types = if span.start < span.end { state.annotation } else { state.inferred };
+        if span.start == span.end && (types == TYPE_NULL || types == TYPE_UNDEFINED) { return span, TYPE_UNKNOWN, "any"; }
+    } else if parameter >= 0 {
+        let binding .= checker.parameters[parameter];
+        span = Span { start: binding.type_start, end: binding.type_end };
+        types = checker.parameter_types[parameter];
+    } else {
+        let arrow = -2 - parameter;
+        let binding .= checker.expressions[arrow];
+        span = Span { start: binding.type_start, end: binding.type_end };
+        types = arrow_parameter_primitive(checker, source, checker.declarations, checker.expressions, arrow);
+    }
+    if span.start + 1 == span.end {
+        let token = checker.type_members[span.start].token;
+        if spells(source, token, "any") { return span, TYPE_UNKNOWN, "any"; }
+        if spells(source, token, "unknown") { return span, TYPE_UNKNOWN, "unknown"; }
+    }
+    return span, types, "";
+}
+
+fn check_redeclared_local(checker: Checker&, source: const u8[:], path: const u8[:],
+                          owner: i64, index: i64, token: Token, name: const u8[:]) {
+    let state .= checker.local_states[index];
+    let a, before, first = local_identity(checker, source, owner, state.merged_variable, state.merged_parameter);
+    let b, after, second = local_identity(checker, source, owner, index);
+    if before == TYPE_UNKNOWN && after == TYPE_UNKNOWN && first.len == 0 && second.len == 0 {
+        check_redeclared_structure(checker, source, path, TypeView { syntax: a, owner: owner },
+                                   TypeView { syntax: b, owner: owner }, token, name);
+    } else if (before != TYPE_UNKNOWN || first.len > 0) && (after != TYPE_UNKNOWN || second.len > 0) &&
+              (before != after || first != second) {
+        report_redeclared_variable_type(checker, source, path, token, name, before, after, first, second);
+    }
+}
+
 fn check_redeclared_structure(checker: Checker&, source: const u8[:], path: const u8[:],
-                             first: i64, index: i64, token: Token, name: const u8[:]) {
-    let a = redeclared_type_view(checker, first);
-    let b = redeclared_type_view(checker, index);
+                             a: TypeView, b: TypeView, token: Token, name: const u8[:]) {
     if a.syntax.start >= a.syntax.end || b.syntax.start >= b.syntax.end { return; }
     var comparison = IdentityComparison {};
     if !distinct_types(checker, source, a, b, comparison, 16) { return; }

@@ -13,6 +13,21 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "local_variable_redeclarations": strict_project("""\
+class A { foo() {} }
+class B { bar() {} }
+function classes(x: A) { var x: B = new B(); x.bar(); }
+function optional(x?: string) { var x; var x: string | undefined; }
+function explicit(x: any) { var x: number; }
+function inferred() {
+    var n = 1;
+    do { var n; var n = 2; } while (false);
+    var v;
+    var v = 1;
+    var v = undefined;
+}
+function signature(f: (x: number) => string) { var f: (y: string) => string; }
+"""),
     "redeclared_generic_signatures": strict_project("""\
 var same: <T>(x: T) => T;
 var same: <U>(arg: U) => U;

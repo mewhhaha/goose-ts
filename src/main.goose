@@ -25183,17 +25183,7 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
     }
     if declaration.function_scoped {
         if state.merged_variable >= 0 || state.merged_parameter != -1 {
-            let after = if state.annotation != TYPE_UNKNOWN { state.annotation } else { state.inferred };
-            let before = if state.merged_variable >= 0 {
-                infer_local(checker, source, declarations, expressions, owner, state.merged_variable)
-            } else if state.merged_parameter >= 0 {
-                checker.parameter_types[state.merged_parameter]
-            } else {
-                arrow_parameter_primitive(checker, source, declarations, expressions, -2 - state.merged_parameter)
-            };
-            if before != TYPE_UNKNOWN && after != TYPE_UNKNOWN && before != after {
-                report_redeclared_variable_type(checker, source, path, name, text, before, after, "", "");
-            }
+            check_redeclared_local(checker, source, path, owner, index, name, text);
         }
         if state.shadowed_initializer {
             seek_diagnostic(checker, source, name.start);
@@ -48308,7 +48298,8 @@ fn check_redeclared_variable_type(checker: Checker&, source: const u8[:], path: 
     let before, label_before = declared_variable_primitive(checker, source, first);
     let after, label_after = declared_variable_primitive(checker, source, index);
     if before == TYPE_UNKNOWN && after == TYPE_UNKNOWN && label_before.len == 0 && label_after.len == 0 {
-        check_redeclared_structure(checker, source, path, first, index, token, name);
+        check_redeclared_structure(checker, source, path, redeclared_type_view(checker, first),
+                                   redeclared_type_view(checker, index), token, name);
         return;
     }
     if (before == TYPE_UNKNOWN && label_before.len == 0) || (after == TYPE_UNKNOWN && label_after.len == 0) ||
