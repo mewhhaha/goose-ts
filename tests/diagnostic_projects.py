@@ -13,6 +13,35 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "literal_and_never_targets": strict_project("""\
+type Answer = "yes" | "maybe";
+declare function accept(value: Answer): void;
+declare function reject(value: never): void;
+declare const anything: any;
+const exact: false = true;
+let choice: Answer = "maybe";
+choice = "no";
+accept("yes");
+accept("no");
+function check(): 1 { return 2; }
+const invalid: never = "value";
+const obj: never = { id: 1 };
+reject(anything);
+reject({ available: true, key: "v" });
+reject([1, 2]);
+reject([]);
+declare function choose(k: "first" | "other"): string;
+declare function choose(k: "second"): number;
+declare const Build: {
+    new (k: "first"): { label: string };
+    new (k: "second"): { value: number };
+};
+const second = "second";
+const good: number = choose(second);
+const bad: string = choose(second);
+const built = new Build(second);
+const val: number = built.value;
+"""),
     "local_class_method_calls": strict_project("""\
 class Base {
     static create(size: number) {}

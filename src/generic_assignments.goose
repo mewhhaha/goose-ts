@@ -1008,9 +1008,97 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
+fn append_assignment_literal(source: const u8[:], token: Token, display: Diagnostics&) -> bool {
+    if token.kind == TokenKind.String { return append_jsx_string_literal(source, token, display); }
+    if token.kind != TokenKind.BigInt && !plain_discriminant_literal(source, token) { return false; }
+    append_token(source, token, display.text);
+    return true;
+}
+
+// Keep literal identity until after comparing the value against a literal
+// annotation. Widening both sides first loses errors such as "no" -> "yes".
+fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        target: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
+    if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
+    let nodes = checker.type_members;
+    if nodes[target.start].kind != TypeSyntaxKind.Name { return false; }
+    let resolved = contextual_type_span(checker, source, target.start, target.end);
+    if resolved.start >= resolved.end { return false; }
+    let head .= nodes[resolved.start];
+    if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != resolved.start + 1 { return false; }
+    let single = head.end == resolved.end;
+    let never = single && spells(source, head.token, "never");
+    if !never {
+        if literal_type(source, head.token) == TYPE_UNKNOWN || spells(source, head.token, "null") ||
+           (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+        if !single {
+            for index in resolved.start..resolved.end {
+                let part .= nodes[index];
+                if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != index + 1 ||
+                   part.token.kind != TokenKind.String || !plain_discriminant_literal(source, part.token) { return false; }
+            }
+        }
+    }
+    let input = ungroup(checker.expressions, value);
+    var expression = checker.expressions[input];
+    if expression.kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN && never {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+        if first < 0 || first + 1 != last || !spells(source, nodes[first].token, "any") { return false; }
+    }
+    var supplied = Diagnostics {};
+    if expression.kind == ExpressionKind.Leaf {
+        if actual == TYPE_UNKNOWN && never {
+            supplied.text.append("any");
+        } else if actual == TYPE_UNDEFINED || actual == TYPE_NULL {
+            append_type(supplied, actual);
+        } else {
+            if literal_type(source, expression.token) == TYPE_UNKNOWN {
+                let initial = prior_const_initializer(checker, source, checker.expressions, owner, input, expression.token.start);
+                if initial < 0 || checker.expressions[initial].kind != ExpressionKind.Leaf { return false; }
+                expression = checker.expressions[initial];
+            }
+            if !append_assignment_literal(source, expression.token, supplied) { return false; }
+            for index in resolved.start..resolved.end {
+                if discriminant_literal_equal(source, expression.token, nodes[index].token) { return false; }
+            }
+        }
+    } else if never && expression.kind == ExpressionKind.Object {
+        var item = expression.left;
+        while item >= 0 {
+            let field .= checker.expressions[item];
+            if field.left < 0 || field.alternate >= 0 || spells(source, field.token, "...") { return false; }
+            item = field.right;
+        }
+        let record = AssignmentRecord { literal: expression.left, empty_literal: expression.left < 0 };
+        if !append_assignment_record(checker, source, record, supplied) { return false; }
+    } else if never && expression.kind == ExpressionKind.Array && expression.left < 0 {
+        supplied.text.append(if checker.strict_null_checks { "never[]" } else { "undefined[]" });
+    } else { return false; }
+    var expected = Diagnostics {};
+    if never { expected.text.append("never"); }
+    else if single {
+        if !append_assignment_literal(source, head.token, expected) { return false; }
+    } else if target.start + 1 == target.end { append_token(source, nodes[target.start].token, expected.text); }
+    else if !append_jsx_union_literals(checker, source, resolved, expected) { return false; }
+    seek_diagnostic(checker, source, offset);
+    if argument {
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2345: Argument of type '");
+        checker.diagnostics.text.append(supplied.text);
+        checker.diagnostics.text.append("' is not assignable to parameter of type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+    } else {
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, expected.text);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64) -> bool {
     if first < 0 || last <= first { return false; }
+    if check_literal_target(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_array_assignment(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_signature_assignment(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_object_requirement(checker, source, path, first, last, actual, offset) { return true; }

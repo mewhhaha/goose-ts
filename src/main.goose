@@ -2497,8 +2497,21 @@ fn construct_signature_at(checker: Checker&, source: const u8[:], index: i64) ->
     };
 }
 
+fn overload_literal_input(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> i64 {
+    if value < 0 { return value; }
+    let index = ungroup(checker.expressions, value);
+    let node .= checker.expressions[index];
+    if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier &&
+       literal_type(source, node.token) == TYPE_UNKNOWN {
+        let initial = prior_const_initializer(checker, source, checker.expressions, owner, index, node.token.start);
+        if initial >= 0 && checker.expressions[initial].kind == ExpressionKind.Leaf &&
+           plain_discriminant_literal(source, checker.expressions[initial].token) { return initial; }
+    }
+    return index;
+}
+
 fn annotated_constructor(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                          start: i64, end: i64, arguments: i64 = -1) -> ConstructSignature {
+                          start: i64, end: i64, arguments: i64 = -1, owner: i64 = -1, input: i64 = -1) -> ConstructSignature {
     let span = contextual_type_span(checker, source, start, end);
     if span.start >= span.end { return ConstructSignature {}; }
     let syntax .= checker.type_members[span.start];
@@ -2513,8 +2526,20 @@ fn annotated_constructor(checker: Checker&, source: const u8[:], declarations: c
         let item .= checker.type_members[index];
         let signature = construct_signature_at(checker, source, index);
         if signature.marker >= 0 {
-            if arguments < 0 || (arguments >= signature.minimum &&
-               (signature.maximum < 0 || arguments <= signature.maximum)) { return signature; }
+            if arguments < 0 { return signature; }
+            if arguments >= signature.minimum && (signature.maximum < 0 || arguments <= signature.maximum) {
+                var parameter = signature.parameters.start;
+                var argument = input;
+                while argument >= 0 && parameter < signature.parameters.end {
+                    let formal .= checker.type_members[parameter];
+                    let value = overload_literal_input(checker, source, owner, checker.expressions[argument].left);
+                    if value >= 0 && !formal.rest && literal_overload_mismatch(checker, source, value,
+                        Span { start: parameter + 1, end: formal.end }, 0).offset >= 0 { break; }
+                    parameter = formal.end;
+                    argument = checker.expressions[argument].right;
+                }
+                if argument < 0 || parameter >= signature.parameters.end { return signature; }
+            }
             if fallback.marker < 0 { fallback = signature; }
         }
         index = item.end;
@@ -3467,7 +3492,7 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
         }
     } else if expression.kind == ExpressionKind.Call && expression.construct && checker.has_constructor_types {
         let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
-        let signature = annotated_constructor(checker, source, declarations, first, last, expression.alternate);
+        let signature = annotated_constructor(checker, source, declarations, first, last, expression.alternate, owner, expression.right);
         return signature.returned.start, signature.returned.end, -1;
     } else if expression.kind == ExpressionKind.Call && !expression.construct {
         let callee_index = ungroup(expressions, expression.left);
@@ -14520,12 +14545,14 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
     if value.kind == ExpressionKind.Leaf {
         let actual = literal_type(source, value.token);
         if actual == TYPE_UNKNOWN { return OverloadMismatch {}; }
-        if context.start + 1 == context.end && discriminant_literals(checker, source, context) &&
+        if discriminant_literals(checker, source, context) &&
            plain_discriminant_literal(source, value.token) {
-            let required = checker.type_members[context.start].token;
-            if !discriminant_literal_equal(source, required, value.token) {
-                return OverloadMismatch { offset: offset, nested: depth > 0, literal: context.start, argument: index };
+            for candidate in context.start..context.end {
+                if discriminant_literal_equal(source, checker.type_members[candidate].token, value.token) {
+                    return OverloadMismatch {};
+                }
             }
+            return OverloadMismatch { offset: offset, nested: depth > 0, literal: context.start, argument: index };
         }
         if depth > 0 {
             let expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, context.start, context.end);
@@ -14684,7 +14711,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
             let input = expressions[argument].left;
             if !rest && input >= 0 {
                 let param .= checker.parameters[parameter];
-                mismatch = literal_overload_mismatch(checker, source, input,
+                mismatch = literal_overload_mismatch(checker, source, overload_literal_input(checker, source, owner, input),
                     Span { start: param.type_start, end: param.type_end }, expression_start(expressions, input));
                 if mismatch.offset >= 0 { break; }
             }
@@ -16862,7 +16889,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if parameter_start < 0 && !handled_callee && call.construct && checker.has_constructor_types {
         let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
-        construct_type = annotated_constructor(checker, source, declarations, first, last, call.alternate);
+        construct_type = annotated_constructor(checker, source, declarations, first, last, call.alternate, owner, call.right);
         if construct_type.marker >= 0 {
             if construct_type.abstract {
                 if report {
@@ -17566,7 +17593,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let accepted = if !checker.strict_null_checks && expected != TYPE_NEVER { expected | TYPE_NULLISH }
                            else if allows_undefined { expected | TYPE_UNDEFINED }
                            else { expected };
-            if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, accepted, checker.strict_null_checks) {
+            let literal_error = !rest_argument && !(actual == TYPE_UNDEFINED && (accepted & TYPE_UNDEFINED) != 0) &&
+                check_literal_target(checker, source, path, owner, context, argument.left, actual, argument.token.start, true);
+            if !literal_error && expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, accepted, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, argument.token.start);
                 report_argument_type(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
@@ -26106,10 +26135,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     reads_target && !logical && code == 0 && left != TYPE_UNKNOWN { left } else { expected };
     let assigned = if logical { right } else { actual };
     var annotation_error = false;
-    if operator == '=' && !projected && !for_in && code == 0 && target_expression.kind == ExpressionKind.Leaf &&
-       (checker.generic_start < checker.generic_end || checker.arrow_scopes.len > 0 ||
-        target == TYPE_UNKNOWN || assigned == TYPE_UNKNOWN ||
-        (checker.strict_null_checks && (assigned == TYPE_NULL || assigned == TYPE_UNDEFINED))) {
+    if operator == '=' && !projected && !for_in && code == 0 && target_expression.kind == ExpressionKind.Leaf {
         let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, target_index);
         let slot = if assigned == TYPE_UNDEFINED {
             flow_slot(checker, source, declarations[owner], expressions, target_index) - checker.locals.len
@@ -26117,7 +26143,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         if assigned == TYPE_UNKNOWN && checker.generic_start == checker.generic_end &&
            checker.arrow_scopes.len == 0 {
             let context = Span { start: start, end: end };
-            annotation_error = check_array_assignment(checker, source, path, owner, context, statement.expression,
+            annotation_error = check_literal_target(checker, source, path, owner, context, statement.expression,
+                                                     assigned, target_expression.token.start) ||
+                check_array_assignment(checker, source, path, owner, context, statement.expression,
                                                        assigned, target_expression.token.start) ||
                 (target == TYPE_UNKNOWN && check_signature_assignment(checker, source, path, owner, context,
                                                                      statement.expression, assigned, target_expression.token.start));
