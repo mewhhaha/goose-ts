@@ -3549,6 +3549,14 @@ obj.count++;
             "main.ts": 'export const value = 1;\n',
         },
     ),
+    "class_static_contracts": strict_project("""\
+class Base { static nameOf() { return "base"; } static rank = 1 }
+class Property extends Base { static nameOf = 1 }
+class Method extends Base { static nameOf() { return 1; } }
+class Getter extends Base { static get rank() { return ""; } }
+class Optional extends Base { static rank?: number }
+class Correct extends Base { static rank = 2 }
+"""),
     "class_private_origins": strict_project("""\
 class Base { private x = 1 }
 class Left extends Base {}
@@ -3561,6 +3569,7 @@ const hidden: Visible = new Other();
 const exposed: Base = new Visible();
 declare const items: Other[];
 const list: Base[] = items;
+const constructed: Base[] = new Array<Other>();
 declare function consume(input: Base): void;
 consume(new Other());
 """),

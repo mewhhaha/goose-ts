@@ -1099,10 +1099,18 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
     let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     var instance, many, readonly = assignment_class(checker, source, Span { start: start, end: end });
-    if (node.construct || start == end) && !array {
+    if node.construct || start == end {
         let origin = if initializer >= 0 { ungroup(expressions, initializer) } else { index };
-        if expressions[origin].construct {
-            instance = class_value_origin(checker, source, expressions, owner, expressions[origin].left);
+        let call .= expressions[origin];
+        if call.construct && !array {
+            instance = class_value_origin(checker, source, expressions, owner, call.left);
+        } else if array && call.kind == ExpressionKind.Call && call.type_arguments == 1 &&
+                  unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner, call.left, "Array") {
+            let item = explicit_call_type_argument(checker.type_members, call, 0);
+            let element, nested, _ = assignment_class(checker, source, item);
+            if nested { return false; }
+            instance = element;
+            many = true;
         }
     }
     if instance < checker.declaration_base || instance >= checker.declaration_base + checker.declarations.len ||
