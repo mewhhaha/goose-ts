@@ -1,3 +1,88 @@
+// Recover a mapper returning an object through aliases, filters and
+// generic callbacks that forward their result. Keep the original syntax
+// so property reads and destructuring use the same projection.
+fn object_mapper_call(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                      owner: i64, receiver: i64) -> i64 {
+    var index = ungroup(expressions, receiver);
+    for _ in 16 {
+        let call .= expressions[index];
+        if call.kind == ExpressionKind.Leaf {
+            let init = prior_const_initializer(checker, source, expressions, owner, index, call.token.start);
+            if init < 0 { return -1; }
+            index = ungroup(expressions, init);
+            continue;
+        }
+        if call.kind != ExpressionKind.Call || call.construct || call.optional || call.type_arguments > 0 ||
+           call.spread_arguments { return -1; }
+        let callee .= expressions[ungroup(expressions, call.left)];
+        if callee.kind == ExpressionKind.Property && !callee.optional {
+            let method = object_member_name(source, callee.token);
+            if method == "map" && call.alternate >= 1 && call.alternate <= 2 {
+                let arrow .= expressions[pipeline_argument(expressions, call, 0)];
+                if arrow.kind != ExpressionKind.Arrow || arrow.right < 0 || arrow.async_function { return -1; }
+                let param .= expressions[arrow.right];
+                if param.binding >= 0 || param.rest || param.left < param.alternate { return -1; }
+                let result = forwarded_arrow_result(checker, expressions, arrow);
+                if result < 0 || expressions[ungroup(expressions, result)].kind != ExpressionKind.Object { return -1; }
+                return index;
+            }
+            if method == "filter" || array_copy_method(method) {
+                index = ungroup(expressions, callee.left);
+                continue;
+            }
+        }
+        let _, returned = inferred_factory_expression(checker, source, checker.declarations, expressions, owner, call);
+        if returned >= 0 {
+            index = ungroup(expressions, returned);
+            continue;
+        }
+        if call.alternate != 1 { return -1; }
+        let reader .= imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+        if !reader.generic_result.reads_carrier { return -1; }
+        let payload = read_carrier_payload(checker, source, expressions, owner, call, reader);
+        if payload.owner != owner || payload.expression < 0 || !payload.callback { return -1; }
+        let result = forwarded_arrow_result(checker, expressions, expressions[payload.expression]);
+        if result < 0 { return -1; }
+        index = ungroup(expressions, result);
+    }
+    return -1;
+}
+
+fn mapped_row_field(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                    owner: i64, index: i64, key: const u8[:], nested: const u8[:]) -> u8 {
+    let call .= expressions[index];
+    let callee .= expressions[ungroup(expressions, call.left)];
+    let arrow .= expressions[pipeline_argument(expressions, call, 0)];
+    let result = forwarded_arrow_result(checker, expressions, arrow);
+    let literal .= expressions[ungroup(expressions, result)];
+    let value = object_literal_property(source, expressions, literal.left, key);
+    if value < 0 { return TYPE_UNKNOWN; }
+    let field .= expressions[ungroup(expressions, value)];
+    let input = array_callback_element_annotation(checker, source, checker.declarations, expressions, owner, callee.left);
+    if input.start >= input.end { return TYPE_UNKNOWN; }
+    if field.kind == ExpressionKind.Leaf && nested.len == 0 {
+        let constant = literal_type(source, field.token);
+        if constant != TYPE_UNKNOWN { return constant; }
+    }
+    let access = field.kind == ExpressionKind.Property || field.kind == ExpressionKind.Element;
+    let base = ungroup(expressions, if access { field.left } else { value });
+    let param = expressions[arrow.right].token;
+    if expressions[base].kind != ExpressionKind.Leaf ||
+       !spells(source, expressions[base].token, source[param.start..param.end]) { return TYPE_UNKNOWN; }
+    var span = input;
+    if access {
+        let token = member_key(expressions, ungroup(expressions, value), true);
+        if token.kind == TokenKind.End || field.optional { return TYPE_UNKNOWN; }
+        let start, end = property_annotation(checker, source, checker.declarations, token, input.start, input.end);
+        span = Span { start, end };
+    }
+    if nested.len > 0 {
+        let start, end = property_annotation_named(checker, source, checker.declarations, nested, span.start, span.end);
+        span = Span { start, end };
+    }
+    return resolve_annotation(checker, source, checker.declarations, checker.type_members, span.start, span.end);
+}
+
 // Keep the mapper's parameter in scope while checking the array it returns.
 recursive fn mapped_nested_array(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                  owner: i64, call: const Expression&, receiver: i64, limit: i64,

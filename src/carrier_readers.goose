@@ -219,7 +219,16 @@ fn read_carrier_payload(checker: Checker&, source: const u8[:], expressions: con
     var scope = owner;
     loop {
         let value .= expressions[index];
-        if value.kind == ExpressionKind.Call { break; }
+        if value.kind == ExpressionKind.Call {
+            // A nullary factory such as memo(() => make(...), deps) forwards
+            // the returned call unchanged when its signature returns T.
+            let _, returned = inferred_factory_expression(checker, source, checker.declarations, expressions, scope, value);
+            if returned < 0 { break; }
+            let inner = ungroup(expressions, returned);
+            if expressions[inner].kind != ExpressionKind.Call { break; }
+            index = inner;
+            continue;
+        }
         let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, scope, index);
         if first < last {
             let origin, payload = single_carrier(checker, source, scope, Span { start: first, end: last });
@@ -251,6 +260,23 @@ fn factory_carrier_payload(checker: Checker&, source: const u8[:], expressions: 
         return CarrierPayload {};
     }
     let factory .= imported_value_member(checker, source, checker.declarations, expressions, scope, created.left);
+    if factory.generic_result.annotated_factory == carrier && created.alternate == 1 && created.type_arguments == 0 {
+        let callback = pipeline_argument(expressions, created, 0);
+        let arrow .= expressions[callback];
+        if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function ||
+           arrow.type_start < arrow.type_end || arrow.generic_start < arrow.generic_end { return CarrierPayload {}; }
+        let returned = forwarded_arrow_result(checker, expressions, arrow);
+        if returned < 0 { return CarrierPayload {}; }
+        let body = ungroup(expressions, returned);
+        if expressions[body].kind == ExpressionKind.Leaf && arrow.right < 0 {
+            let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, scope, body);
+            let element = array_element_annotation(checker, source, first, last);
+            if element.start < element.end {
+                return CarrierPayload { annotation: Span { start: first, end: last } };
+            }
+        }
+        return CarrierPayload { expression: callback, owner: scope, callback: true };
+    }
     if factory.has_value && factory.parameter_start >= 0 && checker.carrier_arrays.count > 0 {
         let stored = get(checker.carrier_arrays, factory.value_origin);
         if stored != null && stored.carrier == carrier { return CarrierPayload { published: factory.value_origin }; }

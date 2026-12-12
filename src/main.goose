@@ -927,6 +927,7 @@ struct ArrayCallbackContext {
     element_discriminant: i32 = -1,
     element_fallback: i32 = -1,
     literal_rows: i64 = -1,
+    mapped_row: i64 = -1,
     merged_array: MergedSpreadArray = MergedSpreadArray {},
     literal_source: i32 = -1,
     spread_literal_rows: bool = false,
@@ -3003,8 +3004,8 @@ fn contextual_array_element_annotation(checker: Checker&, expressions: const Exp
 }
 
 recursive fn contextual_row_property(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                                     parameter: i64, key: const u8[:]) -> u8 {
-    if checker.callback_literal_rows.count > 0 {
+                                     parameter: i64, key: const u8[:], nested: const u8[:] = "") -> u8 {
+    if nested.len == 0 && checker.callback_literal_rows.count > 0 {
         let slot = callback_parameter_slot(checker, expressions, parameter);
         let rows = get(checker.callback_literal_rows, slot);
         if rows != null { return literal_row_property(source, expressions, expressions[rows], key); }
@@ -3013,10 +3014,15 @@ recursive fn contextual_row_property(checker: Checker&, source: const u8[:], exp
         let context = checker.arrow_scopes[index].array_context;
         let owner = checker.arrow_scopes[index].owner;
         let first = checker.arrow_scopes[index].first_parameter;
-        if (!context.format_part && context.literal_rows < 0 && context.merged_array.object < 0) || first < 0 { continue; }
+        if (!context.format_part && context.literal_rows < 0 && context.merged_array.object < 0 &&
+            context.mapped_row < 0) || first < 0 { continue; }
         let second = expressions[first].right;
         if !((first == parameter && context.parameters != 4) ||
              (second == parameter && (context.parameters == 4 || context.compare_elements))) { continue; }
+        if context.mapped_row >= 0 {
+            return mapped_row_field(checker, source, expressions, owner, context.mapped_row, key, nested);
+        }
+        if nested.len > 0 { continue; }
         if context.format_part { return if key == "value" || key == "type" { TYPE_STRING } else { TYPE_UNKNOWN }; }
         if context.merged_array.object >= 0 {
             let token = member_key(expressions, context.merged_array.access, true);
@@ -17365,6 +17371,9 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
                    array_context.element_properties.start >= array_context.element_properties.end {
                     if declared.file < 0 { declared = declared_array_element(checker, source, owner, callee.left); }
                     array_context.declared_element = remember_declared_type(checker, declared);
+                    if declared.file < 0 && array_context.literal_rows < 0 && element == TYPE_UNKNOWN {
+                        array_context.mapped_row = object_mapper_call(checker, source, expressions, owner, callee.left);
+                    }
                 }
             }
         }
@@ -25365,7 +25374,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             imported_this_context(checker, source, context)
         } else { -1 as i32 };
         if array_context.dom_event != DomEventKind.None { checker.dom_event_scopes += 1; }
-        let row_context = array_context.literal_rows >= 0 || array_context.merged_array.object >= 0 || array_context.format_part;
+        let row_context = array_context.literal_rows >= 0 || array_context.mapped_row >= 0 ||
+                          array_context.merged_array.object >= 0 || array_context.format_part;
         if row_context { checker.contextual_row_scopes += 1; }
         if declared_context { checker.declared_context_scopes += 1; }
         checker.arrow_scopes.push(ArrowScope {
@@ -26158,6 +26168,22 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 if formal >= 0 && expressions[formal].kind == ExpressionKind.ArrowParameter && expressions[formal].binding < 0 &&
                    expressions[formal].left == expressions[formal].alternate {
                     property = contextual_row_property(checker, source, expressions, formal, object_member_name(source, key));
+                } else if formal >= 0 && expressions[formal].binding >= 0 && expressions[formal].left == expressions[formal].alternate {
+                    let binding = direct_object_binding_member(source, expressions, expressions[formal].binding,
+                                                               source[base.token.start..base.token.end]);
+                    if binding >= 0 {
+                        property = contextual_row_property(checker, source, expressions, formal,
+                            object_member_name(source, expressions[binding].token), object_member_name(source, key));
+                    }
+                }
+            } else if base.kind == ExpressionKind.Property && !base.optional && key.kind != TokenKind.End {
+                let root .= expressions[ungroup(expressions, base.left)];
+                if root.kind == ExpressionKind.Leaf && root.token.kind == TokenKind.Identifier {
+                    let formal = arrow_parameter(checker, source, expressions, owner, source[root.token.start..root.token.end]);
+                    if formal >= 0 && expressions[formal].binding < 0 && expressions[formal].left == expressions[formal].alternate {
+                        property = contextual_row_property(checker, source, expressions, formal,
+                            object_member_name(source, base.token), object_member_name(source, key));
+                    }
                 }
             }
         }

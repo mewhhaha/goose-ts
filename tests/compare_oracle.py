@@ -11173,6 +11173,21 @@ const plain = derive(():string[]=>[]);
 read(plain).map(x=>{const wrong:number=x;return x;});
 const computed = derive(():{id:number}[]=>[]);
 read(computed).map(x=>{const wrong:string=x.id;return x;});
+declare function memo<T>(make: () => T, deps: readonly unknown[]): T;
+function projected(input: readonly {id: number}[]) {
+    const wrapped = memo(() => derive(() => input), [input]);
+    read(wrapped).map(row => { const wrong: boolean = row.id; });
+    const fields = derive(() => input.map(row => ({ id: row.id })));
+    read(fields).map(({ id }) => { const wrong: boolean = id; });
+    const values = memo(() => derive(() => input.map(row => ({ row }))), [input]);
+    read(values).map(({ row }) => { const wrong: boolean = row.id; });
+    const direct = input.map(row => ({ row, id: row.id, visible: true }));
+    direct.filter(item => item.visible).map(item => {
+        const wrong: string = item.row.id;
+        const other: boolean = item.id;
+        const valid: boolean = item.visible;
+    });
+}
 """,
         },
     ),
