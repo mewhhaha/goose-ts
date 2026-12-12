@@ -138,7 +138,8 @@ fn tagged_record_plan(program: Program&, checker: Checker&, source: const u8[:],
     if ordinal != rest.generic || !candidate.mapped || candidate.optional || candidate.union_elements { return -1; }
     let field = type_view_slice(fields, fields.syntax.start + 2, tag.end);
     let generic = projected_tag_parameter(program, checker, source, field, candidate.member, bindings);
-    if generic < 0 || generic == ordinal || !preserves_string_literal(checker, source, signature, generic) { return -1; }
+    if generic < 0 || generic == ordinal { return -1; }
+    candidate.literal_tag = preserves_string_literal(checker, source, signature, generic);
     candidate.tag_argument = projection_argument(checker, source, signature, declared, result, bindings, generic, arrow);
     if candidate.tag_argument < 0 { return -1; }
     candidate.tag_name = projected_member_span(offset, tag.token);
@@ -154,11 +155,13 @@ fn append_projected_tag(program: Program&, checker: Checker&, source: const u8[:
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.String { return fields; }
     let name = program.sources[recipe.tag_name.start..recipe.tag_name.end];
     if named_binding_property(program.binding_properties[..], program.sources[..], fields, name) >= 0 { return fields; }
-    var token = value.token;
-    token.start += offset;
-    token.end += offset;
     let literal = program.property_literals.len;
-    program.property_literals.push(token);
+    if recipe.literal_tag {
+        var token = value.token;
+        token.start += offset;
+        token.end += offset;
+        program.property_literals.push(token);
+    }
     var start = fields.start;
     if fields.start >= fields.end { start = program.binding_properties.len; }
     else if fields.end != program.binding_properties.len {
@@ -170,7 +173,7 @@ fn append_projected_tag(program: Program&, checker: Checker&, source: const u8[:
     }
     program.binding_properties.push(BindingProperty {
         name: recipe.tag_name, parameter: CallbackParameter { types: TYPE_STRING },
-        literals: Span { start: literal, end: literal + 1 }, readonly_property: recipe.readonly_fields,
+        literals: Span { start: literal, end: program.property_literals.len }, readonly_property: recipe.readonly_fields,
         object_nullish: 0,
     });
     return Span { start: start, end: program.binding_properties.len };

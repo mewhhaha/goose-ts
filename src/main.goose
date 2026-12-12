@@ -1301,6 +1301,7 @@ struct TypePropertyParameter {
 
 struct ValuePropertyProjection {
     tag_argument: i32 = -1,
+    literal_tag: bool = false,
     tag_name: Span = Span { start: 0, end: 0 },
     repeating: bool = false,
     intersection_origin: i32 = -1,
@@ -2761,7 +2762,10 @@ fn make_predicate(checker: Checker&, source: const u8[:], declarations: const De
     let origin, _ = class_annotation_origin(checker, source, start, end);
     let class_origin = if origin >= 0 && origin < checker.all_declarations.len &&
                           checker.all_declarations[origin].class_declaration { origin as i32 } else { -1 as i32 };
-    let structural = class_origin >= 0 || is_record || asserted.kind == TypeSyntaxKind.Object ||
+    let imported .= imported_type_reference(checker, source, Span { start: start, end: end });
+    let imported_record = imported.properties.start < imported.properties.end &&
+                          (imported.nonnull_query || imported.object_nullish == 0);
+    let structural = class_origin >= 0 || is_record || imported_record || asserted.kind == TypeSyntaxKind.Object ||
                      object_member_span_is_present(checker, source, declarations, start, end);
     let nonnullable = asserted.kind == TypeSyntaxKind.Generic && asserted.arguments == 1 &&
                       asserted.base_end == end && standard_nonnullable(checker, source, asserted.token);
@@ -12243,7 +12247,8 @@ fn static_class_predicate(checker: Checker&, source: const u8[:], expressions: c
 
 // A successful every() call can refine the array itself when the callback
 // has an inferred type predicate. An explicitly boolean result cannot do so.
-fn every_element_mask(source: const u8[:], expressions: const Expression[:], call: const Expression&) -> u8 {
+fn every_element_mask(checker: Checker&, source: const u8[:], function: const Declaration&,
+                     expressions: const Expression[:], call: const Expression&) -> u8 {
     if call.spread_arguments || call.right < 0 { return TYPE_ALL; }
     let callback .= expressions[ungroup(expressions, expressions[call.right].left)];
     if callback.kind != ExpressionKind.Arrow || callback.body >= 0 || callback.left < 0 || callback.right < 0 ||
@@ -12264,6 +12269,8 @@ fn every_element_mask(source: const u8[:], expressions: const Expression[:], cal
         let reference .= expressions[if typeof { ungroup(expressions, value.left) } else { subject }];
         if reference.kind != ExpressionKind.Leaf || !spells(source, reference.token, source[parameter.token.start..parameter.token.end]) { continue; }
         var mask = if typeof { typeof_mask(source, literal.token) } else { literal_type(source, literal.token) & TYPE_NULLISH };
+        if !typeof && !spells(source, parameter.token, "undefined") &&
+           undefined_guard(checker, source, function, expressions, ungroup(expressions, operand)) { mask = TYPE_UNDEFINED; }
         if mask == 0 { continue; }
         if !strict && !typeof { mask = TYPE_NULLISH; }
         return if positive { mask } else { TYPE_ALL & ~mask };
@@ -12304,7 +12311,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
         let callee_index = ungroup(expressions, expression.left);
         let callee = expressions[callee_index];
         if truthy && callee.kind == ExpressionKind.Property && spells(source, callee.token, "every") {
-            let mask = every_element_mask(source, expressions, expression);
+            let mask = every_element_mask(checker, source, function, expressions, expression);
             let slot = discriminant_flow_slot(checker, source, function, expressions, ungroup(expressions, callee.left));
             if mask != TYPE_ALL && slot >= 0 {
                 var fact = checker.flow_facts[slot];
@@ -35579,7 +35586,7 @@ fn publish_exported_type_properties(program: Program&, checker: Checker&, file_i
         member.alias.typed_array_element = typed_array_annotation(checker, source, annotation);
         let query, literal = projected_type_query(program, checker, source, offset, annotation, index, properties);
         if query.types != TYPE_UNKNOWN { member.alias.types = query.types; }
-        member.alias.nonnull_query = literal.nonnull_tag;
+        member.alias.nonnull_query = literal.nonnull_tag || (literal.closed_record && !query.exact_nullish);
         if literal.alternatives.start < literal.alternatives.end {
             insert(program.published_literal_types, member.alias.origin, literal.alternatives);
         }

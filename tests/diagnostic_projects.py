@@ -168,6 +168,15 @@ const fallback = [] || [1];
 action() && action();
 function shadow(undefined: boolean) { if (undefined) return; }
 """),
+    "every_undefined_predicate": strict_project("""\
+function read(xs: (string | undefined | null)[]) {
+    if (xs.every(x => x !== undefined)) xs.map(x => { const a: string = x; });
+    if (xs.every(x => undefined != x)) xs.map(x => { const a: string = x; const n: number = x; });
+}
+function shadow(xs: (string | undefined)[], undefined: string) {
+    if (xs.every(x => x !== undefined)) xs.map(x => { const a: string = x; });
+}
+"""),
     "callback_operand_guards": strict_project("""\
 const limit: (n?: number) => () => number = (n = Number.MAX_SAFE_INTEGER) => () => n + 2;
 const fallback: (n?: number) => number = (n = 0) => n + 1;
@@ -988,9 +997,17 @@ const shape = choice([entry("rect", { width: amount }), entry("circle", { radius
 export type Shape = typeof shape.output;
 const open = wide("rect", { width: amount });
 export type Open = typeof open.output;
+export type MaybeOpen = Open | undefined;
 """,
             "main.ts": """\
-import type { Open, Shape } from "./model";
+import type { Open, Shape, MaybeOpen } from "./model";
+function hasValue(s?: Open): s is Open { return s !== undefined; }
+function maybe(s?: Open): s is MaybeOpen { return true; }
+function read(s?: Open) {
+    if (maybe(s)) { const unsafe = s.width; }
+    if (hasValue(s)) { const wrong: string = s.width; return s.width; }
+    return s.width;
+}
 function widened(s: Open): number {
     switch (s.kind) { case "rect": return 1; }
 }
