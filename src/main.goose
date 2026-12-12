@@ -1432,6 +1432,8 @@ struct ClassPropertyName {
     name: const u8[:],
     static_member: bool = false,
     declaration: i64 = -1,
+    declaring_class: i64 = -1,
+    visibility: u8 = 0,
 }
 
 struct JsxAttributeType {
@@ -20366,29 +20368,64 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
     checker.failed = true;
 }
 
-fn check_super_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token, index: i64) {
-    let member .= checker.all_declarations[index];
-    var parent = index;
-    while parent > 0 && checker.all_declarations[parent].class_member { parent -= 1; }
-    let heritage = get(checker.class_heritage, parent);
-    if heritage == null { return; }
-    let span = checker.parsed_files[heritage.file].source;
-    let text = checker.published_sources[span.start..span.end];
+fn member_visibility(source: const u8[:], start: i64, end: i64) -> u8 {
+    if start < 0 || start >= end { return 0; }
+    var modifier = scan(source, start);
+    while modifier.start < end && modifier.end > modifier.start {
+        if spells(source, modifier, "private") { return 1; }
+        if spells(source, modifier, "protected") { return 2; }
+        if !class_modifier(source, modifier) { break; }
+        modifier = scan(source, modifier.end);
+    }
+    return 0;
+}
+
+fn derives_from_class(checker: Checker&, origin: i64, target: i64) -> bool {
+    var current = origin;
+    var remaining = checker.class_heritage.count;
+    while current >= 0 && remaining > 0 {
+        if current == target { return true; }
+        let heritage = get(checker.class_heritage, current);
+        if heritage == null { break; }
+        current = heritage.base;
+        remaining -= 1;
+    }
+    return false;
+}
+
+fn class_display_name(checker: Checker&, origin: i64) -> const u8[:] {
+    let heritage = get(checker.class_heritage, origin);
+    if heritage == null || checker.all_declarations[origin].anonymous { return ""; }
+    let start = checker.parsed_files[heritage.file].source.start;
+    let name = checker.all_declarations[origin].name;
+    return checker.published_sources[start + name.start..start + name.end];
+}
+
+fn check_member_visibility(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                           owner: i64, origin: i64, property: ClassPropertyName, super_receiver: bool) {
     var code = 0;
-    if member.abstract_start >= 0 { code = 2513; }
-    else if !member.static_member && !member.function_declaration && !member.auto_accessor { code = 2855; }
-    else {
-        var modifier = scan(text, member.statement_start);
-        while modifier.start < member.name.start && modifier.end > modifier.start {
-            if spells(text, modifier, "private") { code = 2341; break; }
-            modifier = scan(text, modifier.end);
+    if super_receiver && property.declaration >= 0 {
+        let member .= checker.all_declarations[property.declaration];
+        if member.abstract_start >= 0 { code = 2513; }
+        else if !member.static_member && !member.function_declaration && !member.auto_accessor { code = 2855; }
+    }
+    let parent = property.declaring_class;
+    let local = query_class_owner(checker, owner);
+    let enclosing = if local < 0 { -1 } else { checker.declaration_base + local };
+    if code == 0 && enclosing != parent {
+        if property.visibility == 1 { code = 2341; }
+        if property.visibility == 2 {
+            if !derives_from_class(checker, enclosing, parent) { code = 2445; }
+            else if !super_receiver && !property.static_member && !derives_from_class(checker, origin, enclosing) {
+                code = 2446;
+            }
         }
     }
     if code == 0 { return; }
-    let class_name = checker.all_declarations[parent].name;
     seek_diagnostic(checker, source, token.start);
-    report_super_member(checker.diagnostics, path, checker.position, code,
-                        source[token.start..token.end], text[class_name.start..class_name.end]);
+    let name = class_display_name(checker, if code == 2446 { enclosing } else { parent });
+    report_member_visibility(checker.diagnostics, path, checker.position, code, property.name, name,
+                             if code == 2446 { class_display_name(checker, origin) } else { "" });
     checker.failed = true;
 }
 
@@ -20444,11 +20481,26 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                    name == "apply" || name == "bind" || name == "call" ||
                    name == "arguments" || name == "caller")) { return; }
     var static_match = false;
-    for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
-        if member.name != name { continue; }
+    let members = checker.class_members[checker.class_members_range.start..checker.class_members_range.end];
+    for candidate in members {
+        if candidate.name != name { continue; }
+        var member = candidate;
         if member.static_member == static {
-            if super_receiver && member.declaration >= 0 {
-                check_super_member(checker, source, path, access.token, member.declaration);
+            if member.declaration >= 0 && checker.all_declarations[member.declaration].accessor != 0 {
+                let writing = checker.write_target >= 0 && expressions[checker.write_target].token.start == access.token.start;
+                let desired = if writing { 's' } else { 'g' };
+                if checker.all_declarations[member.declaration].accessor != desired {
+                    for other in members {
+                        if other.declaring_class == member.declaring_class && other.static_member == static &&
+                           other.name == name && other.declaration >= 0 && checker.all_declarations[other.declaration].accessor == desired {
+                            member = other;
+                            break;
+                        }
+                    }
+                }
+            }
+            if member.visibility != 0 || (super_receiver && member.declaration >= 0) {
+                check_member_visibility(checker, source, path, access.token, owner, origin, member, super_receiver);
             }
             if checker.unstable_severity != EffectSeverity.Off {
                 record_unstable_declaration(checker, access.token, member.declaration);
@@ -48259,11 +48311,17 @@ fn collect_class_members(checker: Checker&, origin: i64) {
                 let offset = parsed.parameters.start;
                 for parameter in checker.all_parameters[offset + member.parameter_start..offset + member.parameter_end] {
                     if parameter.property {
-                        checker.class_members.push(ClassPropertyName { name: source[parameter.name.start..parameter.name.end] });
+                        checker.class_members.push(ClassPropertyName {
+                            name: source[parameter.name.start..parameter.name.end], declaring_class: base,
+                            visibility: member_visibility(source, parameter.property_start, parameter.name.start),
+                        });
                     }
                 }
             } else {
-                checker.class_members.push(ClassPropertyName { name: name, static_member: member.static_member, declaration: index });
+                checker.class_members.push(ClassPropertyName {
+                    name: name, static_member: member.static_member, declaration: index, declaring_class: base,
+                    visibility: member_visibility(source, member.statement_start, member.name.start),
+                });
             }
         }
         let interface = heritage.interface_properties;

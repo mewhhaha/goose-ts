@@ -478,9 +478,23 @@ fn report_excess_property(message: Diagnostics&, path: const u8[:], position: Di
     message.text.push(10);
 }
 
-fn report_super_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                       code: i64, name: const u8[:], class_name: const u8[:]) {
+fn report_member_visibility(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                            code: i64, name: const u8[:], class_name: const u8[:], instance: const u8[:]) {
     append_diagnostic_position(message, path, position);
+    if code == 2445 || code == 2446 {
+        message.text.append(if code == 2445 { "TS2445: Property '" } else { "TS2446: Property '" });
+        message.text.append(name);
+        message.text.append("' is protected and only accessible ");
+        message.text.append(if code == 2445 { "within class '" } else { "through an instance of class '" });
+        message.text.append(class_name);
+        if code == 2445 { message.text.append("' and its subclasses.\n"); }
+        else {
+            message.text.append("'. This is an instance of class '");
+            message.text.append(instance);
+            message.text.append("'.\n");
+        }
+        return;
+    }
     if code == 2855 {
         message.text.append("TS2855: Class field '");
         message.text.append(name);

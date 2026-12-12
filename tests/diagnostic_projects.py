@@ -13,6 +13,45 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "accessor_visibility_order": strict_project("""\
+class SetterFirst {
+    private set value(v: number) {}
+    get value() { return 1; }
+}
+class GetterFirst {
+    get value() { return 1; }
+    private set value(v: number) {}
+}
+const a = new SetterFirst();
+const b = new GetterFirst();
+a.value;
+b.value;
+a.value = 2;
+b.value = 2;
+"""),
+    "class_member_visibility": strict_project("""\
+class Base {
+    constructor(private key: string) {}
+    private static count = 0;
+    protected id = 1;
+    private method() { return this.key; }
+    read(value: Base) { return () => value.method(); }
+}
+class Derived extends Base {
+    f(other: Base, child: Derived) {
+        other.id;
+        child.id;
+        this.id;
+        this.method();
+        this.key;
+        Base.count;
+    }
+}
+const item = new Derived("key");
+item.id;
+item.key;
+item["key"];
+"""),
     "super_member_access": strict_project("""\
 abstract class Base {
     abstract value(): number;
