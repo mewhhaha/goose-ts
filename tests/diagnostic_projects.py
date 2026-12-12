@@ -13,6 +13,32 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "redeclared_generic_signatures": strict_project("""\
+var same: <T>(x: T) => T;
+var same: <U>(arg: U) => U;
+var swapped: <T, U>(x: T, y: U) => T;
+var swapped: <T, U>(x: U, y: T) => U;
+var erased: <T>(x: T) => T;
+var erased: <T>(x: any) => any;
+var bounded: { <T extends Date>(x: T): T };
+var bounded: { <U extends number>(y: U): U };
+var arity: (x?: number) => string;
+var arity: (x: number) => string;
+"""),
+    "redeclared_recursive_interfaces": strict_project("""\
+interface A<T> { next<U>(convert: (value: T) => U): A<U> }
+interface B<V> { next<W>(fn: (arg: V) => W): B<W> }
+interface C<T> { next<U>(convert: (value: T) => U): C<T> }
+var equivalent: A<string>;
+var equivalent: B<string>;
+var parameter: A<number>;
+var parameter: B<string>;
+var result: A<number>;
+var result: C<number>;
+interface Phantom<T> { id: string }
+var phantom: Phantom<string>;
+var phantom: Phantom<number>;
+"""),
     "nested_optional_chain_guards": strict_project("""\
 function read(x?: { a?: { b?: { id?: unknown } } }) {
     if (typeof x?.a?.b?.id === "string") return x.a.b.id;

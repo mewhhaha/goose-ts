@@ -2,6 +2,7 @@ import json;
 import os;
 import diagnostics;
 import comparisons;
+import type_identity;
 import generic_assignments;
 import class_contracts;
 import unused;
@@ -48306,6 +48307,10 @@ fn check_redeclared_variable_type(checker: Checker&, source: const u8[:], path: 
                                   index: i64, first: i64, token: Token, name: const u8[:]) {
     let before, label_before = declared_variable_primitive(checker, source, first);
     let after, label_after = declared_variable_primitive(checker, source, index);
+    if before == TYPE_UNKNOWN && after == TYPE_UNKNOWN && label_before.len == 0 && label_after.len == 0 {
+        check_redeclared_structure(checker, source, path, first, index, token, name);
+        return;
+    }
     if (before == TYPE_UNKNOWN && label_before.len == 0) || (after == TYPE_UNKNOWN && label_after.len == 0) ||
        (before == after && label_before == label_after) { return; }
     report_redeclared_variable_type(checker, source, path, token, name, before, after, label_before, label_after);
