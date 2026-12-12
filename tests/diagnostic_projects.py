@@ -13,6 +13,44 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "ambient_generic_listener_aliases": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"skipLibCheck":true},"files":["main.ts","events.d.ts"]}',
+            "events.d.ts": """\
+declare module "other" {
+    type Value<T> = (item: number) => void;
+    class Packet { text: boolean; id: string }
+}
+declare module "transport" {
+    export class Packet { text?: string; id: number }
+    export type Handler<C extends typeof Packet> = (value: InstanceType<C>) => void;
+    export type Value<T> = (item: T) => void;
+    export class Stream<C extends typeof Packet = typeof Packet, T = boolean> {
+        on(name: "packet", cb: Handler<C>): this;
+        on(name: "value", cb: Value<T>): this;
+        on(name: "log", cb: Value<string>): this;
+        on(name: "raw", cb: (v: T) => void): this;
+    }
+    export function open<C extends typeof Packet = typeof Packet>(): Stream<C>;
+}
+""",
+            "main.ts": """\
+import { Stream, open, Packet } from "transport";
+const stream = open();
+declare function accept(text: string): void;
+stream.on("packet", x => { x.text && accept(x.text); accept(x.text); });
+stream.on("packet", x => { const a: number = x.text; const b: string = x.id; });
+stream.on("value", x => { const c: string = x; });
+stream.on("log", x => { const d: boolean = x; });
+const next = new Stream();
+next.on("raw", x => { const e: string = x; });
+declare const raw: Stream<typeof Packet, number>;
+raw.on("value", x => { const f: string = x; });
+""",
+        },
+    ),
     "ambient_instance_listeners": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

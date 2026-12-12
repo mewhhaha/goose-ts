@@ -4701,6 +4701,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             if !parse_class_static_block(parser, source, member) { return false; }
         } else {
             let optional = !parser.current.line_break && spells(source, parser.current, "?");
+            if ambient_syntax { parser.type_members[marker].optional = optional; }
             if optional { advance(parser, source); }
             if spells(source, parser.current, "(") || spells(source, parser.current, "<") {
                 if declare_member {

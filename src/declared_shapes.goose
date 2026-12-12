@@ -511,6 +511,10 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
     let nodes = declared_type_members(checker, view.file);
     let source = declared_type_source(checker, view.file);
     let root .= nodes[view.syntax.start];
+    if !view.nominal && root.kind == TypeSyntaxKind.Generic && root.base_end == view.syntax.end &&
+       spells(source, root.token, "InstanceType") {
+        return ambient_instance_property(checker, view, name);
+    }
     if !view.nominal && !root.keyof && root.end == view.syntax.end &&
        root.base_end > view.syntax.start && root.base_end + 2 <= view.syntax.end &&
        nodes[root.base_end].kind == TypeSyntaxKind.IndexSuffix {
@@ -1371,23 +1375,24 @@ fn declared_binding_type(checker: Checker&, source: const u8[:], formal: i64, na
     return if fallback >= 0 { binding_default_type(source, checker.expressions, fallback, actual) } else { actual };
 }
 
-recursive fn declared_contextual_property(checker: Checker&, source: const u8[:], owner: i64, index: i64, remaining: i64) -> DeclaredType {
-    if remaining <= 0 { return DeclaredType {}; }
+recursive fn declared_contextual_property(checker: Checker&, source: const u8[:], owner: i64, index: i64, remaining: i64) -> DeclaredMember {
+    if remaining <= 0 { return DeclaredMember {}; }
     let expressions = checker.expressions;
     let expression .= expressions[index];
     let root = ungroup(expressions, expression.left);
     let receiver .= expressions[root];
     let key = member_key(expressions, index, true);
-    if key.kind == TokenKind.End { return DeclaredType {}; }
+    if key.kind == TokenKind.End { return DeclaredMember {}; }
     var view = DeclaredType {};
     if receiver.kind == ExpressionKind.Leaf && receiver.token.kind == TokenKind.Identifier && local_reference(checker, root) < 0 {
         let name = source[receiver.token.start..receiver.token.end];
         view = declared_callback_binding(checker, source, arrow_parameter(checker, source, expressions, owner, name), name);
     } else if receiver.kind == ExpressionKind.Property || receiver.kind == ExpressionKind.Element {
-        view = declared_contextual_property(checker, source, owner, root, remaining - 1);
+        let parent = declared_contextual_property(checker, source, owner, root, remaining - 1);
+        if parent.optional && checker.strict_null_checks { return DeclaredMember {}; }
+        view = parent.annotation;
     }
-    let member = declared_member(checker, view, object_member_name(source, key), -1, remaining - 1);
-    return if member.optional { DeclaredType {} } else { member.annotation };
+    return declared_member(checker, view, object_member_name(source, key), -1, remaining - 1);
 }
 
 fn remember_declared_type(checker: Checker&, view: DeclaredType) -> i32 {
@@ -1397,36 +1402,63 @@ fn remember_declared_type(checker: Checker&, view: DeclaredType) -> i32 {
     return index;
 }
 
-fn ambient_receiver_origin(checker: Checker&, source: const u8[:], owner: i64, index: i64, view: DeclaredType) -> i64 {
+fn ambient_class_view(checker: Checker&, origin: i64, caller: DeclaredType, types: Span,
+                      factory: i64 = -1) -> DeclaredType {
+    let file = declaration_source_index(checker, origin, true);
+    if file < 0 { return DeclaredType {}; }
+    let members = declared_type_members(checker, file);
+    let start = origin - checker.parsed_files[file].members.start;
+    let view = DeclaredType { file: file, syntax: Span { start: start, end: members[start].end } };
+    if members[start].arguments == 0 { return view; }
+    if factory < 0 { return instantiate_declared_signature(checker, view, caller, types); }
+    let function = declared_type_slice(view, factory, members[factory].end);
+    let bound = instantiate_declared_signature(checker, function, caller, types);
+    let returned = members[factory].base_end;
+    let source = declared_type_source(checker, file);
+    if bound.file < 0 || !spells(source, members[returned].token, object_member_name(source, members[start].token)) { return view; }
+    return instantiate_declared_signature(checker, view, bound, Span { start: returned + 1, end: members[returned].end });
+}
+
+fn ambient_receiver_type(checker: Checker&, source: const u8[:], owner: i64, index: i64, view: DeclaredType) -> DeclaredType {
     if view.file == checker.file_id && view.syntax.start < view.syntax.end {
         let node .= checker.type_members[view.syntax.start];
         if (node.kind == TypeSyntaxKind.Name || node.kind == TypeSyntaxKind.Generic) && node.base_end == view.syntax.end {
             let binding = get(checker.imports, source[node.token.start..node.token.end]);
-            if binding != null && binding.member.has_type { return binding.member.ambient_instance; }
+            if binding != null && binding.member.has_type {
+                return ambient_class_view(checker, binding.member.ambient_instance, view,
+                                          Span { start: view.syntax.start + 1, end: view.syntax.end });
+            }
         }
-        return -1;
+        return DeclaredType {};
     }
     let expressions = checker.expressions;
     var at = ungroup(expressions, index);
     while expressions[at].kind == ExpressionKind.Leaf {
         let initializer = prior_const_initializer(checker, source, expressions, owner, at, expressions[at].token.start);
-        if initializer < 0 { return -1; }
+        if initializer < 0 { return DeclaredType {}; }
         at = ungroup(expressions, initializer);
     }
     let call .= expressions[at];
-    if call.kind != ExpressionKind.Call { return -1; }
+    if call.kind != ExpressionKind.Call { return DeclaredType {}; }
     let member = imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
-    return if member.construct_only == call.construct { member.ambient_instance } else { -1 };
+    if member.ambient_instance < 0 || member.construct_only != call.construct { return DeclaredType {}; }
+    var factory = member.ambient_factory;
+    if factory >= 0 && member.ambient_overloads.start >= 0 && checker.all_type_members[member.ambient_instance].arguments > 0 {
+        let selected = matching_ambient_overload(checker, source, expressions, call, member.ambient_overloads);
+        if selected >= 0 { factory = checker.call_overloads[selected].ambient_factory; }
+    }
+    let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
+    return ambient_class_view(checker, member.ambient_instance, caller, Span { start: call.type_start, end: call.type_end }, factory);
 }
 
-fn ambient_method_argument(checker: Checker&, origin: i64, name: const u8[:], arity: i64,
+fn ambient_method_argument(checker: Checker&, view: DeclaredType, name: const u8[:], arity: i64,
                            key: i64, position: i64) -> DeclaredType {
-    let file = declaration_source_index(checker, origin, true);
+    let file = view.file;
     if file < 0 { return DeclaredType {}; }
     let parsed .= checker.parsed_files[file];
     let source = declared_type_source(checker, file);
     let members = declared_type_members(checker, file);
-    let start = origin - parsed.members.start;
+    let start = view.syntax.start;
     var at = start + 1;
     while at < members[start].end {
         let method .= members[at];
@@ -1443,7 +1475,8 @@ fn ambient_method_argument(checker: Checker&, origin: i64, name: const u8[:], ar
         }
         if !fits { continue; }
         let parameter .= parameters[first + position];
-        return DeclaredType { file: file, syntax: Span { start: parameter.type_start, end: parameter.type_end } };
+        let input = declared_type_slice(view, parameter.type_start, parameter.type_end);
+        return ambient_listener_type(checker, input);
     }
     return DeclaredType {};
 }
@@ -1461,7 +1494,7 @@ fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64
         if key >= 0 && expressions[key].kind == ExpressionKind.Leaf && plain_discriminant_literal(source, expressions[key].token) {
             member = declared_member(checker, receiver, name, call.alternate, 12, key);
             if !member.present && checker.imports.count > 0 {
-                let origin = ambient_receiver_origin(checker, source, owner, expressions[callee].left, receiver);
+                let origin = ambient_receiver_type(checker, source, owner, expressions[callee].left, receiver);
                 let argument = ambient_method_argument(checker, origin, name, call.alternate, key, position);
                 if argument.file >= 0 { return argument; }
             }

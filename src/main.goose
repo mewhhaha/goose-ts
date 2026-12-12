@@ -646,6 +646,7 @@ struct ModuleExport {
     call_declaration: i32 = -1,
     ambient_class_name: Span = Span { start: 0, end: 0 },
     ambient_instance: i64 = -1,
+    ambient_factory: i64 = -1,
     async_function: bool = false,
     nullish_return: u8 = 0,
     generic_result: GenericCallResult = GenericCallResult {},
@@ -1130,6 +1131,7 @@ struct CallOverload {
     ambient_parameters: Span = Span { start: 0, end: 0 },
     ambient_source: Span = Span { start: 0, end: 0 },
     ambient_members: Span = Span { start: 0, end: 0 },
+    ambient_factory: i64 = -1,
     array_result: InferenceShape = InferenceShape {},
     method_array: i32 = -1,
 }
@@ -26308,7 +26310,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         if property == TYPE_UNKNOWN && checker.declared_context_scopes > 0 {
             let member = declared_contextual_property(checker, source, owner, index, 12);
-            property = declared_primitive_type(checker, member);
+            property = declared_primitive_type(checker, member.annotation);
+            if member.optional && checker.strict_null_checks && property != TYPE_UNKNOWN { property |= TYPE_UNDEFINED; }
+            property = member_value_after_narrowing(checker, source, expressions, owner, index, property, true);
         }
         if property == TYPE_UNKNOWN &&
            (checker.has_imported_binding_properties || checker.has_projected_predicates || checker.arrow_scopes.len > 0) {
@@ -35914,7 +35918,10 @@ fn publish_export(program: Program&, file_id: i64, name: const u8[:],
     }
 
     if member.stability_reexport >= 0 { program.published_exports[index].member.stability_reexport = member.stability_reexport; }
-    if member.ambient_instance >= 0 { program.published_exports[index].member.ambient_instance = member.ambient_instance; }
+    if member.ambient_instance >= 0 {
+        program.published_exports[index].member.ambient_instance = member.ambient_instance;
+        program.published_exports[index].member.ambient_factory = member.ambient_factory;
+    }
     if member.namespace_exports.start >= 0 {
         program.published_exports[index].member.namespace_exports = member.namespace_exports;
     }
@@ -36133,7 +36140,7 @@ fn publish_ambient_overload(program: Program&, file: ParsedFile, source: const u
         generic_result: generic_call_result(source, members, Span { start: index + 1, end: item.argument_end },
             Span { start: item.base_end, end: item.end }, Span { start: item.argument_end, end: item.base_end }, []),
         ambient_parameters: Span { start: type_start, end: program.ambient_parameter_types.len },
-        ambient_source: file.source, ambient_members: file.members,
+        ambient_source: file.source, ambient_members: file.members, ambient_factory: index,
         array_result: ambient_array_result(source, members, item.base_end, item.end),
     });
 }
@@ -36630,6 +36637,7 @@ fn collect_ambient_scope(program: Program&, file: ParsedFile, source: const u8[:
             let name = source[item.token.start..item.token.end];
             member.ambient_instance = ambient_instance_origin(source, members, file.members.start, at, instances);
             if item.kind == TypeSyntaxKind.AmbientFunction {
+                member.ambient_factory = at;
                 let head = get(overload_heads, name);
                 let previous = if head == null { -1 } else { head };
                 insert(overload_heads, name, overloads.len);

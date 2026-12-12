@@ -79,3 +79,78 @@ fn publish_ambient_callback(program: Program&, source: const u8[:], members: con
     }
     return Span { start: start, end: program.callback_types.len };
 }
+
+// Ambient modules in one .d.ts file can have unrelated aliases with the
+// same name. Restrict lookup to the body containing the annotation.
+fn ambient_sibling(checker: Checker&, view: DeclaredType, kind: TypeSyntaxKind, token: Token) -> i64 {
+    let members = declared_type_members(checker, view.file);
+    let source = declared_type_source(checker, view.file);
+    let name = source[token.start..token.end];
+    let declarations = checker.parsed_files[view.file].declarations;
+    var scope = Span { start: -1, end: -1 };
+    for &declaration in checker.all_declarations[declarations.start..declarations.end] {
+        if declaration.ambient_module_body && declaration.type_start <= view.syntax.start && view.syntax.start < declaration.type_end {
+            scope = Span { start: declaration.type_start, end: declaration.type_end };
+            break;
+        }
+    }
+    if scope.start < 0 { return -1; }
+    var at = scope.start;
+    while at < view.syntax.start {
+        let item .= members[at];
+        if item.kind == TypeSyntaxKind.AmbientNamespace && item.end > view.syntax.start {
+            scope = Span { start: at + 1, end: item.end };
+            at += 1;
+        } else { at = max(at + 1, item.end); }
+    }
+    at = scope.start;
+    while at < scope.end {
+        let item .= members[at];
+        if item.kind == kind && spells(source, item.token, name) { return at; }
+        at = max(at + 1, item.end);
+    }
+    return -1;
+}
+
+fn ambient_listener_type(checker: Checker&, input: DeclaredType) -> DeclaredType {
+    if input.file < 0 { return input; }
+    let members = declared_type_members(checker, input.file);
+    let source = declared_type_source(checker, input.file);
+    let site = ambient_callback_annotation(source, members, input.syntax);
+    if site < 0 { return input; }
+    let node .= members[site];
+    if node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Generic { return input; }
+    let alias = ambient_sibling(checker, input, TypeSyntaxKind.AmbientAlias, node.token);
+    if alias < 0 { return input; }
+    let item .= members[alias];
+    let declaration = DeclaredType { file: input.file, syntax: Span { start: alias, end: item.end } };
+    let bound = instantiate_declared_signature(checker, declaration, input, Span { start: site + 1, end: node.end });
+    return declared_type_slice(bound, item.base_end, item.end);
+}
+
+fn ambient_instance_property(checker: Checker&, view: DeclaredType, name: const u8[:]) -> DeclaredMember {
+    let argument = declared_wrapper_argument(checker, view, "InstanceType");
+    let constructor = resolve_declared_type(checker, argument);
+    if constructor.file < 0 || constructor.nominal || constructor.syntax.start + 1 != constructor.syntax.end {
+        return DeclaredMember {};
+    }
+    let members = declared_type_members(checker, constructor.file);
+    let query .= members[constructor.syntax.start];
+    if query.kind != TypeSyntaxKind.Query || query.keyof { return DeclaredMember {}; }
+    let origin = ambient_sibling(checker, constructor, TypeSyntaxKind.AmbientClass, query.token);
+    if origin < 0 { return DeclaredMember {}; }
+    let source = declared_type_source(checker, constructor.file);
+    var at = origin + 1;
+    while at < members[origin].end {
+        let item .= members[at];
+        let start = at;
+        at = max(at + 1, item.end);
+        if item.kind != TypeSyntaxKind.AmbientClassMember || item.ambient_static || item.base_end >= 0 ||
+           item.argument_end <= start || item.argument_end >= item.end || object_member_name(source, item.token) != name {
+            continue;
+        }
+        let field = DeclaredType { file: constructor.file, syntax: Span { start: item.argument_end, end: item.end } };
+        return DeclaredMember { annotation: field, present: true, optional: item.optional };
+    }
+    return DeclaredMember {};
+}
