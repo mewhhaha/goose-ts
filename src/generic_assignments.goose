@@ -824,12 +824,14 @@ struct AssignmentArray {
     types: u8 = TYPE_UNKNOWN,
     array: bool = false,
     frozen: bool = false,
+    alias: i64 = -1,
 }
 
 fn assignment_array_type(checker: Checker&, source: const u8[:], start: i64, end: i64) -> AssignmentArray {
     if start < 0 || start >= end { return AssignmentArray {}; }
     let members = checker.type_members;
-    let projection = inference_projection(checker, source, members, start, end);
+    let span = contextual_type_span(checker, source, start, end);
+    let projection = inference_projection(checker, source, members, span.start, span.end);
     let frozen = projection.kind == InferenceShapeKind.ReadonlyArray;
     if projection.kind != InferenceShapeKind.Array && !frozen {
         if start + 1 == end && members[start].kind == TypeSyntaxKind.Name && !members[start].keyof {
@@ -848,10 +850,15 @@ fn assignment_array_type(checker: Checker&, source: const u8[:], start: i64, end
            part.base_end != index + 1 { return AssignmentArray {}; }
         types |= primitive;
     }
-    return AssignmentArray { types: types, array: true, frozen: frozen };
+    let alias = if start + 1 == end && members[start].kind == TypeSyntaxKind.Name && span.start != start { start } else { -1 };
+    return AssignmentArray { types: types, array: true, frozen: frozen, alias: alias };
 }
 
-fn append_assignment_array(display: Diagnostics&, value: AssignmentArray) {
+fn append_assignment_array(checker: Checker&, source: const u8[:], display: Diagnostics&, value: AssignmentArray) {
+    if value.alias >= 0 {
+        append_token(source, checker.type_members[value.alias].token, display.text);
+        return;
+    }
     if value.frozen { display.text.append("readonly "); }
     let grouped = value.array && (value.types & (value.types - 1)) != 0;
     if grouped { display.text.push('('); }
@@ -943,12 +950,14 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
 
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
-    if value < 0 || actual == TYPE_NEVER || (actual != TYPE_UNKNOWN && context.end <= context.start + 1) { return false; }
+    if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
     let target = assignment_array_type(checker, source, context.start, context.end);
     if target.types == TYPE_UNKNOWN {
         return actual == TYPE_UNKNOWN && check_class_assignment(checker, source, path, owner, context, value, offset, argument);
     }
     var supplied = AssignmentArray { types: actual };
+    var tuple = -1;
+    var distinct_literals = false;
     if actual == TYPE_UNKNOWN {
         let index = ungroup(checker.expressions, value);
         let node .= checker.expressions[index];
@@ -960,30 +969,50 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
             let start, end, initializer = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
             if start < end {
                 supplied = assignment_array_type(checker, source, start, end);
-            } else if initializer >= 0 {
-                let literal = literal_assignment_field(checker, source, initializer);
-                supplied = AssignmentArray { types: literal.types, array: literal.array };
+            } else {
+                let initial = if initializer >= 0 { initializer } else {
+                    prior_variable_initializer(checker, source, checker.expressions, owner, index, node.token.start, false)
+                };
+                if initial < 0 { return false; }
+                let array, _, frozen = const_literal_source(checker, source, checker.expressions, owner, initial);
+                if frozen && checker.expressions[array].kind == ExpressionKind.Array {
+                    tuple = array;
+                    let first = checker.expressions[tuple].left;
+                    var item = first;
+                    var types = TYPE_UNKNOWN;
+                    while item >= 0 {
+                        let token = const_tuple_literal(source, checker.expressions, item);
+                        if token.kind == TokenKind.End { return false; }
+                        types |= literal_type(source, token);
+                        if item != first && !discriminant_literal_equal(source, token,
+                            const_tuple_literal(source, checker.expressions, first)) { distinct_literals = true; }
+                        item = checker.expressions[item].right;
+                    }
+                    supplied = AssignmentArray { types: types, array: true, frozen: true };
+                } else if initializer >= 0 {
+                    let literal = literal_assignment_field(checker, source, initializer);
+                    supplied = AssignmentArray { types: literal.types, array: literal.array };
+                }
             }
         }
-        if !supplied.array || supplied.types == TYPE_UNKNOWN { return false; }
+        if !supplied.array || (supplied.types == TYPE_UNKNOWN && tuple < 0) { return false; }
     } else if !target.array || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
     let immutable = supplied.frozen && target.array && !target.frozen;
     if !immutable && supplied.array == target.array && assignable(supplied.types, target.types, checker.strict_null_checks) {
         return false;
     }
+    var frozen_display = Diagnostics {};
+    if tuple >= 0 && !append_frozen_tuple(source, checker.expressions, checker.expressions[tuple], frozen_display) { return false; }
     seek_diagnostic(checker, source, offset);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
-    if immutable {
-        message.text.append("TS4104: The type '");
-        append_assignment_array(message, supplied);
-        message.text.append("' is 'readonly' and cannot be assigned to the mutable type '");
-    } else {
-        message.text.append(if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
-        append_assignment_array(message, supplied);
-        message.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
-    }
-    append_assignment_array(message, target);
+    message.text.append(if immutable { "TS4104: The type '" }
+                        else if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
+    if tuple >= 0 { message.text.append(frozen_display.text); }
+    else { append_assignment_array(checker, source, message, supplied); }
+    message.text.append(if immutable { "' is 'readonly' and cannot be assigned to the mutable type '" }
+                        else if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
+    append_assignment_array(checker, source, message, target);
     message.text.append("'.\n");
     if !immutable && supplied.array && target.array {
         message.text.append("  Type '");
@@ -991,7 +1020,7 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
         message.text.append("' is not assignable to type '");
         append_type(message, target.types);
         message.text.append("'.\n");
-        if (supplied.types & (supplied.types - 1)) != 0 {
+        if (supplied.types & (supplied.types - 1)) != 0 || (distinct_literals && supplied.types != TYPE_BOOLEAN) {
             let parts: u8[7] = [TYPE_VOID, TYPE_STRING, TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN, TYPE_NULL, TYPE_UNDEFINED];
             for part in parts {
                 if (supplied.types & part) == 0 || assignable(part, target.types, checker.strict_null_checks) { continue; }

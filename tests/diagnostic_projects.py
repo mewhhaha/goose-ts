@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "array_aliases_and_readonly_tuples": strict_project("""\
+type Names = string[];
+type Counts = number[];
+declare const names: Names;
+declare function consume(counts: Counts): void;
+const bad: Counts = names;
+consume(names);
+const pair = [1, 2] as const;
+const empty = [] as const;
+consume(pair);
+consume(empty);
+consume([1, 2] as const);
+const ok: readonly number[] = pair;
+const wrong: readonly string[] = pair;
+const literal: Counts = ["no"] as const;
+"""),
     "literal_and_never_targets": strict_project("""\
 type Answer = "yes" | "maybe";
 declare function accept(value: Answer): void;

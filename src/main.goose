@@ -23759,6 +23759,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     let asserted_context = if report && (expression.kind == ExpressionKind.TypeAssertion ||
                                          expression.kind == ExpressionKind.Satisfies) {
         Span { start: expression.type_start, end: expression.type_end }
+    } else if expression.kind == ExpressionKind.ConstAssertion || expression.kind == ExpressionKind.Group {
+        context
     } else { Span { start: 0, end: 0 } };
     let previous_assertion = checker.asserted_context;
     if expression.kind == ExpressionKind.TypeAssertion { checker.asserted_context = asserted_context; }
