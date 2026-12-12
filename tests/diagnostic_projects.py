@@ -13,6 +13,39 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "guarded_destructuring": strict_project("""\
+declare function isRecord(value: unknown): value is Record<string, unknown>;
+function inspect(data: { item: unknown }) {
+    const { missing } = data.item;
+    if (isRecord(data.item)) { const { key } = data.item; }
+    if (typeof data.item === "string") { const { length } = data.item; }
+}
+function nullable(data: { item: { id: number } | null }) {
+    const { id } = data.item;
+    if (data.item) { const { id } = data.item; }
+    if (data.item) { const { absent } = data.item; }
+}
+const { value } = { value: 1, tag: "ok" } satisfies { value: number; tag: string };
+const { missing } = undefined;
+"""),
+    "destructured_member_checks": strict_project("""\
+declare const source: { id: string };
+const { name: label } = source;
+const { ["missing"]: renamed } = source;
+function read({ absent = 1 }: { id: number }) {}
+const values = { first: 1, second: "two" };
+const { third } = values;
+const { other } = { id: 1 } as const;
+const { x } = 42;
+const { length } = "abc";
+"""),
+    "fresh_destructuring": strict_project("""\
+const { a, b = 1 } = { c: true, d: "no" };
+const { nested: { value } } = { nested: { key: 1 }, extra: true };
+const { known, ...rest } = { known: 1, extra: true };
+const { fallback = 1 } = {};
+const { ...first, last } = {};
+"""),
     "destructured_callback_defaults": strict_project("""\
 interface Show { show: (n: number) => string }
 function plain({show = n => n}: Show) {}

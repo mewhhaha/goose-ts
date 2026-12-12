@@ -3,6 +3,7 @@ import os;
 import diagnostics;
 import comparisons;
 import index_keys;
+import binding_members;
 import primitive_members;
 import query_callbacks;
 import dom_observers;
@@ -11703,7 +11704,8 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
     if checker.flow_facts.len == 0 { return; }
     let target = ungroup(expressions, index);
     let slot = flow_slot(checker, source, function, expressions, target);
-    if slot < 0 && checker.strict_null_checks && mask != TYPE_ALL {
+    if slot < 0 && mask != TYPE_ALL && (checker.strict_null_checks || structural ||
+       (mask & ~TYPE_NULLISH) != (TYPE_ALL & ~TYPE_NULLISH)) {
         narrow_member_reference(checker, source, function, expressions, target, mask);
     }
     if slot < 0 { return; }
@@ -26468,12 +26470,14 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
     while next >= 0 {
         let item .= expressions[next];
         next = item.right;
-        if item.left < 0 || item.alternate >= 0 || spells(source, item.token, "...") { continue; }
-        check_composite_object_property(checker, source, path, declarations, annotation, item.token, true);
+        if item.left < 0 || spells(source, item.token, "...") { continue; }
+        let token = binding_key_token(expressions, item);
+        if token.kind == TokenKind.End { continue; }
+        check_binding_member(checker, source, path, annotation, token);
         var binding = item.left;
         if expressions[binding].kind == ExpressionKind.BindingDefault { binding = expressions[binding].left; }
         if expressions[binding].kind == ExpressionKind.Object {
-            let first, last = property_annotation(checker, source, declarations, item.token, annotation.start, annotation.end);
+            let first, last = property_annotation(checker, source, declarations, token, annotation.start, annotation.end);
             check_object_binding_properties(checker, source, path, declarations, expressions, binding,
                                              Span { start: first, end: last });
         }
@@ -26806,15 +26810,8 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
         check_pattern_expressions(checker, source, path, declarations, expressions, owner, declaration.binding_pattern,
                                   Span { start: pattern.type_start, end: pattern.type_end },
                                   declaration.initializer >= 0 && expressions[declaration.initializer].kind == ExpressionKind.Object);
-        if pattern.kind == ExpressionKind.Object {
-            var annotation = Span { start: pattern.type_start, end: pattern.type_end };
-            if annotation.start == annotation.end && declaration.initializer >= 0 &&
-               unrefined_object_receiver(checker, source, declarations, expressions, owner, declaration.initializer) {
-                let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, declaration.initializer);
-                annotation = Span { start: first, end: last };
-            }
-            check_object_binding_properties(checker, source, path, declarations, expressions, declaration.binding_pattern, annotation);
-        }
+        check_binding_initializer(checker, source, path, owner, declaration.binding_pattern, declaration.initializer,
+                                  Span { start: pattern.type_start, end: pattern.type_end });
         check_type_names(checker, source, path, pattern.type_start, pattern.type_end);
     }
     if declaration.initializer >= 0 {
@@ -27632,15 +27629,19 @@ fn member_value_after_narrowing(checker: Checker&, source: const u8[:], expressi
     let selected = if include_primitive { types } else { types & TYPE_NULLISH };
     if selected == 0 || (include_primitive && (types & (types - 1)) == 0 && (types & TYPE_NULLISH) == 0) { return types; }
     if !checker.strict_null_checks { return types & ~TYPE_NULLISH; }
+    return (types & ~selected) | narrowed_member_mask(checker, source, expressions, owner, index, selected, include_primitive);
+}
+
+fn narrowed_member_mask(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                        owner: i64, index: i64, selected: u8, preserve: bool) -> u8 {
     let root = guarded_path_root(checker, source, expressions, index);
     let slot = if root < 0 { -1 }
                else if root < checker.saved_facts.len &&
                        checker.saved_facts[root].slot >= 0 { checker.saved_facts[root].slot }
                else { saved_flow_slot(checker, source, checker.declarations[owner], expressions, root) };
-    if slot < 0 { return types; }
-    let narrowed = narrow_member_nullish_type(checker, source, expressions, index, flow_at(checker, slot, root).value,
-                                              selected, 32, false, include_primitive);
-    return (types & ~selected) | narrowed;
+    if slot < 0 { return selected; }
+    return narrow_member_nullish_type(checker, source, expressions, index, flow_at(checker, slot, root).value,
+                                      selected, 32, false, preserve);
 }
 
 fn saved_flow_slot(checker: Checker&, source: const u8[:], function: const Declaration&,
@@ -51946,6 +51947,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                           expressions[declaration.initializer].kind == ExpressionKind.Object);
                 check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end);
                 let context = Span { start: declaration.type_start, end: declaration.type_end };
+                check_binding_initializer(checker, source, input_path, index, declaration.binding_pattern, declaration.initializer, context);
                 let actual = check_expression(checker, source, input_path, declarations, expressions, index, declaration.initializer, true, context);
                 if expressions[declaration.binding_pattern].kind == ExpressionKind.Array &&
                    declaration.type_start == declaration.type_end {
