@@ -220,6 +220,33 @@ recursive fn evaluate_projected_index(program: Program&, checker: Checker&, sour
     return CallbackParameter {};
 }
 
+// A wrapper may add null or undefined directly to an indexed type parameter.
+fn project_nullable_index(checker: Checker&, source: const u8[:], offset: i64,
+                          view: TypeView, bindings: TypeViewBinding[>..<]&, signature: CallableAnnotation,
+                          declared: bool, result: TypeView, arrow: i64, projection: ValuePropertyProjection&) {
+    let selected = nonnull_union_constituent(checker, source, view.syntax);
+    if selected.start >= selected.end { return; }
+    let argument, key = projected_index_operand(checker, source, offset,
+                                                type_view_slice(view, selected.start, selected.end), bindings);
+    if argument < 0 { return; }
+    var nullish: u8 = 0;
+    var at = view.syntax.start;
+    while at < view.syntax.end {
+        let part .= checker.type_members[at];
+        if at != selected.start {
+            if spells(source, part.token, "null") { nullish |= TYPE_NULL; }
+            else if spells(source, part.token, "undefined") { nullish |= TYPE_UNDEFINED; }
+            else { return; }
+        }
+        at = part.end;
+    }
+    let position = projection_argument(checker, source, signature, declared, result, bindings, argument, arrow);
+    if position < 0 { return; }
+    projection.argument = position;
+    projection.member = key;
+    projection.nullish_members = nullish;
+}
+
 // A mapped tuple can project one generic member together with fixed null or undefined members.
 fn project_nullish_tuple_member(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
                                 mapped: TypeView, bindings: TypeViewBinding[>..<]&, signature: CallableAnnotation,

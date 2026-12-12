@@ -1025,6 +1025,7 @@ struct CallbackParameter {
 struct BindingProperty {
     plain_string: bool = false,
     closed_alternative: bool = false,
+    literal_nullish: u8 = 0,
     // Negative starts represent unnamed union alternatives and index signatures.
     name: Span = Span { start: 0, end: 0 },
     parameter: CallbackParameter = CallbackParameter {},
@@ -1290,6 +1291,7 @@ struct JsxAttributeQuery {
 
 struct ProjectedLiteral {
     closed_record: bool = false,
+    nullish: u8 = 0,
     method_declaration: i32 = -1,
     field_mapping_plan: i32 = -1,
     nominal: i32 = -1,
@@ -28384,7 +28386,8 @@ recursive fn switch_covers_published_property(checker: Checker&, source: const u
     let index = named_binding_property(bindings, checker.published_sources, fields, name);
     if index >= 0 {
         let property .= bindings[index];
-        if (property.optional || (property.parameter.types & TYPE_UNDEFINED) != 0) &&
+        let possible = property.parameter.types | property.literal_nullish;
+        if (property.optional || (possible & TYPE_UNDEFINED) != 0) &&
            (path.len == 1 || (path[path.len - 2].receiver_nullish & TYPE_UNDEFINED) != 0) &&
            !switch_covers_undefined(source, cases, nullish) { return false; }
         if path.len > 1 {
@@ -28395,6 +28398,8 @@ recursive fn switch_covers_published_property(checker: Checker&, source: const u
                                                      path[..path.len - 1], cases, remaining - 1, nullish);
         }
         if property.literals.start >= property.literals.end { return false; }
+        if (possible & TYPE_NULL) != 0 && nullish != SwitchNullish.Skip &&
+           (nullish == SwitchNullish.Reject || !switch_has_literal(source, cases, "null")) { return false; }
         for literal in checker.published_property_literals[property.literals.start..property.literals.end] {
             if !switch_covers_literal(source, cases, checker.published_sources, literal, nullish) { return false; }
         }
@@ -28552,6 +28557,26 @@ recursive fn switch_covers_type(checker: Checker&, source: const u8[:], annotati
         }
         if span.start != index || span.end != member.end {
             if !switch_covers_type(checker, source, part, path, cases, remaining - 1, nullish) { return false; }
+        } else if member.base_end > index && member.base_end < member.end &&
+                  literal_type_index(checker, member.base_end, member.end).kind == TokenKind.String {
+            // T["parent"]["kind"] and a read of .kind on T["parent"]
+            // follow the same property path, stored from leaf to root.
+            let empty = SwitchAccess { key: member.token, optional: false };
+            var combined: SwitchAccess[24] = [empty; 24];
+            var length = path.len;
+            if length >= combined.len { return false; }
+            for position in length { combined[position] = path[position]; }
+            var suffix = member.end;
+            while suffix > member.base_end {
+                if suffix - member.base_end < 2 || length == combined.len { return false; }
+                suffix -= 2;
+                let key = literal_type_index(checker, suffix, member.end);
+                if key.kind != TokenKind.String || !plain_discriminant_literal(source, key) { return false; }
+                combined[length].key = key;
+                length += 1;
+            }
+            return switch_covers_property(checker, source, Span { start: index, end: member.base_end },
+                                           combined[..length], cases, remaining - 1, nullish);
         } else if path.len > 0 {
             if member.kind == TypeSyntaxKind.Name && member.end == index + 1 &&
                (spells(source, member.token, "null") || spells(source, member.token, "undefined") || spells(source, member.token, "void")) {
@@ -28565,16 +28590,6 @@ recursive fn switch_covers_type(checker: Checker&, source: const u8[:], annotati
             if member.kind != TypeSyntaxKind.Name || member.end != index + 1 {
                 if member.kind == TypeSyntaxKind.Generic && member.base_end == member.end {
                     return switch_covers_filtered_literals(checker, source, part, cases, nullish);
-                }
-                let base = member.base_end;
-                if member.end - base == 2 && checker.type_members[base].kind == TypeSyntaxKind.IndexSuffix {
-                    let field .= checker.type_members[base + 1];
-                    if field.kind == TypeSyntaxKind.Name && field.token.kind == TokenKind.String &&
-                       field.end == member.end && plain_discriminant_literal(source, field.token) {
-                        let property: SwitchAccess[1] = [SwitchAccess { key: field.token, optional: false }];
-                        return switch_covers_property(checker, source, Span { start: index, end: base },
-                                                  property[..], cases, remaining - 1, nullish);
-                    }
                 }
                 return switch_covers_const_tuple(checker, source, index, cases, nullish);
             }
@@ -40753,6 +40768,11 @@ recursive fn publish_binding_properties(program: Program&, checker: Checker&, so
                    else { contextual_type_span(checker, source, annotation.start, annotation.end) };
     if !interface_members {
         if annotation_has_no_named_shape(checker, source, resolved) { return Span { start: 0, end: 0 }, false; }
+        if checker.type_members[resolved.start].kind == TypeSyntaxKind.Query &&
+           checker.type_members[resolved.start].end == resolved.end {
+            let slot = get(checker.local_query_properties, resolved.start);
+            if slot != null { return checker.derived_types[slot].properties, false; }
+        }
         let imported .= imported_type_reference(checker, source, resolved, true);
         if imported.properties.start < imported.properties.end { return imported.properties, false; }
         if resolved.start < resolved.end && checker.type_members[resolved.start].end < resolved.end {
@@ -44538,6 +44558,10 @@ fn publish_value_property_projections(program: Program&, checker: Checker&, sour
         }
         if call && !projection.array && projection.argument < 0 && value.syntax.start < value.syntax.end {
             let head .= checker.type_members[value.syntax.start];
+            if head.end < value.syntax.end {
+                project_nullable_index(checker, source, offset, value, bindings, signature,
+                                       declaration.function_declaration, result, arrow, projection);
+            }
             if head.kind == TypeSyntaxKind.Mapped && head.base_end < value.syntax.end {
                 project_nullish_tuple_member(program, checker, source, offset, value, bindings, signature,
                                              declaration.function_declaration, result, arrow, projection);
@@ -44891,10 +44915,25 @@ recursive fn projected_expression_member(program: Program&, checker: Checker&, s
             if complete && scratch.len > first {
                 var mixed = false;
                 for &entry in scratch[first..] {
-                    if entry.parameter.array != scratch[first].parameter.array { mixed = true; break; }
+                    if entry.parameter.array != scratch[first].parameter.array ||
+                       (entry.literals.start < entry.literals.end) != (scratch[first].literals.start < scratch[first].literals.end) {
+                        mixed = true;
+                        break;
+                    }
                 }
                 if mixed { scratch.resize(first); return CallbackParameter {}, absent; }
-                if scratch[first].parameter.array {
+                if scratch[first].literals.start < scratch[first].literals.end {
+                    let start = program.property_literals.len;
+                    for &entry in scratch[first..] {
+                        literal.nullish |= entry.literal_nullish;
+                        for position in entry.literals.start..entry.literals.end {
+                            let token = program.property_literals[position];
+                            program.property_literals.push(token);
+                        }
+                    }
+                    literal.alternatives = Span { start: start, end: program.property_literals.len };
+                    literal.multiple = literal.alternatives.end - start > 1;
+                } else if scratch[first].parameter.array {
                     if !recipe.array { result = projected_array_union(program, scratch[first..]); }
                 } else {
                     let start = program.binding_properties.len;
@@ -44939,6 +44978,7 @@ recursive fn projected_expression_member(program: Program&, checker: Checker&, s
         }
     }
     if recipe.nullish_members != 0 {
+        literal.nullish |= recipe.nullish_members;
         literal.nonnull_tag = false;
         result.exact_nullish = true;
         if result.types != TYPE_UNKNOWN { result.types |= recipe.nullish_members; }
@@ -45069,10 +45109,12 @@ recursive fn append_projected_union_elements(program: Program&, checker: Checker
             if next == sequence.left && item.right < 0 { nominal = single; }
         } else {
             let shape, identity = projected_expression_member(program, checker, source, offset, owner, item.left, key, remaining, scratch);
-            if !shape.array && !shape.instance && shape.properties.start >= shape.properties.end { return false, -1; }
+            if !shape.array && !shape.instance && shape.properties.start >= shape.properties.end &&
+               identity.alternatives.start >= identity.alternatives.end { return false, -1; }
             if next == sequence.left && item.right < 0 { nominal = identity.nominal; }
-            scratch.push(BindingProperty { name: Span { start: BINDING_UNION_ALTERNATIVE, end: BINDING_UNION_ALTERNATIVE },
-                                           parameter: shape, closed_alternative: identity.closed_record });
+            scratch.push(BindingProperty { closed_alternative: identity.closed_record, literal_nullish: identity.nullish,
+                                           name: Span { start: BINDING_UNION_ALTERNATIVE, end: BINDING_UNION_ALTERNATIVE },
+                                           parameter: shape, literals: identity.alternatives });
         }
         next = item.right;
     }
@@ -45170,12 +45212,14 @@ recursive fn projected_object_properties(program: Program&, checker: Checker&, s
             }
             var shape = CallbackParameter {};
             var literals = Span { start: 0, end: 0 };
+            var literal_nullish: u8 = 0;
             var nonnull = false;
             if include {
                 let field, literal = projected_expression_member(program, checker, source, offset, owner, property.left,
                                                                   member, budget, scratch);
                 shape = field;
                 literals = literal.alternatives;
+                if literals.start < literals.end { literal_nullish = literal.nullish; }
                 nonnull = literal.nonnull_tag && !optional;
             }
             known = known || nonnull || literals.start < literals.end || shape.types != TYPE_UNKNOWN ||
@@ -45193,7 +45237,7 @@ recursive fn projected_object_properties(program: Program&, checker: Checker&, s
             }
             let quoted = property.token.kind == TokenKind.String;
             let start = offset + property.token.start + (if quoted { 1 } else { 0 });
-            let field = BindingProperty { name: Span { start: start, end: start + name.len },
+            let field = BindingProperty { literal_nullish: literal_nullish, name: Span { start: start, end: start + name.len },
                                            parameter: shape, literals: literals, optional: optional, readonly_property: readonly,
                                            object_nullish: if nonnull { 0 } else { TYPE_NULLISH } };
             if spread { put_projected_property(program, scratch, first, field); } else { scratch.push(field); }

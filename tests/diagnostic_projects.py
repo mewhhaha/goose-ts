@@ -13,6 +13,86 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "switch_nested_literal_projections": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "builder.d.ts": """\
+interface Box<T> { readonly output: T }
+interface Entry<F extends Record<string, Box<unknown>>> {
+    readonly output: { readonly [K in keyof F]: F[K]["output"] };
+}
+interface Choice<M extends readonly Box<unknown>[]> {
+    readonly output: { [K in keyof M]: M[K]["output"] }[number];
+}
+export declare function record<F extends Record<string, Box<unknown>>>(fields: F): Entry<F>;
+export declare function choice<const M extends readonly Box<unknown>[]>(items: M): Choice<M>;
+export declare function one<const K extends string>(value: K): Box<K>;
+export declare function many<const K extends readonly string[]>(items: K): Box<K[number]>;
+export declare function nullable<B extends Box<unknown>>(item: B): Box<B["output"] | null>;
+""",
+            "model.ts": """\
+import { record, choice, one, many, nullable } from "./builder";
+const state = record({
+    status: choice([one("idle"), many(["waiting", "done"])]),
+    phase: nullable(many(["waiting", "done"])),
+});
+export type State = typeof state.output;
+export interface Box { data: State }
+""",
+            "main.ts": """\
+import type { State, Box } from "./model";
+function complete(s: Box["data"]): number {
+    switch (s.status) { case "idle": case "waiting": case "done": return 1; }
+}
+function missing(s: State): number {
+    switch (s.status) { case "idle": case "waiting": return 1; }
+}
+function missingNull(s: State): number {
+    switch (s.phase) { case "waiting": case "done": return 1; }
+}
+function fallback(s: State): number {
+    switch (s.phase ?? s.status) { case "idle": case "waiting": case "done": return 1; }
+}
+""",
+        },
+    ),
+    "switch_nested_indexed_access": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "model.ts": """\
+export interface State { phase?: "waiting" | "pending" | null; status: "open" | "closed" }
+export interface Box { data: State }
+""",
+            "main.ts": """\
+import type { State, Box } from "./model";
+interface Input { row: Pick<State, "phase" | "status">; nested: { meta: State } }
+function coalesced(s: Input["row"]): number {
+    switch (s.phase ?? s.status) {
+        case "waiting": case "pending": case "open": case "closed": return 1;
+    }
+}
+function missingNull(s: Input["row"]): number {
+    switch (s.phase) { case "waiting": case "pending": case undefined: return 1; }
+}
+function imported(s: Box["data"]): number {
+    switch (s.status) { case "open": case "closed": return 1; }
+}
+function nested(s: Input["nested"]["meta"]): number {
+    switch (s.status) { case "open": case "closed": return 1; }
+}
+function direct(status: Input["row"]["status"]): number {
+    switch (status) { case "open": case "closed": return 1; }
+}
+function incomplete(status: Input["row"]["status"]): number {
+    switch (status) { case "open": return 1; }
+}
+""",
+        },
+    ),
     "switch_projected_discriminants": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
