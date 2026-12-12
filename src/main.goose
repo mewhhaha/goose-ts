@@ -9990,8 +9990,8 @@ recursive fn array_union_property(checker: Checker&, source: const u8[:], declar
         let start, end = property_annotation(checker, source, declarations, member, span.start, span.end);
         if start < end { return array_receiver_annotation(checker, source, declarations, start, end); }
         let imported .= imported_type_reference(checker, source, span, true);
-        let field, found = json_named_property(checker, imported.properties, object_member_name(source, member));
-        return found && field.array, field.array_element;
+        let field = narrowed_published_property(checker, source, imported.properties, object_member_name(source, member), -1, 24);
+        return field.found && field.parameter.array, field.parameter.array_element;
     }
     var found = false;
     var element = TYPE_NEVER;
@@ -11419,6 +11419,43 @@ fn discriminant_alternative(checker: Checker&, source: const u8[:], function: co
 fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], function: const Declaration&,
                                     expressions: const Expression[:], expression: const Expression&, truthy: bool,
                                     aliased: bool = false) {
+    let operator = if truthy { LogicalOperator.Or } else { LogicalOperator.And };
+    let left .= expressions[ungroup(expressions, expression.left)];
+    let right .= expressions[ungroup(expressions, expression.right)];
+    if !aliased && ((left.kind == ExpressionKind.Binary && logical_operator(source, left.token) == operator) ||
+                    (right.kind == ExpressionKind.Binary && logical_operator(source, right.token) == operator)) {
+        // Every possible outcome must test the same reference. A condition
+        // on another variable invalidates the narrowing for the whole chain.
+        let base = checker.binary_chain.len;
+        checker.binary_chain.push(expression.right);
+        checker.binary_chain.push(expression.left);
+        var selected = -1;
+        var reference = -1;
+        var mask = TYPE_UNKNOWN;
+        while checker.binary_chain.len > base {
+            let branch = ungroup(expressions, checker.binary_chain.pop());
+            let test .= expressions[branch];
+            if test.kind == ExpressionKind.Binary && logical_operator(source, test.token) == operator {
+                checker.binary_chain.push(test.right);
+                checker.binary_chain.push(test.left);
+                continue;
+            }
+            let slot, access, _, literal = discriminant_alternative(checker, source, function, expressions, branch, truthy, false);
+            if slot < 0 || (selected >= 0 && (slot != selected || !same_member_path(source, expressions, reference, access))) {
+                checker.binary_chain.resize(base);
+                return;
+            }
+            selected = slot;
+            reference = access;
+            mask |= literal_type(source, literal);
+        }
+        if expressions[reference].kind == ExpressionKind.Leaf {
+            narrow_reference(checker, source, function, expressions, reference, mask);
+        } else if checker.strict_null_checks {
+            narrow_member_reference(checker, source, function, expressions, reference, mask);
+        }
+        return;
+    }
     let slot, access, key, first = discriminant_alternative(checker, source, function, expressions, expression.left, truthy, aliased);
     if slot < 0 { return; }
     let other, other_access, other_key, second = discriminant_alternative(checker, source, function, expressions, expression.right, truthy, aliased);
@@ -43244,8 +43281,14 @@ fn publish_referenced_query_properties(program: Program&, checker: Checker&, sou
     checker.type_owner = previous;
 }
 
-fn publish_local_tuple_queries(program: Program&, checker: Checker&, source: const u8[:], offset: i64) {
+fn publish_flow_queries(program: Program&, checker: Checker&, source: const u8[:], offset: i64) {
     if program.value_property_ranges.count == 0 || !checker.is_module { return; }
+    // Exhaustiveness is decided while building control flow, before the
+    // normal export pass publishes local typeof aliases and their fields.
+    var switches = false;
+    for &statement in checker.statements {
+        if statement.kind == StatementKind.Switch { switches = true; break; }
+    }
     var scratch: BindingProperty[>..<] = [];
     let previous = checker.type_owner;
     for &declaration, index in checker.declarations {
@@ -43253,13 +43296,19 @@ fn publish_local_tuple_queries(program: Program&, checker: Checker&, source: con
            declaration.type_end != declaration.type_start + 2 { continue; }
         checker.type_owner = index;
         let annotation = Span { start: declaration.type_start, end: declaration.type_end };
-        let _, literal = projected_type_query(program, checker, source, offset, annotation, index, scratch, true);
+        let query, literal = projected_type_query(program, checker, source, offset, annotation, index, scratch, !switches);
+        if switches { remember_local_query(checker, annotation.start, query); }
         if literal.alternatives.start < literal.alternatives.end {
             insert(program.published_literal_types, checker.declaration_base + index, literal.alternatives);
         }
     }
     checker.type_owner = previous;
     checker.published_property_literals = program.property_literals[..];
+    if switches && checker.local_query_properties.count > 0 {
+        checker.published_binding_properties = program.binding_properties[..];
+        checker.local_query_properties_ready = true;
+        checker.has_imported_binding_properties = true;
+    }
 }
 
 fn conditional_type_projection(checker: Checker&, source: const u8[:], view: TypeView,
@@ -48973,7 +49022,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     }
     let prepare_module = checker.module_evolving_start >= 0 || module_assertion_flow || checker.module_assignment_flow ||
                          file_variable_scope >= 0;
-    if parsed.has_flow { publish_local_tuple_queries(program, checker, source, parsed.source.start); }
+    if parsed.has_flow { publish_flow_queries(program, checker, source, parsed.source.start); }
     for index in declarations.len {
         let declaration .= declarations[index];
         if declaration.class_declaration { checker.this_class = index; }

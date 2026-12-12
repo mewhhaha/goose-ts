@@ -250,6 +250,15 @@ function negative(x: string | null): string {
   if (x !== "light" && x !== "dark") return "auto";
   return x;
 }
+function chain(x: string | undefined): string {
+  if (x !== "a" && x !== "b" && x !== "c") return "other";
+  return x;
+}
+function nested(x: string | undefined, y: string): string {
+  if (x === "a" || ("b" === x || x === "c")) return x;
+  if (x === "a" || x === "b" || y === "c") return x;
+  return "";
+}
 function mixed(x: string | null, y: string): string {
   if (x === "light" || y === "dark") return x;
   if (x === "light" || x === null) return x;
@@ -430,6 +439,16 @@ export class B extends define<B>()("second", { names }) {}
 export type Either = A | B;
 const selected = choice([A, B]);
 export type Selected = typeof selected.output;
+export class C extends define<C>()("third", { names }) {}
+function localComplete(s: Selected | C): number {
+    switch (s.kind) { case "first": case "second": case "third": return 1; }
+}
+function localIncomplete(s: Selected | C): number {
+    switch (s.kind) { case "first": case "second": return 1; }
+}
+function localNames(s: Selected | C) {
+    s.names.map(n => { const wrong: number = n; });
+}
 """,
             "main.ts": """\
 import type { A, Either, Selected } from "./model";
