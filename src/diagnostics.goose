@@ -932,12 +932,12 @@ fn report_catch_annotation(message: Diagnostics&, path: const u8[:], position: D
 }
 
 fn report_primitive_alias_constraint(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                     actual: u8, expected: u8) {
+                                     actual: u8, expected: u8, object: bool = false) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2344: Type '");
     append_type(message, actual);
     message.text.append("' does not satisfy the constraint '");
-    append_type(message, expected);
+    if object { message.text.append("object"); } else { append_type(message, expected); }
     message.text.append("'.\n");
 }
 

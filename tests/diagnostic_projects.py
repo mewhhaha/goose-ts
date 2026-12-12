@@ -13,6 +13,37 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "direct_generic_call_constraints": strict_project("""\
+function take<T extends object>(x: T) {}
+take(1);
+take<object>("bad");
+take<number>(2);
+take<{}>(1);
+take<string[]>([]);
+take(() => true);
+const arrow = <T extends object>(value: T) => value;
+arrow(null);
+arrow<boolean>(true);
+function pair<T, U extends T>(a: T, b: U) {}
+pair<number, string>(1, "");
+pair<number>(1, 2);
+pair<number, number>(1, "bad");
+function primitive<T extends number | string>(x: T) {}
+primitive(false);
+primitive<boolean>(true);
+function optional<T extends number>(x?: T) {}
+optional(undefined);
+optional("bad");
+"""),
+    "constructor_and_alias_constraints": strict_project("""\
+class Box<T extends object> { value!: T; }
+const a = new Box<number>();
+const b = new Box<string[]>();
+const c = new Box<{}, {}>();
+type Wrapper<T extends object> = { value: T };
+type Wrong = Wrapper<string>;
+type Right = Wrapper<number[]>;
+"""),
     "diagnostics_at_argument_position": strict_project("""\
 declare function consume(value: object): void;
 let input: boolean;

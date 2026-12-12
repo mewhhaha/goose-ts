@@ -15771,7 +15771,38 @@ fn arrow_return_argument(checker: Checker&, source: const u8[:], expressions: co
     return argument;
 }
 
-fn check_arrow_type_constraints(checker: Checker&, source: const u8[:], path: const u8[:],
+fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, call: const Expression&, annotation: Span) -> Span {
+    let nodes = checker.type_members;
+    let ordinal = type_parameter_index(source, nodes, generics, annotation);
+    let empty = Span { start: 0, end: 0 };
+    if ordinal < 0 { return empty; }
+    if ordinal < call.type_arguments { return explicit_call_type_argument(nodes, call, ordinal); }
+    var index = generics.start;
+    for i in ordinal { index = nodes[index].end; }
+    let parameter .= nodes[index];
+    if call.type_arguments > 0 && parameter.base_end < parameter.end {
+        return Span { start: parameter.base_end, end: parameter.end };
+    }
+    if index + 1 >= parameter.base_end { return empty; }
+    return Span { start: index + 1, end: parameter.base_end };
+}
+
+fn check_object_constraint(checker: Checker&, source: const u8[:], path: const u8[:],
+                           first: i64, last: i64, argument: const TypeSyntax&) -> bool {
+    if last != first + 1 || argument.kind != TypeSyntaxKind.Name || argument.keyof ||
+       argument.base_end != argument.end || argument.end != argument.argument_end { return false; }
+    let bound .= checker.type_members[first];
+    if bound.kind != TypeSyntaxKind.Name || bound.keyof || !spells(source, bound.token, "object") { return false; }
+    var actual = primitive_type(source, argument.token);
+    if actual == TYPE_UNKNOWN { actual = literal_type(source, argument.token); }
+    if actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+    seek_diagnostic(checker, source, argument.token.start);
+    report_primitive_alias_constraint(checker.diagnostics, path, checker.position, actual, TYPE_UNKNOWN, true);
+    checker.failed = true;
+    return true;
+}
+
+fn check_call_type_constraints(checker: Checker&, source: const u8[:], path: const u8[:],
                                 declarations: const Declaration[:], generic: Span, call: Expression) -> bool {
     var parameter = generic.start;
     var argument = call.type_start;
@@ -15779,11 +15810,12 @@ fn check_arrow_type_constraints(checker: Checker&, source: const u8[:], path: co
     while parameter < generic.end && argument < call.type_end {
         let type_parameter = checker.type_members[parameter];
         let type_argument = checker.type_members[argument];
-        let constraint = parameter + 1;
-        if constraint < type_parameter.base_end &&
-           primitive_constraint(source, checker.type_members, constraint, type_parameter.base_end) {
-            let expected = resolve_annotation(checker, source, declarations, checker.type_members,
-                                              constraint, type_parameter.base_end);
+        var bound = Span { start: parameter + 1, end: type_parameter.base_end };
+        let ordinal = type_parameter_index(source, checker.type_members, generic, bound);
+        if ordinal >= 0 { bound = explicit_call_type_argument(checker.type_members, call, ordinal); }
+        if check_object_constraint(checker, source, path, bound.start, bound.end, type_argument) { return true; }
+        if bound.start < bound.end && primitive_constraint(source, checker.type_members, bound.start, bound.end) {
+            let expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
             let actual = resolve_annotation(checker, source, declarations, checker.type_members,
                                             argument, type_argument.argument_end);
             if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
@@ -17082,6 +17114,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var parameter_count = 0;
     var minimum_arguments = 0;
     var local_signature = false;
+    var local_generics = Span { start: 0, end: 0 };
     var handled_callee = false;
     var async_function = false;
     var generator = false;
@@ -17195,6 +17228,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     let callee_declaration = if paired >= 0 && !call.construct { paired as i64 } else { local as i64 };
                     let target, mismatch = resolve_local_overload(checker, source, declarations, expressions, owner, call, callee_declaration);
                     let function .= declarations[target];
+                    if mismatch.offset < 0 && ((call.construct && function.class_declaration) ||
+                       (!call.construct && function.function_declaration)) && function.generic_count > 0 {
+                        local_generics = Span { start: function.generic_start, end: function.generic_end };
+                    }
                     if mismatch.offset >= 0 {
                         if report { report_overload_mismatch(checker, source, path, mismatch); }
                         handled_callee = true;
@@ -17498,7 +17535,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         async_function = signature.asynchronous;
         generator = signature.generator;
     }
-    let generic_signature = arrow_signature_known || (construct_type.marker >= 0 && !construct_type.abstract) ||
+    let local_generic = local_generics.start < local_generics.end;
+    if local_generic {
+        arrow_generic = local_generics;
+        var at = local_generics.start;
+        while at < local_generics.end {
+            let parameter .= checker.type_members[at];
+            if parameter.base_end == parameter.end { minimum_arrow_types += 1; }
+            at = parameter.end;
+        }
+    }
+    let generic_signature = local_generic || arrow_signature_known || (construct_type.marker >= 0 && !construct_type.abstract) ||
                             (imported_construct && !imported_constructor.abstract);
     let invalid_arrow_types = generic_signature && generic_count > 0 && call.type_arguments > 0 &&
                               (call.type_arguments < minimum_arrow_types || call.type_arguments > generic_count);
@@ -17601,7 +17648,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             invalid_arrow_constraint = if imported_construct {
                 check_imported_constructor_constraints(checker, source, path, declarations, call,
                                                        imported_constructor.generic_parameters)
-            } else { check_arrow_type_constraints(checker, source, path, declarations, arrow_generic, call) };
+            } else { check_call_type_constraints(checker, source, path, declarations, arrow_generic, call) };
         }
         if invalid_arrow_types {
             report_generic_call_argument_count(checker.diagnostics, path, position, minimum_arrow_types, generic_count,
@@ -18012,6 +18059,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         let parameter = checker.constructor_generic_parameters[imported_constructor.generic_parameters.start + selected];
                         expected = imported_constructor_type(checker, source, declarations, call, parameter, selected, false);
                     }
+                }
+            }
+            if !rest_argument && (local_generic || arrow_signature_known) && generic_count > 0 {
+                var annotation = context;
+                if arrow_signature_known && arrow_parameter_index >= 0 {
+                    let parameter .= expressions[arrow_parameter_index];
+                    annotation = Span { start: parameter.left, end: parameter.alternate };
+                }
+                let bound = call_parameter_bound(checker, source, arrow_generic, call, annotation);
+                if bound.start < bound.end && (primitive_constraint(source, checker.type_members, bound.start, bound.end) ||
+                   (bound.start + 1 == bound.end && spells(source, checker.type_members[bound.start].token, "object"))) {
+                    context = bound;
+                    expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
+                    if local_signature { allows_undefined = checker.parameters[slot].optional; }
                 }
             }
             if !rest_argument && expected != TYPE_UNKNOWN && local_signature && checker.parameters[slot].default_value >= 0 {
@@ -31682,6 +31743,7 @@ fn check_alias_arguments(checker: Checker&, source: const u8[:], path: const u8[
 
 fn check_primitive_alias_constraint(checker: Checker&, source: const u8[:], path: const u8[:],
                                     start: i64, end: i64, argument: TypeSyntax) -> bool {
+    if check_object_constraint(checker, source, path, start, end, argument) { return true; }
     if start >= end || argument.kind != TypeSyntaxKind.Name || argument.end != argument.base_end ||
        argument.keyof || !primitive_constraint(source, checker.type_members, start, end) { return false; }
     let actual = primitive_type(source, argument.token);
