@@ -8535,6 +8535,15 @@ recursive fn imported_array_element_properties(checker: Checker&, source: const 
             return element;
         }
         let callee .= expressions[ungroup(expressions, expression.left)];
+        if !awaited && callee.kind == ExpressionKind.Leaf && callee.token.kind == TokenKind.Identifier &&
+           contains(checker.symbols, source[callee.token.start..callee.token.end]) {
+            let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, target);
+            if first < last {
+                let element = array_element_annotation(checker, source, first, last);
+                let fields = imported_type_reference(checker, source, element, false, true).properties;
+                if fields.start < fields.end { return ArrayElementProperties { fields: fields }; }
+            }
+        }
         if !awaited && copies_array_input(checker, source, declarations, expressions, owner, expression, callee) {
             return imported_array_element_properties(checker, source, declarations, expressions, owner, expressions[expression.right].left, limit);
         }
@@ -9296,16 +9305,31 @@ recursive fn imported_annotated_expression(checker: Checker&, source: const u8[:
         }
         let bound = min(limit, token.start);
         let local = local_reference(checker, index);
+        var array_source = -1;
         if local >= 0 {
             let binding .= checker.locals[local];
             if binding.binding_source >= 0 && !binding.mutable && binding.type_start == binding.type_end &&
-               expression_start(expressions, binding.binding_source) < bound &&
                entry_binding_position(source, expressions, binding.binding_root, name, expressions.len) >= 0 {
-                let shape = imported_array_element_properties(checker, source, declarations, expressions, owner, binding.binding_source, bound);
-                if shape.fields.start < shape.fields.end {
-                    return CallbackParameter { properties: shape.fields, discriminant: shape.discriminant,
-                                           literal_fallback: shape.literal_fallback };
+                array_source = binding.binding_source;
+            } else if binding.iteration_source >= 0 && !binding.property_iteration && !binding.mutable &&
+                      binding.type_start == binding.type_end && binding.binding_root < 0 {
+                array_source = binding.iteration_source;
+            }
+        } else if checker.has_module_const_bindings && find_parameter(checker, source, declarations[owner], name) < 0 {
+            let symbol = get(checker.symbols, name);
+            if symbol != null {
+                let binding .= declarations[symbol];
+                if binding.binding_leaf && binding.type_start == binding.type_end && spells(source, binding.keyword, "const") &&
+                   entry_binding_position(source, expressions, binding.binding_pattern, name, expressions.len) >= 0 {
+                    array_source = binding.initializer;
                 }
+            }
+        }
+        if array_source >= 0 && expression_start(expressions, array_source) < bound {
+            let shape = imported_array_element_properties(checker, source, declarations, expressions, owner, array_source, bound);
+            if shape.fields.start < shape.fields.end {
+                return CallbackParameter { properties: shape.fields, discriminant: shape.discriminant,
+                                           literal_fallback: shape.literal_fallback };
             }
         }
         if checker.has_object_rest_bindings && selected.len > 0 {
@@ -37496,7 +37520,11 @@ fn publish_exported_array_properties(program: Program&, checker: Checker&, file_
     }
     let binding, tuple = publish_binding_properties(program, checker, source, checker.declarations,
                                                     program.parsed[file_id].source.start, element, active, properties);
-    if !tuple { member.array_element_properties = binding; }
+    if !tuple {
+        // A projected type from another module already has published fields.
+        member.array_element_properties = if binding.start < binding.end { binding }
+            else { imported_type_reference(checker, source, element, false, true).properties };
+    }
 }
 
 fn exported_object_annotation(checker: Checker&, source: const u8[:], index: i64) -> Span {

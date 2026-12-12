@@ -2208,6 +2208,44 @@ function run(value: Shape) {
 """,
         },
     ),
+    "projected_array_function_bindings": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "builder.d.ts": """\
+interface Box<T> { readonly output: T }
+interface Entry<F extends Record<string, Box<unknown>>> {
+    readonly output: { readonly [K in keyof F]: F[K]["output"] };
+}
+export declare const text: Box<string>;
+export declare function record<F extends Record<string, Box<unknown>>>(fields: F): Entry<F>;
+export declare function list<B extends Box<unknown>>(item: B): Box<ReadonlyArray<B["output"]>>;
+""",
+            "model.ts": """\
+import { text, record, list } from "./builder";
+const row = record({ items: list(record({ name: text })) });
+export type Row = typeof row.output;
+""",
+            "rows.ts": """\
+import type { Row } from "./model";
+export function rows(): Row[] { return []; }
+""",
+            "main.ts": """\
+import type { Row } from "./model";
+import { rows } from "./rows";
+declare function direct(): Row[];
+const [first] = rows();
+first?.items.map(x => { const bad: number = x.name; });
+const [, second] = direct();
+second.items.map(x => { const bad: number = x.name; });
+for (const row of rows()) row.items.map(x => { const bad: number = x.name; });
+rows()[0]?.items.map(x => { const bad: number = x.name; });
+direct()[0]?.items.map(x => { const bad: number = x.name; });
+rows().map(row => row.items.map(x => { const ok: string = x.name; }));
+""",
+        },
+    ),
     "mapped_record_tagged_union_flow": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
