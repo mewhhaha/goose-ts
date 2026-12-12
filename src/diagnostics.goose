@@ -1854,8 +1854,8 @@ fn report_bigint_unary_plus(message: Diagnostics&, path: const u8[:], position: 
     message.text.append("TS2736: Operator '+' cannot be applied to type 'bigint'.\n");
 }
 
-fn report_bigint_operator(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                          operator: const u8[:], left: const u8[:], right: const u8[:]) {
+fn report_incompatible_operator(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                                operator: const u8[:], left: const u8[:], right: const u8[:]) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2365: Operator '");
     message.text.append(operator);

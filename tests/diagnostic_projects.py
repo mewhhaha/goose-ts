@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "loose_arithmetic_nulls": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
+            "main.ts": 'const a = 1 + null; const b = true + undefined; const s = "x" + null;\n',
+        },
+    ),
+    "arithmetic_operand_checks": strict_project("""\
+const a: string = false * 2;
+const b: string = 1 - "a";
+const c = "wrong" ** false;
+const d = 2 % `abc${1}`;
+const e: string = [1] - [2];
+const f = 1 - new Date();
+const g = 1 / null;
+const h = false * 2n;
+const i = true + 1;
+const j: string = "s" < 1;
+const k: string = true + "x";
+const l: boolean = 1 < 2n;
+const m: number = 4 - 1;
+"""),
     "group_by_callbacks": strict_project("""\
 interface Row { id: number }
 declare const rows: Set<Row>;

@@ -18524,7 +18524,7 @@ fn check_bigint_operator(checker: Checker&, source: const u8[:], path: const u8[
     let left_name = bigint_operand_name(source, expressions, left, left_types, show_literals);
     let right_name = bigint_operand_name(source, expressions, right, right_types, show_literals);
     seek_diagnostic(checker, source, expression_start(expressions, left));
-    report_bigint_operator(checker.diagnostics, path, checker.position, operator, left_name, right_name);
+    report_incompatible_operator(checker.diagnostics, path, checker.position, operator, left_name, right_name);
     checker.failed = true;
 }
 
@@ -25820,27 +25820,29 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         return TYPE_BOOLEAN;
     }
-    if expression.kind == ExpressionKind.Binary && spells(source, token, "**") {
-        if report {
-            check_arithmetic_operand(checker, source, path, expressions, expression.left, left, 2362);
-            if left == TYPE_UNKNOWN {
-                check_unknown_receiver(checker, source, path, declarations, expressions, owner, expression.left);
-            }
-        }
-        let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
-        if report {
-            if mixed_bigint(left, right) {
-                check_bigint_operator(checker, source, path, expressions, expression.left, expression.right, left, right, "**");
-            } else {
-                check_arithmetic_operand(checker, source, path, expressions, expression.right, right, 2363);
-                if right == TYPE_UNKNOWN {
-                    check_unknown_receiver(checker, source, path, declarations, expressions, owner, expression.right);
-                }
-            }
-        }
-        return if left == TYPE_BIGINT && right == TYPE_BIGINT { TYPE_BIGINT } else { TYPE_NUMBER };
-    }
     return check_binary_right(checker, source, path, declarations, expressions, owner, expression, report, left);
+}
+
+fn check_numeric_operand(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         index: i64, types: u8, code: i64) {
+    let expressions = checker.expressions;
+    if types == TYPE_UNKNOWN {
+        let value = ungroup(expressions, index);
+        let node .= expressions[value];
+        if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array || node.kind == ExpressionKind.Arrow ||
+           node.token.kind == TokenKind.RegExp || standard_assignment_source(checker, source, owner, value).len > 0 ||
+           declared_object_source(checker, source, owner, value) {
+            seek_diagnostic(checker, source, expression_start(expressions, index));
+            report_arithmetic_operand(checker.diagnostics, path, checker.position, code);
+            checker.failed = true;
+        }
+        return;
+    }
+    // Nullability is reported at the operand before testing its remaining constituents.
+    let defined = types & ~TYPE_NULLISH;
+    if defined != 0 && (defined & ~(TYPE_NUMBER | TYPE_BIGINT | TYPE_NEVER)) != 0 {
+        check_arithmetic_operand(checker, source, path, expressions, index, defined, code);
+    }
 }
 
 recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -25879,6 +25881,24 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
         }
     }
     let unsigned_shift = spells(source, token, ">>>");
+    let numeric = precedence >= PRECEDENCE_MULTIPLICATIVE || spells(source, token, "-");
+    if numeric {
+        if report {
+            check_numeric_operand(checker, source, path, owner, expression.left, left, 2362);
+            check_numeric_operand(checker, source, path, owner, expression.right, right, 2363);
+        }
+        let a = left & ~TYPE_NULLISH;
+        let b = right & ~TYPE_NULLISH;
+        if a == TYPE_BIGINT || b == TYPE_BIGINT {
+            if a == TYPE_UNKNOWN || b == TYPE_UNKNOWN || a == b { return TYPE_BIGINT; }
+            if report {
+                check_bigint_operator(checker, source, path, expressions, expression.left, expression.right,
+                                      a, b, source[token.start..token.end]);
+            }
+            return TYPE_UNKNOWN;
+        }
+        return TYPE_NUMBER;
+    }
     if (bitwise || precedence >= PRECEDENCE_SHIFT) &&
        (mixed_bigint(left, right) || (unsigned_shift && left == TYPE_BIGINT && right == TYPE_BIGINT)) {
         if report {
@@ -25907,14 +25927,30 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     if spells(source, token, "+") && (left == TYPE_STRING || right == TYPE_STRING) {
         return TYPE_STRING;
     }
+    if precedence == PRECEDENCE_RELATIONAL || spells(source, token, "+") {
+        let relational = precedence == PRECEDENCE_RELATIONAL;
+        let a = left & ~TYPE_NULLISH;
+        let b = right & ~TYPE_NULLISH;
+        let primitives = TYPE_NUMBER | TYPE_BOOLEAN | TYPE_STRING | TYPE_BIGINT | TYPE_VOID;
+        if report && (a & primitives) != 0 && (b & primitives) != 0 && (a & (a - 1)) == 0 && (b & (b - 1)) == 0 &&
+           (if relational { a != b && !mixed_bigint(a, b) } else { ((a | b) & (TYPE_BOOLEAN | TYPE_VOID)) != 0 }) {
+            seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+            report_incompatible_operator(checker.diagnostics, path, checker.position, source[token.start..token.end],
+                                         primitive_name(a), primitive_name(b));
+            checker.failed = true;
+        }
+        if relational { return TYPE_BOOLEAN; }
+        if report && !checker.strict_null_checks && ((left | right) & TYPE_NULLISH) != 0 &&
+           left != TYPE_UNKNOWN && right != TYPE_UNKNOWN && (left & (left - 1)) == 0 && (right & (right - 1)) == 0 {
+            let l = bigint_operand_name(source, expressions, expression.left, left, true);
+            let r = bigint_operand_name(source, expressions, expression.right, right, true);
+            seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+            report_incompatible_operator(checker.diagnostics, path, checker.position, "+", l, r);
+            checker.failed = true;
+        }
+    }
     if left == TYPE_UNKNOWN || right == TYPE_UNKNOWN {
         return TYPE_UNKNOWN;
-    }
-    if precedence <= PRECEDENCE_RELATIONAL {
-        if precedence == PRECEDENCE_RELATIONAL && mixed_bigint(left, right) { return TYPE_BOOLEAN; }
-        let comparable = left == right || left == TYPE_NEVER || right == TYPE_NEVER;
-        if !comparable { return TYPE_UNKNOWN; }
-        return TYPE_BOOLEAN;
     }
     if left == TYPE_BIGINT || right == TYPE_BIGINT {
         if left == TYPE_BIGINT && right == TYPE_BIGINT { return TYPE_BIGINT; }
