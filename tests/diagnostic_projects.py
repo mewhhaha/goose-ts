@@ -13,6 +13,37 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "generic_property_access": strict_project("""\
+function read<T>(x: T) {
+    x.missing;
+    x.toString();
+    x?.missing;
+    x!.missing;
+    if (x != null) {
+        x.toString();
+        x.bad;
+    }
+    if (Array.isArray(x)) return x.length;
+    if (typeof x === "object" && x !== null && "field" in x) return x.field;
+}
+function known<T extends { value: string }>(x: T) {
+    const invalid = x.other;
+    return x.value;
+}
+function maybe<T>(x: T | undefined) { return x.value; }
+function checked<T>(x: T) {
+    const alias = x;
+    alias.bad;
+    if (x !== null) x.name;
+    if (x !== undefined) x.name;
+    if (x !== null && x !== undefined) x.name;
+    if (typeof x === "object" && x !== null) {
+        x.toString();
+        x.bad;
+    }
+}
+const inferred = <T>(x: T) => x.name;
+"""),
     "awaited_factory_instance": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

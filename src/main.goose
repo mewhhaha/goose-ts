@@ -24594,9 +24594,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_nullish_access(checker, source, path, declarations, expressions, owner, expression.left, root, left,
                                      receiver_annotation);
             }
-            if expression.kind == ExpressionKind.Property && (left != TYPE_UNKNOWN ||
-               (root_kind == ExpressionKind.Leaf && checker.generic_start < checker.generic_end)) {
+            if expression.kind == ExpressionKind.Property && left != TYPE_UNKNOWN {
                 check_primitive_member(checker, source, path, owner, root, left & ~TYPE_NULLISH, token);
+            } else if expression.kind == ExpressionKind.Property && binding == UnknownBindingType.Other && !narrowed_result &&
+                      (checker.generic_start < checker.generic_end || checker.enclosing_class_generics.start < checker.enclosing_class_generics.end ||
+                       (checker.arrow_scopes.len > 0 && checker.arrow_scopes[checker.arrow_scopes.len - 1].generic_start <
+                                                        checker.arrow_scopes[checker.arrow_scopes.len - 1].generic_end)) {
+                check_parameter_member(checker, source, path, owner, root, token, expression.optional);
             }
         }
         let receiver = if expression.optional { left & ~TYPE_NULLISH } else { left };

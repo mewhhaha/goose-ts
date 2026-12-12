@@ -50,23 +50,106 @@ fn primitive_enum_display(checker: Checker&, source: const u8[:], owner: i64, re
     return true;
 }
 
+fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          root: i64, token: Token, optional: bool) {
+    let expressions = checker.expressions;
+    let asserted = expressions[root].kind == ExpressionKind.NonNullAssertion;
+    let receiver = if asserted { ungroup(expressions, expressions[root].left) } else { root };
+    let node .= expressions[receiver];
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return; }
+    var first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
+    var origin = receiver;
+    if first == last && initial >= 0 {
+        origin = ungroup(expressions, initial);
+        if expressions[origin].kind != ExpressionKind.Leaf || expressions[origin].token.kind != TokenKind.Identifier { return; }
+        first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, origin);
+    }
+    if first >= last { return; }
+    // Contextually typed callbacks may refer to a generic signature whose
+    // parameter was instantiated by another argument at the call site.
+    let subject = expressions[origin].token;
+    let formal = arrow_parameter(checker, source, expressions, owner, source[subject.start..subject.end]);
+    if formal >= 0 && expressions[formal].left == expressions[formal].alternate { return; }
+    let annotation = Span { start: first, end: last };
+    let nullable = checker.type_members[first].end < last;
+    let selected = if nullable { nonnull_union_constituent(checker, source, annotation) } else { annotation };
+    if selected.start + 1 != selected.end { return; }
+    let parameter = assignment_type_parameter(checker, source, selected.start, selected.end);
+    if parameter < 0 { return; }
+    let constraint = Span { start: parameter + 1, end: checker.type_members[parameter].base_end };
+    let name = source[token.start..token.end];
+    var unconstrained = constraint.start == constraint.end;
+    if !unconstrained {
+        let head .= checker.type_members[constraint.start];
+        let primitive = resolve_annotation(checker, source, checker.declarations, checker.type_members, constraint.start, constraint.end);
+        if primitive != TYPE_UNKNOWN {
+            check_primitive_member(checker, source, path, owner, receiver, primitive & ~TYPE_NULLISH, token, constraint);
+            return;
+        }
+        if head.kind == TypeSyntaxKind.Object && head.end == constraint.end {
+            let presence, _ = object_property_presence(checker, source, checker.declarations, constraint, name, 12);
+            if presence != PropertyPresence.Missing { return; }
+        } else {
+            if head.kind != TypeSyntaxKind.Name || head.keyof || constraint.start + 1 != constraint.end { return; }
+            unconstrained = spells(source, head.token, "unknown") || spells(source, head.token, "any");
+            if !unconstrained && !spells(source, head.token, "object") { return; }
+        }
+    }
+    // An instanceof guard, user predicate or property test can introduce
+    // members beyond those guaranteed by the type parameter's constraint.
+    var defined = optional || asserted || nullable;
+    var possible = TYPE_NULLISH;
+    var intersection = false;
+    var object_guard = false;
+    let sources: i64[2] = [receiver, origin];
+    for i in sources.len {
+        if i > 0 && origin == receiver { break; }
+        let index = sources[i];
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+        if slot < 0 { continue; }
+        let fact = flow_at(checker, slot, index);
+        if fact.array || fact.class_origin >= 0 || fact.discriminant >= 0 { return; }
+        var current = fact.value;
+        while current >= 0 {
+            let flow .= checker.flow_values[current];
+            // Narrowings before a branch join need not hold on both paths.
+            if flow.kind == FlowValueKind.Join { break; }
+            if flow.kind != FlowValueKind.Narrow || flow.right != -1 || flow.guarded_key >= 0 { return; }
+            if flow.structural {
+                if flow.mask != TYPE_NULL { return; }
+                object_guard = true;
+                possible &= TYPE_NULL;
+            } else if (flow.mask & TYPE_NULLISH) == 0 {
+                defined = true;
+                intersection = false;
+            } else if flow.mask == (TYPE_ALL & ~TYPE_NULL) || flow.mask == (TYPE_ALL & ~(TYPE_UNDEFINED | TYPE_VOID)) {
+                possible &= flow.mask;
+                intersection = true;
+            } else if (flow.mask & ~(TYPE_NULLISH | TYPE_VOID)) != 0 { return; }
+            current = flow.left;
+        }
+    }
+    let partial = if checker.strict_null_checks && unconstrained && !defined && possible != TYPE_NULLISH { possible } else { 0 };
+    if partial != 0 { report_nullish_access(checker, source, path, expressions, receiver, partial); }
+    if object_prototype_property(name) && (!unconstrained || defined || possible != TYPE_NULLISH || !checker.strict_null_checks) { return; }
+    let nonnullable = checker.strict_null_checks && defined && unconstrained && !object_guard && !intersection;
+    var display = Diagnostics {};
+    if nonnullable { display.text.append("NonNullable<"); }
+    append_token(source, checker.type_members[parameter].token, display.text);
+    if nonnullable { display.text.push('>'); }
+    else if object_guard { display.text.append(" & object"); }
+    else if intersection && checker.strict_null_checks && unconstrained { display.text.append(" & {}"); }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text);
+    checker.failed = true;
+}
+
 fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          receiver: i64, actual: u8, token: Token) {
+                          receiver: i64, types: u8, token: Token, constraint: Span = Span { start: 0, end: 0 }) {
     let name = source[token.start..token.end];
     if object_prototype_property(name) { return; }
     let expressions = checker.expressions;
     let node .= expressions[receiver];
-    var types = actual;
-    var constraint = Span { start: 0, end: 0 };
-    if types == TYPE_UNKNOWN {
-        if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return; }
-        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
-        let parameter = if first < last { assignment_type_parameter(checker, source, first, last) } else { -1 };
-        if parameter < 0 { return; }
-        constraint = Span { start: parameter + 1, end: checker.type_members[parameter].base_end };
-        if constraint.start >= constraint.end { return; }
-        types = resolve_annotation(checker, source, checker.declarations, checker.type_members, constraint.start, constraint.end);
-    }
     if types == TYPE_UNKNOWN || (types & ~(TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) != 0 { return; }
     let kinds: u8[4] = [TYPE_STRING, TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN];
     let wrappers: const u8[:][4] = ["String", "Number", "BigInt", "Boolean"];
