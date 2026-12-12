@@ -9039,14 +9039,16 @@ recursive fn imported_annotated_expression(checker: Checker&, source: const u8[:
     let initializer = if fixed_initializer >= 0 { fixed_initializer } else {
         reaching_yield_initializer(checker, source, expressions, owner, index, limit)
     };
-    let span = contextual_type_span(checker, source, first, last);
+    var span = contextual_type_span(checker, source, first, last);
     var member_fields = imported_type_reference(checker, source, span, true, true).properties;
     if member_fields.start == member_fields.end && span.start < span.end &&
        checker.type_members[span.start].end < span.end {
         let object = nonnull_union_constituent(checker, source, span);
         if object.start < object.end {
-            let resolved = contextual_type_span(checker, source, object.start, object.end);
-            member_fields = imported_type_reference(checker, source, resolved, true, true).properties;
+            // Project Pick/Omit keys from the non-nullish branch too. Access
+            // safety still uses the original annotation and flow facts.
+            span = contextual_type_span(checker, source, object.start, object.end);
+            member_fields = imported_type_reference(checker, source, span, true, true).properties;
         }
     }
     if member_fields.start == member_fields.end && selected.len > 0 &&

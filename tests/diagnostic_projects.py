@@ -13,6 +13,30 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nullable_imported_key_projection": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "model.ts": "export interface Item { title?: string; code: string; age: number }",
+            "main.ts": """\
+import type { Item } from "./model";
+function picked(item: Pick<Item, "title" | "code"> | null | undefined) {
+    if (!item) return;
+    const wrong: number = item.code;
+    (item.title ?? "").split("/").filter(part => {
+        const valid: string = part;
+        const bad: number = part;
+        return true;
+    });
+}
+function omitted(item: undefined | Omit<Item, "age">) {
+    const unsafe = item.code;
+    if (item) { const wrong: boolean = item.code; }
+}
+""",
+        },
+    ),
     "intl_format_callback_types": strict_project("""\
 function parts(date: Date, formatter: Intl.DateTimeFormat) {
     const text = formatter.format(date);
