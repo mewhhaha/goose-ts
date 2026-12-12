@@ -208,6 +208,14 @@ function invalidMeta() { return new.targ; }
 """),
     "anonymous_nondefault_class": strict_project("export class extends Object {}\n"),
     "missing_interface_name": strict_project("interface {}\n"),
+    "missing_function_parameters": strict_project("function* values { yield 1; }\n"),
+    "template_missing_substitution_close": strict_project("const value = `count: ${count"),
+    "template_module_names": strict_project("declare module `plain` {}\ndeclare module `mod${2}` {}\n"),
+    "template_property_recovery": strict_project("""\
+const a = { ok: `a${123}`, `k`: 42 };
+const b = { `abc${123}def`: true };
+const c = { [`x`]: 1 };
+"""),
     "missing_export_modifier": strict_project("default function () {}\n"),
     "invalid_enum_members": strict_project("enum E { , first,, second third }\n"),
     "invalid_export_assignment_modifiers": strict_project("var x; export declare export = x;\n"),

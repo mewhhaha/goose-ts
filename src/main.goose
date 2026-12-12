@@ -35150,7 +35150,10 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             advance_position(position, source, issue.start);
             append_diagnostic_position(message, path, position);
             message.text.append(issue.message);
-            if issue.octal.len > 0 {
+            if issue.reserved_end >= 0 {
+                message.text.append(source[issue.start..issue.reserved_end]);
+                message.text.append("' is not allowed as a variable declaration name.");
+            } else if issue.octal.len > 0 {
                 message.text.append(issue.octal);
                 message.text.append("'.");
             } else if issue.escape >= 0 {

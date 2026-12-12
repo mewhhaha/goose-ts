@@ -418,6 +418,7 @@ struct ParseIssue {
     message: const u8[:],
     octal: const u8[:] = "",
     escape: i64 = -1,
+    reserved_end: i64 = -1,
 }
 
 root struct Parser {
@@ -1286,7 +1287,10 @@ recursive fn parse_template(parser: Parser&, source: const u8[:], first: Token, 
         scan_next(parser, source, end);
         if !substitution { break; }
         let value = parse_sequence(parser, source);
-        if value < 0 || !spells(source, parser.current, "}") { return -1; }
+        if value < 0 { return -1; }
+        if !spells(source, parser.current, "}") {
+            return syntax_error(parser, parser.current.start, "TS1005: '}' expected.");
+        }
         parser.expressions[chunk].left = value;
         start = parser.current.start;
         at = parser.current.end;
@@ -1616,6 +1620,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         var trailing_comma = false;
         var object_spread = false;
         while !spells(source, parser.current, "}") {
+            if spells(source, parser.current, "`") { break; }
             var name = advance(parser, source);
             let line_break = name.line_break;
             if (spells(source, name, "public") || spells(source, name, "private") || spells(source, name, "protected")) &&
@@ -1709,13 +1714,16 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             advance(parser, source);
             trailing_comma = spells(source, parser.current, "}");
         }
-        if !spells(source, parser.current, "}") {
+        let multiline = starts_multiline || parser.current.line_break;
+        if spells(source, parser.current, "`") {
+            // End the object here so the postfix parser consumes the complete
+            // template, including any substitutions, as a tagged expression.
+            recover_syntax(parser, "TS1136: Property assignment expected.");
+        } else if !spells(source, parser.current, "}") {
             return syntax_error(parser, parser.current.start, if parser.current.kind == TokenKind.End {
                 "TS1005: '}' expected."
             } else { "TS1005: ',' expected." });
-        }
-        let multiline = starts_multiline || parser.current.line_break;
-        advance(parser, source);
+        } else { advance(parser, source); }
         left = add_expression(parser, Expression {
             kind: ExpressionKind.Object, token: first, left: head, object_spread: object_spread,
             multiline: multiline, trailing_comma: trailing_comma,
@@ -3011,6 +3019,19 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
         let start = parser.current.start;
         binding.initializer = parse_expression(parser, source, 1, !for_initializer);
         if binding.initializer < 0 { return binding, false; }
+        if spells(source, parser.current, ":") {
+            recover_syntax(parser, "TS1005: ',' expected.");
+            advance(parser, source);
+            let next = parser.current;
+            if next.kind != TokenKind.Identifier {
+                recover_syntax(parser, "TS1134: Variable declaration expected.");
+            } else if reserved_binding_name(source[next.start..next.end]) {
+                parser.recovered.push(ParseIssue { start: next.start, message: "TS1389: '", reserved_end: next.end });
+            }
+            if next.kind == TokenKind.Identifier || next.kind == TokenKind.String || next.kind == TokenKind.Number {
+                advance(parser, source);
+            }
+        }
         if ambient {
             if !spells(source, keyword, "const") || binding.type_start < binding.type_end {
                 parser.grammar.push(GrammarIssue { start: start, code: 1039 });
@@ -4060,7 +4081,10 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     parser.class_static_block = false;
     declaration.function_declaration = true;
     if !parse_declaration_type_parameters(parser, source, declaration) { return false; }
-    if !spells(source, parser.current, "(") { return false; }
+    if !spells(source, parser.current, "(") {
+        syntax_error(parser, parser.current.start, "TS1005: '(' expected.");
+        return false;
+    }
     advance(parser, source);
     declaration.parameter_start = parser.parameters.len;
     declaration.local_start = parser.locals.len;
@@ -5063,7 +5087,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
                                (scan_spells(source, first.end, "class") || scan_spells(source, first.end, "interface"));
     let quoted_module = if spells(source, first, "module") {
         let next = scan(source, first.end);
-        next.kind == TokenKind.String && !next.line_break
+        (next.kind == TokenKind.String || spells(source, next, "`")) && !next.line_break
     } else { false };
     var type_alias = false;
     if spells(source, first, "type") {
@@ -5163,7 +5187,17 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
     }
     let unnamed_class = spells(source, keyword, "class") && (spells(source, parser.current, "{") ||
                         spells(source, parser.current, "<") || heritage_clause(source, parser.current));
-    let name = if unnamed_class { keyword } else { advance(parser, source) };
+    var name = if unnamed_class { keyword } else { advance(parser, source) };
+    if spells(source, keyword, "module") && spells(source, name, "`") {
+        parser.recovered.push(ParseIssue { start: name.start,
+            message: "TS1443: Module declaration names may only use ' or \" quoted strings." });
+        var chunk = parse_template(parser, source, name);
+        if chunk >= 0 {
+            while parser.expressions[chunk].right >= 0 { chunk = parser.expressions[chunk].right; }
+            name.kind = TokenKind.String;
+            name.end = parser.expressions[chunk].token.end;
+        }
+    }
     var declaration = Declaration {
         keyword: keyword, name: name, type_start: parser.type_members.len,
         type_end: parser.type_members.len, alias: spells(source, keyword, "type"),
@@ -5567,7 +5601,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
     if spells(source, parser.current, ";") {
         advance(parser, source);
     } else if parser.current.kind != TokenKind.End && !parser.current.line_break &&
-              !((parser.global_augmentation || parser.namespace_body) && spells(source, parser.current, "}")) {
+              !((parser.global_augmentation || parser.namespace_body || parser.recovered.len > 0) && spells(source, parser.current, "}")) {
         return declaration, false;
     }
     parser.continuing_list = false;
