@@ -13,6 +13,14 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "module_initializer_const_guards": strict_project("""\
+declare const value: string | undefined;
+declare function consume(input: string): string;
+export const safe = typeof value === "undefined" ? "" : (consume(value) ?? "");
+export const other = value !== undefined ? consume(value) : "";
+export const invalid = typeof value === "undefined" ? consume(value) : consume(value);
+export const after = consume(value);
+"""),
     "delegated_local_iterator_result": strict_project("""\
 interface Result { rows: string[] }
 declare function create(): Generator<never, Result, unknown>;

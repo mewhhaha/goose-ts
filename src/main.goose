@@ -49194,7 +49194,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
     }
     let prepare_module = checker.module_evolving_start >= 0 || module_assertion_flow || checker.module_assignment_flow ||
-                         file_variable_scope >= 0;
+                         checker.module_const_unions || file_variable_scope >= 0;
     if parsed.has_flow { publish_flow_queries(program, checker, source, parsed.source.start); }
     for index in declarations.len {
         let declaration .= declarations[index];
