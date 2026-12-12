@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nonprimitive_scalar_targets": strict_project("""\
+declare const source: object;
+let flag = true;
+flag = source;
+function use(value: object): number { return value; }
+declare function consume(value: string): void;
+consume(source);
+consume({ name: "test" });
+const one: 1 = source;
+const union: string | number = source;
+const literal: "ok" = ["ok"];
+const mixed: number = [0, "hello"];
+const empty: boolean = [];
+const numericKey: string = { "0": "hello" };
+const allowed: object = [1, 2];
+"""),
     "invalid_string_and_template_escapes": strict_project(r"""
 const text = "\u{110000}\x1\u{}\u{35";
 const value = `\u{10ffff}\u00${1}\xA${0}\u{fffffff}`;

@@ -1168,11 +1168,8 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     if actual == TYPE_UNKNOWN {
         let index = ungroup(checker.expressions, value);
         let node .= checker.expressions[index];
-        if node.kind == ExpressionKind.Array && target.array { return false; } // checked element by element
-        if node.kind == ExpressionKind.Array {
-            let literal = literal_assignment_field(checker, source, index);
-            supplied = AssignmentArray { types: literal.types, array: literal.array };
-        } else if node.kind == ExpressionKind.Leaf || node.kind == ExpressionKind.TypeAssertion {
+        // Inline arrays get element checks or a single scalar-target diagnostic.
+        if node.kind == ExpressionKind.Leaf || node.kind == ExpressionKind.TypeAssertion {
             let start, end, initializer = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
             if start < end {
                 supplied = assignment_array_type(checker, source, start, end);
@@ -1344,6 +1341,94 @@ fn incompatible_string_choices(checker: Checker&, source: const u8[:], annotatio
 
 // Keep literal identity until after comparing the value against a literal
 // annotation. Widening both sides first loses errors such as "no" -> "yes".
+fn declared_object_source(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    let node .= checker.expressions[input];
+    if node.kind != ExpressionKind.Leaf && node.kind != ExpressionKind.Property &&
+       node.kind != ExpressionKind.Call && node.kind != ExpressionKind.TypeAssertion { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+    if first >= last { return false; }
+    let span = contextual_type_span(checker, source, first, last);
+    if span.end != span.start + 1 { return false; }
+    let head .= checker.type_members[span.start];
+    return head.kind == TypeSyntaxKind.Name && !head.keyof && head.end == span.end && spells(source, head.token, "object");
+}
+
+fn append_collection_source(checker: Checker&, source: const u8[:], input: i64, display: Diagnostics&) -> bool {
+    let expression .= checker.expressions[input];
+    if expression.kind == ExpressionKind.Object {
+        var item = expression.left;
+        while item >= 0 {
+            let field .= checker.expressions[item];
+            if field.left < 0 || field.alternate >= 0 || spells(source, field.token, "...") { return false; }
+            item = field.right;
+        }
+        let record = AssignmentRecord { literal: expression.left, empty_literal: expression.left < 0 };
+        return append_assignment_record(checker, source, record, display);
+    }
+    if expression.kind == ExpressionKind.Array {
+        var item = expression.left;
+        var types = TYPE_UNKNOWN;
+        while item >= 0 {
+            let field .= checker.expressions[item];
+            if field.left < 0 || spells(source, field.token, "...") { return false; }
+            let element .= checker.expressions[ungroup(checker.expressions, field.left)];
+            if element.kind != ExpressionKind.Leaf { return false; }
+            let literal = literal_type(source, element.token);
+            if literal == TYPE_UNKNOWN { return false; }
+            types |= literal;
+            item = field.right;
+        }
+        if !checker.strict_null_checks && (types & ~TYPE_NULLISH) != 0 { types &= ~TYPE_NULLISH; }
+        if types == TYPE_UNKNOWN { types = if checker.strict_null_checks { TYPE_NEVER } else { TYPE_UNDEFINED }; }
+        append_assignment_array(checker, source, display, AssignmentArray { types: types, array: true });
+        return true;
+    }
+    return false;
+}
+
+fn report_assignment_difference(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                supplied: const u8[:], expected: const u8[:], argument: bool) {
+    seek_diagnostic(checker, source, offset);
+    if argument {
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2345: Argument of type '");
+        checker.diagnostics.text.append(supplied);
+        checker.diagnostics.text.append("' is not assignable to parameter of type '");
+        checker.diagnostics.text.append(expected);
+        checker.diagnostics.text.append("'.\n");
+    } else {
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied, expected);
+    }
+    checker.failed = true;
+}
+
+fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             value: i64, offset: i64, target: Span, inferred: u8, argument: bool) -> bool {
+    var types = inferred;
+    if target.start == target.end {
+        if inferred == TYPE_UNKNOWN { return false; }
+    } else {
+        for index in target.start..target.end {
+            let part .= checker.type_members[index];
+            if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != index + 1 { return false; }
+            let kind = primitive_type(source, part.token);
+            if kind == TYPE_UNKNOWN {
+                if target.end != target.start + 1 || literal_type(source, part.token) == TYPE_UNKNOWN { return false; }
+            } else { types |= kind; }
+        }
+    }
+    let input = ungroup(checker.expressions, value);
+    let object = declared_object_source(checker, source, owner, input);
+    var supplied = Diagnostics {};
+    if object { supplied.text.append("object"); }
+    else if !append_collection_source(checker, source, input, supplied) { return false; }
+    var expected = Diagnostics {};
+    if types != TYPE_UNKNOWN { append_type(expected, types); }
+    else if !append_assignment_literal(source, checker.type_members[target.start].token, expected) { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
+    return true;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
@@ -1355,6 +1440,8 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != resolved.start + 1 { return false; }
     let single = head.end == resolved.end;
     let never = single && spells(source, head.token, "never");
+    if actual == TYPE_UNKNOWN && check_nonprimitive_source(checker, source, path, owner, value, offset,
+                                                           resolved, TYPE_UNKNOWN, argument) { return true; }
     if !never {
         if literal_type(source, head.token) == TYPE_UNKNOWN || spells(source, head.token, "null") ||
            (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
@@ -1398,17 +1485,6 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
                 if discriminant_literal_equal(source, expression.token, nodes[index].token) { return false; }
             }
         }
-    } else if never && expression.kind == ExpressionKind.Object {
-        var item = expression.left;
-        while item >= 0 {
-            let field .= checker.expressions[item];
-            if field.left < 0 || field.alternate >= 0 || spells(source, field.token, "...") { return false; }
-            item = field.right;
-        }
-        let record = AssignmentRecord { literal: expression.left, empty_literal: expression.left < 0 };
-        if !append_assignment_record(checker, source, record, supplied) { return false; }
-    } else if never && expression.kind == ExpressionKind.Array && expression.left < 0 {
-        supplied.text.append(if checker.strict_null_checks { "never[]" } else { "undefined[]" });
     } else { return false; }
     var expected = Diagnostics {};
     if never { expected.text.append("never"); }
@@ -1416,17 +1492,7 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
         if !append_assignment_literal(source, head.token, expected) { return false; }
     } else if target.start + 1 == target.end { append_token(source, nodes[target.start].token, expected.text); }
     else if !append_jsx_union_literals(checker, source, resolved, expected) { return false; }
-    seek_diagnostic(checker, source, offset);
-    if argument {
-        append_diagnostic_position(checker.diagnostics, path, checker.position);
-        checker.diagnostics.text.append("TS2345: Argument of type '");
-        checker.diagnostics.text.append(supplied.text);
-        checker.diagnostics.text.append("' is not assignable to parameter of type '");
-        checker.diagnostics.text.append(expected.text);
-        checker.diagnostics.text.append("'.\n");
-    } else {
-        report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, expected.text);
-    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
     if detail.text.len > 0 {
         checker.diagnostics.text.append("  Type '");
         checker.diagnostics.text.append(detail.text);

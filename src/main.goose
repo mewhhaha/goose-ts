@@ -26862,7 +26862,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let slot = if assigned == TYPE_UNDEFINED {
             flow_slot(checker, source, declarations[owner], expressions, target_index) - checker.locals.len
         } else { -1 };
-        if assigned == TYPE_UNKNOWN && checker.generic_start == checker.generic_end &&
+        if assigned == TYPE_UNKNOWN && start == end && target != TYPE_UNKNOWN && statement.expression >= 0 {
+            annotation_error = check_nonprimitive_source(checker, source, path, owner, statement.expression,
+                target_expression.token.start, Span { start: start, end: end }, target, false);
+        } else if assigned == TYPE_UNKNOWN && checker.generic_start == checker.generic_end &&
            checker.arrow_scopes.len == 0 {
             let context = Span { start: start, end: end };
             annotation_error = check_literal_target(checker, source, path, owner, context, statement.expression,
