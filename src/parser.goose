@@ -189,6 +189,7 @@ struct TypeSyntaxKindValues {
     ImplicitAny: TypeSyntaxKind = 44,
     AmbientEnum: TypeSyntaxKind = 45,
     AmbientEnumMember: TypeSyntaxKind = 46,
+    InvalidImport: TypeSyntaxKind = 47,
 }
 let TypeSyntaxKind = TypeSyntaxKindValues {};
 
@@ -1943,13 +1944,21 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             let query = spells(source, member, "typeof");
             if query { advance(parser, source); }
             advance(parser, source);
-            let specifier = advance(parser, source);
-            if specifier.kind != TokenKind.String { return false; }
+            let specifier = parser.current;
+            let valid = specifier.kind == TokenKind.String && !scan_spells(source, specifier.end, "|") &&
+                        !scan_spells(source, specifier.end, "&");
+            if valid { advance(parser, source); }
+            else {
+                parser.grammar.push(GrammarIssue { start: specifier.start, code: 1141 });
+                if !parse_type_members(parser, source) { return false; }
+            }
             let mode = if spells(source, parser.current, ",") { parse_import_type_options(parser, source) } else { 0 };
             if mode < 0 || !spells(source, parser.current, ")") { return false; }
             advance(parser, source);
-            parser.type_members[index].kind = if query { TypeSyntaxKind.ImportTypeQuery } else { TypeSyntaxKind.ImportType };
-            parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.ImportSpecifier, token: specifier, arguments: mode });
+            if valid {
+                parser.type_members[index].kind = if query { TypeSyntaxKind.ImportTypeQuery } else { TypeSyntaxKind.ImportType };
+                parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.ImportSpecifier, token: specifier, arguments: mode });
+            } else { parser.type_members[index].kind = TypeSyntaxKind.InvalidImport; }
             while spells(source, parser.current, ".") {
                 if !parse_type_property(parser, source) { return false; }
             }
@@ -2451,6 +2460,24 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                     }
                 } else if property.kind != TokenKind.String && property.kind != TokenKind.Number {
                     return false;
+                }
+                if !spells(source, parser.current, "]") {
+                    kind = TypeSyntaxKind.ComputedProperty;
+                    parser.grammar.push(GrammarIssue { start: property_start, code: if interface_body { 1169 } else { 1170 } });
+                    if interface_body && spells(source, parser.current, "<") {
+                        parser.type_members[index].index_signature_start = parser.current.start;
+                    }
+                    while !spells(source, parser.current, "]") {
+                        let part = advance(parser, source);
+                        if part.kind == TokenKind.End || part.kind == TokenKind.Invalid || spells(source, part, "}") ||
+                           spells(source, part, ";") { return false; }
+                        if part.kind != TokenKind.Punctuation || part.end != part.start + 1 { continue; }
+                        let byte = source[part.start];
+                        if byte == '(' || byte == '[' || byte == '{' {
+                            let close: u8 = if byte == '(' { ')' } else if byte == '[' { ']' } else { '}' };
+                            if signature_binding_end(parser, source, close) < 0 { return false; }
+                        }
+                    }
                 }
             }
             if !spells(source, parser.current, "]") { return false; }
@@ -4984,7 +5011,13 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
             declaration.reexport = true;
             declaration.type_only_reference = spells(source, keyword, "type");
             declaration.name = advance(parser, source);
-            if declaration.name.kind != TokenKind.String { return declaration, false; }
+            if declaration.name.kind != TokenKind.String {
+                if declaration.name.kind != TokenKind.Identifier && declaration.name.kind != TokenKind.Number { return declaration, false; }
+                parser.grammar.push(GrammarIssue { start: declaration.name.start, code: 1141 });
+                declaration.reexport = false;
+                declaration.star_export = false;
+                declaration.export_end = declaration.export_start;
+            }
         }
     } else if declaration.ambient && !declaration.exported &&
               spells(source, keyword, "module") && name.kind == TokenKind.String {

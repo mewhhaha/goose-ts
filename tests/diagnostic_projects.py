@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "computed_type_member_expressions": strict_project("""\
+function key<T>() { return "key"; }
+interface Methods<T> {
+    [key<T>()](): void;
+    ["x" + "y"]: number;
+    [Symbol.iterator](): Iterator<number>;
+}
+type ObjectLiteral = { [1 + 1]: string; };
+"""),
+    "invalid_import_type_specifiers": strict_project("""\
+type First = import({ x: 12 });
+type Second = typeof import(42);
+export * from notAString;
+"""),
     "empty_type_parameters_and_trailing_variables": strict_project("""\
 class A<> { method<>() {} }
 interface I<> { fn<>(): void; }

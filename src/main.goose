@@ -31435,6 +31435,21 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         }
         if syntax.kind == TypeSyntaxKind.ComputedProperty {
             let token = syntax.token;
+            if token.kind != TokenKind.Identifier { continue; }
+            if syntax.index_signature_start >= 0 {
+                var argument = scan(source, syntax.index_signature_start + 1);
+                while argument.kind == TokenKind.Identifier {
+                    if declared_type_parameter(checker, source, source[argument.start..argument.end]) {
+                        seek_diagnostic(checker, source, argument.start);
+                        append_diagnostic_position(checker.diagnostics, path, checker.position);
+                        checker.diagnostics.text.append("TS2467: A computed property name cannot reference a type parameter from its containing type.\n");
+                        checker.failed = true;
+                    }
+                    let comma = scan(source, argument.end);
+                    if !spells(source, comma, ",") { break; }
+                    argument = scan(source, comma.end);
+                }
+            }
             let name = source[token.start..token.end];
             if !lexical_value_in_type(checker, source, token, name) &&
                !contains(checker.symbols, name) && !contains(checker.imports, name) &&
