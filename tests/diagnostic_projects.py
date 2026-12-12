@@ -13,6 +13,31 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "invalid_declaration_modifiers": strict_project("""\
+class C {
+    constructor(public static x: number, declare y: string) {}
+    static const flag = 1;
+    const: number = 1;
+}
+class SeparateFields {
+    const
+    value = 1;
+}
+interface Shape {
+    public x: number;
+    override read(): void;
+    private: boolean;
+    y: number = 1;
+}
+type Options = { readonly z: number = 2; static field: string; };
+function invalid(async x: number, accessor y: string) {}
+"""),
+    "misplaced_const_parameter": strict_project("""\
+function invalid(const parameter: number) {}
+"""),
+    "untyped_interface_initializer": strict_project("""\
+interface Invalid { value = 2; }
+"""),
     "union_and_literal_call_constraints": strict_project("""\
 function needObject<T extends object>(value: T) {}
 function needNumber<T extends number>(value: T) {}

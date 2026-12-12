@@ -358,6 +358,17 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         },
         1013 => { message.text.append("TS1013: A rest parameter or binding pattern may not have a trailing comma.\n"); },
         1014 => { message.text.append("TS1014: A rest parameter must be last in a parameter list.\n"); },
+        1070, 1090 => {
+            message.text.append(if issue.code == 1070 { "TS1070: '" } else { "TS1090: '" });
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append(if issue.code == 1070 { "' modifier cannot appear on a type member.\n" }
+                                else { "' modifier cannot appear on a parameter.\n" });
+        },
+        1242 => { message.text.append("TS1242: 'abstract' modifier can only appear on a class, method, or property declaration.\n"); },
+        1246 => { message.text.append("TS1246: An interface property cannot have an initializer.\n"); },
+        1247 => { message.text.append("TS1247: A type literal property cannot have an initializer.\n"); },
+        1248 => { message.text.append("TS1248: A class member cannot have the 'const' keyword.\n"); },
+        1275 => { message.text.append("TS1275: 'accessor' modifier can only appear on a property declaration.\n"); },
         1030 => {
             let modifier = scan(source, issue.start);
             message.text.append("TS1030: '");

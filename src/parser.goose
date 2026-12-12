@@ -749,12 +749,31 @@ fn parameter_modifier(source: const u8[:], token: Token) -> bool {
            spells(source, token, "override");
 }
 
+fn invalid_parameter_modifier(parser: Parser&, source: const u8[:], name: Token) -> bool {
+    if spells(source, name, "const") && parser.current.kind == TokenKind.Identifier {
+        parser.recovered.push(ParseIssue { start: name.start,
+            message: "TS1359: Identifier expected. 'const' is a reserved word that cannot be used here." });
+        recover_syntax(parser, "TS1005: ',' expected.");
+        return true;
+    }
+    let code = if spells(source, name, "abstract") { 1242 }
+               else if spells(source, name, "accessor") { 1275 }
+               else if spells(source, name, "static") || spells(source, name, "declare") ||
+                       spells(source, name, "export") || spells(source, name, "async") { 1090 }
+               else { return false; };
+    parser.grammar.push(GrammarIssue { start: name.start, code: code });
+    return true;
+}
+
 fn non_constructor_parameter(parser: Parser&, source: const u8[:], first: Token) -> Token {
     var name = first;
-    while parser.current.kind == TokenKind.Identifier && parameter_modifier(source, name) {
+    while parser.current.kind == TokenKind.Identifier &&
+          (parameter_modifier(source, name) || invalid_parameter_modifier(parser, source, name)) {
         name = advance(parser, source);
     }
-    if name.start != first.start { parser.grammar.push(GrammarIssue { start: first.start, code: 2369 }); }
+    if name.start != first.start && parameter_modifier(source, first) {
+        parser.grammar.push(GrammarIssue { start: first.start, code: 2369 });
+    }
     return name;
 }
 
@@ -2363,14 +2382,22 @@ recursive fn parse_index_parameters(parser: Parser&, source: const u8[:], index:
     return true;
 }
 
-recursive fn parse_property_types(parser: Parser&, source: const u8[:]) -> bool {
+recursive fn parse_property_types(parser: Parser&, source: const u8[:], interface_body: bool = false) -> bool {
     let first_property = parser.type_members.len;
+    var ended_early = false;
     var has_setters = false;
     var seen_signatures: i64[3] = [-1, -1, -1];
     let broad_keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];
     while !spells(source, parser.current, "}") {
         var property = advance(parser, source);
         let property_start = property.start;
+        while !parser.current.line_break && valid_method_name(source, parser.current) &&
+              !spells(source, property, "readonly") && (class_modifier(source, property) ||
+              spells(source, property, "accessor") || spells(source, property, "declare") || spells(source, property, "export")) {
+            if property.start == property_start { parser.grammar.push(GrammarIssue { start: property_start, code: 1070 }); }
+            property = advance(parser, source);
+        }
+        let invalid_modifier = property.start != property_start;
         let generic_call = spells(source, property, "<");
         let call_signature = generic_call || spells(source, property, "(");
         let construct_signature = spells(source, property, "new") &&
@@ -2479,7 +2506,8 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:]) -> bool 
             }
             if !parse_signature_parameters(parser, source) { return false; }
         }
-        if !setter && spells(source, parser.current, ":") {
+        let annotated = !setter && spells(source, parser.current, ":");
+        if annotated {
             advance(parser, source);
             if method >= 0 || call_signature {
                 if !parse_return_type(parser, source, if method >= 0 { method } else { index }) { return false; }
@@ -2503,6 +2531,29 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:]) -> bool 
         if call_signature || construct_signature { parser.type_members[index].base_end = end; }
         parser.type_members[index].end = end;
         has_setters = has_setters || (setter && kind == TypeSyntaxKind.ObjectProperty);
+        if kind == TypeSyntaxKind.ObjectProperty && method < 0 && spells(source, parser.current, "=") {
+            advance(parser, source);
+            if !annotated && !ended_early {
+                parser.recovered.push(ParseIssue { start: property_start, message: "TS1131: Property or signature expected." });
+                ended_early = true;
+            } else if !invalid_modifier && !ended_early {
+                parser.grammar.push(GrammarIssue { start: parser.current.start, code: if interface_body { 1246 } else { 1247 } });
+            }
+            // Keep the invalid expression's nested types out of the member list.
+            let first = parser.current.start;
+            while !spells(source, parser.current, ";") && !spells(source, parser.current, ",") &&
+                  !spells(source, parser.current, "}") {
+                if parser.current.line_break && parser.current.start != first { break; }
+                let part = advance(parser, source);
+                if part.kind == TokenKind.End || part.kind == TokenKind.Invalid { return false; }
+                if part.kind != TokenKind.Punctuation || part.end != part.start + 1 { continue; }
+                let byte = source[part.start];
+                if byte == '(' || byte == '[' || byte == '{' {
+                    let close: u8 = if byte == '(' { ')' } else if byte == '[' { ']' } else { '}' };
+                    if signature_binding_end(parser, source, close) < 0 { return false; }
+                }
+            }
+        }
         if spells(source, parser.current, ";") || spells(source, parser.current, ",") {
             advance(parser, source);
         } else if !parser.current.line_break && !spells(source, parser.current, "}") {
@@ -2548,6 +2599,7 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:]) -> bool 
             index = property.end;
         }
     }
+    if ended_early { recover_syntax(parser, "TS1128: Declaration or statement expected."); }
     advance(parser, source);
     return true;
 }
@@ -2602,7 +2654,7 @@ fn parse_interface_body(parser: Parser&, source: const u8[:]) -> bool {
     }
     if !spells(source, parser.current, "{") { return false; }
     advance(parser, source);
-    return parse_property_types(parser, source);
+    return parse_property_types(parser, source, true);
 }
 
 fn parse_ambient_type(parser: Parser&, source: const u8[:]) -> bool {
@@ -3831,13 +3883,20 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         var property = false;
         let modifier_start = name.start;
         var override_start = -1;
-        while !rest && parameter_modifier(source, name) && (parser.current.kind == TokenKind.Identifier ||
+        var property_modifier = false;
+        while !rest && (parser.current.kind == TokenKind.Identifier ||
               spells(source, parser.current, "[") || spells(source, parser.current, "{") || spells(source, parser.current, "...")) {
+            if !parameter_modifier(source, name) {
+                if !invalid_parameter_modifier(parser, source, name) { break; }
+                name = advance(parser, source);
+                continue;
+            }
+            property_modifier = true;
             property = constructor;
             if spells(source, name, "override") { override_start = modifier_start; }
             name = advance(parser, source);
         }
-        if name.start != modifier_start {
+        if property_modifier {
             if spells(source, name, "...") {
                 parser.grammar.push(GrammarIssue { start: modifier_start, code: 1317 });
                 rest = true;
@@ -4172,13 +4231,15 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         var declare_member = false;
         var declare_start = -1;
         var abstract_start = -1;
-        while (class_modifier(source, name) || spells(source, name, "accessor") ||
+        var const_member = false;
+        while (class_modifier(source, name) || spells(source, name, "accessor") || spells(source, name, "const") ||
                spells(source, name, "declare") || spells(source, name, "export")) &&
               (parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String ||
                parser.current.kind == TokenKind.Number || spells(source, parser.current, "[") ||
                spells(source, parser.current, "*") || spells(source, parser.current, "@")) {
             if parser.current.line_break &&
-               (spells(source, name, "async") || spells(source, name, "accessor") || spells(source, name, "declare")) { break; }
+               (spells(source, name, "async") || spells(source, name, "accessor") ||
+                spells(source, name, "declare") || spells(source, name, "const")) { break; }
             if static_member && spells(source, name, "static") {
                 parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
             }
@@ -4187,6 +4248,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 parser.grammar.push(GrammarIssue { start: name.start, code: 1029 });
             }
             if spells(source, name, "export") { parser.grammar.push(GrammarIssue { start: name.start, code: 1031 }); }
+            const_member = const_member || spells(source, name, "const");
             static_member = static_member || spells(source, name, "static");
             override_member = override_member || spells(source, name, "override");
             async_function = async_function || spells(source, name, "async");
@@ -4204,6 +4266,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             }
             name = advance(parser, source);
         }
+        if const_member { parser.grammar.push(GrammarIssue { start: name.start, code: 1248 }); }
         if auto_accessor { parser.has_decorator_syntax = true; }
         let generator = spells(source, name, "*");
         if generator {
