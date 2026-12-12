@@ -779,6 +779,25 @@ type Invalid = any[[]];
 type UnknownKey = any[unknown];
 type Valid = any[string | number];
 """),
+    "generator_contextual_callbacks": strict_project("""\
+type Callback = (value: string) => number;
+const items: Iterable<Callback> = [x => { const wrong: number = x; return x.length; }];
+function* callbacks(): Iterator<Callback> {
+    yield* [x => { const wrong: boolean = x; return x.length; }];
+    yield* function* () { yield y => { const wrong: number = y; return 0; }; }();
+    yield* { *[Symbol.iterator]() { yield z => { const wrong: boolean = z; return 0; }; } };
+}
+function* nested(): Generator<Iterable<Callback>> {
+    yield (function* () { yield x => { const wrong: number = x; return x.length; }; })();
+}
+type MaybeGenerator = () => (number | Generator<Callback, Callback, void>);
+declare function infer<T>(make: () => Generator<T>): void;
+infer(function* () { yield null; });
+const make: MaybeGenerator = function* () {
+    yield x => { const wrong: number = x; return 0; };
+    return y => { const wrong: boolean = y; return y.length; };
+};
+"""),
     "computed_index_callback_context": strict_project("""\
 interface Handlers {
     [name: string]: (value: string) => number;

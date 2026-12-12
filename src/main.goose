@@ -967,6 +967,7 @@ struct ArrowScope {
     generic_start: i64 = 0,
     generic_end: i64 = 0,
     contextual_start: i64 = -1,
+    generator_context: Span = Span { start: 0, end: 0 },
     contextual_types: ContextualTypeArguments = ContextualTypeArguments {},
     array_context: ArrayCallbackContext = ArrayCallbackContext {},
     imported_context: Span = Span { start: -1, end: -1 },
@@ -1879,6 +1880,7 @@ root struct Checker {
     contextual_row_scopes: i64 = 0,
     binding_function_expression: i64 = -1,
     immediate_function_expression: i64 = -1,
+    delegated_operand: i64 = -1,
     diagnostics: Diagnostics&,
     diagnostic_lines: i64[>..] = [],
     position: DiagnosticPosition = DiagnosticPosition { offset: 0, line: 1, column: 1 },
@@ -17998,8 +18000,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     if parameter_start < 0 && !handled_callee && (report || !map_signature) {
         let enclosing = checker.immediate_function_expression;
         if report && callee.kind == ExpressionKind.Arrow { checker.immediate_function_expression = callee_index; }
+        let context = if callee.kind == ExpressionKind.Arrow && callee.generator { forwarded_annotation }
+                      else { Span { start: 0, end: 0 } };
         let actual = check_expression(checker, source, path, declarations, expressions,
-                                      owner, call.left, report);
+                                      owner, call.left, report, context);
         checker.immediate_function_expression = enclosing;
         if report && !arity_known && actual != TYPE_UNKNOWN {
             seek_diagnostic(checker, source, token.start);
@@ -18393,7 +18397,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             }
         }
-        if index == 0 && (forwarded_annotation.start < forwarded_annotation.end || forwarded_callback.start >= 0) {
+        if index == 0 && !(callee.kind == ExpressionKind.Arrow && callee.generator) &&
+           (forwarded_annotation.start < forwarded_annotation.end || forwarded_callback.start >= 0) {
             context = forwarded_annotation;
             imported_context = forwarded_callback;
         }
@@ -19635,6 +19640,29 @@ fn generator_channels(checker: Checker&, source: const u8[:], annotation: Span) 
     };
 }
 
+// A callable can return a union containing an iterator. Only a unique
+// iterator branch can supply a contextual signature for its callbacks.
+fn contextual_generator_result(checker: Checker&, source: const u8[:], context: Span) -> Span {
+    let result = callable_annotation(checker, source, context.start, context.end).returns;
+    if result.start >= result.end { return context; }
+    let span = contextual_type_span(checker, source, result.start, result.end);
+    let empty = Span { start: 0, end: 0 };
+    var selected = empty;
+    var at = span.start;
+    while at < span.end {
+        let part .= checker.type_members[at];
+        if part.intersection || part.end <= at || part.end > span.end { return empty; }
+        let branch = Span { start: at, end: part.end };
+        let element = generator_channels(checker, source, branch).yielded;
+        if element.start < element.end {
+            if selected.start < selected.end { return empty; }
+            selected = branch;
+        }
+        at = part.end;
+    }
+    return selected;
+}
+
 fn check_generator_annotation(checker: Checker&, source: const u8[:], path: const u8[:],
                               declarations: const Declaration[:], annotation: Span, asynchronous: bool) {
     if annotation.start >= annotation.end { return; }
@@ -20761,6 +20789,8 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
         annotation = Span { start: function.type_start, end: function.type_end };
         asynchronous = function.async_function;
     }
+    let inferred_generator = scope >= 0 && annotation.start == annotation.end;
+    if inferred_generator { annotation = checker.arrow_scopes[scope].generator_context; }
     let channels = generator_channels(checker, source, annotation);
     let operand = expression.left;
     var yielded = TYPE_UNDEFINED;
@@ -20772,7 +20802,15 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
                 if checker.has_effect_yieldable_error && checker.effect_rules.unnecessary_fail.severity != EffectSeverity.Off {
                     check_yieldable_effect_failure(checker, source, expressions, owner, expression);
                 }
-                types = check_expression(checker, source, path, declarations, expressions, owner, operand, true);
+                let previous = checker.delegated_operand;
+                checker.delegated_operand = ungroup(expressions, operand);
+                let target = expressions[checker.delegated_operand].kind;
+                let context = if channels.yielded.start < channels.yielded.end &&
+                                 (target == ExpressionKind.Array || target == ExpressionKind.Object || target == ExpressionKind.Call) {
+                    annotation
+                } else { Span { start: 0, end: 0 } };
+                types = check_expression(checker, source, path, declarations, expressions, owner, operand, true, context);
+                checker.delegated_operand = previous;
                 let kind = if asynchronous { IterationKind.AsyncYield } else { IterationKind.Yield };
                 check_iterator_operand(checker, source, path, expressions, owner, operand, types, kind);
             }
@@ -20787,7 +20825,9 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
             yielded = check_expression(checker, source, path, declarations, expressions, owner, operand, report, channels.yielded);
         }
     }
-    if report {
+    // Unannotated generators contribute inferred yield types to their caller.
+    // Only explicit annotations constrain individual yield expressions.
+    if report && !inferred_generator {
         let expected = resolve_annotation(checker, source, declarations, checker.type_members,
                                           channels.yielded.start, channels.yielded.end);
         let actual = if checker.strict_null_checks { yielded } else { yielded & ~TYPE_NULLISH };
@@ -21929,12 +21969,18 @@ fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, 
 recursive fn check_collection_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                          declarations: const Declaration[:], expressions: const Expression[:],
                                          owner: i64, expression: const Expression&, report: bool, context: Span,
-                                         imported_object: Span, contextual_types: const ContextualTypeArguments&, array_elements: bool) {
+                                         imported_object: Span, contextual_types: const ContextualTypeArguments&, array_elements: bool,
+                                         delegated: bool) {
     var remote = imported_object;
     var object_annotation = context;
-    let element = if report && expression.kind == ExpressionKind.Array && context.start < context.end {
-        array_element_annotation(checker, source, context.start, context.end)
-    } else { Span { start: 0, end: 0 } };
+    var element = Span { start: 0, end: 0 };
+    var iterable = false;
+    if report && context.start < context.end {
+        let item, _ = iterated_element_annotation(checker, source, declarations, context, false);
+        let yielded = if delegated { generator_channels(checker, source, context).yielded } else { item };
+        iterable = yielded.start < yielded.end;
+        if expression.kind == ExpressionKind.Array { element = yielded; }
+    }
     var tuple = Span { start: 0, end: 0 };
     var indexed = Span { start: 0, end: 0 };
     if report && expression.kind == ExpressionKind.Array && context.start < context.end && element.start == element.end {
@@ -22043,6 +22089,14 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                  else { Span { start: 0, end: 0 } };
             var nested_array = false;
             if spread { property_context = Span { start: 0, end: 0 }; }
+            if iterable && member.alternate >= 0 && value.kind == ExpressionKind.ObjectMethod &&
+               checker.local_classes[value.alternate].generator {
+                let key .= expressions[ungroup(expressions, member.alternate)];
+                if key.kind == ExpressionKind.Property && !key.optional && spells(source, key.token, "iterator") &&
+                   standard_static_receiver(checker, source, declarations, expressions, owner, key.left, "Symbol") {
+                    property_context = context;
+                }
+            }
             var pick = -1;
             let simple = member.alternate < 0 && !spells(source, member.token, "...");
             let name = if simple { object_member_name(source, member.token) }
@@ -22156,7 +22210,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                       expressions[member.left].kind == ExpressionKind.Object &&
                                       property_context.start + 1 == property_context.end &&
                                       spells(source, checker.type_members[property_context.start].token, "null");
-            if report && !asserted_array && (actual != TYPE_UNKNOWN || nested_union_object) && property_context.start < property_context.end {
+            // yield* compares the iterator's element type once at the operand.
+            if report && !asserted_array && !(delegated && expression.kind == ExpressionKind.Array) &&
+               (actual != TYPE_UNKNOWN || nested_union_object) && property_context.start < property_context.end {
                 // In T[] the element and the array share a syntax node. Resolve
                 // only the prefix belonging to the current level of the literal.
                 var part = checker.type_members[property_context.start];
@@ -24855,7 +24911,8 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
             expect_result_annotation(checker, source, owner, expression, context);
         }
         if report && (context.start < context.end || imported_context.start >= 0) &&
-           forwards_contextual_callback(checker, source, expressions, owner, expression) {
+           (expressions[ungroup(expressions, expression.left)].generator ||
+            forwards_contextual_callback(checker, source, expressions, owner, expression)) {
             return check_call(checker, source, path, declarations, expressions, owner, expression, report, false,
                               EMPTY_PIPELINE_INPUT, context, imported_context);
         }
@@ -25115,6 +25172,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             first_parameter: first_parameter, expected: expected, self_name: expression.alternate,
             async_function: expression.async_function, generic_start: expression.generic_start,
             generic_end: expression.generic_end, contextual_start: contextual_start,
+            generator_context: if expression.generator && annotation.start == annotation.end && context.start < context.end {
+                contextual_generator_result(checker, source, context)
+            } else { Span { start: 0, end: 0 } },
             contextual_types: contextual_types,
             array_context: array_context,
             imported_context: callback_context,
@@ -25317,7 +25377,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     if expression.kind == ExpressionKind.Object || expression.kind == ExpressionKind.Array {
         check_collection_expression(checker, source, path, declarations, expressions, owner,
-                                    expression, report, context, imported_object, contextual_types, array_elements);
+                                    expression, report, context, imported_object, contextual_types, array_elements,
+                                    index == checker.delegated_operand);
         return TYPE_UNKNOWN;
     }
     if expression.kind == ExpressionKind.Unary && spells(source, token, "await") {
@@ -29820,6 +29881,12 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             if report {
                 if generator {
                     return_type = generator_return;
+                    if arrow && return_type.start == return_type.end {
+                        let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
+                        if !scope.immediately_called && !scope.object_receiver {
+                            return_type = generator_channels(checker, source, scope.generator_context).returned;
+                        }
+                    }
                 } else if arrow {
                     let expression .= expressions[checker.arrow_scopes[checker.arrow_scopes.len - 1].expression];
                     return_type = arrow_return_context(checker, source, statement.expression,
