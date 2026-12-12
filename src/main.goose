@@ -30028,7 +30028,7 @@ fn numeric_index_property(source: const u8[:], token: Token) -> bool {
 // heritage. Pairs from a single branch are checked at their common base.
 struct IndexBase { declaration: i64, branch: i64 }
 
-struct InheritedProperty { index: i64, branch: i64 }
+struct InheritedProperty { index: i64, branch: i64, overloaded: bool = false }
 
 fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
     let members = checker.type_members;
@@ -30067,6 +30067,8 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
                 let previous = get(properties, name);
                 if previous == null {
                     insert(properties, name, InheritedProperty { index: index, branch: current.branch });
+                } else if previous.branch < 0 && current.branch < 0 {
+                    insert(properties, name, InheritedProperty { index: index, branch: -1, overloaded: true });
                 } else if compare && previous.branch != current.branch &&
                           check_inherited_property(checker, source, path, owner, current.branch, previous, index, "") {
                     insert(reported, current.branch, true);

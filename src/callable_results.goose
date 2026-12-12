@@ -40,7 +40,7 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
 
 fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, right: i64,
                              optional_left: bool, optional_right: bool, parameter: bool,
-                             detail: Diagnostics&) -> bool {
+                             detail: Diagnostics&, method: bool = false) -> bool {
     let a = Span { start: left, end: left + 1 };
     let b = Span { start: right, end: right + 1 };
     let l = checker.type_members[left].token;
@@ -58,7 +58,8 @@ fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, 
         if optional_left && checker.strict_null_checks { from |= TYPE_UNDEFINED; }
         if optional_right && checker.strict_null_checks { to |= TYPE_UNDEFINED; }
         if signature_accepts(checker, source, a, b, from, to) ||
-           (parameter && !checker.strict_function_types && signature_accepts(checker, source, b, a, to, from)) { return false; }
+           (parameter && (method || !checker.strict_function_types) &&
+            signature_accepts(checker, source, b, a, to, from)) { return false; }
     }
     let indent = if parameter { "    " } else { "  " };
     if parameter {
@@ -90,6 +91,32 @@ fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, 
     return true;
 }
 
+fn signature_parameter_difference(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                                  expected: CallableAnnotation, minimum: i64, total: i64, count: i64,
+                                  detail: Diagnostics&, method: bool = false) -> bool {
+    if minimum > count {
+        detail.text.append("  Target signature provides too few arguments. Expected ");
+        format(detail.text, minimum);
+        detail.text.append(" or more, but got ");
+        format(detail.text, count);
+        detail.text.append(".\n");
+        return true;
+    }
+    var left = signature.parameters.start;
+    var right = expected.parameters.start;
+    for _ in min(count, total) {
+        let a .= checker.type_members[left];
+        let b .= checker.type_members[right];
+        // The caller supplies the target's arguments to the source.
+        if signature_atom_difference(checker, source, right + 1, left + 1, b.optional, a.optional, true, detail, method) {
+            return true;
+        }
+        left = a.end;
+        right = b.end;
+    }
+    return false;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64) -> bool {
     if value < 0 || target.start >= target.end || checker.type_members[target.start].kind != TypeSyntaxKind.Function { return false; }
@@ -115,28 +142,9 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
     } else {
         let minimum, total = append_simple_signature(checker, source, signature, supplied);
         if minimum < 0 { return false; }
-        if minimum > count {
-            detail.text.append("  Target signature provides too few arguments. Expected ");
-            format(detail.text, minimum);
-            detail.text.append(" or more, but got ");
-            format(detail.text, count);
-            detail.text.append(".\n");
-        } else {
-            var left = signature.parameters.start;
-            var right = expected.parameters.start;
-            for _ in min(count, total) {
-                let a .= checker.type_members[left];
-                let b .= checker.type_members[right];
-                // The caller supplies the target's arguments to the source.
-                if signature_atom_difference(checker, source, right + 1, left + 1, b.optional, a.optional, true, detail) {
-                    break;
-                }
-                left = a.end;
-                right = b.end;
-            }
-            if detail.text.len == 0 && !signature_atom_difference(checker, source, signature.returns.start,
-                expected.returns.start, false, false, false, detail) { return false; }
-        }
+        if !signature_parameter_difference(checker, source, signature, expected, minimum, total, count, detail) &&
+           !signature_atom_difference(checker, source, signature.returns.start, expected.returns.start,
+                                      false, false, false, detail) { return false; }
     }
     seek_diagnostic(checker, source, offset);
     report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, wanted.text);
