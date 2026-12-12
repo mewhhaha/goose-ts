@@ -13,6 +13,33 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "callback_value_queries": strict_project("""\
+function original(a: number, b: string) {}
+const copy: typeof original = (a, b) => {
+    const text: string = a;
+    const wrong: number = b;
+};
+declare const source: (k: boolean) => number;
+const checked = ((k) => { const s: string = k; return 1; }) satisfies typeof source;
+const parse: typeof parseInt = (text, radix) => {
+    const n: number = text;
+    const base: number = radix;
+    return 1;
+};
+"""),
+    "fetch_query_parameters": strict_project("""\
+const send = (async (input, init) => {
+    const invalid: string = input;
+    const required: RequestInit = init;
+    init.method;
+    if (init) { init.method; }
+    const bad: number = init?.method;
+    input.url;
+    init?.missing;
+    return new Response();
+}) satisfies typeof fetch;
+const valid: typeof globalThis.fetch = async (input, init) => new Response(init?.method);
+"""),
     "readonly_class_writes": strict_project("""\
 class Base {
     readonly x: number;

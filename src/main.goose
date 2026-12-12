@@ -3,6 +3,7 @@ import os;
 import diagnostics;
 import comparisons;
 import primitive_members;
+import query_callbacks;
 import type_identity;
 import generic_assignments;
 import class_contracts;
@@ -970,6 +971,7 @@ struct ImportTypeBinding {
 }
 
 struct CallbackParameter {
+    request: RequestParameter = RequestParameter.None,
     pipe_site: i32 = -1,
     map_lookup: i32 = -1,
     table_callbacks: Span = Span { start: 0, end: 0 },
@@ -1852,6 +1854,7 @@ root struct Checker {
     array_property_function_stack: i64[>..<] = [],
     iteration_annotation_stack: i64[>..<] = [],
     dom_event_scopes: i64 = 0,
+    has_request_context: bool = false,
     contextual_row_scopes: i64 = 0,
     binding_function_expression: i64 = -1,
     immediate_function_expression: i64 = -1,
@@ -24430,6 +24433,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if callback_context.start < 0 && contextual_start < 0 && context.start < context.end {
             callback_context = annotated_declared_callback(checker, owner, context, declared_context);
         }
+        if callback_context.start < 0 && contextual_start < 0 && context.start < context.end {
+            callback_context = query_callback_context(checker, source, owner, context, expression);
+        }
         if callback_context.start < 0 && checker.initializer_contexts.count > 0 {
             let initializer = get(checker.initializer_contexts, index);
             if initializer != null { callback_context = initializer.parameters; }
@@ -24758,6 +24764,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         return if types != TYPE_UNKNOWN && asserted == TYPE_UNKNOWN { TYPE_NEVER } else { asserted };
     }
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
+        if checker.has_request_context && left == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
+            let types = request_property(checker, source, path, owner, expression, report);
+            if types != TYPE_UNKNOWN { return member_value_after_narrowing(checker, source, expressions, owner, index, types); }
+        }
         if report && expression.kind == ExpressionKind.Property && declarations[owner].class_member &&
            !declarations[owner].function_declaration && checker.arrow_scopes.len == 0 {
             check_early_field_access(checker, source, path, owner, index);

@@ -1513,6 +1513,8 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
         if first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name {
             let target = checker.type_members[first].token;
             let primitive = primitive_type(source, target);
+            if checker.has_request_context && check_request_assignment(checker, source, path, owner, value, offset,
+                                                                         target, primitive) { return true; }
             if (primitive & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) != 0 {
                 let instance = awaited_class_instance(checker, source, owner, value);
                 if instance.owner >= 0 {
