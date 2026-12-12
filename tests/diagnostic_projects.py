@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "destructuring_without_initializer": strict_project("""\
+declare const { allowed }: { allowed: number };
+var [left, right], { key: renamed }, initialized = 1;
+const { typed }: { typed: string };
+function local() {
+    let [item, fallback = 2];
+    const {};
+    var [];
+    for (const { value } of [{ value: 1 }]) {}
+}
+"""),
+    "invalid_catch_initializers": strict_project("""\
+try {} catch (error = 1) {}
+try {} catch ({ message } = { message: "x" }) {}
+try {} catch (invalid: Error = new Error()) {}
+"""),
     "invalid_declaration_modifiers": strict_project("""\
 class C {
     constructor(public static x: number, declare y: string) {}

@@ -25615,6 +25615,9 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
     check_type_names(checker, source, path, declaration.type_start, declaration.type_end);
     if declaration.binding_pattern >= 0 {
         let pattern = expressions[declaration.binding_pattern];
+        if declaration.initializer < 0 && checker.no_implicit_any && pattern.type_start == pattern.type_end {
+            check_implicit_binding_elements(checker, source, path, expressions, declaration.binding_pattern);
+        }
         if checker.track_reads { record_pattern_reads(checker, source, owner, pattern, declaration.initializer); }
         check_dynamic_binding_members(checker, source, path, expressions, owner,
                                       declaration.binding_pattern, declaration.initializer);
@@ -32011,7 +32014,7 @@ fn emit_simple_statement(source: const u8[:], body: BodySyntax,
         for index in statement.child..statement.alternate {
             let declaration = body.locals[index];
             if declaration.binding_owner != statement.token.start { continue; }
-            if declaration.binding_source >= 0 && declaration.binding_pattern < 0 { continue; }
+            if declaration.binding_root >= 0 && declaration.binding_pattern < 0 { continue; }
             if !first { output.append(", "); }
             first = false;
             if declaration.binding_pattern >= 0 {
@@ -50415,7 +50418,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.binding_pattern >= 0 {
             if declaration.binding_leaf {
                 if declaration.exported { check_declared_export(checker, source, input_path, declaration.name); }
-            } else if declaration.ambient {
+            } else if declaration.ambient || declaration.initializer < 0 {
                 if checker.no_implicit_any && declaration.type_start == declaration.type_end {
                     check_implicit_binding_elements(checker, source, input_path, expressions, declaration.binding_pattern);
                 }

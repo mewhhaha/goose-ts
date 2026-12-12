@@ -3089,9 +3089,20 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                     advance(parser, source);
                     if !parse_type_members(parser, source) { return -1; }
                 }
+                let type_end = parser.type_members.len;
+                let local_end = parser.locals.len;
+                if spells(source, parser.current, "=") {
+                    advance(parser, source);
+                    if start == type_end || (start + 1 == type_end &&
+                       (spells(source, parser.type_members[start].token, "any") ||
+                        spells(source, parser.type_members[start].token, "unknown"))) {
+                        parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1197 });
+                    }
+                    if parse_expression(parser, source, 1) < 0 { return -1; }
+                }
                 if !spells(source, parser.current, ")") { return -1; }
                 let close = advance(parser, source);
-                for index in local..parser.locals.len {
+                for index in local..local_end {
                     if parser.locals[index].binding_owner != keyword.start { continue; }
                     parser.locals[index].catch_parameter = true;
                     parser.locals[index].binding_root = pattern;
@@ -3099,13 +3110,13 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                 }
                 if pattern >= 0 {
                     parser.expressions[pattern].type_start = start;
-                    parser.expressions[pattern].type_end = parser.type_members.len;
+                    parser.expressions[pattern].type_end = type_end;
                 } else {
                     parser.locals[local].type_start = start;
-                    parser.locals[local].type_end = parser.type_members.len;
+                    parser.locals[local].type_end = type_end;
                 }
                 binding = add_statement(parser, Statement {
-                    kind: StatementKind.Local, token: keyword, child: local, alternate: parser.locals.len, expression: pattern,
+                    kind: StatementKind.Local, token: keyword, child: local, alternate: local_end, expression: pattern,
                 });
             }
             if !spells(source, parser.current, "{") { return -1; }
@@ -3508,16 +3519,20 @@ fn parse_simple_statement(parser: Parser&, source: const u8[:], allow_local: boo
                     iteration_pattern = pattern;
                     break;
                 }
-                if !spells(source, parser.current, "=") { return -1; }
                 // Empty patterns still evaluate their initializer and must be emitted.
                 // The opening token marks a pattern without a name to bind.
                 if last == first {
                     parser.locals.push(LocalDeclaration { name: name, type_start: 0, type_end: 0,
                         binding_root: pattern, binding_owner: token.start });
                 }
-                advance(parser, source);
-                let initializer = parse_expression(parser, source, 1, !for_initializer);
-                if initializer < 0 { return -1; }
+                var initializer = -1;
+                if spells(source, parser.current, "=") {
+                    advance(parser, source);
+                    initializer = parse_expression(parser, source, 1, !for_initializer);
+                    if initializer < 0 { return -1; }
+                } else if !ambient {
+                    parser.grammar.push(GrammarIssue { start: name.start, code: 1182 });
+                }
                 parser.locals[first].initializer = initializer;
                 parser.locals[first].binding_pattern = pattern;
                 for local in first..last {
@@ -5198,8 +5213,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
             if !parse_type_members(parser, source) { return declaration, false; }
             declaration.type_end = parser.type_members.len;
         }
-        if !declaration.ambient {
-            if !spells(source, parser.current, "=") { return declaration, false; }
+        if !declaration.ambient && !spells(source, parser.current, "=") {
+            parser.grammar.push(GrammarIssue { start: name.start, code: 1182 });
+        } else if !declaration.ambient {
             advance(parser, source);
             declaration.initializer = parse_expression(parser, source, 1);
             if declaration.initializer < 0 { return declaration, false; }
