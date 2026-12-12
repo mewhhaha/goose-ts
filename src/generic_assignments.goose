@@ -1399,9 +1399,96 @@ fn report_assignment_difference(checker: Checker&, source: const u8[:], path: co
     checker.failed = true;
 }
 
+fn boxed_primitive(name: const u8[:]) -> const u8[:] {
+    if name == "String" { return "string"; }
+    if name == "Number" { return "number"; }
+    if name == "Boolean" { return "boolean"; }
+    if name == "Symbol" { return "symbol"; }
+    if name == "BigInt" { return "bigint"; }
+    return "";
+}
+
+fn standard_assignment_object(name: const u8[:]) -> bool {
+    return boxed_primitive(name).len > 0 || name == "Date" || name == "RegExp" || name == "Error";
+}
+
+fn standard_assignment_annotation(checker: Checker&, source: const u8[:], span: Span) -> const u8[:] {
+    if span.start < 0 || span.end != span.start + 1 { return ""; }
+    let node .= checker.type_members[span.start];
+    if node.kind != TypeSyntaxKind.Name || node.keyof || node.end != span.end { return ""; }
+    let name = source[node.token.start..node.token.end];
+    if !standard_assignment_object(name) || !standard_type(checker.libraries, name) ||
+       contains(checker.aliases, name) || contains(checker.imports, name) || declared_type_parameter(checker, source, name) ||
+       local_type_alias(checker, name, node.token.start) >= 0 { return ""; }
+    return name;
+}
+
+fn standard_assignment_source(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> const u8[:] {
+    let nodes = checker.expressions;
+    var index = input;
+    if !nodes[index].construct {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, nodes, owner, index);
+        if first < last {
+            return standard_assignment_annotation(checker, source, contextual_type_span(checker, source, first, last));
+        }
+        index = prior_variable_initializer(checker, source, nodes, owner, index, nodes[index].token.start, false);
+        if index < 0 { return ""; }
+    }
+    let call .= nodes[index];
+    if call.kind != ExpressionKind.Call || !call.construct || call.type_arguments != 0 { return ""; }
+    let callee = nodes[ungroup(nodes, call.left)].token;
+    let name = source[callee.start..callee.end];
+    if !standard_assignment_object(name) || name == "Symbol" || name == "BigInt" ||
+       !unshadowed_standard_value(checker, source, checker.declarations[owner], nodes, owner, call.left, name) { return ""; }
+    return name;
+}
+
+fn check_standard_object_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                expected: const u8[:], value: i64, actual: u8, offset: i64, argument: bool) -> bool {
+    if expected.len == 0 || actual == TYPE_NEVER || (actual & TYPE_NULLISH) != 0 { return false; }
+    let primitive = boxed_primitive(expected);
+    if actual == TYPE_UNKNOWN {
+        if expected != "Boolean" && expected != "String" && expected != "Number" { return false; }
+        let input = ungroup(checker.expressions, value);
+        let node .= checker.expressions[input];
+        let supplied = if node.kind == ExpressionKind.Object && node.left < 0 { "{}" }
+                       else { standard_assignment_source(checker, source, owner, input) };
+        if supplied.len == 0 || supplied == expected { return false; }
+        if expected != "Boolean" {
+            seek_diagnostic(checker, source, offset);
+            missing_wrapper_members(checker, path, supplied, expected);
+            return true;
+        }
+        let result = boxed_primitive(supplied);
+        report_assignment_difference(checker, source, path, offset, supplied, expected, argument);
+        checker.diagnostics.text.append("  The types returned by 'valueOf()' are incompatible between these types.\n");
+        checker.diagnostics.text.append("    Type '");
+        checker.diagnostics.text.append(if supplied == "Date" { "number" } else if result.len > 0 { result } else { "Object" });
+        checker.diagnostics.text.append("' is not assignable to type 'boolean'.\n");
+        return true;
+    }
+    if primitive_name(actual) == primitive { return false; }
+    var supplied = Diagnostics {};
+    append_type(supplied, actual);
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected, argument);
+    if (actual & (actual - 1)) != 0 {
+        for part in [TYPE_VOID, TYPE_STRING, TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN] {
+            if (actual & part) == 0 || primitive_name(part) == primitive { continue; }
+            checker.diagnostics.text.append("  Type '");
+            append_type(checker.diagnostics, part);
+            checker.diagnostics.text.append("' is not assignable to type '");
+            checker.diagnostics.text.append(expected);
+            checker.diagnostics.text.append("'.\n");
+            break;
+        }
+    }
+    return true;
+}
+
 fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              value: i64, offset: i64, target: Span, inferred: u8, argument: bool) -> bool {
     var types = inferred;
+    var symbol = false;
     if target.start == target.end {
         if inferred == TYPE_UNKNOWN { return false; }
     } else {
@@ -1410,19 +1497,37 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
             if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != index + 1 { return false; }
             let kind = primitive_type(source, part.token);
             if kind == TYPE_UNKNOWN {
+                if target.end == target.start + 1 && spells(source, part.token, "symbol") { symbol = true; continue; }
                 if target.end != target.start + 1 || literal_type(source, part.token) == TYPE_UNKNOWN { return false; }
             } else { types |= kind; }
         }
     }
     let input = ungroup(checker.expressions, value);
     let object = declared_object_source(checker, source, owner, input);
+    let standard = standard_assignment_source(checker, source, owner, input);
     var supplied = Diagnostics {};
-    if object { supplied.text.append("object"); }
+    if standard.len > 0 { supplied.text.append(standard); }
+    else if object { supplied.text.append("object"); }
     else if !append_collection_source(checker, source, input, supplied) { return false; }
     var expected = Diagnostics {};
-    if types != TYPE_UNKNOWN { append_type(expected, types); }
+    if symbol { expected.text.append("symbol"); }
+    else if types != TYPE_UNKNOWN {
+        let defined = types & ~TYPE_NULLISH;
+        if standard.len > 0 && defined != 0 && (defined & (defined - 1)) == 0 { types = defined; }
+        append_type(expected, types);
+    }
     else if !append_assignment_literal(source, checker.type_members[target.start].token, expected) { return false; }
     report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
+    let primitive = boxed_primitive(standard);
+    if primitive.len > 0 && standard != "BigInt" && expected.text[..] == primitive {
+        checker.diagnostics.text.append("  '");
+        checker.diagnostics.text.append(primitive);
+        checker.diagnostics.text.append("' is a primitive, but '");
+        checker.diagnostics.text.append(standard);
+        checker.diagnostics.text.append("' is a wrapper object. Prefer using '");
+        checker.diagnostics.text.append(primitive);
+        checker.diagnostics.text.append("' when possible.\n");
+    }
     return true;
 }
 
@@ -1437,6 +1542,9 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != resolved.start + 1 { return false; }
     let single = head.end == resolved.end;
     let never = single && spells(source, head.token, "never");
+    let object = if single { resolved } else { nonnull_union_constituent(checker, source, resolved) };
+    if check_standard_object_target(checker, source, path, owner, standard_assignment_annotation(checker, source, object),
+                                    value, actual, offset, argument) { return true; }
     if actual == TYPE_UNKNOWN && check_nonprimitive_source(checker, source, path, owner, value, offset,
                                                            resolved, TYPE_UNKNOWN, argument) { return true; }
     if !never {

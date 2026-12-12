@@ -27463,7 +27463,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let slot = if assigned == TYPE_UNDEFINED {
             flow_slot(checker, source, declarations[owner], expressions, target_index) - checker.locals.len
         } else { -1 };
-        if assigned == TYPE_UNKNOWN && start == end && target != TYPE_UNKNOWN && statement.expression >= 0 {
+        if target == TYPE_UNKNOWN && start == end && statement.expression >= 0 {
+            let standard = standard_assignment_source(checker, source, owner, target_index);
+            annotation_error = check_standard_object_target(checker, source, path, owner, standard, statement.expression,
+                                                            assigned, target_expression.token.start, false);
+        } else if assigned == TYPE_UNKNOWN && start == end && target != TYPE_UNKNOWN && statement.expression >= 0 {
             annotation_error = check_nonprimitive_source(checker, source, path, owner, statement.expression,
                 target_expression.token.start, Span { start: start, end: end }, target, false);
         } else if assigned == TYPE_UNKNOWN && checker.generic_start == checker.generic_end &&

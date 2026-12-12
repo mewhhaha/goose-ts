@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "boxed_primitive_assignments": strict_project("""\
+declare const text: String;
+const bad: string = text;
+let n = 0;
+const boxed = new Number(42);
+n = boxed;
+const good: Number = n;
+const other: string = boxed;
+let flag = new Boolean();
+flag = false;
+flag = "yes";
+flag = {};
+flag = boxed;
+const missing: Number = new Boolean();
+const empty: String = {};
+const date: Date = 1;
+const pattern: string = new RegExp("abc");
+function consume(value: number) {}
+consume(boxed);
+function wrong(): string { return new String("value"); }
+"""),
     "indexed_callback_payloads": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
