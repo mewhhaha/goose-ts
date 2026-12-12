@@ -5101,6 +5101,8 @@ fn object_member_span(checker: Checker&, source: const u8[:], declarations: cons
         if contains(checker.imports, alias) || declared_type_parameter(checker, source, alias) ||
            local_type_alias(checker, alias, token.start) >= 0 { return 0, 0; }
         let declaration .= declarations[entry];
+        // A class stores heritage arguments here, not the shape of its instances.
+        if declaration.class_declaration { return 0, 0; }
         if !allow_generic && declaration.generic_count > 0 { return 0, 0; }
         let shape = declaration_type_shape(checker.type_members, declaration);
         first = shape.start;
@@ -47122,16 +47124,30 @@ fn publish_class_interfaces(program: Program&, checker: Checker&, file_id: i64, 
     var properties: BindingProperty[>..<] = [];
     let offset = program.parsed[file_id].source.start;
     for &part, index in declarations {
-        if !part.interface_type || part.namespace_owner >= 0 || part.global_augmentation { continue; }
+        let factory = part.class_declaration && part.initializer >= 0 && part.type_start < part.type_end;
+        if (!part.interface_type && !factory) || part.namespace_owner >= 0 || part.global_augmentation { continue; }
         let class = get(checker.aliases, source[part.name.start..part.name.end]);
         if class == null || !declarations[class].class_declaration { continue; }
         checker.type_owner = index;
+        var annotation = Span { start: part.type_start, end: part.type_end };
+        var complete = false;
+        if factory {
+            annotation, complete = factory_instance_record(checker, source, part.initializer);
+            if annotation.start >= annotation.end { continue; }
+            var field = annotation.start + 1;
+            while complete && field < annotation.end {
+                let item .= checker.type_members[field];
+                complete = item.kind == TypeSyntaxKind.ObjectProperty;
+                field = item.end;
+            }
+        }
         let shape, _ = publish_binding_properties(program, checker, source, declarations, offset,
-            Span { start: part.type_start, end: part.type_end }, active, properties, true);
+            annotation, active, properties, !factory);
         let origin = checker.declaration_base + class;
         let heritage = get(checker.class_heritage, origin);
         if heritage == null { continue; }
         var updated = heritage;
+        if complete { updated.ends_chain = true; }
         updated.interface_properties = merge_binding_properties(program, heritage.interface_properties, shape);
         insert(checker.class_heritage, origin, updated);
         let fields = updated.interface_properties;
@@ -48772,6 +48788,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         checker.type_owner = index;
         if declaration.class_declaration {
             record_class_heritage(program, checker, file_id, source, declarations, expressions, index);
+            if declaration.initializer >= 0 && declaration.type_start < declaration.type_end &&
+               expressions[ungroup(expressions, declaration.initializer)].kind == ExpressionKind.Call {
+                has_class_interfaces = true;
+            }
         }
         let constructor = is_module && declaration.class_member && !declaration.static_member && declaration.accessor == 0 &&
                           spells(source, declaration.name, "constructor");

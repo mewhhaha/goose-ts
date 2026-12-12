@@ -1,3 +1,98 @@
+// Recognize a factory whose instance copies a type argument, or a property
+// of that argument, directly or through { [K in keyof T]: T[K] }.
+fn factory_instance_argument(checker: Checker&, source: const u8[:], call: const Expression&,
+                             text: const u8[:], nodes: const TypeSyntax[:], generics: Span, first: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    var at = first;
+    let part .= nodes[first];
+    if part.kind == TypeSyntaxKind.Mapped {
+        if first + 6 > part.end || nodes[first + 1].optional { return empty; }
+        at += 2;
+        let value = nodes[at].end;
+        if !nodes[at].keyof || value <= at || value + 3 > part.end || nodes[value].keyof ||
+           nodes[value].end != part.end || part.end != value + (value - at) + 2 ||
+           nodes[part.end - 2].kind != TypeSyntaxKind.IndexSuffix ||
+           nodes[part.end - 1].kind != TypeSyntaxKind.Name ||
+           !spells(text, nodes[part.end - 1].token, object_member_name(text, nodes[first + 1].token)) { return empty; }
+        for offset in value - at {
+            let token = nodes[at + offset].token;
+            if nodes[at + offset].kind != nodes[value + offset].kind ||
+               !spells(text, nodes[value + offset].token, text[token.start..token.end]) { return empty; }
+        }
+    } else if part.keyof { return empty; }
+    let root .= nodes[at];
+    if root.kind != TypeSyntaxKind.Name || root.base_end != at + 1 { return empty; }
+    var parameter = generics.start;
+    var ordinal = 0;
+    while parameter < generics.end {
+        if spells(text, nodes[parameter].token, text[root.token.start..root.token.end]) { break; }
+        parameter = nodes[parameter].end;
+        ordinal += 1;
+    }
+    if parameter >= generics.end { return empty; }
+    let argument = explicit_call_type_argument(checker.type_members, call, ordinal);
+    if argument.start >= argument.end || root.end == at + 1 { return argument; }
+    if root.end != at + 3 || nodes[at + 1].kind != TypeSyntaxKind.IndexSuffix ||
+       nodes[at + 2].token.kind != TokenKind.String { return empty; }
+    let key = object_member_name(text, nodes[at + 2].token);
+    let start, end = property_annotation_named(checker, source, checker.declarations, key, argument.start, argument.end);
+    return Span { start: start, end: end };
+}
+
+fn factory_instance_record(checker: Checker&, source: const u8[:], index: i64) -> Span, bool {
+    let empty = Span { start: 0, end: 0 };
+    let expressions = checker.expressions;
+    let heritage .= expressions[ungroup(expressions, index)];
+    if heritage.kind != ExpressionKind.Call || heritage.construct { return empty, false; }
+    let curried = heritage.type_arguments == 0;
+    let call = if curried { expressions[ungroup(expressions, heritage.left)] } else { heritage };
+    if call.kind != ExpressionKind.Call || call.construct || call.type_arguments == 0 { return empty, false; }
+    let factory, _ = class_factory_import(checker, source, call.left);
+    var origin = factory.value_origin;
+    let target .= expressions[ungroup(expressions, call.left)];
+    if origin < 0 && target.kind == ExpressionKind.Leaf {
+        let local = get(checker.symbols, source[target.token.start..target.token.end]);
+        if local != null { origin = checker.declaration_base + local; }
+    }
+    let file = declaration_source_index(checker, origin);
+    if file < 0 { return empty, false; }
+    let declaration .= checker.all_declarations[origin];
+    let nodes = declared_type_members(checker, file);
+    let text = declared_type_source(checker, file);
+    var generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    var view = DeclaredType { file: file, syntax: Span { start: declaration.type_start, end: declaration.type_end } };
+    let calls = (if curried { 1 } else { 0 }) + (if declaration.function_declaration { 0 } else { 1 });
+    for level in 0..calls + 1 {
+        if view.syntax.start >= view.syntax.end { return empty, false; }
+        let node .= nodes[view.syntax.start];
+        if node.end != view.syntax.end || node.base_end != node.end ||
+           (node.kind != TypeSyntaxKind.Function && node.kind != TypeSyntaxKind.GenericFunction) ||
+           spells(text, node.token, "new") != (level == calls) { return empty, false; }
+        let signature = declared_signature_annotation(checker, view);
+        if level == 0 && !declaration.function_declaration { generics = signature.generics; }
+        view.syntax = signature.returns;
+    }
+    var first = view.syntax.start;
+    var selected = empty;
+    while first < view.syntax.end {
+        let part .= nodes[first];
+        if (first > view.syntax.start && !part.intersection) || part.end <= first || part.end > view.syntax.end {
+            return empty, false;
+        }
+        let argument = factory_instance_argument(checker, source, call, text, nodes, generics, first);
+        if argument.start < argument.end {
+            if selected.start < selected.end { return empty, false; }
+            selected = argument;
+        }
+        first = part.end;
+    }
+    if selected.start >= selected.end { return empty, false; }
+    let actual = contextual_type_span(checker, source, selected.start, selected.end);
+    if actual.start >= actual.end || checker.type_members[actual.start].kind != TypeSyntaxKind.Object ||
+       checker.type_members[actual.start].end != actual.end { return empty, false; }
+    return actual, nodes[view.syntax.start].end == view.syntax.end;
+}
+
 // Check the public instance side separately from constructor and static members.
 fn class_contract_type(checker: Checker&, source: const u8[:], index: i64) -> u8, bool {
     let field .= checker.all_declarations[index];

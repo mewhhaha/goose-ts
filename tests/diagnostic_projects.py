@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "factory_instance_fields": strict_project("""\
+declare function factory<T extends { fields: object }>(): (name: string) => new () => T["fields"];
+class Item extends factory<{ fields: { label: string } }>()("item") {
+    getLabel() { return this.label; }
+}
+declare const copy: <T extends { shape: object }>() =>
+    (tag: string) => new () => { readonly [K in keyof T["shape"]]: T["shape"][K] };
+class Row extends copy<{ shape: { id: number } }>()("row") {}
+function read(item: Item, row: Row) {
+    item.getLabel();
+    const n: number = item.label;
+    const s: string = row.id;
+    item.fields;
+    row.missing;
+}
+"""),
     "nested_intersection_guards": strict_project("""\
 interface Base { label: string }
 type A = Base & { kind: "A"; a: string };
