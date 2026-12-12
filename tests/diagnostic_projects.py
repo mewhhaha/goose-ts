@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "local_class_method_calls": strict_project("""\
+class Base {
+    static create(size: number) {}
+    read(key: string, opt?: boolean): number { return 1; }
+    test() { this.read(); this.read(9); }
+}
+class Derived extends Base {}
+function use(instance: Derived) {
+    Base.create();
+    Derived.create(3);
+    instance.read("ok", true);
+    instance.read("extra", false, 1);
+    const wrong: string = instance.read("key");
+    new Derived().read(false);
+}
+"""),
     "factory_instance_fields": strict_project("""\
 declare function factory<T extends { fields: object }>(): (name: string) => new () => T["fields"];
 class Item extends factory<{ fields: { label: string } }>()("item") {
@@ -23,6 +39,7 @@ declare const copy: <T extends { shape: object }>() =>
 class Row extends copy<{ shape: { id: number } }>()("row") {}
 function read(item: Item, row: Row) {
     item.getLabel();
+    item.getLabel("extra");
     const n: number = item.label;
     const s: string = row.id;
     item.fields;

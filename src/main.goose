@@ -16518,6 +16518,48 @@ fn apply_returned_callback_context(checker: Checker&, source: const u8[:], owner
     }
 }
 
+fn local_method_target(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                       owner: i64, callee: const Expression&) -> i64 {
+    let receiver = ungroup(expressions, callee.left);
+    let value .= expressions[receiver];
+    let name = object_member_name(source, callee.token);
+    if name == "constructor" { return -1; }
+    var origin = -1;
+    var static = false;
+    if value.kind == ExpressionKind.Leaf && spells(source, value.token, "this") {
+        let parent = class_this_owner(checker, source, expressions, owner);
+        if parent < 0 { return -1; }
+        origin = checker.declaration_base + parent;
+        static = checker.declarations[owner].static_member;
+    } else {
+        origin = class_value_origin(checker, source, expressions, owner, receiver);
+        static = origin >= 0;
+        if !static {
+            var annotation = Span { start: 0, end: 0 };
+            let instance, _ = class_instance_origin(checker, source, expressions, owner, receiver, annotation, callee.optional);
+            origin = instance;
+        }
+    }
+    var remaining = checker.declarations.len;
+    while origin >= checker.declaration_base && origin - checker.declaration_base < checker.declarations.len && remaining > 0 {
+        let class = origin - checker.declaration_base;
+        let declaration .= checker.declarations[class];
+        if !declaration.class_declaration || declaration.generic_count > 0 { return -1; }
+        for index in class + 1..class + 1 + declaration.class_member_count {
+            let method .= checker.declarations[index];
+            if method.static_member != static || method.computed_key >= 0 || object_member_name(source, method.name) != name { continue; }
+            if !method.function_declaration || method.accessor != 0 || method.overload_signature ||
+               method.generic_count > 0 { return -1; }
+            return index;
+        }
+        let base = get(checker.class_heritage, origin);
+        if base == null { break; }
+        origin = base.base;
+        remaining -= 1;
+    }
+    return -1;
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -16858,6 +16900,24 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         } else {
             let callable = contextual_callable_span(checker, source, first, last);
             if callable.start < callable.end { construct_arrow = true; }
+        }
+    }
+    if checker.has_class_binding && parameter_start < 0 && !handled_callee && !call.construct &&
+       callee.kind == ExpressionKind.Property && call.type_arguments == 0 {
+        let target = local_method_target(checker, source, expressions, owner, callee);
+        if target >= 0 {
+            let method .= declarations[target];
+            if report { check_expression(checker, source, path, declarations, expressions, owner, call.left, true); }
+            parameter_start = runtime_parameters(source, checker.parameters, method);
+            parameter_count = method.parameter_end - parameter_start;
+            minimum_arguments = max(0, method.minimum_arguments - (parameter_start - method.parameter_start));
+            rest_parameter = method.rest_parameter;
+            rest_element = checker.values[target].rest_element;
+            local_signature = true;
+            async_function = method.async_function;
+            generator = method.generator;
+            result = checker.values[target].annotation;
+            declared_return = method.type_start < method.type_end;
         }
     }
     if parameter_start < 0 && !handled_callee && !call.construct {
