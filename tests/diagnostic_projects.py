@@ -801,6 +801,21 @@ function compare(x: 4 | 2, y: string | number, z: true | false) {
     switch (z) { case true: break; case "a": break; }
 }
 """),
+    "inferred_property_access": strict_project("""\
+const person = { name: "Ann", age: 24 };
+person.name;
+person.nme;
+person.missing = 1;
+if ("extra" in person) person.extra;
+const values = ["one", 2];
+values.lenght;
+values.unknown;
+[1, 2, 3].missing();
+({ done: true }).wrong;
+interface Named { name: string }
+declare const entry: Named;
+entry.nam;
+"""),
     "structural_property_access": strict_project("""\
 declare const entry: {test: string} | {};
 if (`test` in entry) entry.test.slice(0);

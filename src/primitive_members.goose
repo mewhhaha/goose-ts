@@ -33,6 +33,50 @@ fn field_suggestion(checker: Checker&, source: const u8[:], fields: Span, name: 
     return closest;
 }
 
+fn augmented_array(checker: Checker&) -> bool {
+    return contains(checker.aliases, "Array") || contains(checker.aliases, "ReadonlyArray") ||
+           global_binding(checker, "Array").has_type || global_binding(checker, "ReadonlyArray").has_type;
+}
+
+fn check_literal_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        receiver: i64, token: Token) {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, receiver);
+    let name = source[token.start..token.end];
+    if object_prototype_property(name) { return; }
+    let input = if expressions[root].kind == ExpressionKind.Leaf {
+        prior_const_initializer(checker, source, expressions, owner, root, token.start)
+    } else { root };
+    if input < 0 { return; }
+    let value .= expressions[input];
+    if value.kind != ExpressionKind.Array && value.kind != ExpressionKind.Object { return; }
+    if input != root && !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, root) { return; }
+    var closest = -1;
+    if value.kind == ExpressionKind.Array {
+        if (input != root && value.left < 0) || augmented_array(checker) || contains_sorted_name(ARRAY_MEMBERS, name) { return; }
+    } else {
+        var distance = (name.len * 2 / 5 + 1) * 10;
+        var item = value.left;
+        while item >= 0 {
+            let field .= expressions[item];
+            if field.left < 0 || field.alternate >= 0 || spells(source, field.token, "...") { return; }
+            let candidate = object_member_name(source, field.token);
+            if candidate == name { return; }
+            let score = property_spelling_distance(name, candidate, distance);
+            if score < distance { distance = score; closest = item; }
+            item = field.right;
+        }
+    }
+    var display = Diagnostics {};
+    if !append_collection_source(checker, source, input, display) { return; }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                            if closest >= 0 { object_member_name(source, expressions[closest].token) }
+                            else if value.kind == ExpressionKind.Array { primitive_suggestion(name, ARRAY_MEMBERS) }
+                            else { "" });
+    checker.failed = true;
+}
+
 // For a union, identify the first constituent without the member. Leave
 // unresolved or augmented declarations to their own member lookup.
 fn check_structural_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -58,8 +102,7 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
         var candidates = "";
         var absent = false;
         if part.base_end < part.end && nodes[part.base_end].kind == TypeSyntaxKind.ArraySuffix {
-            if contains(checker.aliases, "Array") || contains(checker.aliases, "ReadonlyArray") ||
-               global_binding(checker, "Array").has_type || global_binding(checker, "ReadonlyArray").has_type { return false; }
+            if augmented_array(checker) { return false; }
             candidates = ARRAY_MEMBERS;
             composite = true;
         } else if part.base_end != part.end { return false; }

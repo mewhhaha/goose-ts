@@ -6240,6 +6240,8 @@ fn check_composite_object_property(checker: Checker&, source: const u8[:], path:
 fn unrefined_object_receiver(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                              expressions: const Expression[:], owner: i64, receiver: i64) -> bool {
     let root = ungroup(expressions, receiver);
+    if checker.has_module_discriminants && flow_discriminant_for_expression(checker, source, declarations[owner],
+                                                                          expressions, root) >= 0 { return false; }
     let slot = saved_flow_slot(checker, source, declarations[owner], expressions, root);
     if slot < 0 { return true; }
     let fact = flow_at(checker, slot, root);
@@ -6366,9 +6368,12 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
             }
         }
     }
-    if inherited_property_may_exist(checker, source, declarations, name, Span { start: first, end: last }) { return; }
+    let fields = Span { start: first, end: last };
+    if inherited_property_may_exist(checker, source, declarations, name, fields) { return; }
+    let closest = field_suggestion(checker, source, fields, name);
     seek_diagnostic(checker, source, token.start);
-    report_missing_property(checker.diagnostics, path, checker.position, name, type_name);
+    report_missing_property(checker.diagnostics, path, checker.position, name, type_name,
+                            if closest >= 0 { object_member_name(source, checker.type_members[closest].token) } else { "" });
     checker.failed = true;
 }
 
@@ -26116,6 +26121,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if (property & TYPE_NULLISH) != 0 {
                 property = member_value_after_narrowing(checker, source, expressions, owner, index, property, true);
             }
+        }
+        if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN &&
+           expression.kind == ExpressionKind.Property && receiver_annotation.start == receiver_annotation.end {
+            check_literal_member(checker, source, path, owner, expression.left, token);
         }
         if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN &&
            expression.kind == ExpressionKind.Property && checker.union_property_shapes.count > 0 &&
