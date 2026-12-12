@@ -11706,6 +11706,22 @@ fn optional_chain_receiver(expressions: const Expression[:], index: i64) -> i64 
     }
 }
 
+fn narrow_optional_chain(checker: Checker&, source: const u8[:], function: const Declaration&,
+                         expressions: const Expression[:], index: i64) {
+    // Reaching a defined result requires every optional access to have
+    // succeeded, including intermediate properties in a?.b?.c.
+    var next = ungroup(expressions, index);
+    loop {
+        let expression .= expressions[next];
+        if expression.kind != ExpressionKind.Property && expression.kind != ExpressionKind.Element &&
+           expression.kind != ExpressionKind.Call { return; }
+        next = ungroup(expressions, expression.left);
+        if expression.optional {
+            narrow_reference(checker, source, function, expressions, next, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
+        }
+    }
+}
+
 recursive fn nonundefined_comparison(checker: Checker&, source: const u8[:], function: const Declaration&,
                                      expressions: const Expression[:], index: i64, strict: bool,
                                      remaining: i64 = 8) -> bool {
@@ -11732,6 +11748,10 @@ recursive fn nonundefined_comparison(checker: Checker&, source: const u8[:], fun
        expression.kind == ExpressionKind.Arrow || expression.kind == ExpressionKind.Template { return true; }
     let owner = checker.type_owner;
     if owner < 0 || checker.declarations[owner].keyword.start != function.keyword.start { return false; }
+    if expression.kind == ExpressionKind.Property && spells(source, expression.token, "length") {
+        let array, _ = array_callback_receiver(checker, source, checker.declarations, expressions, owner, expression.left);
+        if array || string_receiver(checker, source, checker.declarations, expressions, owner, expression.left) { return true; }
+    }
     if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier {
         let name = source[expression.token.start..expression.token.end];
         let arrow = arrow_parameter(checker, source, expressions, owner, name);
@@ -12263,18 +12283,12 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
     }
     if expression.kind == ExpressionKind.Call && !expression.construct && !expression.optional {
         if truthy {
-            let receiver = optional_chain_receiver(expressions, expression.left);
-            if receiver >= 0 {
-                narrow_reference(checker, source, function, expressions, receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
-            }
+            narrow_optional_chain(checker, source, function, expressions, expression.left);
             let depth = checker.arrow_scopes.len;
             let owner = if depth > 0 { checker.arrow_scopes[depth - 1].owner } else { -1 };
             let argument = array_guard_argument(checker, source, function, expressions, owner, expression);
             if argument >= 0 {
-                let base = optional_chain_receiver(expressions, argument);
-                if base >= 0 {
-                    narrow_reference(checker, source, function, expressions, base, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
-                }
+                narrow_optional_chain(checker, source, function, expressions, argument);
                 let slot = discriminant_flow_slot(checker, source, function, expressions, argument);
                 if slot >= 0 {
                     var fact = checker.flow_facts[slot];
@@ -12415,10 +12429,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             return;
         }
         if truthy && spells(source, token, "instanceof") {
-            let base = optional_chain_receiver(expressions, expression.left);
-            if base >= 0 {
-                narrow_reference(checker, source, function, expressions, base, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
-            }
+            narrow_optional_chain(checker, source, function, expressions, expression.left);
             narrow_reference(checker, source, function, expressions, expression.left, TYPE_ALL, true);
             return;
         }
@@ -12494,10 +12505,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                                 (mask == TYPE_STRING || mask == TYPE_NUMBER || mask == TYPE_BOOLEAN || mask == TYPE_BIGINT);
                 narrow_reference(checker, source, function, expressions, target, mask, structural, -1, primitive);
                 if (operand.kind != ExpressionKind.Unary || equal == truthy) && (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
-                    let receiver = optional_chain_receiver(expressions, target);
-                    if receiver >= 0 {
-                        narrow_reference(checker, source, function, expressions, receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
-                    }
+                    narrow_optional_chain(checker, source, function, expressions, target);
                 }
             } else if structural {
                 narrow_reference(checker, source, function, expressions, target, TYPE_ALL, true);
@@ -12505,25 +12513,19 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 if other.kind == ExpressionKind.Leaf && literal_type(source, other.token) != TYPE_UNKNOWN {
                     narrow_reference(checker, source, function, expressions, target, literal_type(source, other.token),
                                      false, -1, false, -1, if strict { compared as i32 } else { -1 });
-                    let receiver = optional_chain_receiver(expressions, target);
-                    if receiver >= 0 {
-                        narrow_reference(checker, source, function, expressions, receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
-                    }
+                    narrow_optional_chain(checker, source, function, expressions, target);
                 } else if operand.kind == ExpressionKind.Leaf && literal_type(source, operand.token) != TYPE_UNKNOWN {
                     narrow_reference(checker, source, function, expressions, compared, literal_type(source, operand.token),
                                      false, -1, false, -1, if strict { target as i32 } else { -1 });
-                    let receiver = optional_chain_receiver(expressions, compared);
-                    if receiver >= 0 {
-                        narrow_reference(checker, source, function, expressions, receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
-                    }
+                    narrow_optional_chain(checker, source, function, expressions, compared);
                 } else {
-                    let receiver = if operand.optional { optional_chain_receiver(expressions, target) } else { -1 };
-                    if receiver >= 0 && nonundefined_comparison(checker, source, function, expressions, compared, strict) {
-                        narrow_reference(checker, source, function, expressions, receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
+                    if optional_chain_receiver(expressions, target) >= 0 &&
+                       nonundefined_comparison(checker, source, function, expressions, compared, strict) {
+                        narrow_optional_chain(checker, source, function, expressions, target);
                     }
-                    let receiver = if other.optional { optional_chain_receiver(expressions, compared) } else { -1 };
-                    if receiver >= 0 && nonundefined_comparison(checker, source, function, expressions, target, strict) {
-                        narrow_reference(checker, source, function, expressions, receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
+                    if optional_chain_receiver(expressions, compared) >= 0 &&
+                       nonundefined_comparison(checker, source, function, expressions, target, strict) {
+                        narrow_optional_chain(checker, source, function, expressions, compared);
                     }
                 }
             } else if strict || other.token.kind == TokenKind.Number || other.token.kind == TokenKind.String {
@@ -12534,10 +12536,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
     }
     if truthy {
         narrow_reference(checker, source, function, expressions, root, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
-        let receiver = optional_chain_receiver(expressions, root);
-        if receiver >= 0 {
-            narrow_reference(checker, source, function, expressions, receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
-        }
+        narrow_optional_chain(checker, source, function, expressions, root);
     }
     if expression.kind == ExpressionKind.Leaf {
         let slot = flow_slot(checker, source, function, expressions, root);

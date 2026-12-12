@@ -13,6 +13,19 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nested_optional_chain_guards": strict_project("""\
+function read(x?: { a?: { b?: { id?: unknown } } }) {
+    if (typeof x?.a?.b?.id === "string") return x.a.b.id;
+    if (x?.a?.b?.id === 1) return x.a.b.id;
+    if (x?.a?.b?.id) return x.a.b.id;
+    if (x?.a?.b?.id === undefined) return x.a.b.id;
+}
+const same = (l: ReadonlyArray<number> | undefined, r: ReadonlyArray<number>) =>
+    l?.length === r.length && l.every((n, i) => n === r[i]);
+function maybe(l?: string, r: { length?: number } = {}) {
+    return l?.length === r.length && l.length;
+}
+"""),
     "optional_comparison_flow": strict_project("""\
 function match(a?: { x: string }, b?: string) {
     if (b && (a?.x !== b || a.x.length)) return true;
