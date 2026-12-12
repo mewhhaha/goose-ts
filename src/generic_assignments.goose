@@ -1770,6 +1770,36 @@ fn assignment_constraint(checker: Checker&, source: const u8[:], start: i64, tar
     return "", false, false;
 }
 
+fn check_callback_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                    target: i64, first: i64, index: i64, offset: i64) -> bool {
+    if checker.declared_context_scopes == 0 || local_reference(checker, index) >= 0 { return false; }
+    let token = checker.expressions[index].token;
+    let arrow = arrow_parameter(checker, source, checker.expressions, owner, source[token.start..token.end]);
+    if arrow < 0 || checker.expressions[arrow].kind != ExpressionKind.ArrowParameter { return false; }
+    let view = declared_callback_type(checker, arrow);
+    if view.file < 0 || view.signature < 0 || view.syntax.start + 1 != view.syntax.end { return false; }
+    let nodes = declared_type_members(checker, view.file);
+    let text = declared_type_source(checker, view.file);
+    let input .= nodes[view.syntax.start];
+    if input.kind != TypeSyntaxKind.Name || input.keyof { return false; }
+    let name = text[input.token.start..input.token.end];
+    var parameter = view.signature + 1;
+    for _ in nodes[view.signature].arguments {
+        let formal .= nodes[parameter];
+        if spells(text, formal.token, name) {
+            if formal.base_end == parameter + 1 {
+                return compare_parameter_source(checker, source, path, target, first, offset, name, "");
+            }
+            if formal.base_end != parameter + 2 { return false; }
+            let bound = nodes[parameter + 1].token;
+            if primitive_type(text, bound) == TYPE_UNKNOWN { return false; }
+            return compare_parameter_source(checker, source, path, target, first, offset, name, text[bound.start..bound.end]);
+        }
+        parameter = formal.end;
+    }
+    return false;
+}
+
 fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           target: i64, first: i64, index: i64, offset: i64) -> bool {
     let token = checker.expressions[index].token;
@@ -1779,6 +1809,7 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
         if fact >= 0 && checker.flow_values[fact].kind != FlowValueKind.Assignment { return false; }
     }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if start == end { return check_callback_parameter_source(checker, source, path, owner, target, first, index, offset); }
     if start < 0 || start + 1 != end { return false; }
     let input .= checker.type_members[start];
     if input.kind != TypeSyntaxKind.Name || input.keyof { return false; }
@@ -1791,6 +1822,11 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
         if matches || !known || resolved == "never" { return false; }
         bound = resolved;
     }
+    return compare_parameter_source(checker, source, path, target, first, offset, actual, bound);
+}
+
+fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], target: i64, first: i64,
+                            offset: i64, actual: const u8[:], bound: const u8[:]) -> bool {
     // The right operand of 'in' has an implicit object requirement.
     let name = if first < 0 { "object" } else {
         let expected .= checker.type_members[first];

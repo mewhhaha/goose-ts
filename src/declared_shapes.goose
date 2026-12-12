@@ -1205,7 +1205,11 @@ fn contextual_declared_callback(checker: Checker&, input: DeclaredType) -> Span 
 }
 
 fn contextual_declared_signature_callback(checker: Checker&, view: DeclaredType, signature: CallableAnnotation) -> Span {
-    if view.file < 0 || signature.generic_count > 0 { return Span { start: -1, end: -1 }; }
+    if view.file < 0 { return Span { start: -1, end: -1 }; }
+    // Keep method type parameters scoped to the signature. A method can
+    // shadow a parameter of the same name on its enclosing interface.
+    var callable = view;
+    if signature.generic_count > 0 { callable.signature = view.syntax.start; }
     let nodes = declared_type_members(checker, view.file);
     let text = declared_type_source(checker, view.file);
     let start = checker.imported_context_types.len;
@@ -1213,7 +1217,7 @@ fn contextual_declared_signature_callback(checker: Checker&, view: DeclaredType,
     while index < signature.parameters.end {
         let parameter .= nodes[index];
         if !spells(text, parameter.token, "this") {
-            let annotation = declared_type_slice(view, index + 1, parameter.end);
+            let annotation = declared_type_slice(callable, index + 1, parameter.end);
             let types = declared_primitive_type(checker, annotation);
             let slot = if types == TYPE_UNKNOWN && !parameter.rest { remember_declared_type(checker, annotation) } else { -1 };
             let unknown = annotation.file >= 0 && index + 2 == parameter.end && spells(text, nodes[index + 1].token, "unknown");

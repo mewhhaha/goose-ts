@@ -578,6 +578,20 @@ function f({ [true]: a, [null]: b }: any) {}
 function g({ [missing]: value }: {}) {}
 const arrow = ({ [false]: field }: any) => field;
 """),
+    "generic_contextual_method": strict_project("""\
+interface Operations<K> {
+    run: <A>(key: K, input: A) => void;
+    visit: <K>(input: K) => void;
+}
+const ops = {
+    run: (key, input) => {
+        const valid: string = key;
+        const wrong: number = key;
+        const unrelated: string = input;
+    },
+    visit: input => { const shadowed: string = input; },
+} satisfies Operations<string>;
+"""),
     "union_argument_literal_display": strict_project("""\
 declare function flag(value?: boolean): void;
 declare function key(value: string | number | null): void;
