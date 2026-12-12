@@ -13,6 +13,31 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "indexed_callback_in_generic_intersection": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "options.ts": "export type Option<T> = unknown extends T ? { strict?: boolean } : { strict: boolean };\n",
+            "model.ts": """\
+import { Option } from "./options";
+interface State<T> { location: { pathname: string; hash: string; data: T } }
+interface Options<T, U> { select?: (value: State<T>["location"]) => U }
+type Combined<T, U> = Options<T, U> & Option<U>;
+export declare function basic<T, U>(opts?: Options<T, U>): U;
+export declare function direct<T, U>(opts?: Options<T, U> & Option<U>): U;
+export declare function alias<T, U>(opts?: Combined<T, U>): U;
+""",
+            "main.ts": """\
+import { basic, direct, alias } from "./model";
+basic({ select: v => { const wrong: number = v.pathname; return v.hash; } });
+direct({ strict: true, select: v => { const wrong: false = v.hash; return v.pathname; } });
+alias({ strict: true, select: v => {
+    const ok: string = v.hash;
+    const wrong: number = v.pathname;
+    return v.hash;
+} });
+""",
+        },
+    ),
     "jsx_paired_intrinsic_order": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"react-jsx"},"files":["main.tsx"]}',

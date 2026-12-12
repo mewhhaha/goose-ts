@@ -1590,6 +1590,9 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
                 if discriminant_literal_equal(source, expression.token, nodes[index].token) { return false; }
             }
         }
+    } else if expression.kind == ExpressionKind.Property && single && !never && actual != TYPE_UNKNOWN &&
+              (actual & (actual - 1)) == 0 && !assignable(actual, literal_type(source, head.token), checker.strict_null_checks) {
+        append_type(supplied, actual);
     } else { return false; }
     var expected = Diagnostics {};
     if never { expected.text.append("never"); }

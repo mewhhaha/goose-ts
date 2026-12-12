@@ -40813,8 +40813,23 @@ fn publish_callback_parameters(program: Program&, checker: Checker&, source: con
             context = item.end;
             continue;
         }
-        let binding, tuple = publish_binding_properties(program, checker, source, declarations, source_offset,
+        var binding, tuple = publish_binding_properties(program, checker, source, declarations, source_offset,
                                                         span, active, properties);
+        if binding.start == binding.end && !tuple && span.start < span.end &&
+           checker.type_members[span.start].base_end + 2 <= span.end {
+            let indexed = indexed_binding_property(checker, source, span, program.binding_properties, true);
+            if indexed >= 0 {
+                binding = program.binding_properties[indexed].parameter.properties;
+            } else {
+                let view = DeclaredType { file: checker.file_id, syntax: span,
+                                          owner: checker.declaration_base + checker.type_owner };
+                let target = declared_index_target(checker, view, 12);
+                if target.file == checker.file_id {
+                    binding, tuple = publish_binding_properties(program, checker, source, declarations, source_offset,
+                                                               target.syntax, active, properties);
+                }
+            }
+        }
         let array = if !tuple && binding.start == binding.end {
             array_annotation_shape(checker, source, declarations, span.start, span.end)
         } else { InferenceShape {} };

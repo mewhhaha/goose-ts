@@ -306,6 +306,30 @@ fn nonnull_declared_type(checker: Checker&, view: DeclaredType) -> DeclaredType 
     return result;
 }
 
+// Resolve a chain of literal indexes in the declaration's own file. Keep
+// the generic bindings on the receiver while following each selected field.
+recursive fn declared_index_target(checker: Checker&, view: DeclaredType, remaining: i64) -> DeclaredType {
+    let nodes = declared_type_members(checker, view.file);
+    let source = declared_type_source(checker, view.file);
+    let root .= nodes[view.syntax.start];
+    if view.nominal || root.keyof || root.end != view.syntax.end || root.base_end <= view.syntax.start ||
+       root.base_end >= view.syntax.end { return DeclaredType {}; }
+    var target = declared_type_slice(view, view.syntax.start, root.base_end);
+    var suffix = root.base_end;
+    var depth = remaining;
+    while suffix < view.syntax.end {
+        if depth <= 1 || suffix + 2 > view.syntax.end || nodes[suffix].kind != TypeSyntaxKind.IndexSuffix ||
+           nodes[suffix].end != suffix + 2 || nodes[suffix + 1].token.kind != TokenKind.String { return DeclaredType {}; }
+        depth -= 1;
+        let key = object_member_name(source, nodes[suffix + 1].token);
+        let field = declared_member(checker, target, key, -1, depth);
+        if field.optional || field.annotation.file < 0 { return DeclaredType {}; }
+        target = field.annotation;
+        suffix += 2;
+    }
+    return target;
+}
+
 recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const u8[:], arity: i64, remaining: i64) -> DeclaredMember {
     if remaining <= 0 { return DeclaredMember {}; }
     var view = resolve_declared_type(checker, input);
@@ -326,6 +350,12 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
     let nodes = declared_type_members(checker, view.file);
     let source = declared_type_source(checker, view.file);
     let root .= nodes[view.syntax.start];
+    if !view.nominal && !root.keyof && root.end == view.syntax.end &&
+       root.base_end > view.syntax.start && root.base_end + 2 <= view.syntax.end &&
+       nodes[root.base_end].kind == TypeSyntaxKind.IndexSuffix {
+        let target = declared_index_target(checker, view, remaining);
+        return declared_member(checker, target, name, arity, remaining - 1);
+    }
     if !view.nominal && root.end < view.syntax.end && nodes[root.end].intersection {
         var next = root.end;
         while next < view.syntax.end {
@@ -1149,7 +1179,14 @@ recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, 
             var index = view.syntax.start;
             while index < view.syntax.end {
                 let node .= nodes[index];
-                let child = contextual_declared_member(checker, declared_type_slice(view, index, node.end), name, remaining - 1);
+                // An explicit any absorbs the other members of an intersection
+                // or union, so there is no signature to contextually type a callback.
+                let part = resolve_declared_type(checker, declared_type_slice(view, index, node.end));
+                if part.file >= 0 && !part.nominal && part.syntax.start + 1 == part.syntax.end &&
+                   spells(declared_type_source(checker, part.file), declared_type_members(checker, part.file)[part.syntax.start].token, "any") {
+                    return DeclaredType {};
+                }
+                let child = contextual_declared_member(checker, part, name, remaining - 1);
                 if child.file >= 0 {
                     if found.file >= 0 { return DeclaredType {}; }
                     found = child;
@@ -1423,14 +1460,14 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
     let kind = checker.expressions[ungroup(checker.expressions, argument)].kind;
     if kind != ExpressionKind.Object && kind != ExpressionKind.Arrow { return; }
     var annotation = DeclaredType {};
-    if call.type_arguments > 0 && origin >= 0 {
+    if origin >= 0 && (call.type_arguments > 0 || kind == ExpressionKind.Object) {
         annotation = contextual_function_argument(checker, owner, origin, call, position);
     }
     if annotation.file < 0 && checker.class_heritage.count > 0 &&
        (checker.expressions[callee].kind == ExpressionKind.Property || checker.expressions[callee].kind == ExpressionKind.Element) {
         annotation = contextual_method_argument(checker, source, owner, callee, call, position);
     }
-    if annotation.file < 0 && call.type_arguments == 0 && kind == ExpressionKind.Arrow {
+    if annotation.file < 0 && call.type_arguments == 0 {
         annotation = contextual_callable_argument(checker, source, owner, callee, call, position);
     }
     if kind == ExpressionKind.Object {
