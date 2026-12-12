@@ -1434,6 +1434,7 @@ struct ClassPropertyName {
     declaration: i64 = -1,
     declaring_class: i64 = -1,
     visibility: u8 = 0,
+    readonly: bool = false,
 }
 
 struct JsxAttributeType {
@@ -18991,6 +18992,12 @@ inline fn class_property_name_bit(name: const u8[:]) -> u64 {
 
 fn class_member_read(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                     owner: i64, receiver: i64, key: u8, name: const u8[:]) -> u8 {
+    var readonly = false;
+    return class_member_type(checker, source, expressions, owner, receiver, key, name, readonly, false);
+}
+
+fn class_member_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                     owner: i64, receiver: i64, key: u8, name: const u8[:], readonly: bool&, writing: bool) -> u8 {
     if name.len > 0 && (checker.class_interface_name_mask & class_property_name_bit(name)) != 0 {
         let property = class_interface_property(checker, source, expressions, owner, receiver, name);
         if property != TYPE_UNKNOWN { return property; }
@@ -19021,6 +19028,20 @@ fn class_member_read(checker: Checker&, source: const u8[:], expressions: const 
         collect_class_members(checker, origin);
         for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
             if member.static_member != static || member.name != name { continue; }
+            if writing && member.readonly {
+                readonly = static || origin != member.declaring_class || !spells(source, token, "this") ||
+                           !is_constructor(source, checker.declarations[owner]) || checker.arrow_scopes.len > 0;
+            }
+            if writing && member.declaration >= 0 && checker.all_declarations[member.declaration].accessor == 'g' {
+                readonly = true;
+                for other in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+                    if other.declaring_class == member.declaring_class && other.static_member == static && other.name == name &&
+                       other.declaration >= 0 && checker.all_declarations[other.declaration].accessor == 's' {
+                        readonly = false;
+                        break;
+                    }
+                }
+            }
             if member.declaration < 0 && member.declaring_class >= 0 {
                 let view = DeclaredType { file: declaration_source_index(checker, member.declaring_class),
                                           owner: member.declaring_class };
@@ -20428,16 +20449,19 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
     checker.failed = true;
 }
 
-fn member_visibility(source: const u8[:], start: i64, end: i64) -> u8 {
-    if start < 0 || start >= end { return 0; }
+fn member_modifiers(source: const u8[:], start: i64, end: i64) -> u8, bool {
+    if start < 0 || start >= end { return 0, false; }
+    var visibility: u8 = 0;
+    var readonly = false;
     var modifier = scan(source, start);
     while modifier.start < end && modifier.end > modifier.start {
-        if spells(source, modifier, "private") { return 1; }
-        if spells(source, modifier, "protected") { return 2; }
+        if spells(source, modifier, "private") { visibility = 1; }
+        if spells(source, modifier, "protected") { visibility = 2; }
+        if spells(source, modifier, "readonly") { readonly = true; }
         if !class_modifier(source, modifier) { break; }
         modifier = scan(source, modifier.end);
     }
-    return 0;
+    return visibility, readonly;
 }
 
 fn derives_from_class(checker: Checker&, origin: i64, target: i64) -> bool {
@@ -26242,9 +26266,22 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                       (expressions[ungroup(expressions, expression.right)].kind == ExpressionKind.Leaf &&
                        (key.kind == TokenKind.String || key.kind == TokenKind.Number));
         if literal {
+            if checker.has_enum_bindings {
+                let member = enum_member_reference(checker, source, expressions, owner, target);
+                if member.found { return member.value.types, if member.reverse { 2542 } else { 2540 }; }
+            }
+            if checker.namespace_declarations.count > 0 {
+                let parent = local_namespace_receiver(checker, source, declarations[owner], expressions, owner, expression.left);
+                if parent >= 0 {
+                    let symbol = scoped_namespace_member(checker, source, parent, object_member_name(source, key), false, false, true);
+                    if symbol >= 0 && spells(source, declarations[symbol].keyword, "const") { return TYPE_UNKNOWN, 2540; }
+                }
+            }
             if checker.has_class_binding {
-                let declared = class_member_read(checker, source, expressions, owner, expression.left,
-                                                 TYPE_STRING, object_member_name(source, key));
+                var readonly = false;
+                let declared = class_member_type(checker, source, expressions, owner, expression.left,
+                                                 TYPE_STRING, object_member_name(source, key), readonly, true);
+                if readonly { return declared, 2540; }
                 if declared != TYPE_UNKNOWN { return declared, 0; }
             }
             let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
@@ -27230,6 +27267,14 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             let key_type = resolve_annotation(checker, source, declarations, checker.type_members,
                                               index_signature + 1, signature.base_end);
             report_readonly_index_signature(checker.diagnostics, path, checker.position, name, key, key_type, expected);
+        } else if code == 2542 && checker.has_enum_bindings &&
+                  enum_member_reference(checker, source, expressions, owner, target_index).reverse {
+            let member = enum_member_reference(checker, source, expressions, owner, target_index);
+            let definition = get(checker.enum_definitions, member.origin);
+            var display: u8[>..] = [];
+            display.append("typeof ");
+            if definition != null { append_enum_display(checker, definition, true, display, member.origin); }
+            report_readonly_index_signature(checker.diagnostics, path, checker.position, display, "", TYPE_NUMBER, TYPE_STRING);
         } else if code == 2540 || code == 2542 {
             report_readonly_property(checker.diagnostics, path, checker.position, code == 2542,
                                      object_member_name(source, property_key));
@@ -48335,16 +48380,18 @@ fn collect_class_members(checker: Checker&, origin: i64) {
                 let offset = parsed.parameters.start;
                 for parameter in checker.all_parameters[offset + member.parameter_start..offset + member.parameter_end] {
                     if parameter.property {
+                        let visibility, readonly = member_modifiers(source, parameter.property_start, parameter.name.start);
                         checker.class_members.push(ClassPropertyName {
                             name: source[parameter.name.start..parameter.name.end], declaring_class: base,
-                            visibility: member_visibility(source, parameter.property_start, parameter.name.start),
+                            visibility: visibility, readonly: readonly,
                         });
                     }
                 }
             } else {
+                let visibility, readonly = member_modifiers(source, member.statement_start, member.name.start);
                 checker.class_members.push(ClassPropertyName {
                     name: name, static_member: member.static_member, declaration: index, declaring_class: base,
-                    visibility: member_visibility(source, member.statement_start, member.name.start),
+                    visibility: visibility, readonly: readonly,
                 });
             }
         }

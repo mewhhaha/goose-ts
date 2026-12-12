@@ -13,6 +13,38 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "readonly_class_writes": strict_project("""\
+class Base {
+    readonly x: number;
+    static readonly count = 0;
+    constructor(public readonly name: string) {
+        this.x = 1;
+        const nested = () => { this.x = 3; };
+    }
+    get label() { return this.name; }
+    get pair() { return this.x; }
+    set pair(n: number) {}
+}
+class Derived extends Base {
+    constructor() { super("key"); this.x = 2; }
+}
+const item = new Derived();
+item["x"] = 2;
+item.label = "s";
+item.pair = 2;
+item.name = "s";
+Base.count++;
+"""),
+    "enum_namespace_writes": strict_project("""\
+enum Direction { Up, Down }
+Direction.Up++;
+Direction["Down"] = 1;
+Direction[0] = "Down";
+namespace Values { export const id = 1; export let counter = 0; }
+Values.id = 2;
+Values["id"]++;
+Values.counter = 3;
+"""),
     "contextual_binding_field_narrowing": strict_project("""\
 class Item { checked = false; }
 [{checked: true}, {checked: null}].forEach(({checked}) => {
