@@ -509,8 +509,44 @@ fn missing_identifier(parser: Parser&, token: Token, previous_end: i64) -> i64 {
     return syntax_error(parser, offset, "TS1003: Identifier expected.");
 }
 
+fn check_literal_escapes(parser: Parser&, source: const u8[:], start: i64, end: i64) {
+    var at = start;
+    while at + 1 < end {
+        if source[at] != '\\' { at += 1; continue; }
+        let kind = source[at + 1];
+        at += 2;
+        if kind != 'u' && kind != 'x' { continue; }
+        let braced = kind == 'u' && at < end && source[at] == '{';
+        if braced { at += 1; }
+        let first = at;
+        let count = if kind == 'u' { 4 } else { 2 };
+        var value = 0;
+        while at < end && (braced || at - first < count) {
+            let digit = escape_hex_value(source[at]);
+            if digit < 0 { break; }
+            if value <= 0x10ffff { value = value * 16 + digit; }
+            at += 1;
+        }
+        if at == first || (!braced && at - first != count) {
+            parser.recovered.push(ParseIssue { start: at, message: "TS1125: Hexadecimal digit expected." });
+        } else if braced {
+            if value > 0x10ffff {
+                parser.recovered.push(ParseIssue { start: first,
+                    message: "TS1198: An extended Unicode escape value must be between 0x0 and 0x10FFFF inclusive." });
+            }
+            if at == end || source[at] != '}' {
+                parser.recovered.push(ParseIssue { start: at, message: "TS1199: Unterminated Unicode escape sequence." });
+            } else { at += 1; }
+        }
+    }
+}
+
 inline fn advance(parser: Parser&, source: const u8[:]) -> Token {
     let previous = parser.current;
+    if previous.kind == TokenKind.String && previous.end > previous.start + 1 &&
+       source[previous.end - 1] == source[previous.start] {
+        check_literal_escapes(parser, source, previous.start + 1, previous.end - 1);
+    }
     if previous.line_break { parser.consumed_line_breaks += 1; }
     if spells(source, previous, "`") {
         parser.current = scan(source, previous.end);
@@ -1116,7 +1152,7 @@ fn mark_indirect_call(parser: Parser&, source: const u8[:], callee: i64) {
     }
 }
 
-recursive fn parse_template(parser: Parser&, source: const u8[:], first: Token) -> i64 {
+recursive fn parse_template(parser: Parser&, source: const u8[:], first: Token, tagged: bool = false) -> i64 {
     var head = -1;
     var start = first.start;
     var at = first.end;
@@ -1124,6 +1160,8 @@ recursive fn parse_template(parser: Parser&, source: const u8[:], first: Token) 
     loop {
         at = template_delimiter(source, at);
         if at < 0 { return syntax_error(parser, source.len, "TS1160: Unterminated template literal."); }
+        // A tag receives the raw segment and an undefined cooked value for invalid escapes.
+        if !tagged { check_literal_escapes(parser, source, start + 1, at); }
         let substitution = source[at] == '$';
         let end = if substitution { at + 2 } else { at + 1 };
         let chunk = add_expression(parser, Expression {
@@ -1174,7 +1212,10 @@ fn recover_literal(parser: Parser&, source: const u8[:]) {
     let token = parser.current;
     let first = source[token.start];
     if first == 34 || first == 39 {
-        parser.recovered.push(ParseIssue { start: token.end, message: "TS1002: Unterminated string literal." });
+        check_literal_escapes(parser, source, token.start + 1, token.end);
+        if parser.recovered.len == 0 || parser.recovered[parser.recovered.len - 1].start != token.end {
+            parser.recovered.push(ParseIssue { start: token.end, message: "TS1002: Unterminated string literal." });
+        }
         parser.current.kind = TokenKind.String;
     } else if first == '0' {
         let radix = numeric_radix(source, token.start);
@@ -1654,7 +1695,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         let argument_end = parser.type_members.len;
         if spells(source, parser.current, "`") {
             let opening = advance(parser, source);
-            let template = parse_template(parser, source, opening);
+            let template = parse_template(parser, source, opening, true);
             if template < 0 { return -1; }
             mark_indirect_call(parser, source, left);
             left = add_expression(parser, Expression {

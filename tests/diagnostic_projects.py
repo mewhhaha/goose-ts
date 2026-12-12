@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "invalid_string_and_template_escapes": strict_project(r"""
+const text = "\u{110000}\x1\u{}\u{35";
+const value = `\u{10ffff}\u00${1}\xA${0}\u{fffffff}`;
+declare const tag: any;
+tag`\u{}\xX${"\x"}\u`;
+"""),
+    "raw_template_escapes": strict_project(r"""
+declare const tag: any;
+tag`\x\u\u{}${1}\u{abcdef}`;
+const valid = "\\u{110000}\x00\uABCD\u{000000000000010FFFF}";
+"""),
     "tagged_constructor_handler_inputs": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
