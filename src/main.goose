@@ -931,6 +931,7 @@ struct UntypedCallArgument {
 
 struct ContextualTypeArguments {
     pipeline_element: Span = Span { start: 0, end: 0 },
+    constraint: Span = Span { start: 0, end: 0 },
     callable_source: i64 = -1,
     callable_seed: i64 = -1,
     parameters: Span = Span { start: 0, end: 0 },
@@ -10997,6 +10998,16 @@ recursive fn bind_expression(checker: Checker&, source: const u8[:], function: c
         checker.binding_function_expression = enclosing;
         return;
     }
+    if ordinary_binary(source, expression) {
+        let base = checker.binary_chain.len;
+        let first = collect_binary_chain(source, expressions, index, checker.binary_chain);
+        bind_expression(checker, source, function, expressions, first);
+        while checker.binary_chain.len > base {
+            let binary = checker.binary_chain.pop();
+            bind_expression(checker, source, function, expressions, expressions[binary].right);
+        }
+        return;
+    }
     bind_expression(checker, source, function, expressions, expression.left);
     if expression.kind == ExpressionKind.Assignment || expression.kind == ExpressionKind.Update {
         record_guard_binding_write(checker, source, function, expressions, expression.left);
@@ -18221,8 +18232,25 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     checker.union_site = UnionAssignmentSite { start: input.token.start, offset: input.token.start, argument: true };
                 }
             }
+            var input_context = context;
+            var input_types = contextual_types;
+            if report && arrow_generic.start < arrow_generic.end && !call.spread_arguments && !invalid_arrow_types {
+                let kind = expressions[ungroup(expressions, argument.left)].kind;
+                if kind == ExpressionKind.Arrow || kind == ExpressionKind.Object || kind == ExpressionKind.Array {
+                    var parameter = context;
+                    if arrow_signature_known && arrow_parameter_index >= 0 {
+                        let formal .= expressions[arrow_parameter_index];
+                        parameter = Span { start: formal.left, end: formal.alternate };
+                    }
+                    let bound = call_parameter_bound(checker, source, arrow_generic, call, parameter);
+                    if bound.start < bound.end {
+                        input_context = bound;
+                        if call.type_arguments == 0 { input_types.constraint = bound; }
+                    }
+                }
+            }
             actual = check_expression(checker, source, path, declarations, expressions, owner, argument.left, report,
-                                      context, array_context, imported_context, imported_object, contextual_types);
+                                      input_context, array_context, imported_context, imported_object, input_types);
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
         if report && overload >= 0 { check_overload_argument(checker, source, path, overload, index, argument.token, actual); }
@@ -21691,11 +21719,15 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         array_element_annotation(checker, source, context.start, context.end)
     } else { Span { start: 0, end: 0 } };
     var tuple = Span { start: 0, end: 0 };
+    var indexed = Span { start: 0, end: 0 };
     if report && expression.kind == ExpressionKind.Array && context.start < context.end && element.start == element.end {
         let target = contextual_array_type_span(checker, source, context.start, context.end);
         if target.start < target.end && checker.type_members[target.start].kind == TypeSyntaxKind.Tuple &&
            checker.type_members[target.start].base_end == target.end {
             tuple = Span { start: target.start + 1, end: target.end };
+        } else if target.start < target.end && checker.type_members[target.start].kind == TypeSyntaxKind.Object &&
+                  checker.type_members[target.start].base_end == target.end {
+            indexed = Span { start: target.start + 1, end: target.end };
         }
     }
     var partial = false;
@@ -21733,10 +21765,26 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
     var excess = -1;
     var incompatible = false;
+    var position = 0;
     var next = expression.left;
     while next >= 0 {
         let member .= expressions[next];
         var item_annotation = element;
+        if indexed.start < indexed.end && position >= 0 {
+            if spells(source, member.token, "...") { position = -1; }
+            else {
+                var at = indexed.start;
+                while at < indexed.end {
+                    let field .= checker.type_members[at];
+                    if field.kind == TypeSyntaxKind.ObjectProperty && tuple_index_position(source, field.token) == position {
+                        item_annotation = Span { start: at + 1, end: field.end };
+                        break;
+                    }
+                    at = field.end;
+                }
+                position += 1;
+            }
+        }
         if tuple.start < tuple.end {
             let entry .= checker.type_members[tuple.start];
             if spells(source, member.token, "...") { tuple.start = tuple.end; }
@@ -21922,7 +21970,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         }
         next = member.right;
     }
-    if excess >= 0 && !incompatible &&
+    if excess >= 0 && !incompatible && context != contextual_types.constraint &&
        (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
         check_excess_property(checker, source, path, owner, if partial { context } else { object_annotation }, expressions[excess].token);
     }

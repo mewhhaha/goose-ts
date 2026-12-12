@@ -13,6 +13,19 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "generic_callback_constraints": strict_project("""\
+function single<T extends (item: number) => number>(fn: T) { return fn; }
+function tuple<T extends [(item: number) => number]>(args: T) { return args; }
+function list<T extends ((item: number) => number)[]>(args: T) { return args; }
+function indexed<T extends { "0": (item: number) => number }>(args: T) { return args; }
+function record<T extends { run: (item: number) => number }>(args: T) { return args; }
+single(item => { const wrong: string = item; return item; });
+tuple([item => { const wrong: string = item; return item; }]);
+list([item => { const wrong: string = item; return item; }]);
+indexed([item => { const wrong: string = item; return item; }]);
+record({ run: item => { const wrong: string = item; return item; }, extra: true });
+single<(item: number) => number>(item => item + 1);
+"""),
     "boxed_primitive_assignments": strict_project("""\
 declare const text: String;
 const bad: string = text;
