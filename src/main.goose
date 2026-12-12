@@ -22959,11 +22959,46 @@ fn for_in_array_key(checker: Checker&, source: const u8[:], declarations: const 
     return false;
 }
 
-fn check_void_condition(checker: Checker&, source: const u8[:], path: const u8[:],
-                        expressions: const Expression[:], condition: i64, types: u8) {
-    if types != TYPE_VOID { return; }
+// This is a syntactic diagnostic, independent of flow-based reachability.
+// Boolean literals and the conventional 0/1 loop conditions are permitted.
+recursive fn condition_truthiness(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                  owner: i64, index: i64) -> i64 {
+    let node .= expressions[ungroup(expressions, index)];
+    let token = node.token;
+    if node.kind == ExpressionKind.TypeAssertion || node.kind == ExpressionKind.ConstAssertion ||
+       node.kind == ExpressionKind.NonNullAssertion || node.kind == ExpressionKind.Satisfies {
+        return condition_truthiness(checker, source, expressions, owner, node.left);
+    }
+    if node.kind == ExpressionKind.Conditional {
+        let a = condition_truthiness(checker, source, expressions, owner, node.right);
+        if a >= 0 && a == condition_truthiness(checker, source, expressions, owner, node.alternate) { return a; }
+    }
+    if node.kind == ExpressionKind.Arrow || node.kind == ExpressionKind.Array ||
+       node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Class { return 1; }
+    if node.kind == ExpressionKind.Unary && spells(source, token, "void") { return 0; }
+    if node.kind == ExpressionKind.Template && node.right < 0 { return if token.end == token.start + 2 { 0 } else { 1 }; }
+    if node.kind != ExpressionKind.Leaf { return -1; }
+    if token.kind == TokenKind.String { return literal_truthiness(source, expressions, index); }
+    if token.kind == TokenKind.BigInt || token.kind == TokenKind.RegExp { return 1; }
+    if token.kind == TokenKind.Number {
+        let number = read_enum_number(source, token);
+        if number.known && number.number != 0.0 && number.number != 1.0 { return 1; }
+    }
+    if spells(source, token, "null") { return 0; }
+    if spells(source, token, "undefined") && local_reference(checker, ungroup(expressions, index)) < 0 &&
+       arrow_parameter(checker, source, expressions, owner, "undefined") < 0 &&
+       find_parameter(checker, source, checker.declarations[owner], "undefined") < 0 &&
+       !contains(checker.symbols, "undefined") && !contains(checker.imports, "undefined") { return 0; }
+    return -1;
+}
+
+fn check_condition(checker: Checker&, source: const u8[:], path: const u8[:],
+                   expressions: const Expression[:], owner: i64, condition: i64, types: u8) {
+    let truth = condition_truthiness(checker, source, expressions, owner, condition);
+    if truth < 0 && types != TYPE_VOID { return; }
     seek_diagnostic(checker, source, expression_start(expressions, condition));
-    report_void_condition(checker.diagnostics, path, checker.position);
+    if types == TYPE_VOID { report_void_condition(checker.diagnostics, path, checker.position); }
+    if truth >= 0 { report_constant_condition(checker.diagnostics, path, checker.position, truth == 1); }
     checker.failed = true;
 }
 
@@ -23566,7 +23601,12 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
     } else {
         check_expression(checker, source, path, declarations, expressions, owner, expression.left, report)
     };
-    if report { check_logical_mix(checker, source, path, expressions, expression.right, token, operator, false); }
+    if report {
+        if operator != LogicalOperator.Coalesce {
+            check_condition(checker, source, path, expressions, owner, expression.left, left);
+        }
+        check_logical_mix(checker, source, path, expressions, expression.right, token, operator, false);
+    }
     var right_context = context;
     if report && fallback && context.start == context.end && imported_context.start < 0 &&
        array_context.parameters == 0 && expressions[ungroup(expressions, expression.right)].kind == ExpressionKind.Arrow {
@@ -24537,7 +24577,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     if expression.kind == ExpressionKind.Unary {
         if spells(source, token, "typeof") { return TYPE_STRING; }
         if spells(source, token, "void") { return TYPE_UNDEFINED; }
-        if source[token.start] == '!' { return TYPE_BOOLEAN; }
+        if source[token.start] == '!' {
+            if report { check_condition(checker, source, path, expressions, owner, expression.left, left); }
+            return TYPE_BOOLEAN;
+        }
         if spells(source, token, "delete") {
             if report {
                 let operand = ungroup(expressions, expression.left);
@@ -24577,7 +24620,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         let alternate = check_expression(checker, source, path, declarations, expressions,
                                          owner, expression.alternate, report, context, array_context,
                                          imported_context, imported_object, contextual_types);
-        if report { check_void_condition(checker, source, path, expressions, expression.left, left); }
+        if report { check_condition(checker, source, path, expressions, owner, expression.left, left); }
         return union_types(right, alternate);
     }
     if spells(source, token, ",") {
@@ -28327,7 +28370,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 let operand = check_expression(checker, source, path, declarations, expressions,
                                                owner, statement.expression, true);
                 if !iteration_loop(statement.kind) {
-                    check_void_condition(checker, source, path, expressions, statement.expression, operand);
+                    check_condition(checker, source, path, expressions, owner, statement.expression, operand);
                 }
                 if statement.kind == StatementKind.ForOf {
                     let kind = if statement.iteration_await == IterationAwait.None { IterationKind.ForOf }
@@ -28372,7 +28415,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         }
         if report && do_while {
             let operand = check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true);
-            check_void_condition(checker, source, path, expressions, statement.expression, operand);
+            check_condition(checker, source, path, expressions, owner, statement.expression, operand);
         }
     } else if report && (statement.kind == StatementKind.Expression || statement.kind == StatementKind.Throw) {
         check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true);

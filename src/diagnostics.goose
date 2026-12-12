@@ -871,6 +871,12 @@ fn report_assertion_target(message: Diagnostics&, path: const u8[:], position: D
     }
 }
 
+fn report_constant_condition(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, truthy: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if truthy { "TS2872: This kind of expression is always truthy.\n" }
+                        else { "TS2873: This kind of expression is always falsy.\n" });
+}
+
 fn report_void_condition(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS1345: An expression of type 'void' cannot be tested for truthiness.\n");

@@ -13,6 +13,24 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "constant_condition_diagnostics": strict_project("""\
+declare function action(): void;
+declare const flag: boolean;
+if (0) {} else if (1) {} else if (2) {}
+if (true) {} else if (false) {}
+if ("") {}
+if (undefined) {}
+if (flag ? "a" : "b") {}
+if (flag ? null : "b") {}
+if (/ok/) {}
+if ((() => false)) {}
+const value = null ? 0 : 1;
+const fallback = [] || [1];
+!void 0;
+!action();
+action() && action();
+function shadow(undefined: boolean) { if (undefined) return; }
+"""),
     "callback_operand_guards": strict_project("""\
 const limit: (n?: number) => () => number = (n = Number.MAX_SAFE_INTEGER) => () => n + 2;
 const fallback: (n?: number) => number = (n = 0) => n + 1;
