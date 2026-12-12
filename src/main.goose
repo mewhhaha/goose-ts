@@ -24957,20 +24957,22 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let json = json_expression_shape(checker, source, declarations, expressions, owner, index);
             property = json.types;
         }
-        if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
-           checker.has_class_binding {
+        if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
             let root = ungroup(expressions, expression.left);
-            if expressions[root].kind == ExpressionKind.Leaf && root < checker.saved_facts.len {
+            var instance = DeclaredType {};
+            if checker.has_class_binding && expressions[root].kind == ExpressionKind.Leaf && root < checker.saved_facts.len {
                 let origin = checker.saved_facts[root].fact.class_origin;
                 if origin >= 0 {
-                    let file = declaration_source_index(checker, origin);
-                    let field = declared_class_member(checker, DeclaredType { file: file, owner: origin },
-                                                      source[token.start..token.end], -1);
-                    let types = declared_primitive_type(checker, field.annotation);
-                    if types != TYPE_UNKNOWN {
-                        let result = if field.optional && checker.strict_null_checks { types | TYPE_UNDEFINED } else { types };
-                        property = member_value_after_narrowing(checker, source, expressions, owner, index, result, true);
-                    }
+                    instance = DeclaredType { file: declaration_source_index(checker, origin), owner: origin };
+                }
+            }
+            if instance.owner < 0 { instance = awaited_class_instance(checker, source, owner, root); }
+            if instance.owner >= 0 {
+                let field = declared_class_member(checker, instance, source[token.start..token.end], -1);
+                let types = declared_primitive_type(checker, field.annotation);
+                if types != TYPE_UNKNOWN {
+                    let result = if field.optional && checker.strict_null_checks { types | TYPE_UNDEFINED } else { types };
+                    property = member_value_after_narrowing(checker, source, expressions, owner, index, result, true);
                 }
             }
         }

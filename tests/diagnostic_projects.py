@@ -13,6 +13,36 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "awaited_factory_instance": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"module":"ESNext","moduleResolution":"bundler","strict":true},"files":["main.ts"]}',
+            "model.ts": """\
+declare class Base<T> { release(): void }
+export declare class Ref extends Base<"img"> { width: number; height: number }
+export declare class Context { render(): Promise<Ref> }
+export declare const manager: { open(uri: string): Context }
+""",
+            "main.ts": """\
+import { manager } from "./model";
+async function load(path: string) {
+    const ref = await manager.open(path).render();
+    const width: number = ref.width;
+    const bad: string = ref.height;
+    const text: string = ref;
+    ref.release();
+}
+async function reload(path: string) {
+    const { manager } = await import("./model");
+    let ref = await manager.open(path).render();
+    ref = await manager.open(path).render();
+    const bad: boolean = ref.width;
+    ref.release();
+}
+""",
+        },
+    ),
     "enum_object_receivers": strict_project("""\
 namespace Palette { export enum Color { Red, Blue } }
 const colors = Palette.Color;

@@ -1447,6 +1447,24 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
     if check_object_requirement(checker, source, path, first, last, actual, offset) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 {
         let expression .= checker.expressions[ungroup(checker.expressions, value)];
+        if first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name {
+            let target = checker.type_members[first].token;
+            let primitive = primitive_type(source, target);
+            if (primitive & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) != 0 {
+                let instance = awaited_class_instance(checker, source, owner, value);
+                if instance.owner >= 0 {
+                    let declaration .= checker.all_declarations[instance.owner];
+                    if declaration.generic_count == 0 && !declaration.anonymous {
+                        let text = declared_type_source(checker, instance.file);
+                        seek_diagnostic(checker, source, offset);
+                        report_named_type_mismatch(checker.diagnostics, path, checker.position,
+                            text[declaration.name.start..declaration.name.end], source[target.start..target.end]);
+                        checker.failed = true;
+                        return true;
+                    }
+                }
+            }
+        }
         if expression.kind == ExpressionKind.Property && last == first + 1 && checker.type_members[first].kind == TypeSyntaxKind.Name {
             let key = guarded_unknown_key(checker, source, owner, expression.left);
             let target = checker.type_members[first].token;

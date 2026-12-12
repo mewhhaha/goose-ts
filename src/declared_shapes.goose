@@ -991,6 +991,30 @@ fn declared_array_annotation(checker: Checker&, input: DeclaredType) -> Declared
     return if standard.file >= 0 { standard } else { declared_wrapper_argument(checker, view, "ReadonlyArray") };
 }
 
+// A method reached through an imported factory can return a class declared
+// in a different file. Retain the declaration and its bound type arguments
+// when unwrapping the promise, even for an inferred mutable local.
+fn awaited_class_instance(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> DeclaredType {
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, input);
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let binding = local_reference(checker, index);
+        if binding < 0 { return DeclaredType {}; }
+        let local .= checker.locals[binding];
+        if local.initializer < 0 || local.binding_source >= 0 || local.type_start < local.type_end ||
+           local.initialization_end > expressions[index].token.start { return DeclaredType {}; }
+        index = ungroup(expressions, local.initializer);
+    }
+    if expressions[index].kind != ExpressionKind.Unary || !spells(source, expressions[index].token, "await") {
+        return DeclaredType {};
+    }
+    let instance = resolve_declared_type(checker, declared_value_type(checker, source, owner, index, 12));
+    if instance.nominal && instance.owner >= 0 && checker.all_declarations[instance.owner].class_declaration {
+        return instance;
+    }
+    return DeclaredType {};
+}
+
 fn declared_primitive_type(checker: Checker&, input: DeclaredType) -> u8 {
     let view = resolve_declared_type(checker, input);
     // A class's syntax span may contain only the type argument of its base.
