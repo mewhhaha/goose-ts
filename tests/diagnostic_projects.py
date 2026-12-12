@@ -1208,13 +1208,28 @@ function* read() {
     const items = yield* join(direct);
     items.map(row => { const wrong: number = row; });
 }
+function recorder() {
+    const calls: Array<readonly [string, number]> = [];
+    const names: string[] = [];
+    return { calls, names };
+}
+const direct = recorder();
+direct.calls.map(([url]) => { const wrong: number = url; });
 const connect = trace("connect")(function* () {
     const api = client();
     const connection = yield* api.open();
-    return { connection };
+    const log = recorder();
+    return { connection, log };
 });
 function* inspect() {
     const session = yield* connect();
+    session.log.calls.filter(([url, code]) => {
+        const wrong: number = url;
+        const text: string = code;
+        return true;
+    });
+    const { log } = yield* connect();
+    log.names.map(name => { const wrong: number = name; });
     session.connection.keys.map(key => { const wrong: number = key; });
     const { connection: remote } = yield* connect();
     const job = yield* remote.entries.pipe(collect, fork);

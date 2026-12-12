@@ -4003,6 +4003,21 @@ recursive fn inferred_result_member(checker: Checker&, source: const u8[:], expr
     let scope, receiver = inferred_result_expression(checker, source, expressions, owner, value, depth - 1);
     if receiver < 0 { return scope, -1; }
     let object .= expressions[receiver];
+    if object.kind == ExpressionKind.ConstAssertion || object.kind == ExpressionKind.Satisfies {
+        return inferred_result_member(checker, source, expressions, scope, object.left, name, depth - 1);
+    }
+    if object.kind == ExpressionKind.Yield && object.delegated_yield && object.left >= 0 {
+        let result = inferred_delegated_value(checker, source, expressions, scope, object.left, depth);
+        if result.expression < 0 || result.array { return scope, -1; }
+        for &active in checker.arrow_scopes {
+            if active.expression == result.callback { return scope, -1; }
+        }
+        let opened = open_delegated_callback(checker, expressions, result);
+        let parent, field = inferred_result_member(checker, source, expressions, result.owner, result.expression,
+                                                   name, depth - 1);
+        if opened { checker.arrow_scopes.pop(); }
+        return parent, field;
+    }
     if object.kind == ExpressionKind.Object {
         let property = object_literal_property(source, expressions, object.left, name);
         return inferred_result_expression(checker, source, expressions, scope, property, depth - 1);
@@ -4015,6 +4030,22 @@ recursive fn inferred_result_member(checker: Checker&, source: const u8[:], expr
         }
     }
     return scope, -1;
+}
+
+// A function can return a record containing a locally annotated array. Look up
+// the selected binding in its original scope to retain tuple and object elements.
+fn returned_array_annotation(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                             owner: i64, property: const Expression&) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if property.kind != ExpressionKind.Property || property.optional { return empty; }
+    let name = object_member_name(source, property.token);
+    let _, field = inferred_result_member(checker, source, expressions, owner, property.left, name, 20);
+    if field < 0 || expressions[field].kind != ExpressionKind.Leaf { return empty; }
+    let local = local_reference(checker, field);
+    if local < 0 { return empty; }
+    let binding .= checker.locals[local];
+    if binding.binding_source >= 0 || binding.type_start == binding.type_end { return empty; }
+    return Span { start: binding.type_start, end: binding.type_end };
 }
 
 fn append_generic_result_type(checker: Checker&, source: const u8[:], annotation: Span, display: Diagnostics&) -> bool {
@@ -4970,6 +5001,8 @@ recursive fn array_callback_element_annotation(checker: Checker&, source: const 
         let receiver = declared_collection_receiver(checker, source, expressions, owner, value.left);
         let field = partial_record_member(checker, source, declarations, expressions, owner, value, receiver);
         if field.start < field.end { return array_element_annotation(checker, source, field.start, field.end); }
+        let returned = returned_array_annotation(checker, source, expressions, owner, value);
+        if returned.start < returned.end { return array_element_annotation(checker, source, returned.start, returned.end); }
     }
     if initializer >= 0 {
         let first = ungroup(expressions, initializer);
@@ -10380,6 +10413,10 @@ recursive fn inferred_array_property(checker: Checker&, source: const u8[:], dec
             let array, types = class_field_array(checker, source, expressions, owner, expression.left,
                                                 object_member_name(source, key.token), expression.optional);
             if array { return true, types; }
+        }
+        let returned = returned_array_annotation(checker, source, expressions, owner, expression);
+        if returned.start < returned.end {
+            return array_receiver_annotation(checker, source, declarations, returned.start, returned.end);
         }
     }
     if expression.kind == ExpressionKind.Element {
