@@ -18936,6 +18936,19 @@ inline fn class_property_name_bit(name: const u8[:]) -> u64 {
 
 fn class_member_read(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                     owner: i64, receiver: i64, key: u8, name: const u8[:]) -> u8 {
+    if expressions[receiver].kind == ExpressionKind.Leaf && spells(source, expressions[receiver].token, "super") {
+        let parent = class_this_owner(checker, source, expressions, owner);
+        if parent < 0 { return TYPE_UNKNOWN; }
+        let heritage = get(checker.class_heritage, checker.declaration_base + parent);
+        if heritage == null || heritage.base < 0 { return TYPE_UNKNOWN; }
+        collect_class_members(checker, heritage.base);
+        for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if member.static_member == checker.declarations[owner].static_member && member.name == name {
+                return class_field_primitive(checker, source, member.declaration);
+            }
+        }
+        return TYPE_UNKNOWN;
+    }
     if name.len > 0 && (checker.class_interface_name_mask & class_property_name_bit(name)) != 0 {
         let property = class_interface_property(checker, source, expressions, owner, receiver, name);
         if property != TYPE_UNKNOWN { return property; }
@@ -20353,6 +20366,32 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
     checker.failed = true;
 }
 
+fn check_super_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token, index: i64) {
+    let member .= checker.all_declarations[index];
+    var parent = index;
+    while parent > 0 && checker.all_declarations[parent].class_member { parent -= 1; }
+    let heritage = get(checker.class_heritage, parent);
+    if heritage == null { return; }
+    let span = checker.parsed_files[heritage.file].source;
+    let text = checker.published_sources[span.start..span.end];
+    var code = 0;
+    if member.abstract_start >= 0 { code = 2513; }
+    else if !member.static_member && !member.function_declaration && !member.auto_accessor { code = 2855; }
+    else {
+        var modifier = scan(text, member.statement_start);
+        while modifier.start < member.name.start && modifier.end > modifier.start {
+            if spells(text, modifier, "private") { code = 2341; break; }
+            modifier = scan(text, modifier.end);
+        }
+    }
+    if code == 0 { return; }
+    let class_name = checker.all_declarations[parent].name;
+    seek_diagnostic(checker, source, token.start);
+    report_super_member(checker.diagnostics, path, checker.position, code,
+                        source[token.start..token.end], text[class_name.start..class_name.end]);
+    checker.failed = true;
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     if !checker.has_class_binding { return; }
@@ -20362,11 +20401,17 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     var static = true;
     var arguments = Span { start: 0, end: 0 };
     let this_receiver = receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this");
-    if this_receiver {
+    let super_receiver = receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "super");
+    if this_receiver || super_receiver {
         let parent = class_this_owner(checker, source, expressions, owner);
         if parent < 0 { return; }
         origin = checker.declaration_base + parent;
         static = checker.declarations[owner].static_member;
+        if super_receiver {
+            let heritage = get(checker.class_heritage, origin);
+            if heritage == null { return; }
+            origin = heritage.base;
+        }
     } else {
         origin = class_value_origin(checker, source, expressions, owner, receiver_index);
         if origin < 0 {
@@ -20402,6 +20447,9 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
         if member.name != name { continue; }
         if member.static_member == static {
+            if super_receiver && member.declaration >= 0 {
+                check_super_member(checker, source, path, access.token, member.declaration);
+            }
             if checker.unstable_severity != EffectSeverity.Off {
                 record_unstable_declaration(checker, access.token, member.declaration);
             }
@@ -24906,7 +24954,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_object_index_signature(checker, source, path, expressions, owner, access, key);
             }
             if receiver == TYPE_UNKNOWN && property == TYPE_UNKNOWN &&
-               (checker.has_class_indexes || checker.class_interface_name_mask != 0) {
+               (checker.has_class_indexes || checker.class_interface_name_mask != 0 ||
+                spells(source, expressions[expression.left].token, "super")) {
                 let name = if index.kind == ExpressionKind.Leaf &&
                               (index.token.kind == TokenKind.String || index.token.kind == TokenKind.Number) {
                                object_member_name(source, index.token)
@@ -25099,7 +25148,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
         }
         if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
-           (checker.has_class_indexes || checker.class_interface_name_mask != 0) {
+           (checker.has_class_indexes || checker.class_interface_name_mask != 0 ||
+            spells(source, expressions[expression.left].token, "super")) {
             property = class_member_read(checker, source, expressions, owner, expression.left,
                                         TYPE_STRING, source[token.start..token.end]);
         }

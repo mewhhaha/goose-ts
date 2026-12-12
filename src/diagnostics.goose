@@ -478,6 +478,22 @@ fn report_excess_property(message: Diagnostics&, path: const u8[:], position: Di
     message.text.push(10);
 }
 
+fn report_super_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                       code: i64, name: const u8[:], class_name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    if code == 2855 {
+        message.text.append("TS2855: Class field '");
+        message.text.append(name);
+        message.text.append("' defined by the parent class is not accessible in the child class via super.\n");
+        return;
+    }
+    message.text.append(if code == 2513 { "TS2513: Abstract method '" } else { "TS2341: Property '" });
+    message.text.append(name);
+    message.text.append(if code == 2513 { "' in class '" } else { "' is private and only accessible within class '" });
+    message.text.append(class_name);
+    message.text.append(if code == 2513 { "' cannot be accessed via super expression.\n" } else { "'.\n" });
+}
+
 fn report_missing_property(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                            name: const u8[:], type_name: const u8[:], suggestion: const u8[:] = "") {
     append_diagnostic_position(message, path, position);

@@ -13,6 +13,26 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "super_member_access": strict_project("""\
+abstract class Base {
+    abstract value(): number;
+    field = 1;
+    private secret() {}
+    static version = 1;
+    get label() { return "name"; }
+}
+class Derived extends Base {
+    value() { return super.value(); }
+    method() {
+        const invalid: string = super.field;
+        super.secret();
+        super.missing;
+        super.version;
+        return super.label;
+    }
+    static method() { return super.version; }
+}
+"""),
     "super_member_and_constructor_scopes": strict_project("""\
 super();
 function f() { return super.x; }
