@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nested_intersection_guards": strict_project("""\
+interface Base { label: string }
+type A = Base & { kind: "A"; a: string };
+type B = Base & { kind: "B"; b: number };
+type C = { kind: "C"; c: boolean } & Base;
+type Spec = A | B | C;
+function read(input: { spec: Spec }) {
+    if (input.spec.kind === "A") {
+        input.spec.b;
+        return input.spec.a;
+    }
+    if (input.spec.kind === "B") return input.spec.b;
+    const selected = input.spec;
+    return () => {
+        selected.a;
+        return selected.c;
+    };
+}
+"""),
     "class_field_evaluation_order": strict_project("""\
 class Base { value = 0; }
 class Derived extends Base {

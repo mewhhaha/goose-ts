@@ -5239,6 +5239,7 @@ struct DiscriminantFilter {
 
 struct FilteredProperty {
     annotation: Span = Span { start: 0, end: 0 },
+    variant: Span = Span { start: 0, end: 0 },
     matched: bool = false,
     uncertain: bool = false,
 }
@@ -5322,6 +5323,12 @@ fn matches_discriminant(checker: Checker&, source: const u8[:], tags: Span, filt
         let token = checker.type_members[index].token;
         var found = filter.literal.kind != TokenKind.End &&
                     flow_discriminant_accepts_literal(checker, source, filter, source, token);
+        var previous = filter.previous_exclusion;
+        while !found && previous >= 0 {
+            let excluded = checker.flow_discriminants[previous];
+            found = flow_discriminant_accepts_literal(checker, source, excluded, source, token);
+            previous = excluded.previous_exclusion;
+        }
         if filter.literal.kind == TokenKind.End {
             for candidate in filter.literals.start..filter.literals.end {
                 if discriminant_literal_equal(source, token, checker.type_members[candidate].token) {
@@ -5352,12 +5359,22 @@ recursive fn filtered_object_property(checker: Checker&, source: const u8[:], de
         return result;
     }
     let syntax = checker.type_members[span.start];
-    if syntax.end == span.end {
+    var intersection = syntax.end > span.start && syntax.end < span.end && checker.type_members[syntax.end].intersection;
+    if intersection {
+        // Distribute a union in the first position before considering the added fields.
+        let first = contextual_type_span(checker, source, span.start, syntax.end);
+        intersection = first.start < first.end && checker.type_members[first.start].end == first.end;
+    }
+    if syntax.end == span.end || intersection {
         let first, last = object_member_span(checker, source, declarations, span.start, span.end);
-        if first == 0 && last == 0 { return uncertain; }
+        if !intersection && first == 0 && last == 0 { return uncertain; }
         for filter in checker.discriminant_filters[filters_start..] {
             let discriminant = object_member_name(source, filter.key);
-            let tag_start, tag_end = own_property_annotation(checker, source, discriminant, first, last);
+            var tag_start, tag_end = own_property_annotation(checker, source, discriminant, first, last);
+            if intersection {
+                tag_start, tag_end = intersection_property_annotation(checker, source, declarations, discriminant, span);
+                if tag_start == tag_end { return uncertain; }
+            }
             if filter.property_presence {
                 if tag_start == tag_end {
                     if inherited_property_may_exist(checker, source, declarations, discriminant, Span { start: first, end: last }) {
@@ -5381,8 +5398,9 @@ recursive fn filtered_object_property(checker: Checker&, source: const u8[:], de
             if !discriminant_literals(checker, source, tags) { return uncertain; }
             if !matches_discriminant(checker, source, tags, filter) { return FilteredProperty {}; }
         }
-        let start, end = own_property_annotation(checker, source, property, first, last);
-        return FilteredProperty { annotation: Span { start: start, end: end }, matched: true };
+        var start, end = own_property_annotation(checker, source, property, first, last);
+        if intersection { start, end = intersection_property_annotation(checker, source, declarations, property, span); }
+        return FilteredProperty { annotation: Span { start: start, end: end }, variant: annotation, matched: true };
     }
     var result = FilteredProperty {};
     var index = span.start;
@@ -5416,6 +5434,7 @@ recursive fn filtered_object_property(checker: Checker&, source: const u8[:], de
         if branch.matched {
             if result.matched && (result.annotation.start != branch.annotation.start ||
                result.annotation.end != branch.annotation.end) { return uncertain; }
+            if result.matched { branch.variant = Span { start: 0, end: 0 }; }
             result = branch;
         }
     }
@@ -5432,12 +5451,24 @@ recursive fn project_filtered_property(checker: Checker&, source: const u8[:], d
     return 0, 0;
 }
 
+fn object_flow_discriminant(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                            expressions: const Expression[:], owner: i64, receiver: i64) -> i64 {
+    var index = ungroup(expressions, receiver);
+    loop {
+        let selected = flow_discriminant_for_expression(checker, source, declarations[owner], expressions, index);
+        if selected >= 0 || expressions[index].kind != ExpressionKind.Leaf { return selected; }
+        // A captured const retains the narrowing at its initializer, even after the original path changes.
+        index = prior_const_initializer(checker, source, expressions, owner, index, expressions[index].token.start);
+        if index < 0 { return -1; }
+    }
+}
+
 recursive fn flow_property_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                        expressions: const Expression[:], owner: i64, receiver: i64, property: Token,
                                        start: i64, end: i64) -> i64, i64 {
     if start >= end { return 0, 0; }
     if checker.flow_discriminants.len > 0 {
-        let discriminant = flow_discriminant_for_expression(checker, source, declarations[owner], expressions, receiver);
+        let discriminant = object_flow_discriminant(checker, source, declarations, expressions, owner, receiver);
         if discriminant >= 0 {
             let filter = checker.flow_discriminants[discriminant];
             let first, last = project_filtered_property(checker, source, declarations, Span { start: start, end: end }, filter,
@@ -6023,6 +6054,19 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
     let resolved .= checker.type_members[span.start];
     if resolved.end < span.end || resolved.kind == TypeSyntaxKind.Generic ||
        (resolved.kind == TypeSyntaxKind.Name && contains(checker.imports, source[resolved.token.start..resolved.token.end])) {
+        if resolved.end < span.end && checker.flow_discriminants.len > 0 {
+            let discriminant = object_flow_discriminant(checker, source, declarations, expressions, owner, receiver);
+            if discriminant >= 0 {
+                let base = checker.discriminant_filters.len;
+                checker.discriminant_filters.push(checker.flow_discriminants[discriminant]);
+                let selected = filtered_object_property(checker, source, declarations, span, base, name, 24);
+                checker.discriminant_filters.pop();
+                if selected.variant.start < selected.variant.end {
+                    check_composite_object_property(checker, source, path, declarations, selected.variant, token, false);
+                    return;
+                }
+            }
+        }
         if unrefined_object_receiver(checker, source, declarations, expressions, owner, receiver) {
             check_composite_object_property(checker, source, path, declarations, Span { start: start, end: end }, token, false);
         }
