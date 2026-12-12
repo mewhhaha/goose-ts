@@ -1423,12 +1423,40 @@ fn standard_assignment_annotation(checker: Checker&, source: const u8[:], span: 
     return name;
 }
 
+fn narrowed_instance_name(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> const u8[:] {
+    if checker.flow_facts.len == 0 || checker.expressions[input].kind != ExpressionKind.Leaf { return ""; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, input);
+    if slot < 0 { return ""; }
+    var current = flow_at(checker, slot, input).value;
+    while current >= 0 {
+        let flow .= checker.flow_values[current];
+        if flow.kind != FlowValueKind.Narrow { break; }
+        let target = flow.instance_constructor;
+        if target >= 0 {
+            let node .= checker.expressions[target];
+            if node.kind != ExpressionKind.Leaf { return ""; }
+            let name = source[node.token.start..node.token.end];
+            if !unshadowed_standard_value(checker, source, checker.declarations[owner], checker.expressions,
+                                          owner, target, name) { return ""; }
+            if name == "Array" { return "any[]"; }
+            if name == "Function" || name == "Object" || standard_assignment_object(name) { return name; }
+            return "";
+        }
+        current = flow.left;
+    }
+    return "";
+}
+
 fn standard_assignment_source(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> const u8[:] {
     let nodes = checker.expressions;
     var index = input;
     if !nodes[index].construct {
         let first, last, _ = expression_annotation(checker, source, checker.declarations, nodes, owner, index);
         if first < last {
+            if first + 1 == last && spells(source, checker.type_members[first].token, "unknown") {
+                let name = narrowed_instance_name(checker, source, owner, input);
+                if standard_assignment_object(name) { return name; }
+            }
             return standard_assignment_annotation(checker, source, contextual_type_span(checker, source, first, last));
         }
         index = prior_variable_initializer(checker, source, nodes, owner, index, nodes[index].token.start, false);

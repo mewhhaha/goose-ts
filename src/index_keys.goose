@@ -79,8 +79,10 @@ fn check_index_key(checker: Checker&, source: const u8[:], path: const u8[:], ow
         if (types & ~(TYPE_STRING | TYPE_NUMBER | TYPE_NEVER)) == 0 { return; }
         if types == TYPE_BOOLEAN && node.kind == ExpressionKind.Leaf {
             let slot = saved_flow_slot(checker, source, checker.declarations[owner], nodes, input);
-            let narrowed = if slot >= 0 { flow_at(checker, slot, input).boolean_values } else { BOOLEAN_BOTH };
-            let values = if narrowed != BOOLEAN_BOTH { narrowed }
+            let fact = if slot >= 0 { flow_at(checker, slot, input) } else { FlowFact {} };
+            let initial = assigned_literal_initializer(checker, source, owner, input, slot, fact.value);
+            let values = if fact.boolean_values != BOOLEAN_BOTH { fact.boolean_values }
+                         else if initial >= 0 { possible_boolean_values(checker, source, checker.declarations, nodes, owner, initial, 8) }
                          else { possible_boolean_values(checker, source, checker.declarations, nodes, owner, input, 8) };
             if values == BOOLEAN_TRUE || values == BOOLEAN_FALSE {
                 invalid_index_key(checker, source, path, offset, if values == BOOLEAN_TRUE { "true" } else { "false" });
@@ -112,6 +114,12 @@ fn check_index_key(checker: Checker&, source: const u8[:], path: const u8[:], ow
         }
     } else if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.RegExp {
         invalid_index_key(checker, source, path, offset, "RegExp");
+    } else if node.kind == ExpressionKind.Property && invalid_computed_key(checker, source, nodes, owner, input, types) {
+        let name = if spells(source, node.token, "for") { "(key: string) => symbol" }
+                   else if spells(source, node.token, "keyFor") && checker.strict_null_checks { "(sym: symbol) => string | undefined" }
+                   else if spells(source, node.token, "keyFor") { "(sym: symbol) => string" }
+                   else { "Symbol" };
+        invalid_index_key(checker, source, path, offset, name);
     } else if node.kind == ExpressionKind.Call && node.construct {
         let name = standard_assignment_source(checker, source, owner, input);
         if name.len > 0 { invalid_index_key(checker, source, path, offset, name); }
@@ -131,13 +139,62 @@ fn check_index_key(checker: Checker&, source: const u8[:], path: const u8[:], ow
         let first, last, initializer = expression_annotation(checker, source, checker.declarations, nodes, owner, input);
         if first < last {
             if first + 1 == last && spells(source, checker.type_members[first].token, "unknown") &&
-               unknown_binding_type(checker, source, checker.declarations, nodes, owner, input) != UnknownBindingType.Unknown { return; }
+               unknown_binding_type(checker, source, checker.declarations, nodes, owner, input) != UnknownBindingType.Unknown {
+                let name = narrowed_instance_name(checker, source, owner, input);
+                if name.len > 0 { invalid_index_key(checker, source, path, offset, name); }
+                return;
+            }
             check_key_annotation(checker, source, path, first, last, offset, false);
+        } else if initializer >= 0 && nodes[initializer].kind == ExpressionKind.Arrow &&
+                  !nodes[initializer].async_function && !nodes[initializer].generator {
+            var display = Diagnostics {};
+            let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: checker.arrow_return_types[initializer].types };
+            if append_jsx_inferred_arrow(checker, source, checker.declarations, nodes, initializer, attribute, display) {
+                invalid_index_key(checker, source, path, offset, display.text[..]);
+            }
         } else if initializer >= 0 && nodes[initializer].kind == ExpressionKind.Array && nodes[initializer].left >= 0 {
             var display = Diagnostics {};
             if append_collection_source(checker, source, initializer, display) {
                 invalid_index_key(checker, source, path, offset, display.text[..]);
             }
+        }
+    }
+}
+
+fn check_binding_key(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                     item: const Expression&, annotation: Span, inferred_object: bool) {
+    let nodes = checker.expressions;
+    let types = check_expression(checker, source, path, checker.declarations, nodes, owner, item.alternate, true);
+    let input = ungroup(nodes, item.alternate);
+    let key .= nodes[input];
+    let invalid = invalid_computed_key(checker, source, nodes, owner, input, types);
+    let annotated = annotation.start < annotation.end;
+    let dynamic = annotated && untyped_annotation(checker, source, annotation.start, annotation.end, false);
+    if invalid {
+        seek_diagnostic(checker, source, item.token.start);
+        report_computed_property_key(checker.diagnostics, path, checker.position);
+        checker.failed = true;
+        if !dynamic { check_index_key(checker, source, path, owner, item.alternate, types); }
+        return;
+    }
+    if dynamic || key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.Identifier || types != TYPE_UNKNOWN { return; }
+    let name = source[key.token.start..key.token.end];
+    let circular = item.left >= 0 && spells(source, nodes[item.left].token, name);
+    if !circular && !inferred_object && (!annotated || checker.type_members[annotation.start].kind != TypeSyntaxKind.Object) { return; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, nodes, owner, input);
+    if first < last {
+        if first + 1 == last && (spells(source, checker.type_members[first].token, "symbol") ||
+           spells(source, checker.type_members[first].token, "any")) {
+            let token = checker.type_members[first].token;
+            invalid_index_key(checker, source, path, key.token.start, source[token.start..token.end]);
+        }
+    } else if circular || (local_reference(checker, input) < 0 && flow_value_binding(checker, source, checker.declarations[owner], name) < 0 &&
+               !contains(checker.imports, name) && !global_binding(checker, name).has_value &&
+               find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
+               arrow_parameter(checker, source, nodes, owner, name) < 0 && !standard_value(checker.libraries, name)) {
+        invalid_index_key(checker, source, path, key.token.start, "any");
+        if circular && checker.no_implicit_any && !annotated && inferred_object {
+            check_implicit_binding_elements(checker, source, path, nodes, item.left);
         }
     }
 }

@@ -563,6 +563,21 @@ type Invalid = any[[]];
 type UnknownKey = any[unknown];
 type Valid = any[string | number];
 """),
+    "computed_binding_key_types": strict_project("""\
+declare let key: unknown;
+declare let flag: boolean;
+declare const table: any;
+if (typeof key === "symbol") table[key];
+if (key instanceof Date) {
+    table[key];
+    const wrong: number = key;
+}
+if (flag) table[flag];
+table[Symbol.for];
+function f({ [true]: a, [null]: b }: any) {}
+function g({ [missing]: value }: {}) {}
+const arrow = ({ [false]: field }: any) => field;
+"""),
     "union_argument_literal_display": strict_project("""\
 declare function flag(value?: boolean): void;
 declare function key(value: string | number | null): void;

@@ -840,6 +840,7 @@ struct FlowValue {
     excluded_literal: i32 = -1,
     included_literal: i32 = -1,
     guarded_key: i32 = -1,
+    instance_constructor: i32 = -1,
     // A member array guard survives only in the control flow where it was tested.
     array_guard_scope: i32 = -2,
     // Narrow values store a local predicate annotation or an encoded published shape.
@@ -4826,6 +4827,12 @@ recursive fn unknown_binding_type(checker: Checker&, source: const u8[:], declar
             if parameter < 0 {
                 let symbol = get(checker.symbols, name);
                 if symbol != null && !declarations[symbol].function_declaration && checker.values[symbol].annotation_unknown {
+                    let module_slot = checker.values[symbol].module_flow_slot as i64;
+                    if module_slot >= 0 && checker.flow_facts.len > 0 {
+                        let fact = flow_at(checker, module_slot, index);
+                        if fact.array { return other; }
+                        return unknown_flow_type(checker, fact.value, true, true, 16);
+                    }
                     return UnknownBindingType.Unknown;
                 }
                 return other;
@@ -11613,7 +11620,7 @@ fn exclude_index_literal(checker: Checker&, source: const u8[:], function: const
 fn narrow_reference(checker: Checker&, source: const u8[:], function: const Declaration&,
                     expressions: const Expression[:], index: i64, mask: u8, structural: bool = false,
                     predicate: i64 = -1, asserts_type: bool = false, class_origin: i32 = -1, included_literal: i32 = -1,
-                    guarded_key: i32 = -1) {
+                    guarded_key: i32 = -1, instance_constructor: i32 = -1) {
     if checker.flow_facts.len == 0 { return; }
     let target = ungroup(expressions, index);
     let slot = flow_slot(checker, source, function, expressions, target);
@@ -11627,12 +11634,14 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
         if value.kind == FlowValueKind.Narrow && (value.mask & mask) == value.mask &&
            (!structural || value.structural) && (predicate == -1 || value.right == predicate) &&
            (guarded_key < 0 || value.guarded_key == guarded_key) &&
+           (instance_constructor < 0 || value.instance_constructor == instance_constructor) &&
            (class_origin < 0 || fact.class_origin == class_origin) &&
            (!asserts_type || value.asserts_type) && (included_literal < 0 || value.included_literal == included_literal) { return; }
     }
     let value = checker.flow_values.len;
     checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, included_literal: included_literal,
-                                       guarded_key: guarded_key, right: predicate, mask: mask, structural: structural, asserts_type: asserts_type });
+                                       guarded_key: guarded_key, instance_constructor: instance_constructor,
+                                       right: predicate, mask: mask, structural: structural, asserts_type: asserts_type });
     var narrowed = fact;
     narrowed.value = value;
     if class_origin >= 0 { narrowed.class_origin = class_origin; }
@@ -12738,7 +12747,8 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
         }
         if truthy && spells(source, token, "instanceof") {
             narrow_optional_chain(checker, source, function, expressions, expression.left);
-            narrow_reference(checker, source, function, expressions, expression.left, TYPE_ALL, true);
+            narrow_reference(checker, source, function, expressions, expression.left, TYPE_ALL, true,
+                             -1, false, -1, -1, -1, ungroup(expressions, expression.right) as i32);
             return;
         }
         let operator = logical_operator(source, token);
@@ -21710,6 +21720,9 @@ fn frozen_object_member_span(offset: i64, source: const u8[:], expressions: cons
 
 fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                         owner: i64, key: i64, types: u8) -> bool {
+    if !checker.strict_null_checks && (types & (TYPE_STRING | TYPE_NUMBER)) != 0 {
+        return (types & ~(TYPE_STRING | TYPE_NUMBER | TYPE_NEVER | TYPE_NULLISH)) != 0;
+    }
     if types != TYPE_UNKNOWN { return (types & ~(TYPE_STRING | TYPE_NUMBER | TYPE_NEVER)) != 0; }
     let index = ungroup(expressions, key);
     let value .= expressions[index];
@@ -25075,7 +25088,6 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         while next >= 0 {
             let parameter .= expressions[next];
             if parameter.binding < 0 { check_strict_identifier(checker, source, path, owner, parameter.token, true); }
-            check_pattern_expressions(checker, source, path, declarations, expressions, owner, parameter.binding);
             let context = contextual >= 0 && contextual < checker.type_members.len &&
                           checker.type_members[contextual].kind == TypeSyntaxKind.SignatureParameter;
             if parameter.binding >= 0 {
@@ -25085,6 +25097,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 let annotation = if start == end && checker.callback_type_arguments.count > 0 {
                     method_parameter_annotation(checker, expressions, next)
                 } else { Span { start: start, end: end } };
+                check_pattern_expressions(checker, source, path, declarations, expressions, owner, parameter.binding,
+                                          annotation, annotation.start == annotation.end && parameter.default_value < 0 &&
+                                          position >= array_context.parameters && position >= callback_context.end - callback_context.start);
                 check_object_binding_properties(checker, source, path, declarations, expressions, parameter.binding, annotation);
             }
             let rest_context = parameter.rest && (contextual_start >= 0 || array_context.parameters > 0 ||
@@ -26104,7 +26119,8 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
 
 recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], path: const u8[:],
                                     declarations: const Declaration[:], expressions: const Expression[:],
-                                    owner: i64, index: i64) {
+                                    owner: i64, index: i64, annotation: Span = Span { start: 0, end: 0 },
+                                    inferred_object: bool = false) {
     if index < 0 { return; }
     let pattern = expressions[index];
     if pattern.kind == ExpressionKind.BindingDefault {
@@ -26115,7 +26131,7 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
         while next >= 0 {
             let item = expressions[next];
             if item.alternate >= 0 {
-                check_expression(checker, source, path, declarations, expressions, owner, item.alternate, true);
+                check_binding_key(checker, source, path, owner, item, annotation, inferred_object);
             }
             check_pattern_expressions(checker, source, path, declarations, expressions, owner, item.left);
             next = item.right;
@@ -26469,7 +26485,9 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
         if checker.track_reads { record_pattern_reads(checker, source, owner, pattern, declaration.initializer); }
         check_dynamic_binding_members(checker, source, path, expressions, owner,
                                       declaration.binding_pattern, declaration.initializer);
-        check_pattern_expressions(checker, source, path, declarations, expressions, owner, declaration.binding_pattern);
+        check_pattern_expressions(checker, source, path, declarations, expressions, owner, declaration.binding_pattern,
+                                  Span { start: pattern.type_start, end: pattern.type_end },
+                                  declaration.initializer >= 0 && expressions[declaration.initializer].kind == ExpressionKind.Object);
         if pattern.kind == ExpressionKind.Object {
             var annotation = Span { start: pattern.type_start, end: pattern.type_end };
             if annotation.start == annotation.end && declaration.initializer >= 0 &&
@@ -50991,7 +51009,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let nullable = checker.strict_null_checks && types == TYPE_UNKNOWN &&
                                declaration.type_start < declaration.type_end &&
                                annotation_nullish_type(checker, source, declaration.type_start, declaration.type_end) != 0;
-                if nullable || (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) {
+                if nullable || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
+                   (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) {
                     checker.values[index].const_union = true;
                     checker.module_const_unions = true;
                 }
@@ -51011,7 +51030,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                            annotation_nullish_type(checker, source, declaration.type_start, declaration.type_end) != 0;
             let boolean = declaration.initializer >= 0 && (types == TYPE_BOOLEAN || declaration.type_start == declaration.type_end) &&
                           literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN;
-            let literals = boolean || (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
+            let literals = boolean || types == TYPE_BOOLEAN || checker.values[index].annotation_unknown ||
+                           (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
                                                     declaration.type_start, declaration.type_end));
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
                (uninitialized || nullable || literals || (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
@@ -51444,7 +51464,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             } else {
                 check_dynamic_binding_members(checker, source, input_path, expressions, index,
                                               declaration.binding_pattern, declaration.initializer);
-                check_pattern_expressions(checker, source, input_path, declarations, expressions, index, declaration.binding_pattern);
+                check_pattern_expressions(checker, source, input_path, declarations, expressions, index, declaration.binding_pattern,
+                                          Span { start: declaration.type_start, end: declaration.type_end },
+                                          expressions[declaration.initializer].kind == ExpressionKind.Object);
                 check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end);
                 let actual = check_expression(checker, source, input_path, declarations, expressions, index, declaration.initializer, true);
                 if expressions[declaration.binding_pattern].kind == ExpressionKind.Array &&
@@ -51653,7 +51675,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             for parameter_index in declaration.parameter_start..declaration.parameter_end {
                 let parameter = parameters[parameter_index];
                 if parameter.binding < 0 { check_strict_identifier(checker, source, input_path, index, parameter.name, true); }
-                check_pattern_expressions(checker, source, input_path, declarations, expressions, index, parameter.binding);
+                check_pattern_expressions(checker, source, input_path, declarations, expressions, index, parameter.binding,
+                                          Span { start: parameter.type_start, end: parameter.type_end },
+                                          parameter.type_start == parameter.type_end && parameter.default_value < 0);
                 check_object_binding_properties(checker, source, input_path, declarations, expressions, parameter.binding,
                                                 Span { start: parameter.type_start, end: parameter.type_end });
                 if parameter.default_value >= 0 && parameter.type_start < parameter.type_end {
