@@ -871,6 +871,16 @@ fn report_assertion_target(message: Diagnostics&, path: const u8[:], position: D
     }
 }
 
+fn report_disjoint_comparison(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                                left: const u8[:], right: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2367: This comparison appears to be unintentional because the types '");
+    message.text.append(left);
+    message.text.append("' and '");
+    message.text.append(right);
+    message.text.append("' have no overlap.\n");
+}
+
 fn report_constant_condition(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, truthy: bool) {
     append_diagnostic_position(message, path, position);
     message.text.append(if truthy { "TS2872: This kind of expression is always truthy.\n" }

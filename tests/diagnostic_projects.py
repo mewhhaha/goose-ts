@@ -13,6 +13,24 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "disjoint_comparisons": strict_project("""\
+type Mode = "a" | "b";
+function check<T extends "a" | "b">(mode: Mode, input: T, count: number) {
+    mode === "c";
+    input === "a";
+    input !== "c";
+    count === "1";
+    count == null;
+    if (mode === "a" && mode === "b") return;
+    if (mode !== "a") { mode === "a"; }
+}
+const first = 0;
+first === 1;
+1 === 1.0;
+true === false;
+`tag${1}` === "tag1";
+`tag${1}` === "tag2";
+"""),
     "constant_condition_diagnostics": strict_project("""\
 declare function action(): void;
 declare const flag: boolean;

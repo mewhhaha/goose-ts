@@ -1,6 +1,7 @@
 import json;
 import os;
 import diagnostics;
+import comparisons;
 import generic_assignments;
 import class_contracts;
 import unused;
@@ -12491,7 +12492,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                         narrow_reference(checker, source, function, expressions, receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
                     }
                 }
-            } else if strict {
+            } else if strict || other.token.kind == TokenKind.Number || other.token.kind == TokenKind.String {
                 exclude_index_literal(checker, source, function, expressions, target, compared);
             }
             return;
@@ -24738,7 +24739,10 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
         if left == TYPE_BIGINT && right == TYPE_BIGINT && !unsigned_shift { return TYPE_BIGINT; }
         return TYPE_NUMBER;
     }
-    if precedence == PRECEDENCE_EQUALITY { return TYPE_BOOLEAN; }
+    if precedence == PRECEDENCE_EQUALITY {
+        if report { check_equality_overlap(checker, source, path, owner, expression, left, right); }
+        return TYPE_BOOLEAN;
+    }
     if spells(source, token, "+") && (left == TYPE_STRING || right == TYPE_STRING) {
         return TYPE_STRING;
     }
