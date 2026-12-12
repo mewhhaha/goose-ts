@@ -278,6 +278,29 @@ class Example { method(...rest?) {} }
 type Labels = [...items?: number[]];
 function valid(...args: readonly string[]) {}
 """),
+    "tuple_element_order": strict_project("""\
+type Missing = [a?: number, b: string];
+type Repeated = [...number[], ...[string, ...boolean[]]];
+type Trailing = [...readonly string[], n?: number];
+type Prefix<T extends unknown[]> = [...T, ...T, string?];
+type Fixed = [...[number, number], ...string[]];
+type Invalid<T> = [...T];
+type Union = [...(number[] | string)];
+"""),
+    "tuple_label_positions": strict_project("""\
+type Optional = [value: string?];
+type Rest = [values: ...number[]];
+type Both = [...values: number[]?];
+type ArrayRest<T> = [...T[]?];
+"""),
+    "rest_type_constraints": strict_project("""\
+type F<T> = (...args: T) => T;
+type G = <T>(...args: T) => T;
+function invalid<T>(...args: T) {}
+function valid<T extends readonly unknown[]>(...args: T) {}
+const arrow = <T>(...args: T) => args;
+function initialized(...args?: string[] = undefined) {}
+"""),
     "invalid_rest_bindings": strict_project("""\
 const { ...key: renamed } = {};
 const { ...others, last } = { last: 1 };

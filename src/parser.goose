@@ -2139,6 +2139,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                 let rest = spells(source, token, "...");
                 if rest { advance(parser, source); }
                 var optional = false;
+                var labeled = false;
                 if parser.current.kind == TokenKind.Identifier {
                     let next = scan(source, parser.current.end);
                     let label_optional = spells(source, next, "?");
@@ -2148,16 +2149,29 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                         if label_optional { advance(parser, source); }
                         advance(parser, source);
                         optional = label_optional;
+                        labeled = true;
                     }
+                }
+                let misplaced_rest = labeled && spells(source, parser.current, "...");
+                if misplaced_rest {
+                    parser.grammar.push(GrammarIssue { start: parser.current.start, code: 5087 });
+                    advance(parser, source);
                 }
                 let element = parser.type_members.len;
                 parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.TupleElement, token: token });
                 if !parse_type_members(parser, source) { return false; }
                 if spells(source, parser.current, "?") {
-                    if optional { return false; }
+                    if labeled {
+                        parser.grammar.push(GrammarIssue { start: parser.type_members[element + 1].token.start, code: 5086 });
+                        parser.type_members[element].arguments = 5086;
+                    } else if rest {
+                        parser.type_members[element].arguments = 17019;
+                    } else {
+                        optional = true;
+                    }
                     advance(parser, source);
-                    optional = true;
                 }
+                if misplaced_rest { parser.type_members[element].arguments = 5087; }
                 if optional && rest { parser.grammar.push(GrammarIssue { start: token.start, code: 5085 }); }
                 parser.type_members[element].end = parser.type_members.len;
                 parser.type_members[element].optional = optional;
@@ -2325,6 +2339,7 @@ recursive fn parse_signature_parameters(parser: Parser&, source: const u8[:]) ->
         let index = parser.type_members.len;
         parser.type_members.push(TypeSyntax {
             kind: TypeSyntaxKind.SignatureParameter, token: name, optional: optional, rest: rest,
+            arguments: if rest { first.start } else { 0 },
         });
         if spells(source, parser.current, ":") {
             advance(parser, source);

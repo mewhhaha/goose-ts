@@ -9,6 +9,7 @@ import query_callbacks;
 import dom_observers;
 import type_identity;
 import generic_assignments;
+import tuple_members;
 import class_contracts;
 import unused;
 import callable_results;
@@ -25407,6 +25408,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             if context && !checker.type_members[contextual].rest { contextual = checker.type_members[contextual].end; }
             check_type_names(checker, source, path, parameter.left, parameter.alternate);
+            if parameter.rest {
+                check_rest_annotation(checker, source, path, parameter.parameter_start, parameter.left,
+                                      parameter.alternate, parameter.optional);
+            }
             if parameter.default_value >= 0 {
                 let actual = check_expression(checker, source, path, declarations, expressions,
                                               owner, parameter.default_value, report);
@@ -32250,6 +32255,7 @@ struct InferredTypeScope {
     token: Token,
     start: i64,
     end: i64,
+    parameter: i64 = -1,
 }
 
 fn inferred_type_in(source: const u8[:], name: const u8[:], index: i64, scopes: const InferredTypeScope[:]) -> bool {
@@ -32547,6 +32553,22 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
     for index in members.len {
         while mapped_keys.len > 0 && mapped_keys[mapped_keys.len - 1].end <= index { mapped_keys.pop(); }
         let syntax .= members[index];
+        if syntax.kind == TypeSyntaxKind.Tuple {
+            check_tuple_members(checker, source, path, start + index, syntax.base_end);
+        }
+        if syntax.kind == TypeSyntaxKind.SignatureParameter && syntax.rest {
+            let first = start + index + 1;
+            var local = -1;
+            if first + 1 == syntax.end && members[index + 1].kind == TypeSyntaxKind.Name {
+                let name = members[index + 1].token;
+                for scope in inferred {
+                    if scope.start <= index && index < scope.end && spells(source, scope.token, source[name.start..name.end]) {
+                        local = scope.parameter;
+                    }
+                }
+            }
+            check_rest_annotation(checker, source, path, syntax.arguments, first, syntax.end, syntax.optional, local);
+        }
         if syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.TypeParameter ||
            syntax.kind == TypeSyntaxKind.SignatureParameter || syntax.kind == TypeSyntaxKind.Query ||
            syntax.kind == TypeSyntaxKind.Generic || syntax.kind == TypeSyntaxKind.Qualified {
@@ -32603,7 +32625,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             for count in syntax.arguments {
                 let declaration .= checker.type_members[parameter];
                 let limit = if ambient_type { syntax.end } else { syntax.base_end };
-                inferred.push(InferredTypeScope { token: declaration.token, start: index + 1, end: limit - start });
+                inferred.push(InferredTypeScope { token: declaration.token, start: index + 1, end: limit - start,
+                                                 parameter: parameter });
                 parameter = declaration.end;
             }
             continue;
@@ -52164,7 +52187,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     let expected = checker.parameter_types[parameter_index];
                     let actual = check_expression(checker, source, input_path, declarations, expressions,
                                                   index, parameter.default_value, false);
-                    let annotation_error = check_annotated_assignment(checker, source, input_path, index, parameter.type_start,
+                    let annotation_error = (parameter.optional && actual == TYPE_UNDEFINED) ||
+                        check_annotated_assignment(checker, source, input_path, index, parameter.type_start,
                         parameter.type_end, parameter.default_value, actual, parameter.name.start);
                     if !annotation_error && expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                         seek_diagnostic(checker, source, parameter.name.start);
@@ -52180,6 +52204,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     checker.failed = true;
                 }
                 check_type_names(checker, source, input_path, parameter.type_start, parameter.type_end);
+                if parameter.rest {
+                    check_rest_annotation(checker, source, input_path, parameter.rest_start, parameter.type_start,
+                                          parameter.type_end, parameter.optional);
+                }
                 if parameter.default_value >= 0 {
                     if (checker.no_implicit_any || checker.typescript) && parameter.binding >= 0 && parameter.type_start == parameter.type_end {
                         check_implicit_binding_elements(checker, source, input_path, expressions, parameter.binding, parameter.default_value);
