@@ -554,6 +554,17 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2410 => { message.text.append("TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.\n"); },
         1123 => { message.text.append("TS1123: Variable declaration list cannot be empty.\n"); },
         1039 => { message.text.append("TS1039: Initializers are not allowed in ambient contexts.\n"); },
+        1491, 1495 => {
+            let token = scan(source, issue.start);
+            message.text.append(if issue.code == 1495 { "TS1495: '" } else { "TS1491: '" });
+            append_token(source, token, message.text);
+            message.text.append(if issue.code == 1495 { "' modifier cannot appear on an 'await using' declaration.\n" }
+                                else { "' modifier cannot appear on a 'using' declaration.\n" });
+        },
+        1545, 1546 => {
+            message.text.append(if issue.code == 1546 { "TS1546: 'await using'" } else { "TS1545: 'using'" });
+            message.text.append(" declarations are not allowed in ambient contexts.\n");
+        },
         1254 => { message.text.append("TS1254: A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.\n"); },
         1184 => { message.text.append("TS1184: Modifiers cannot appear here.\n"); },
         1231 => { message.text.append("TS1231: An export assignment must be at the top level of a file or module declaration.\n"); },

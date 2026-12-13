@@ -13,6 +13,19 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "ambient_module_resources": strict_project(
+        """\
+declare module "ambient" {
+    using handle: null, second: null;
+    await using asyncHandle: null;
+    export using invalid: null;
+    namespace Nested {
+        await using untyped;
+        export await using initialized: null = null;
+    }
+}
+"""
+    ),
     "iterator_array_assignments": strict_project(
         """\
 class Identifiers {

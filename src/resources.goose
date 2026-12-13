@@ -73,6 +73,13 @@ fn report_resource_global_types(program: Program&) {
     var asynchronous = false;
     for &parsed in program.parsed {
         if !parsed.has_resource_syntax || !parsed.check_diagnostics { continue; }
+        for issue in program.grammar[parsed.grammar.start..parsed.grammar.end] {
+            if issue.code == 1039 && issue.first_name >= 0 {
+                sync = true;
+                let source = program.sources[parsed.source.start..parsed.source.end];
+                if scan_spells(source, issue.first_name, "await") { asynchronous = true; break; }
+            }
+        }
         // Only an initializer requires a check against the disposal protocol.
         // Iteration variables and missing initializers have separate diagnostics.
         for &declaration in program.declarations[parsed.declarations.start..parsed.declarations.end] {
@@ -136,20 +143,14 @@ fn check_resource_declaration(checker: Checker&, source: const u8[:], path: cons
     let token = scan(source, declaration.statement_start);
     if declaration.starts_statement && (declaration.exported || spells(source, token, "declare")) {
         seek_diagnostic(checker, source, token.start);
-        append_diagnostic_position(checker.diagnostics, path, checker.position);
-        checker.diagnostics.text.append(if resource == ResourceKind.Async { "TS1495: '" } else { "TS1491: '" });
-        append_token(source, token, checker.diagnostics.text);
-        checker.diagnostics.text.append(if resource == ResourceKind.Async { "' modifier cannot appear on an '" }
-                                        else { "' modifier cannot appear on a '" });
-        checker.diagnostics.text.append(resource_kind_text(resource));
-        checker.diagnostics.text.append("' declaration.\n");
+        report_grammar_issue(checker.diagnostics, path, checker.position, source,
+                             GrammarIssue { start: token.start, code: if resource == ResourceKind.Async { 1495 } else { 1491 } });
         checker.failed = true;
     } else if declaration.starts_statement {
         if declaration.ambient {
             seek_diagnostic(checker, source, token.start);
-            append_diagnostic_position(checker.diagnostics, path, checker.position);
-            checker.diagnostics.text.append(if resource == ResourceKind.Async { "TS1546: 'await using'" } else { "TS1545: 'using'" });
-            checker.diagnostics.text.append(" declarations are not allowed in ambient contexts.\n");
+            report_grammar_issue(checker.diagnostics, path, checker.position, source,
+                                 GrammarIssue { start: token.start, code: if resource == ResourceKind.Async { 1546 } else { 1545 } });
             checker.failed = true;
         } else if resource == ResourceKind.Async {
             report_resource_context(checker, source, path, token,

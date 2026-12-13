@@ -59308,6 +59308,15 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 while owner + 1 < declarations.len && declarations[owner + 1].statement_start <= issue.start { owner += 1; }
                 check_expression(checker, source, input_path, declarations, expressions, owner, issue.checked_expression, true);
             }
+            if issue.code == 7005 {
+                if checker.no_implicit_any {
+                    let name = scan(source, issue.start);
+                    seek_diagnostic(checker, source, issue.start);
+                    report_implicit_any_variable(checker.diagnostics, input_path, checker.position, source[name.start..name.end]);
+                    checker.failed = true;
+                }
+                continue;
+            }
             if issue.code == 7006 || issue.code == 7019 {
                 if checker.no_implicit_any {
                     let name = scan(source, issue.first_name);

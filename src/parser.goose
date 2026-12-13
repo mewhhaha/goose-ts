@@ -3861,19 +3861,38 @@ fn parse_ambient_type(parser: Parser&, source: const u8[:]) -> bool {
     return true;
 }
 
-fn parse_ambient_variable(parser: Parser&, source: const u8[:], keep_binding: bool) -> bool {
+fn parse_ambient_variable(parser: Parser&, source: const u8[:], keep_binding: bool, export_start: i64) -> bool {
+    let resource = resource_declaration_kind(source, parser.current);
+    let start = parser.current.start;
+    if resource != ResourceKind.None {
+        let async = resource == ResourceKind.Async;
+        if export_start >= 0 {
+            parser.grammar.push(GrammarIssue { start: export_start, code: if async { 1495 } else { 1491 } });
+        } else {
+            parser.grammar.push(GrammarIssue { start: start, code: if async { 1546 } else { 1545 } });
+        }
+        if async { advance(parser, source); }
+    }
     let keyword = advance(parser, source);
-    let name = advance(parser, source);
-    let index = parser.type_members.len;
-    parser.type_members.push(TypeSyntax {
-        kind: TypeSyntaxKind.AmbientVariable, token: name, base_end: index + 1,
-        arguments: if spells(source, keyword, "var") { 1 } else { 0 },
-    });
-    let binding, valid = parse_variable_binding(parser, source, keyword, name, true);
-    if !valid || binding.initializer >= 0 || !finish_statement(parser, source) { return false; }
-    parser.type_members[index].end = binding.type_end;
-    if keep_binding { parser.locals.push(binding); }
-    return true;
+    loop {
+        let name = advance(parser, source);
+        let index = parser.type_members.len;
+        parser.type_members.push(TypeSyntax {
+            kind: TypeSyntaxKind.AmbientVariable, token: name, base_end: index + 1,
+            arguments: if spells(source, keyword, "var") { 1 } else { 0 }, ambient_exported: export_start >= 0,
+        });
+        let binding, valid = parse_variable_binding(parser, source, keyword, name, true, false, resource, start);
+        if !valid { return false; }
+        if binding.initializer >= 0 && resource == ResourceKind.None { return false; }
+        if binding.bare_variable && resource != ResourceKind.None {
+            parser.grammar.push(GrammarIssue { start: name.start, code: 7005 });
+        }
+        parser.type_members[index].end = binding.type_end;
+        if keep_binding { parser.locals.push(binding); }
+        if !spells(source, parser.current, ",") { break; }
+        advance(parser, source);
+    }
+    return finish_statement(parser, source);
 }
 
 fn parse_ambient_function(parser: Parser&, source: const u8[:], default_name: i64 = -1) -> bool {
@@ -3972,8 +3991,8 @@ recursive fn parse_ambient_module_namespace(parser: Parser&, source: const u8[:]
             } else if ambient_enum_follows(source, parser.current) {
                 if !parse_ambient_enum(parser, source) { return false; }
             } else if spells(source, parser.current, "const") || spells(source, parser.current, "let") ||
-                      spells(source, parser.current, "var") {
-                if !parse_ambient_variable(parser, source, false) { return false; }
+                      spells(source, parser.current, "var") || resource_declaration_kind(source, parser.current) != ResourceKind.None {
+                if !parse_ambient_variable(parser, source, false, if exported { statement } else { -1 }) { return false; }
             } else if spells(source, parser.current, "function") {
                 if !parse_ambient_function(parser, source) { return false; }
             } else if spells(source, parser.current, "class") ||
@@ -4064,7 +4083,7 @@ fn ambient_literal(source: const u8[:], expressions: const Expression[:], index:
 fn parse_variable_binding(parser: Parser&, source: const u8[:],
                           keyword: Token, name: Token, ambient: bool,
                           for_initializer: bool = false,
-                          resource: ResourceKind = ResourceKind.None) -> LocalDeclaration, bool {
+                          resource: ResourceKind = ResourceKind.None, ambient_start: i64 = -1) -> LocalDeclaration, bool {
     var binding = LocalDeclaration {
         name: name, type_start: parser.type_members.len, type_end: parser.type_members.len,
     };
@@ -4111,6 +4130,7 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     }
     if spells(source, parser.current, "=") {
         advance(parser, source);
+        let initializer_start = parser.current.start;
         if spells(source, parser.current, "var") {
             recover_syntax(parser, "TS1109: Expression expected.");
             binding.initializer = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: advance(parser, source) });
@@ -4119,6 +4139,11 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
         }
         binding.initializer = parse_expression(parser, source, 1, !for_initializer, ExpressionEnd.List);
         if binding.initializer < 0 { return binding, false; }
+        if ambient_start >= 0 && resource != ResourceKind.None {
+            parser.has_resource_syntax = true;
+            parser.grammar.push(GrammarIssue { start: initializer_start, code: 1039, first_name: ambient_start,
+                                               checked_expression: binding.initializer });
+        }
         if spells(source, parser.current, ":") {
             recover_syntax(parser, "TS1005: ',' expected.");
             advance(parser, source);
@@ -7069,6 +7094,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                     continue;
                 }
                 let exported = spells(source, parser.current, "export");
+                let export_start = if exported { parser.current.start } else { -1 };
                 if exported {
                     let keyword = advance(parser, source);
                     let declared = spells(source, parser.current, "declare");
@@ -7144,9 +7170,8 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                     continue;
                 }
                 if spells(source, parser.current, "const") || spells(source, parser.current, "let") ||
-                   spells(source, parser.current, "var") {
-                    if !parse_ambient_variable(parser, source, true) { return declaration, false; }
-                    parser.type_members[member].ambient_exported = exported;
+                   spells(source, parser.current, "var") || resource_declaration_kind(source, parser.current) != ResourceKind.None {
+                    if !parse_ambient_variable(parser, source, true, export_start) { return declaration, false; }
                     continue;
                 }
                 if spells(source, parser.current, "global") && scan_spells(source, parser.current.end, "{") {
