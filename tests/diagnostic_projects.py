@@ -13,6 +13,15 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "assertion_function_overlap": strict_project("""\
+const a = (() => 1) as () => string;
+const b = <{ (): number; (i: number): number; }> (function () { return "err"; });
+const c = ((x: number) => x) as (s: string) => number;
+const d = ((x: number) => x) as () => void;
+const e = ((x: number) => x) as () => number;
+const f = (() => "ok") as { (): string; (n: number): number; };
+const g = (() => {}) as () => number;
+"""),
     "assertion_parameter_overlap": strict_project("""\
 function f<T, U>(x: T, y: U) { x as U; y as T; }
 function related<T, U extends T>(x: T, y: U) { x as U; y as T; }

@@ -810,6 +810,109 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
     return true;
 }
 
+// An assertion can succeed in either direction. A single compatible overload
+// suffices in reverse, while the function must implement every overload forward.
+fn check_function_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            index: i64, target: Span, offset: i64) {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    if arrow.async_function || arrow.generator || arrow.generic_start != arrow.generic_end { return; }
+    let actual = if arrow.type_start < arrow.type_end {
+        scalar_assertion_type(source, nodes, Span { start: arrow.type_start, end: arrow.type_end })
+    } else { checker.arrow_return_types[index].types };
+    if actual == TYPE_UNKNOWN || actual == TYPE_NEVER { return; }
+    var span = contextual_type_span(checker, source, target.start, target.end);
+    if span.start >= span.end { return; }
+    let named = nodes[span.start].kind == TypeSyntaxKind.Name;
+    if named || nodes[span.start].kind == TypeSyntaxKind.Object {
+        let first, last = object_member_span(checker, source, checker.declarations, span.start, span.end);
+        if first >= last { return; }
+        span = Span { start: first, end: last };
+    }
+    let overloads = nodes[span.start].end < span.end;
+    var display = Diagnostics {};
+    var detail = Diagnostics {};
+    if overloads { display.text.append("{ "); }
+    var at = span.start;
+    while at < span.end {
+        let marker .= nodes[at];
+        if marker.kind != TypeSyntaxKind.Function || marker.end <= at || marker.end > span.end { return; }
+        let signature = callable_annotation(checker, source, at, marker.end);
+        if !signature_atom(checker, signature.returns) { return; }
+        let result = primitive_type(source, nodes[signature.returns.start].token);
+        if result == TYPE_UNKNOWN || result == TYPE_NEVER { return; }
+        let required, maximum = append_simple_signature(checker, source, signature, display, overloads);
+        if required < 0 { return; }
+        if overloads { display.text.append("; "); }
+        var count = 0;
+        var next = arrow.right;
+        var formal = signature.parameters.start;
+        var incompatible = -1;
+        var parameter = -1;
+        while next >= 0 {
+            let item .= expressions[next];
+            if item.left + 1 != item.alternate || item.rest || item.optional || item.binding >= 0 ||
+               item.default_value >= 0 || spells(source, item.token, "this") { return; }
+            if formal < signature.parameters.end {
+                let a = primitive_type(source, nodes[item.left].token);
+                let b = primitive_type(source, nodes[formal + 1].token);
+                if a == TYPE_UNKNOWN || b == TYPE_UNKNOWN { return; }
+                if incompatible < 0 && !assignable(a, b, checker.strict_null_checks) &&
+                   !assignable(b, a, checker.strict_null_checks) {
+                    incompatible = next;
+                    parameter = formal;
+                }
+                formal = nodes[formal].end;
+            }
+            count += 1;
+            next = item.right;
+        }
+        at = marker.end;
+        let overlap = (result & actual) != 0 || assignable(result, actual, checker.strict_null_checks) ||
+                      assignable(actual, result, checker.strict_null_checks);
+        if incompatible < 0 && required <= count && (actual == TYPE_VOID || overlap) { return; }
+        if detail.text.len > 0 { continue; }
+        if count > maximum {
+            detail.text.append("  Target signature provides too few arguments. Expected ");
+            format(detail.text, count);
+            detail.text.append(" or more, but got ");
+            format(detail.text, maximum);
+            detail.text.append(".\n");
+        } else if incompatible >= 0 {
+            let item .= expressions[incompatible];
+            detail.text.append("  Types of parameters '");
+            append_token(source, item.token, detail.text);
+            detail.text.append("' and '");
+            append_token(source, nodes[parameter].token, detail.text);
+            detail.text.append("' are incompatible.\n    Type '");
+            append_token(source, nodes[parameter + 1].token, detail.text);
+            detail.text.append("' is not comparable to type '");
+            append_token(source, nodes[item.left].token, detail.text);
+            detail.text.append("'.\n");
+        } else if !overlap && result != TYPE_VOID {
+            detail.text.append("  Type '");
+            append_type(detail, actual);
+            detail.text.append("' is not comparable to type '");
+            append_type(detail, result);
+            detail.text.append("'.\n");
+        }
+    }
+    if detail.text.len == 0 { return; }
+    if overloads { display.text.push('}'); }
+    var supplied = Diagnostics {};
+    if !append_function_value(checker, source, owner, index, supplied) { return; }
+    if named {
+        display.text.resize(0);
+        append_token(source, nodes[target.start].token, display.text);
+    }
+    seek_diagnostic(checker, source, offset);
+    report_unrelated_assertion(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN,
+                               supplied.text, display.text);
+    checker.diagnostics.text.append(detail.text);
+    checker.failed = true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {

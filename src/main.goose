@@ -25958,7 +25958,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 checker.failed = true;
             }
         }
-        if callback.returns.start < callback.returns.end && array_context.mapped_element == TYPE_UNKNOWN &&
+        let asserted = context.start == checker.asserted_context.start && context.end == checker.asserted_context.end &&
+                       context.start < context.end;
+        if !asserted && callback.returns.start < callback.returns.end && array_context.mapped_element == TYPE_UNKNOWN &&
            array_context.typed_from_result == TYPE_UNKNOWN {
             check_contextual_arrow(checker, source, path, owner, index, callback,
                                    contextual_types, arity, return_types);
@@ -26076,6 +26078,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             if operand.kind == ExpressionKind.Array {
                 check_collection_assertion(checker, source, path, operand, asserted_context, offset);
+            } else if operand.kind == ExpressionKind.Arrow {
+                check_function_assertion(checker, source, path, owner, ungroup(expressions, expression.left), asserted_context, offset);
             }
             if checker.strict_null_checks && (left == TYPE_NULL || left == TYPE_UNDEFINED) {
                 var display = Diagnostics {};
