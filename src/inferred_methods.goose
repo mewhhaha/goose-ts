@@ -362,17 +362,36 @@ fn array_mapper_argument(expressions: const Expression[:], call: const Expressio
 
 fn mapped_result_properties(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                             expressions: const Expression[:], owner: i64, argument: i64) -> Span {
+    let result = inferred_arrow_return(checker, expressions[argument]);
+    if result >= 0 {
+        let call .= expressions[ungroup(expressions, result)];
+        if call.kind != ExpressionKind.Call || call.optional || call.construct ||
+           call.type_arguments > 0 || call.spread_arguments { return Span { start: 0, end: 0 }; }
+        open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: argument });
+        let fields = mapper_return_fields(checker, source, declarations, expressions, owner, call.left);
+        checker.arrow_scopes.pop();
+        return fields;
+    }
+    return mapper_return_fields(checker, source, declarations, expressions, owner, argument);
+}
+
+fn mapper_return_fields(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                        expressions: const Expression[:], owner: i64, argument: i64) -> Span {
     let empty = Span { start: 0, end: 0 };
     let mapper .= imported_value_member(checker, source, declarations, expressions, owner, argument);
     if mapper.has_value {
+        if mapper.indexed_reader { return mapper.object_properties; }
         if mapper.parameter_start < 0 || mapper.generic_count > 0 || mapper.generator || mapper.async_function ||
            mapper.awaited_object || mapper.array_shape.kind != InferenceShapeKind.Unknown || mapper.ambient_overloads.start >= 0 ||
            contains(checker.call_overload_ranges, mapper.value_origin) { return empty; }
         return mapper.object_properties;
     }
-    let target = result_function_target(checker, source, expressions, owner, argument);
-    if target < 0 || declarations[target].generic_count > 0 || declarations[target].minimum_arguments > 3 ||
-       checker.values[target].first_overload >= 0 { return empty; }
+    let target = module_value_reference(checker, source, expressions, owner, argument);
+    if target >= 0 && checker.values[target].indexed_reader {
+        return local_method_shape(checker, source, expressions, owner, argument, true);
+    }
+    if target < 0 || !declarations[target].function_declaration || declarations[target].generic_count > 0 ||
+       declarations[target].minimum_arguments > 3 || checker.values[target].first_overload >= 0 { return empty; }
     return local_method_shape(checker, source, expressions, owner, argument, true);
 }
 

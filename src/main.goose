@@ -9069,6 +9069,20 @@ recursive fn imported_array_element_properties(checker: Checker&, source: const 
         if member.has_value && !member.array_return { return ArrayElementProperties { fields: member.array_element_properties }; }
     } else if !awaited && expression.kind == ExpressionKind.Yield && expression.delegated_yield && expression.left >= 0 {
         let result = imported_delegated_return(checker, source, expressions, owner, expression.left);
+        if result.array_element_properties.start == result.array_element_properties.end &&
+           result.array_element_untyped == UntypedKind.None && checker.callback_wrappers.count > 0 {
+            let inferred = inferred_delegated_value(checker, source, expressions, owner, expression.left, 16);
+            if inferred.callback >= 0 && inferred.expression >= 0 {
+                for scope in checker.arrow_scopes {
+                    if scope.expression == inferred.callback { return ArrayElementProperties {}; }
+                }
+                open_delegated_callback(checker, expressions, inferred);
+                let fields = imported_array_element_properties(checker, source, declarations, expressions,
+                                                               inferred.owner, inferred.expression, expression.token.start);
+                checker.arrow_scopes.pop();
+                return fields;
+            }
+        }
         return ArrayElementProperties { fields: result.array_element_properties, untyped: result.array_element_untyped };
     }
     if value.kind == ExpressionKind.Leaf || value.kind == ExpressionKind.Property ||

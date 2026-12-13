@@ -6006,7 +6006,7 @@ function run(value: Shape) {
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
         {
-            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts"]}',
             "builder.d.ts": """\
 interface Box<T> { readonly output: T }
 interface Entry<F extends Record<string, Box<unknown>>> {
@@ -6017,6 +6017,9 @@ export declare const num: Box<number>;
 export declare function record<F extends Record<string, Box<unknown>>>(fields: F): Entry<F>;
 export declare function list<B extends Box<unknown>>(item: B): Box<ReadonlyArray<B["output"]>>;
 export declare function reader<B extends Box<unknown>>(b:B, options?:{}): (input:unknown) => B["output"];
+export interface Task<A> { [Symbol.iterator](): Generator<never, A, unknown> }
+type Body = { <A, Args extends any[]>(fn: (...args: Args) => Generator<never, A, unknown> | Task<A>): (...args: Args) => Task<A> };
+export declare const trace: Body & { (name: string): Body };
 """,
             "base.ts": """\
 import {record, list, text, num, reader} from "./builder";
@@ -6044,6 +6047,19 @@ e.buckets.map(row=>{const wrong: number = row.model; return row.count;});
 a.buckets.map(row => row.missing);
 b.buckets.map(row => row.modell);
 c.buckets.map(row => "other" in row ? row.other : row.model);
+import { trace } from "./builder";
+const inputs = ["{}"];
+const many = inputs.map(x => decodeSummary(x));
+many.find(r => true)?.buckets.map(row => { const wrong: number = row.model; });
+const read = trace("read")(function* () {
+    return inputs.map(x => fromLocal(x));
+});
+function* run() {
+    const rows = yield* read();
+    const found = rows.find(entry => true);
+    if (!found) return;
+    found.buckets.map(row => { const wrong: number = row.model; });
+}
 """,
         },
     ),
