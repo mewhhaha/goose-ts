@@ -61,7 +61,23 @@ fn record_carrier_factory(checker: Checker&, source: const u8[:], owner: i64, sp
         let input = call.parameters.start;
         if input >= call.parameters.end || nodes[input].end != call.parameters.end || nodes[input].optional ||
            nodes[input].rest || call.returns.start >= call.returns.end { continue; }
-        if call.generic_count == 1 && input + 1 < call.parameters.end && nodes[input + 1].kind == TypeSyntaxKind.Function {
+        // A wrapper <A, T>(f: (a: A) => T) => (a: A) => T keeps the
+        // callback result intact when the returned function is applied.
+        if !group && call.generic_count == 2 && input + 1 < call.parameters.end &&
+           nodes[input + 1].kind == TypeSyntaxKind.Function && nodes[call.returns.start].kind == TypeSyntaxKind.Function {
+            let before = callable_annotation(checker, source, input + 1, call.parameters.end);
+            let after = callable_annotation(checker, source, call.returns.start, call.returns.end);
+            let a = before.parameters.start;
+            let b = after.parameters.start;
+            if a < before.parameters.end && b < after.parameters.end && nodes[a].end == before.parameters.end &&
+               nodes[b].end == after.parameters.end && !nodes[a].optional && !nodes[b].optional && !nodes[a].rest && !nodes[b].rest {
+                let key = type_parameter_index(source, nodes, call.generics, Span { start: a + 1, end: before.parameters.end });
+                let value = type_parameter_index(source, nodes, call.generics, before.returns);
+                result.forwards_callback = key >= 0 && value >= 0 && key != value &&
+                    type_parameter_index(source, nodes, call.generics, Span { start: b + 1, end: after.parameters.end }) == key &&
+                    type_parameter_index(source, nodes, call.generics, after.returns) == value;
+            }
+        } else if call.generic_count == 1 && input + 1 < call.parameters.end && nodes[input + 1].kind == TypeSyntaxKind.Function {
             let fn_type = callable_annotation(checker, source, input + 1, call.parameters.end);
             if type_parameter_index(source, nodes, call.generics, fn_type.returns) != 0 { continue; }
             let carrier, payload = single_carrier(checker, source, owner, call.returns);
@@ -254,10 +270,36 @@ fn read_carrier_payload(checker: Checker&, source: const u8[:], expressions: con
     return factory_carrier_payload(checker, source, expressions, scope, expressions[index], carrier);
 }
 
+fn applied_callback_array(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                          owner: i64, call: const Expression&, carrier: i32) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let target = ungroup(expressions, call.left);
+    let init = if expressions[target].kind == ExpressionKind.Call { target }
+               else { prior_const_initializer(checker, source, expressions, owner, target, call.token.start) };
+    if init < 0 { return empty; }
+    let wrapper .= expressions[init];
+    if wrapper.kind != ExpressionKind.Call || wrapper.alternate != 1 || wrapper.construct || wrapper.optional ||
+       wrapper.spread_arguments || wrapper.type_arguments != 0 { return empty; }
+    let callback = pipeline_argument(expressions, wrapper, 0);
+    let arrow .= expressions[callback];
+    let body = forwarded_arrow_result(checker, expressions, arrow);
+    if body < 0 || arrow.async_function { return empty; }
+    let factory .= imported_value_member(checker, source, checker.declarations, expressions, owner, wrapper.left);
+    if !factory.generic_result.forwards_callback { return empty; }
+    open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: callback });
+    let wrapped, payload = callback_carrier_array(checker, source, owner, body);
+    checker.arrow_scopes.pop();
+    return if wrapped == carrier { payload } else { empty };
+}
+
 fn factory_carrier_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:], scope: i64,
                            created: const Expression&, carrier: i32) -> CarrierPayload {
     if created.construct || created.optional || created.spread_arguments || created.type_arguments > 1 {
         return CarrierPayload {};
+    }
+    if created.alternate == 1 && created.type_arguments == 0 {
+        let payload = applied_callback_array(checker, source, expressions, scope, created, carrier);
+        if payload.start < payload.end { return CarrierPayload { annotation: payload }; }
     }
     let factory .= imported_value_member(checker, source, checker.declarations, expressions, scope, created.left);
     if factory.generic_result.annotated_factory == carrier && created.alternate == 1 && created.type_arguments == 0 {

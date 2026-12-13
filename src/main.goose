@@ -1106,6 +1106,7 @@ struct GenericCallResult {
     reads_carrier: bool = false,
     carrier_value: bool = false,
     carrier_callback: bool = false,
+    forwards_callback: bool = false,
 }
 
 struct InitializerSignature {
@@ -5298,6 +5299,28 @@ recursive fn array_callback_element_annotation(checker: Checker&, source: const 
         if fallback.kind == ExpressionKind.Array && fallback.left < 0 {
             return array_callback_element_annotation(checker, source, declarations, expressions, owner, value.left, limit);
         }
+    }
+    if value.kind == ExpressionKind.Conditional {
+        // Filtering can narrow an element, but the unfiltered arm of
+        // the same array still contributes the complete element type.
+        for side in 2 {
+            let original = ungroup(expressions, if side == 0 { value.right } else { value.alternate });
+            let other .= expressions[ungroup(expressions, if side == 0 { value.alternate } else { value.right })];
+            if other.kind == ExpressionKind.Call && !other.construct && !other.optional && other.alternate > 0 {
+                let method .= expressions[ungroup(expressions, other.left)];
+                if method.kind == ExpressionKind.Property && !method.optional && spells(source, method.token, "filter") &&
+                   member_path_root(source, expressions, original, true) >= 0 &&
+                   same_member_path(source, expressions, original, method.left) {
+                    return array_callback_element_annotation(checker, source, declarations, expressions, owner, original, limit);
+                }
+            }
+        }
+        let left = array_callback_element_annotation(checker, source, declarations, expressions, owner, value.right, limit);
+        if left.start < left.end {
+            let right = array_callback_element_annotation(checker, source, declarations, expressions, owner, value.alternate, limit);
+            if left == right { return left; }
+        }
+        return Span { start: 0, end: 0 };
     }
     let start, end, initializer = expression_annotation(checker, source, declarations, expressions, owner, index);
     if start < end { return array_element_annotation(checker, source, start, end); }

@@ -4406,6 +4406,34 @@ function use(items: Items, rows: Rows) {
 """,
         },
     ),
+    "wrapped_callback_array_reader": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "box.d.ts": """\
+export interface Box<T> { readonly value: T }
+export declare const read: { <A>(box: Box<A>): A; <A, B>(box: Box<A>, f: (a: A) => B): B };
+export declare const make: { <T>(f: (arg: number) => T): Box<T>; <T>(arg: T): Box<T> };
+export declare const wrap: <A, T extends object>(f: (arg: A) => T) => (arg: A) => T;
+export declare const erase: <A, T>(f: (arg: A) => T) => (arg: A) => Box<any>;
+export declare function memo<T>(f: () => T, deps: readonly unknown[]): T;
+""",
+            "main.ts": """\
+import { read, make, wrap, erase, memo } from "./box";
+interface Row { id: string }
+declare const ok: boolean;
+const byKey = wrap((key: string) => make((n): readonly Row[] => [{id: key}]));
+const box = byKey("key");
+const rows = read(box);
+const filtered = memo(() => ok ? rows : rows.filter(({id}) => id.length > 0), [rows]);
+rows.map(row => { const bad: number = row.id; });
+filtered.map(row => { const bad: number = row.id; });
+const erased = erase((key: string) => make((n): readonly Row[] => [{id: key}]));
+read(erased("key")).map(row => row.id);
+""",
+        },
+    ),
     "imported_interface_method_projection": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
