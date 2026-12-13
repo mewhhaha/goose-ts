@@ -21328,6 +21328,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            imported_object.start == imported_object.end &&
            (imported_context.start < 0 || keyed_callback) && array_context.parameters == 0 && !call.construct && !call.spread_arguments &&
            (explicit_callback || (call.type_arguments > 0 && imported_origin >= 0) ||
+            (index > 0 && checker.global_namespaces.len > 0 && callee.kind == ExpressionKind.Property &&
+             expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow) ||
             ((checker.has_class_binding || checker.imports.count > 0 || checker.aliases.count > 0 || checker.namespace_declarations.count > 0) &&
              (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element)) ||
             (call.type_arguments == 0 && checker.imports.count > 0 && callee.kind == ExpressionKind.Leaf)) {
@@ -31334,8 +31336,8 @@ struct AmbientPropertyType {
     generic_parameter: i64 = -1,
 }
 
-fn ambient_interface_fields(checker: Checker&, fragment: GlobalNamespace, name: const u8[:],
-                            generic_count: i64) -> Span, i64 {
+fn ambient_namespace_type(checker: Checker&, fragment: GlobalNamespace, name: const u8[:],
+                          generic_count: i64, alias: bool = false) -> Span, i64 {
     let file .= checker.parsed_files[fragment.file];
     let source = checker.published_sources[file.source.start..file.source.end];
     let members = checker.all_type_members[file.members.start..file.members.end];
@@ -31344,8 +31346,8 @@ fn ambient_interface_fields(checker: Checker&, fragment: GlobalNamespace, name: 
         var at = body.base_end;
         while at < body.end {
             let item .= members[at];
-            if item.kind == TypeSyntaxKind.AmbientInterface &&
-               item.arguments == generic_count && spells(source, item.token, name) {
+            let kind = if alias { TypeSyntaxKind.AmbientAlias } else { TypeSyntaxKind.AmbientInterface };
+            if item.kind == kind && item.arguments == generic_count && spells(source, item.token, name) {
                 return Span { start: item.base_end, end: item.end }, if generic_count == 1 { at + 1 } else { -1 };
             }
             at = item.end;
@@ -31354,7 +31356,8 @@ fn ambient_interface_fields(checker: Checker&, fragment: GlobalNamespace, name: 
         let declarations = checker.all_declarations[file.declarations.start..file.declarations.end];
         let body .= declarations[fragment.index];
         for &item in declarations[fragment.index + 1..body.namespace_end] {
-            if item.namespace_owner == fragment.index && item.interface_type &&
+            let matches = if alias { item.alias && !item.interface_type } else { item.interface_type };
+            if item.namespace_owner == fragment.index && matches &&
                item.generic_count == generic_count && spells(source, item.name, name) {
                 return declaration_type_shape(members, item), if generic_count == 1 { item.generic_start } else { -1 };
             }
@@ -31364,7 +31367,7 @@ fn ambient_interface_fields(checker: Checker&, fragment: GlobalNamespace, name: 
 }
 
 recursive fn resolve_ambient_property(checker: Checker&, view: AmbientPropertyType, name: const u8[:],
-                                     use_index: bool, remaining: i64) -> AmbientPropertyType {
+                                     use_index: bool, remaining: i64, arity: i64 = -1, key: i64 = -1) -> AmbientPropertyType {
     if view.file < 0 || view.syntax.start >= view.syntax.end || remaining == 0 { return AmbientPropertyType {}; }
     let file .= checker.parsed_files[view.file];
     let source = checker.published_sources[file.source.start..file.source.end];
@@ -31374,7 +31377,7 @@ recursive fn resolve_ambient_property(checker: Checker&, view: AmbientPropertyTy
         if head.kind == TypeSyntaxKind.Object {
             var fields = view;
             fields.syntax.start += 1;
-            return resolve_ambient_fields(checker, fields, name, use_index, remaining - 1);
+            return resolve_ambient_fields(checker, fields, name, use_index, remaining - 1, arity, key);
         }
         var scope = view.namespace_head;
         var token = head.token;
@@ -31392,11 +31395,11 @@ recursive fn resolve_ambient_property(checker: Checker&, view: AmbientPropertyTy
         while scope >= 0 {
             let fragment .= checker.global_namespaces[scope];
             scope = fragment.previous;
-            let fields, parameter = ambient_interface_fields(checker, fragment, type_name, head.arguments);
+            let fields, parameter = ambient_namespace_type(checker, fragment, type_name, head.arguments);
             if fields.start < fields.end {
                 let start = AmbientPropertyType { file: fragment.file, namespace_head: namespace_head, syntax: fields,
                     generic_argument: generic, generic_parameter: parameter };
-                let result = resolve_ambient_fields(checker, start, name, use_index, remaining - 1);
+                let result = resolve_ambient_fields(checker, start, name, use_index, remaining - 1, arity, key);
                 if result.file < 0 { continue; }
                 if !result.indexed { return result; }
                 indexed = result;
@@ -31408,7 +31411,7 @@ recursive fn resolve_ambient_property(checker: Checker&, view: AmbientPropertyTy
 }
 
 recursive fn resolve_ambient_fields(checker: Checker&, view: AmbientPropertyType, name: const u8[:],
-                                   use_index: bool, remaining: i64) -> AmbientPropertyType {
+                                   use_index: bool, remaining: i64, arity: i64, key: i64) -> AmbientPropertyType {
     if remaining == 0 { return AmbientPropertyType {}; }
     let file .= checker.parsed_files[view.file];
     let source = checker.published_sources[file.source.start..file.source.end];
@@ -31426,12 +31429,21 @@ recursive fn resolve_ambient_fields(checker: Checker&, view: AmbientPropertyType
                 syntax: Span { start: field.base_end, end: field.end }, indexed: index,
                 optional: field.optional, readonly_property: field.readonly_property, generic_argument: view.generic_argument,
                 generic_parameter: view.generic_parameter };
+            if named && key >= 0 {
+                let method = DeclaredType { file: view.file, syntax: result.syntax };
+                let signature, _ = declared_call_signature(checker, method, remaining, arity, key);
+                if signature.file >= 0 {
+                    return AmbientPropertyType { file: signature.file, syntax: signature.syntax, namespace_head: view.namespace_head };
+                }
+                at = field.end;
+                continue;
+            }
             if named { return result; }
             indexed = result;
         } else if field.kind == TypeSyntaxKind.Name || field.kind == TypeSyntaxKind.Qualified || field.kind == TypeSyntaxKind.Generic {
             var base = view;
             base.syntax = Span { start: at, end: field.end };
-            let result = resolve_ambient_property(checker, base, name, use_index, remaining - 1);
+            let result = resolve_ambient_property(checker, base, name, use_index, remaining - 1, arity, key);
             if result.file >= 0 && (!result.indexed || inherited.file < 0) { inherited = result; }
         }
         at = field.end;

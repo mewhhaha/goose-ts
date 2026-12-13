@@ -20,21 +20,24 @@ DIAGNOSTIC_PROJECTS = {
             "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext"},"files":["globals.d.ts","main.ts"]}',
             "globals.d.ts": """\
 declare namespace Runtime {
+    type ErrorHandler = (cause: unknown) => void;
     interface Options {
         args: string[];
         on(event: "stop", handler: () => void): void;
         on(event: "exit", handler: (code: number) => void): void;
+        on(event: "error", handler: ErrorHandler): void;
     }
 }
 declare var options: Runtime.Options;
 """,
             "main.ts": """\
 const args = options.args.slice(1);
-options.on("exit", (code: number) => code.toFixed());
+options.on("exit", code => { code.toFixed(); code.invalid; });
 args.map(x => x.invalid);
 const [head, ...tail] = args;
 tail.some(item => item.invalid);
 function run(config: Runtime.Options, pair: [string, number]) {
+    config.on("error", cause => cause.invalid);
     const [, ...numbers] = pair;
     numbers.map(n => n.invalid);
     const [first, ...rest] = config.args;

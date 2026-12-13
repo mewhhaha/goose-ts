@@ -2630,6 +2630,15 @@ fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64
                 let argument = ambient_method_argument(checker, origin, name, call.alternate, key, position);
                 if argument.file >= 0 { return argument; }
             }
+            if arrow && !member.present && checker.global_namespaces.len > 0 {
+                let parent = ambient_property_receiver(checker, source, expressions, owner, expressions[callee].left, 12);
+                let method = resolve_ambient_property(checker, parent, name, false, 12, call.alternate, key);
+                if method.file >= 0 {
+                    let signature = DeclaredType { file: method.file, syntax: method.syntax };
+                    let argument = signature_argument(checker, signature, call.alternate, position);
+                    return ambient_listener_type(checker, argument, method.namespace_head);
+                }
+            }
             if member.method < 0 && member.annotation.file >= 0 {
                 return signature_argument(checker, member.annotation, call.alternate, position);
             }

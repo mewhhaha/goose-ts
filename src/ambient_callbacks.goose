@@ -112,7 +112,7 @@ fn ambient_sibling(checker: Checker&, view: DeclaredType, kind: TypeSyntaxKind, 
     return -1;
 }
 
-fn ambient_listener_type(checker: Checker&, input: DeclaredType) -> DeclaredType {
+fn ambient_listener_type(checker: Checker&, input: DeclaredType, namespace_head: i64 = -1) -> DeclaredType {
     if input.file < 0 { return input; }
     let members = declared_type_members(checker, input.file);
     let source = declared_type_source(checker, input.file);
@@ -120,6 +120,16 @@ fn ambient_listener_type(checker: Checker&, input: DeclaredType) -> DeclaredType
     if site < 0 { return input; }
     let node .= members[site];
     if node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Generic { return input; }
+    if node.kind == TypeSyntaxKind.Name && namespace_head >= 0 {
+        let name = source[node.token.start..node.token.end];
+        var scope = namespace_head;
+        while scope >= 0 {
+            let fragment .= checker.global_namespaces[scope];
+            let syntax, _ = ambient_namespace_type(checker, fragment, name, 0, true);
+            if syntax.start < syntax.end { return DeclaredType { file: fragment.file, syntax: syntax }; }
+            scope = fragment.previous;
+        }
+    }
     let alias = ambient_sibling(checker, input, TypeSyntaxKind.AmbientAlias, node.token);
     if alias < 0 { return input; }
     let item .= members[alias];
