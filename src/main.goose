@@ -42766,6 +42766,12 @@ recursive fn publish_inferred_object_properties(program: Program&, checker: Chec
         let reader .= imported_value_member(checker, source, declarations, expressions, owner, expressions[index].left);
         let annotation = read_carrier_payload(checker, source, expressions, owner, expressions[index], reader).annotation;
         if annotation.start < annotation.end {
+            for start in annotation.start..annotation.end {
+                let end = checker.type_members[start].end;
+                if end > annotation.end { continue; }
+                let target = local_return_query(checker, source, Span { start: start, end: end });
+                if target >= 0 { local_function_properties(program, checker, source, target); }
+            }
             var active: i64[>..<] = [];
             var scratch: BindingProperty[>..<] = [];
             let properties, tuple = publish_binding_properties(program, checker, source, declarations,
@@ -42783,6 +42789,12 @@ recursive fn publish_inferred_object_properties(program: Program&, checker: Chec
                     }
                 }
                 member.nullish_return = nullish;
+            }
+        } else if expressions[index].alternate == 0 && !expressions[index].construct && !expressions[index].optional &&
+                  expressions[index].type_arguments == 0 && expressions[ungroup(expressions, result)].kind == ExpressionKind.Leaf {
+            let target = result_function_target(checker, source, expressions, owner, expressions[index].left);
+            if target >= 0 && target != owner {
+                member.object_properties = local_function_properties(program, checker, source, target);
             }
         }
         return;
@@ -42905,7 +42917,7 @@ fn publish_generic_interface_result(program: Program&, checker: Checker&, file_i
     checker.generic_end = previous.end;
 }
 
-fn publish_exported_object_properties(program: Program&, checker: Checker&, file_id: i64,
+recursive fn publish_exported_object_properties(program: Program&, checker: Checker&, file_id: i64,
                                       source: const u8[:], member: ModuleExport&) {
     let index = member.value_origin - checker.declaration_base;
     if !member.has_value || index < 0 || index >= checker.declarations.len || member.generator { return; }
@@ -45920,6 +45932,39 @@ inline fn annotation_has_no_named_shape(checker: Checker&, source: const u8[:], 
             (head.token.kind != TokenKind.Identifier || primitive_type(source, head.token) != TYPE_UNKNOWN));
 }
 
+fn local_return_query(checker: Checker&, source: const u8[:], span: Span) -> i64 {
+    if span.start + 2 != span.end || !builtin_return_type(checker, source, checker.type_members[span.start], span.end) { return -1; }
+    let query .= checker.type_members[span.start + 1];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.base_end != span.end { return -1; }
+    let name = source[query.token.start..query.token.end];
+    let target = get(checker.symbols, name);
+    if target == null || lexical_value_in_type(checker, source, query.token, name) { return -1; }
+    return target;
+}
+
+// ReturnType can name a private function whose inferred properties were
+// never published as module exports. Use the same inference for both.
+recursive fn local_function_properties(program: Program&, checker: Checker&, source: const u8[:], target: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let declaration .= checker.declarations[target];
+    if !declaration.function_declaration || declaration.async_function || declaration.generator ||
+       declaration.generic_count > 0 || declaration.namespace_owner >= 0 || checker.values[target].first_overload >= 0 ||
+       checker.values[target].resolving_query { return empty; }
+    let cached = get(checker.local_method_objects, target);
+    if cached != null { return cached; }
+    let previous = checker.type_owner;
+    checker.type_owner = target;
+    checker.values[target].resolving_query = true;
+    var member = ModuleExport { has_value: true, value_origin: checker.declaration_base + target };
+    publish_exported_object_properties(program, checker, checker.file_id, source, member);
+    if member.object_properties.start < member.object_properties.end {
+        insert(checker.local_method_objects, target, member.object_properties);
+    }
+    checker.values[target].resolving_query = false;
+    checker.type_owner = previous;
+    return member.object_properties;
+}
+
 recursive fn publish_binding_properties(program: Program&, checker: Checker&, source: const u8[:],
                                         declarations: const Declaration[:], source_offset: i64,
                                         annotation: Span, active: i64[>..<]&, properties: BindingProperty[>..<]&,
@@ -45940,6 +45985,13 @@ recursive fn publish_binding_properties(program: Program&, checker: Checker&, so
                                                     resolved, active, properties), false;
         }
         if resolved.start < resolved.end && checker.type_members[resolved.start].kind == TypeSyntaxKind.Generic {
+            if checker.local_method_objects.count > 0 {
+                let target = local_return_query(checker, source, resolved);
+                if target >= 0 {
+                    let shape = get(checker.local_method_objects, target);
+                    if shape != null { return shape, false; }
+                }
+            }
             let record = record_annotation_span(checker, source, resolved.start, resolved.end);
             if record.start < record.end {
                 return publish_record_binding(program, checker, source, declarations, source_offset, record, active, properties), false;

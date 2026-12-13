@@ -6566,6 +6566,35 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "private_return_type_context": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "carrier.ts": """\
+export interface Context<T> { value: T }
+export declare function create<T>(initial: T): Context<T>;
+export declare function read<T>(context: Context<T>): T;
+""",
+            "service.ts": """\
+import { create, read } from "./carrier";
+declare const rows: readonly { id: number }[];
+function state() { return { rows }; }
+const context = create<(ReturnType<typeof state> & { title: string }) | null>(null);
+export function current() { return read(context); }
+export function required() {
+    const value = current();
+    if (value === null) throw Error();
+    return value;
+}
+""",
+            "main.ts": """\
+import { current, required } from "./service";
+current()?.rows.map(row => { const bad: string = row.id; });
+required().rows.map(row => { const bad: string = row.id; });
+""",
+        },
+    ),
     "exported_filtered_rows": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
