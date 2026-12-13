@@ -13,6 +13,29 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "tuple_array_callback_slots": strict_project("""\
+declare const rows: [key: string, value: number][];
+rows.map(([key, value]) => { const a: number = key; const b: string = value; });
+rows.some(row => { const n: boolean = row[0]; return row[1] > 0; });
+type Fn = (first: string, second: number) => void;
+declare const args: Parameters<Fn>[];
+args.forEach(([, second]) => { const bad: string = second; });
+args.forEach(row => { const bad: boolean = row[1]; });
+"""),
+    "generic_callback_argument_history": strict_project("""\
+type Fn = (...args: any[]) => any;
+type Args<T> = T extends Fn ? Parameters<T> : never;
+interface HistoryLog<T extends Fn> { records: { entries: Args<T>[] } }
+declare function wrap<T extends Fn = Fn>(fn?: T): HistoryLog<T>;
+declare const api: { wrap: typeof wrap };
+const log = api.wrap((name: string, count: number) => name);
+log.records.entries.map(([name, count]) => { const a: number = name; const b: string = count; });
+log.records.entries.some(row => { const fail: boolean = row[0]; return false; });
+const typed = wrap<(kind: string, value: boolean) => void>();
+typed.records.entries.filter(([kind, value]) => { const a: number = kind; const b: number = value; return value; });
+const loose = api.wrap();
+loose.records.entries.map(([arg]) => arg);
+"""),
     "primitive_and_callable_overloads": strict_project("""\
 enum Mode { Read, Write }
 declare function choose(fn: <T>(x: T) => T): string;

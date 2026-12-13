@@ -11537,8 +11537,9 @@ fn arrow_binding_primitive(checker: Checker&, source: const u8[:], expressions: 
             annotation = method_parameter_annotation(checker, expressions, arrow);
         }
         if annotation.start < annotation.end {
-            return annotated_binding_type(checker, source, declarations, expressions, parameter.binding, name,
-                                          annotation.start, annotation.end);
+            let types = annotated_binding_type(checker, source, declarations, expressions, parameter.binding, name,
+                                               annotation.start, annotation.end);
+            if types != TYPE_UNKNOWN || checker.declared_context_scopes == 0 { return types; }
         }
         if checker.contextual_row_scopes > 0 || checker.callback_literal_rows.count > 0 {
             let binding = direct_object_binding_member(source, expressions, parameter.binding, name);
@@ -17548,6 +17549,14 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
                     if declared.file < 0 && array_context.literal_rows < 0 && element == TYPE_UNKNOWN {
                         array_context.mapped_row = object_mapper_call(checker, source, expressions, owner, callee.left);
                     }
+                }
+            }
+            let annotation = array_context.element_annotation;
+            if array_context.declared_element < 0 && annotation.start < annotation.end {
+                let kind = checker.type_members[annotation.start].kind;
+                if kind == TypeSyntaxKind.Tuple || kind == TypeSyntaxKind.Generic || kind == TypeSyntaxKind.Name {
+                    if declared.file < 0 { declared = declared_array_element(checker, source, owner, callee.left); }
+                    array_context.declared_element = remember_declared_type(checker, declared);
                 }
             }
         }
