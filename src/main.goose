@@ -482,6 +482,7 @@ struct ValueState {
     inferred_array: InferenceShape = InferenceShape {},
     array_inference_started: bool = false,
     mapper_result_published: bool = false,
+    indexed_reader: bool = false,
     redeclared_from: i32 = -1,
     earlier_file_local: i32 = -1,
     namespace_target: i32 = -1,
@@ -641,6 +642,7 @@ struct ModuleExport {
     object_properties: Span = Span { start: 0, end: 0 },
     jsx_props: JsxProps = JsxProps {},
     awaited_object: bool = false,
+    indexed_reader: bool = false,
     array_element_properties: Span = Span { start: 0, end: 0 },
     array_shape: InferenceShape = InferenceShape {},
     array_item_shape: InferenceShape = InferenceShape {},
@@ -9987,7 +9989,7 @@ recursive fn imported_expression_property(checker: Checker&, source: const u8[:]
             if checker.has_object_import {
                 let member, wrapper .= imported_return_member(checker, source, declarations, expressions, owner, value.left);
                 direct_import = member.has_value;
-                if member.has_value && (member.parameter_start >= 0 || member.array_return) &&
+                if member.has_value && (member.parameter_start >= 0 || member.array_return || member.indexed_reader) &&
                    (awaited || (!member.awaited_object && !wrapper)) &&
                    member.object_properties.start < member.object_properties.end {
                     return CallbackParameter { properties: member.object_properties };
@@ -10017,7 +10019,7 @@ recursive fn imported_expression_property(checker: Checker&, source: const u8[:]
         } else if checker.has_object_import && !awaited &&
                   (value.kind == ExpressionKind.Leaf || value.kind == ExpressionKind.Property) {
             let member .= imported_value_member(checker, source, declarations, expressions, owner, index);
-            if member.has_value && member.parameter_start < 0 && !member.array_return &&
+            if member.has_value && member.parameter_start < 0 && !member.array_return && !member.indexed_reader &&
                member.object_properties.start < member.object_properties.end {
                 return CallbackParameter { properties: member.object_properties };
             }
@@ -40767,6 +40769,7 @@ fn publish_export(program: Program&, file_id: i64, name: const u8[:],
         program.published_exports[index].member.object_properties = member.object_properties;
         program.published_exports[index].member.jsx_props = member.jsx_props;
         program.published_exports[index].member.awaited_object = member.awaited_object;
+        program.published_exports[index].member.indexed_reader = member.indexed_reader;
         program.published_exports[index].member.array_shape = member.array_shape;
         program.published_exports[index].member.array_item_shape = member.array_item_shape;
         program.published_exports[index].member.array_return = member.array_return;
@@ -43303,6 +43306,15 @@ recursive fn publish_exported_object_properties(program: Program&, checker: Chec
     }
     let declared = exported_object_annotation(checker, source, index);
     let declaration .= checker.declarations[index];
+    if declaration.initializer >= 0 && !declaration.function_declaration && !declaration.binding_leaf &&
+       declaration.type_start == declaration.type_end && spells(source, declaration.keyword, "const") {
+        let fields = indexed_reader_properties(program, checker, source, index, declaration.initializer);
+        if fields.start < fields.end {
+            member.object_properties = fields;
+            member.indexed_reader = true;
+            return;
+        }
+    }
     let publish_nullish = program.strict_null_checks && declaration.function_declaration &&
                           !declaration.async_function && checker.values[index].first_overload < 0;
     if publish_nullish && declared.start < declared.end {

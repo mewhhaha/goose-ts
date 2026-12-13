@@ -6002,6 +6002,48 @@ function run(value: Shape) {
 """,
         },
     ),
+    "indexed_reader_callback_fields": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "builder.d.ts": """\
+interface Box<T> { readonly output: T }
+interface Entry<F extends Record<string, Box<unknown>>> {
+    readonly output: { readonly [K in keyof F]: F[K]["output"] };
+}
+export declare const text: Box<string>;
+export declare const num: Box<number>;
+export declare function record<F extends Record<string, Box<unknown>>>(fields: F): Entry<F>;
+export declare function list<B extends Box<unknown>>(item: B): Box<ReadonlyArray<B["output"]>>;
+export declare function reader<B extends Box<unknown>>(b:B, options?:{}): (input:unknown) => B["output"];
+""",
+            "base.ts": """\
+import {record, list, text, num, reader} from "./builder";
+export const Summary=record({ buckets: list(record({ model:text, count:num })) });
+export type Summary=typeof Summary.output;
+export const decodeSummary=reader(Summary);
+""",
+            "main.ts": """\
+import {record, list, text, num, reader} from "./builder";
+import {Summary,decodeSummary} from "./base";
+const Local=record({ buckets: list(record({ model:text, count: num })) });
+type Local = typeof Local.output;
+const fromLocal=reader(Local);
+const fromRemote=reader(Summary);
+const a=fromLocal({});
+const b=fromRemote({});
+const c=decodeSummary({});
+const d:Local=fromLocal({});
+const e:Summary=decodeSummary({});
+a.buckets.map(row=>{const wrong: number = row.model; return row.count;});
+b.buckets.map(row=>{const wrong: number = row.model; return row.count;});
+c.buckets.map(row=>{const wrong: number = row.model; return row.count;});
+d.buckets.map(row=>{const wrong: number = row.model; return row.count;});
+e.buckets.map(row=>{const wrong: number = row.model; return row.count;});
+""",
+        },
+    ),
     "projected_array_function_bindings": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

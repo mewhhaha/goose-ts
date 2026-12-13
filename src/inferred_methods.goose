@@ -345,7 +345,7 @@ fn local_method_shape(checker: Checker&, source: const u8[:], expressions: const
         if binding.initializer < 0 || !spells(source, binding.keyword, "const") { return empty; }
         let initializer .= expressions[ungroup(expressions, binding.initializer)];
         if initializer.async_function || initializer.generator { return empty; }
-        callable = initializer.kind == ExpressionKind.Arrow;
+        callable = initializer.kind == ExpressionKind.Arrow || checker.values[declaration].indexed_reader;
     }
     if invoked != callable { return empty; }
     let span = get(checker.local_method_objects, declaration);
@@ -387,6 +387,47 @@ fn local_method_slot(checker: Checker&, source: const u8[:], expressions: const 
     return if property >= 0 { checker.published_binding_properties[property].parameter.call_arguments } else { -1 };
 }
 
+// A factory <S>(schema: S) => (input: unknown) => S["output"] returns
+// a function whose result is the same shape as typeof schema.output.
+fn indexed_reader_properties(program: Program&, checker: Checker&, source: const u8[:], owner: i64, value: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, value)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.type_arguments > 0 ||
+       call.spread_arguments || call.alternate != 1 || call.right < 0 || program.value_property_ranges.count == 0 { return empty; }
+    let factory .= imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+    let origin = factory.value_origin;
+    if origin < 0 { return empty; }
+    let outer .= checker.all_declarations[origin];
+    if !outer.function_declaration || outer.generic_count != 1 || outer.type_start >= outer.type_end ||
+       outer.parameter_start >= outer.parameter_end || outer.minimum_arguments > 1 || outer.overload_signature { return empty; }
+    let file = declaration_source_index(checker, origin);
+    if file < 0 { return empty; }
+    let nodes = declared_type_members(checker, file);
+    let text = declared_type_source(checker, file);
+    let parameter .= checker.all_parameters[checker.parsed_files[file].parameters.start + outer.parameter_start];
+    let generics = Span { start: outer.generic_start, end: outer.generic_end };
+    let input = Span { start: parameter.type_start, end: parameter.type_end };
+    let returned = Span { start: outer.type_start, end: outer.type_end };
+    if parameter.rest || type_parameter_index(text, nodes, generics, input) != 0 ||
+       nodes[returned.start].kind != TypeSyntaxKind.Function || nodes[returned.start].end != returned.end { return empty; }
+    let inner = declared_signature_annotation(checker, DeclaredType { file: file, owner: origin, syntax: returned });
+    let at = inner.returns.start;
+    if inner.generic_count != 0 || at + 3 != returned.end || nodes[at].kind != TypeSyntaxKind.Name ||
+       nodes[at].keyof || nodes[at].base_end != at + 1 || nodes[at].end != returned.end ||
+       !spells(text, nodes[at].token, text[nodes[generics.start].token.start..nodes[generics.start].token.end]) ||
+       nodes[at + 1].kind != TypeSyntaxKind.IndexSuffix || nodes[at + 2].token.kind != TokenKind.String { return empty; }
+    let key = object_member_name(text, nodes[at + 2].token);
+    var scratch: BindingProperty[>..<] = [];
+    let shape, _ = projected_expression_member(program, checker, source, checker.parsed_files[checker.file_id].source.start,
+        owner, expressions[call.right].left, key, PUBLISHED_VALUE_DEPTH, scratch);
+    if shape.properties.start < shape.properties.end {
+        checker.values[owner].indexed_reader = true;
+        insert(checker.local_method_objects, owner, shape.properties);
+    }
+    return shape.properties;
+}
+
 recursive fn publish_local_method_object(program: Program&, checker: Checker&, file_id: i64, source: const u8[:],
                                          owner: i64, visited: HashTable<i64, bool>&) {
     let expressions = checker.expressions;
@@ -400,6 +441,10 @@ recursive fn publish_local_method_object(program: Program&, checker: Checker&, f
         if decl.initializer < 0 || decl.binding_leaf || !spells(source, decl.keyword, "const") { return; }
         value = ungroup(expressions, decl.initializer);
         let arrow .= expressions[value];
+        if arrow.kind == ExpressionKind.Call {
+            indexed_reader_properties(program, checker, source, owner, value);
+            return;
+        }
         if arrow.kind == ExpressionKind.Arrow {
             if arrow.type_start < arrow.type_end || arrow.async_function || arrow.generator { return; }
             value = arrow.left;
