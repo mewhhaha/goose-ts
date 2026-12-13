@@ -1838,6 +1838,16 @@ export namespace Builder { export const tag = 1; }
 class Builder {}
 namespace Data { export const [first] = [1]; export const [second] = [2]; }
 """),
+    "merged_namespace_member_collisions": strict_project("""\
+class Store { static open() {} static key = 1; label = ""; }
+namespace Store { export function open() {} export const label = ""; }
+namespace Store { export var key = 1; export var prototype = 1; }
+namespace Outer.Inner { export class Row {} class Local {} }
+namespace Outer { export namespace Inner { export class Row {} class Local {} } }
+namespace Reopened { export function test() {} export type Value = number; }
+namespace Reopened { export function test() {} export type Value = string; }
+namespace Imports { import Alias = Outer; import Alias = Store; }
+"""),
     "namespace_member_collisions": strict_project("""\
 namespace Scope {
     var convert: number;

@@ -54491,6 +54491,13 @@ fn bind_namespace_conflicts(checker: Checker&, source: const u8[:], index: i64) 
     if !module_variable_declaration(source, current) && !current.function_declaration && !current.class_declaration { return; }
     let first = own_namespace_member(checker, source, parent, name, false);
     if first < 0 || first >= index { return; }
+    bind_namespace_value_pair(checker, source, first, index);
+}
+
+fn bind_namespace_value_pair(checker: Checker&, source: const u8[:], first: i64, index: i64) {
+    let current .= checker.declarations[index];
+    let parent = current.namespace_owner;
+    let name = source[current.name.start..current.name.end];
     let earlier .= checker.declarations[first];
     if earlier.module_import || earlier.overload_signature || earlier.enum_declaration { return; }
     if spells(source, earlier.keyword, "var") && spells(source, current.keyword, "var") {
@@ -54523,6 +54530,85 @@ fn bind_namespace_conflicts(checker: Checker&, source: const u8[:], index: i64) 
         }
         checker.alias_states[first].duplicate_name = true;
         checker.alias_states[index].duplicate_name = true;
+    }
+}
+
+// Namespace blocks have separate locals but share their exported members.
+// A merged class contributes its static side to that same value space.
+fn bind_merged_namespace_members(checker: Checker&, source: const u8[:]) {
+    let declarations = checker.declarations;
+    var scopes = HashTable<ScopedMemberName, i64> {};
+    var owners: i64[>..] = [];
+    owners.resize(declarations.len, -1);
+    for &space, index in declarations {
+        if !space.namespace_declaration { continue; }
+        let outer = space.namespace_owner;
+        let parent = if outer < 0 || !space.exported { outer } else { owners[outer] };
+        let key = ScopedMemberName { owner: parent, name: source[space.name.start..space.name.end] };
+        owners[index] = get_or_insert(scopes, key, index);
+    }
+    var classes = HashTable<i64, i64> {};
+    var statics = HashTable<ScopedMemberName, i64> {};
+    for &class, index in declarations {
+        if !class.class_declaration || class.default_export { continue; }
+        let outer = class.namespace_owner;
+        let parent = if outer < 0 || !class.exported { outer } else { owners[outer] };
+        let key = ScopedMemberName { owner: parent, name: source[class.name.start..class.name.end] };
+        let space = get(scopes, key);
+        if space == null { continue; }
+        insert(classes, space, index);
+        for slot in index + 1..index + 1 + class.class_member_count {
+            let field .= declarations[slot];
+            if !field.static_member || field.computed_key >= 0 || field.name.kind == TokenKind.End { continue; }
+            insert(statics, ScopedMemberName { owner: space, name: object_member_name(source, field.name) }, slot);
+        }
+    }
+    var exports = HashTable<ScopedMemberName, ScopedMembers> {};
+    var imports = HashTable<ScopedMemberName, i64> {};
+    for &item, index in declarations {
+        let parent = item.namespace_owner;
+        if parent < 0 || item.class_member || item.executable_statement || item.export_list ||
+           item.binding_pattern >= 0 || item.overload_signature { continue; }
+        let name = source[item.name.start..item.name.end];
+        if item.qualified_import {
+            let first: i64 = get_or_insert(imports, ScopedMemberName { owner: parent, name: name }, index);
+            if first != index {
+                checker.alias_states[first].duplicate_name = true;
+                checker.alias_states[index].duplicate_name = true;
+            }
+            continue;
+        }
+        if item.module_import || (!item.exported && (!declarations[parent].ambient ||
+           declarations[parent].namespace_explicit_exports)) { continue; }
+        let scope = owners[parent];
+        let key = ScopedMemberName { owner: scope, name: name };
+        var members .= get_or_insert(exports, key, ScopedMembers {});
+        if item.alias || item.class_declaration {
+            let prior = members.type_index;
+            if prior < 0 { members.type_index = index; }
+            else if declarations[prior].namespace_owner != parent &&
+                    ((item.alias && !item.interface_type) || (declarations[prior].alias && !declarations[prior].interface_type)) {
+                checker.alias_states[prior].duplicate_name = true;
+                checker.alias_states[index].duplicate_name = true;
+            }
+        }
+        if item.alias || (item.namespace_declaration && !ambient_namespace_has_value(checker, source, index)) { continue; }
+        let field = get(statics, key);
+        if field != null {
+            if item.enum_declaration {
+                checker.alias_states[field].merge_error = 2567;
+                checker.alias_states[index].merge_error = 2567;
+            } else {
+                checker.alias_states[field].duplicate_name = true;
+                checker.alias_states[index].duplicate_name = true;
+            }
+        } else if name == "prototype" && contains(classes, scope) {
+            checker.alias_states[index].duplicate_name = true;
+        }
+        if !item.class_declaration && !item.function_declaration && !module_variable_declaration(source, item) { continue; }
+        let prior = members.value_index;
+        if prior < 0 { members.value_index = index; }
+        else if declarations[prior].namespace_owner != parent { bind_namespace_value_pair(checker, source, prior, index); }
     }
 }
 
@@ -55473,7 +55559,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var has_class_interfaces = false;
     var variable_groups = HashTable<i64, ModuleVariableGroup> {};
     var repeated_variables: VariableDeclarationLink[>..] = [];
+    var has_namespace = false;
     for &declaration, index in declarations {
+        has_namespace = has_namespace || declaration.namespace_declaration;
         if declaration.namespace_declaration && declaration.namespace_end - index >= NAMESPACE_INDEX_THRESHOLD {
             index_scoped_members(checker, source, index);
         }
@@ -55485,6 +55573,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             checker.has_class_binding = true;
         }
     }
+    if has_namespace && parsed.check_diagnostics { bind_merged_namespace_members(checker, source); }
     for index in declarations.len {
         let declaration .= declarations[index];
         if declaration.namespace_owner >= 0 {
@@ -56364,7 +56453,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if parsed.check_diagnostics && checker.alias_states[index].merge_error != 0 {
             let code = checker.alias_states[index].merge_error;
             let name = declaration.name;
-            if code == 2393 && declaration.exported {
+            if code == 2393 && declaration.exported && declaration.namespace_owner < 0 {
                 export_error(checker, source, input_path, name.start, source[name.start..name.end], 2323);
             }
             export_error(checker, source, input_path, name.start, source[name.start..name.end], code);
