@@ -2373,6 +2373,22 @@ class Numeric { [key: number]: RegExp; 0!: number; }
 class Base { [key: string]: number; }
 interface Derived extends Base { key: string; }
 """),
+    "numeric_index_name_round_trip": strict_project("""\
+interface Numeric {
+    [i: number]: number;
+    "1.2e-20": string;
+    "1.20e-20": string;
+    "1e-6": string;
+    "1e+21": string;
+    "9007199254740991": string;
+    "9007199254740993": string;
+}
+declare class Indexed {
+    [key: number]: boolean;
+    "-1.2e+22": string;
+    "1e+20": string;
+}
+"""),
     "methods_and_index_signatures": strict_project("""\
 type Fields = { [name: string]: number; readonly kind: 'hi'; data: string[]; read(): string; };
 interface Callables { [name: string]: () => string; wrong(): number; ok(): string; }

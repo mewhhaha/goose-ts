@@ -34559,15 +34559,15 @@ fn decimal_index_name(name: const u8[:]) -> bool {
     var at = start + 1;
     while at < name.len && decimal_digit(name[at]) { at += 1; }
     if at - start > 1 && name[start] == '0' { return false; }
-    if at == name.len { return at - start <= 15 && !(negative && name[start..] == "0"); }
-    if name[at] != '.' || at + 1 == name.len || name[name.len - 1] == '0' || name.len - start > 16 {
-        return false;
-    }
-    for byte in name[at + 1..] {
-        if !decimal_digit(byte) { return false; }
-    }
-    // Values below 1e-6 use exponent notation in a canonical numeric key.
-    return name[start] != '0' || name.len - at <= 7 || name[at + 1..at + 7] != "000000";
+    if at == name.len && at - start <= 15 { return !(negative && name[start..] == "0"); }
+    // A numeric property name must round trip through JavaScript's Number
+    // spelling, including exponent thresholds and rounding of large integers.
+    if name.len - start > 24 || (at < name.len && name[at] != '.' && name[at] != 'e') { return false; }
+    let value, valid = parse_flt(name);
+    if !valid { return false; }
+    var canonical: u8[>..] = [];
+    emit_enum_number(value, canonical);
+    return canonical[..] == name;
 }
 
 recursive fn select_object_index(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
