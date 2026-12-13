@@ -6566,6 +6566,18 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "namespace_interface_callback": strict_project("""\
+declare namespace Services.Queue {
+    export interface Source<T> {
+        then<U>(fn?: (value: T) => Source<U>): Source<U>;
+        then<U>(fn?: (value: T) => U): Source<U>;
+    }
+}
+declare const queue: Services.Queue.Source<string>;
+queue.then(function (s) { return 34; });
+queue.then(s => { const wrong: number = s; });
+queue.then(s => s.missing());
+"""),
     "overloaded_interface_callback": strict_project("""\
 interface Chain<T> {
     then<U>(fn?: (value: T) => Chain<U>): Chain<U>;

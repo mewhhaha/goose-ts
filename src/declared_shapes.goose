@@ -316,9 +316,14 @@ recursive fn resolve_declared_type(checker: Checker&, input: DeclaredType, depth
             arguments += 1;
             if arguments < view.syntax.end && members[arguments].kind == TypeSyntaxKind.QueryProperty {
                 let nested = members[arguments].token;
-                arguments += 1;
-                if arguments < view.syntax.end && members[arguments].kind == TypeSyntaxKind.QueryProperty { return view; }
-                origin = imported_namespace_type(checker, view.file, name, source[property.start..property.end], source[nested.start..nested.end]);
+                while arguments < view.syntax.end && members[arguments].kind == TypeSyntaxKind.QueryProperty { arguments += 1; }
+                if view.file == checker.file_id {
+                    let local = local_qualified_member(checker, source, members, node.token, view.syntax.start + 1, arguments, true);
+                    if local >= 0 { origin = checker.declaration_base + local; }
+                }
+                if origin < 0 && arguments == view.syntax.start + 3 {
+                    origin = imported_namespace_type(checker, view.file, name, source[property.start..property.end], source[nested.start..nested.end]);
+                }
                 if origin < 0 { return view; }
             }
         }
@@ -2758,7 +2763,8 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
     if origin >= 0 {
         annotation = contextual_function_argument(checker, owner, origin, call, position);
     }
-    if annotation.file < 0 && (position > 0 || checker.has_class_binding || checker.class_heritage.count > 0 || checker.aliases.count > 0) &&
+    if annotation.file < 0 && (position > 0 || checker.has_class_binding || checker.class_heritage.count > 0 ||
+       checker.aliases.count > 0 || checker.namespace_declarations.count > 0) &&
        (checker.expressions[callee].kind == ExpressionKind.Property || checker.expressions[callee].kind == ExpressionKind.Element) {
         annotation = contextual_method_argument(checker, source, owner, callee, call, position, kind == ExpressionKind.Arrow);
     }

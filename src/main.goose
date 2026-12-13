@@ -20251,7 +20251,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            imported_object.start == imported_object.end &&
            (imported_context.start < 0 || keyed_callback) && array_context.parameters == 0 && !call.construct && !call.spread_arguments &&
            (explicit_callback || (call.type_arguments > 0 && imported_origin >= 0) ||
-            ((checker.has_class_binding || checker.imports.count > 0 || checker.aliases.count > 0) &&
+            ((checker.has_class_binding || checker.imports.count > 0 || checker.aliases.count > 0 || checker.namespace_declarations.count > 0) &&
              (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element)) ||
             (call.type_arguments == 0 && checker.imports.count > 0 && callee.kind == ExpressionKind.Leaf)) {
             let previous = imported_context;
