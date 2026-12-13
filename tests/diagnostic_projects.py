@@ -59,6 +59,13 @@ run<number>(x => { const wrong: boolean = x; });
 interface Box<T> { value: T; }
 declare const box: Box<number>;
 let callable: { <T>(arg: T): T } = box;
+let identity = function id<T>(arg: T) { return arg; };
+identity = box;
+let size = (s: string) => s.length;
+size = box;
+declare const getCount: { (): number };
+identity = getCount;
+size = getCount;
 declare let ctor: { new <T>(arg: T): T };
 ctor = box;
 declare function accept(f: (n: number) => string): void;

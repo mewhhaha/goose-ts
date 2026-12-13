@@ -33,7 +33,8 @@ fn assignment_origin(checker: Checker&, source: const u8[:], owner: i64, value: 
         if binding.function_declaration || binding.binding_leaf || binding.class_declaration { return -1; }
         if binding.type_start < binding.type_end || binding.initializer < 0 { return target; }
         current = binding.initializer;
-        if expressions[ungroup(expressions, current)].kind == ExpressionKind.Object { return target; }
+        let kind = expressions[ungroup(expressions, current)].kind;
+        if kind == ExpressionKind.Object || kind == ExpressionKind.Arrow { return target; }
         scope = target;
     }
     return -1;
@@ -596,11 +597,87 @@ fn check_record_signature_target(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+fn check_inferred_function_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  target: i64, initializer: i64, value: i64, offset: i64) -> bool {
+    let origin = assignment_origin(checker, source, owner, value);
+    if origin < 0 { return false; }
+    let declaration .= checker.declarations[origin];
+    var expected = Diagnostics {};
+    var result = FunctionResultDisplay {};
+    if !append_function_value(checker, source, target, initializer, expected, result, true) || result.start < 4 { return false; }
+    let span = Span { start: declaration.type_start, end: declaration.type_end };
+    let signature, constructor, _ = assignment_signature(checker, source, span);
+    if signature.returns.start < signature.returns.end {
+        // No source parameters need checking for a nullary function.
+        if constructor || signature.generic_count > 0 || signature.parameters.start != signature.parameters.end ||
+           !signature_atom(checker, signature.returns) { return false; }
+        let token = checker.type_members[signature.returns.start].token;
+        let from = primitive_type(source, token);
+        if (from == TYPE_UNKNOWN && !spells(source, token, "unknown")) || from == TYPE_NEVER || (from & TYPE_NULLISH) != 0 { return false; }
+        let arrow .= checker.expressions[ungroup(checker.expressions, initializer)];
+        let returned = arrow_return_annotation(checker, source, checker.expressions, arrow);
+        let generics = Span { start: arrow.generic_start, end: arrow.generic_end };
+        let generic = type_parameter_index(source, checker.type_members, generics, returned);
+        if generic >= 0 {
+            var at = generics.start;
+            for _ in generic { at = checker.type_members[at].end; }
+            if checker.type_members[at].end != at + 1 { return false; }
+        } else if result.literal_union {
+            if (result.primitive & from) != 0 { return false; }
+        } else {
+            let to = if signature_atom(checker, returned) { primitive_type(source, checker.type_members[returned.start].token) }
+                     else { result.primitive };
+            if to == TYPE_UNKNOWN || to == TYPE_VOID || (from != TYPE_UNKNOWN && assignable(from, to, checker.strict_null_checks)) { return false; }
+        }
+        var supplied = Diagnostics {};
+        let _, count = append_simple_signature(checker, source, signature, supplied);
+        if count < 0 { return false; }
+        report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, false);
+        let message = checker.diagnostics;
+        let label = expected.text[result.start..];
+        message.text.append("  Type '");
+        message.text.append(primitive_name(from));
+        message.text.append("' is not assignable to type '");
+        message.text.append(label);
+        message.text.append("'.\n");
+        if generic >= 0 {
+            message.text.append("  ");
+            append_parameter_mismatch(message, primitive_name(from), label, "");
+        }
+        return true;
+    }
+    let record = assignment_record(checker, source, origin);
+    if record.site < 0 && record.literal < 0 && !record.empty_literal { return false; }
+    let fields = if record.interface_index >= 0 { declaration_type_shape(checker.type_members, checker.declarations[record.interface_index]) }
+                 else { record.fields };
+    var at = fields.start;
+    while at < fields.end {
+        if checker.type_members[at].kind != TypeSyntaxKind.ObjectProperty { return false; }
+        at = checker.type_members[at].end;
+    }
+    var actual = Diagnostics {};
+    if !append_assignment_record(checker, source, record, actual) { return false; }
+    report_assignment_difference(checker, source, path, offset, actual.text, expected.text, false);
+    let message = checker.diagnostics;
+    message.text.append("  Type '");
+    message.text.append(actual.text);
+    message.text.append("' provides no match for the signature '");
+    message.text.append(expected.text[..result.start - 4]);
+    message.text.append(": ");
+    message.text.append(expected.text[result.start..]);
+    message.text.append("'.\n");
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
         let binding .= checker.declarations[target];
         let annotation = Span { start: binding.type_start, end: binding.type_end };
+        if annotation.start == annotation.end && binding.initializer >= 0 &&
+           checker.expressions[ungroup(checker.expressions, binding.initializer)].kind == ExpressionKind.Arrow {
+            return check_inferred_function_target(checker, source, path, owner, target, binding.initializer, value, offset);
+        }
         if check_record_signature_target(checker, source, path, owner, annotation, value, offset, argument) { return true; }
     }
     var wanted = if first < last { annotated_record(checker, source, owner, first, last) }

@@ -12,26 +12,32 @@ fn append_signature_atom(checker: Checker&, source: const u8[:], span: Span, dis
     return true;
 }
 
+fn append_signature_generics(checker: Checker&, source: const u8[:], generics: Span, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    var at = generics.start;
+    while at < generics.end {
+        let item .= nodes[at];
+        if item.kind != TypeSyntaxKind.TypeParameter || item.base_end != item.end { return false; }
+        display.text.append(if at == generics.start { "<" } else { ", " });
+        if item.const_parameter { display.text.append("const "); }
+        append_token(source, item.token, display.text);
+        if at + 1 < item.base_end {
+            display.text.append(" extends ");
+            if !append_signature_atom(checker, source, Span { start: at + 1, end: item.base_end }, display) { return false; }
+        }
+        at = item.end;
+    }
+    if generics.start < generics.end { display.text.push('>'); }
+    return true;
+}
+
 fn append_simple_signature(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
                            display: Diagnostics&, declaration: bool = false) -> i64, i64 {
     let nodes = checker.type_members;
     var required = 0;
     var count = 0;
     var index = signature.parameters.start;
-    var at = signature.generics.start;
-    for ordinal in signature.generic_count {
-        let item .= nodes[at];
-        if item.kind != TypeSyntaxKind.TypeParameter || item.base_end != item.end { return -1, -1; }
-        display.text.append(if ordinal == 0 { "<" } else { ", " });
-        if item.const_parameter { display.text.append("const "); }
-        append_token(source, item.token, display.text);
-        if at + 1 < item.base_end {
-            display.text.append(" extends ");
-            if !append_signature_atom(checker, source, Span { start: at + 1, end: item.base_end }, display) { return -1, -1; }
-        }
-        at = item.end;
-    }
-    if signature.generic_count > 0 { display.text.push('>'); }
+    if !append_signature_generics(checker, source, signature.generics, display) { return -1, -1; }
     display.text.push('(');
     while index < signature.parameters.end {
         let param .= nodes[index];
@@ -667,7 +673,8 @@ recursive fn callback_return_literals(checker: Checker&, source: const u8[:], in
 
 // The signature retains a union of fresh literals even when the nested
 // diagnostic widens each member to its primitive type.
-fn callback_literal_union(checker: Checker&, source: const u8[:], body: i64, actual: u8, display: Diagnostics&) -> bool {
+fn callback_literal_union(checker: Checker&, source: const u8[:], body: i64, actual: u8, display: Diagnostics&,
+                          returned_type: FunctionResultDisplay? = null) -> bool {
     var literals: Token[>..<] = [];
     if !callback_return_literals(checker, source, body, literals) || literals.len < 2 { return false; }
     var types = TYPE_UNKNOWN;
@@ -688,6 +695,7 @@ fn callback_literal_union(checker: Checker&, source: const u8[:], body: i64, act
         if member == TYPE_BOOLEAN && !spells(source, group[0], source[group[group.len - 1].start..group[group.len - 1].end]) {
             if count > 0 { display.text.append(" | "); }
             display.text.append("boolean");
+            if returned_type { returned_type.primitive |= TYPE_BOOLEAN; }
             count += 1;
             continue;
         }
@@ -890,17 +898,22 @@ fn assignment_signature(checker: Checker&, source: const u8[:], annotation: Span
 struct FunctionResultDisplay {
     start: i64 = -1,
     primitive: u8 = TYPE_UNKNOWN,
+    literal_union: bool = false,
 }
 
 fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, value: i64, display: Diagnostics&,
-                         returned_type: FunctionResultDisplay? = null) -> bool {
+                         returned_type: FunctionResultDisplay? = null, inferred_target: bool = false) -> bool {
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     let arrow .= expressions[index];
+    if arrow.kind == ExpressionKind.Arrow && arrow.generic_start < arrow.generic_end {
+        if !inferred_target || !append_signature_generics(checker, source,
+            Span { start: arrow.generic_start, end: arrow.generic_end }, display) { return false; }
+    }
     display.text.push('(');
     var result = TYPE_UNKNOWN;
     if arrow.kind == ExpressionKind.Arrow {
-        if arrow.async_function || arrow.generator || arrow.generic_start != arrow.generic_end { return false; }
+        if arrow.async_function || arrow.generator { return false; }
         var next = arrow.right;
         while next >= 0 {
             let item .= expressions[next];
@@ -918,6 +931,14 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
             return append_signature_atom(checker, source, Span { start: arrow.type_start, end: arrow.type_end }, display);
         }
         if index < checker.arrow_return_types.len { result = checker.arrow_return_types[index].types; }
+        if inferred_target && arrow.body >= 0 && result != TYPE_UNKNOWN {
+            var literals = Diagnostics {};
+            if callback_literal_union(checker, source, arrow.body, result, literals, returned_type) {
+                display.text.append(literals.text);
+                if returned_type { returned_type.literal_union = true; }
+                return true;
+            }
+        }
         // Declarations and returns can be compared before their initializer
         // is visited. Read a single literal result without checking the body twice.
         if result == TYPE_UNKNOWN {
