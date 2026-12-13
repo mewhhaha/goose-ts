@@ -346,25 +346,51 @@ recursive fn tuple_spread(checker: Checker&, source: const u8[:], first: i64, la
     return TupleSpread.Unknown;
 }
 
-fn invalid_tuple_question(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, last: i64) {
+fn invalid_jsdoc_modifier(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, last: i64,
+                          modifier: u8, prefix: i64 = -1) {
     let token = checker.type_members[first].token;
-    let bare = first + 1 == last && (spells(source, token, "any") || spells(source, token, "unknown") ||
-                                    spells(source, token, "never") || spells(source, token, "undefined"));
     var display = Diagnostics {};
     let annotation = Span { start: first, end: last };
-    let printed = append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display);
-    seek_diagnostic(checker, source, token.start);
-    let message = checker.diagnostics;
-    append_diagnostic_position(message, path, checker.position);
-    message.text.append("TS17019: '?' at the end of a type is not valid TypeScript syntax. Did you mean to write '");
-    if printed { message.text.append(display.text); }
-    else {
-        append_token(source, token, message.text);
+    let name = source[token.start..token.end];
+    let missing = modifier == '?' && first + 1 == last && token.kind == TokenKind.Identifier &&
+                  !keyword_type(source, token) && !declared_type_parameter(checker, source, name) &&
+                  !contains(checker.aliases, name) && !contains(checker.imports, name) &&
+                  !standard_type(checker.libraries, name) && !global_binding(checker, name).has_type &&
+                  local_type_alias(checker, name, token.start) < 0;
+    if missing { display.text.append("any"); }
+    let primitive = first + 1 == last && keyword_type(source, token);
+    if primitive { append_token(source, token, display.text); }
+    let printed = missing || primitive || append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display);
+    if !printed {
+        display.text.clear();
+        append_token(source, token, display.text);
+        if checker.type_members[first].kind == TypeSyntaxKind.Tuple && first + 1 == last { display.text.push(']'); }
         for index in first + 1..last {
-            if checker.type_members[index].kind == TypeSyntaxKind.ArraySuffix { message.text.append("[]"); }
+            if checker.type_members[index].kind == TypeSyntaxKind.ArraySuffix { display.text.append("[]"); }
         }
     }
-    if !bare && checker.strict_null_checks { message.text.append(" | undefined"); }
+    seek_diagnostic(checker, source, if prefix >= 0 { prefix } else { token.start });
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append(if prefix >= 0 { "TS17020: '" } else { "TS17019: '" });
+    message.text.push(modifier);
+    message.text.append(if prefix >= 0 { "' at the start" } else { "' at the end" });
+    message.text.append(" of a type is not valid TypeScript syntax. Did you mean to write '");
+    let text = if checker.type_members[first].readonly_start >= 0 && display.text.len >= 9 &&
+                  display.text[..9] == "readonly " { display.text[9..] } else { display.text[..] };
+    if modifier != '?' || !checker.strict_null_checks || text == "any" || text == "unknown" ||
+       text == "void" || text == "never" {
+        message.text.append(text);
+        if prefix >= 0 && modifier == '!' && scan_spells(source, prefix + 1, "?") &&
+           checker.strict_null_checks && text != "any" && text != "unknown" { message.text.append(" | null"); }
+    } else if text == "undefined" {
+        message.text.append(if prefix >= 0 { "null | undefined" } else { "undefined" });
+    } else {
+        let base = if has_suffix(text, " | undefined") { text[..text.len - 12] } else { text };
+        message.text.append(base);
+        if prefix >= 0 && base != "null" && !has_suffix(base, " | null") { message.text.append(" | null"); }
+        message.text.append(" | undefined");
+    }
     message.text.append("'?\n");
     checker.failed = true;
 }
@@ -393,7 +419,7 @@ fn check_tuple_members(checker: Checker&, source: const u8[:], path: const u8[:]
     while index < last {
         let item .= checker.type_members[index];
         if item.kind != TypeSyntaxKind.TupleElement || item.end <= index + 1 { return; }
-        if item.arguments == 17019 { invalid_tuple_question(checker, source, path, index + 1, item.end); }
+        if item.arguments == 17019 { invalid_jsdoc_modifier(checker, source, path, index + 1, item.end, '?'); }
         var code = 0;
         if !reported {
             if item.optional {

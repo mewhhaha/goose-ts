@@ -124,7 +124,7 @@ fn report_type_mismatch(message: Diagnostics&, path: const u8[:], position: Diag
     message.text.append("TS2322: Type '");
     append_type(message, actual, boolean_label);
     message.text.append("' is not assignable to type '");
-    append_type(message, expected);
+    append_type(message, argument_target(actual, expected));
     message.text.append("'.\n");
     append_union_mismatch(message, actual, expected, distinct_literals);
 }
@@ -1250,8 +1250,9 @@ fn report_incompatible_predicate(message: Diagnostics&, path: const u8[:], posit
     message.text.append("TS2677: A type predicate's type must be assignable to its parameter's type.\n  Type '");
     append_type(message, actual);
     message.text.append("' is not assignable to type '");
-    append_type(message, expected);
+    append_type(message, argument_target(actual, expected));
     message.text.append("'.\n");
+    append_union_mismatch(message, actual, expected, false, "", "  ");
 }
 
 fn report_invalid_readonly_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {

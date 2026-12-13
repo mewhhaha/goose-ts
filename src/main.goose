@@ -28656,13 +28656,20 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             report_async_return_type(checker.diagnostics, path, checker.position, expected);
             checker.failed = true;
         }
-        if types.len > 0 && types[0].kind == TypeSyntaxKind.Predicate && !spells(source, types[0].token, "this") &&
-           expression_predicate_argument(source, expressions, expression, types[0].token) < 0 {
+        if types.len > 0 && types[0].kind == TypeSyntaxKind.Predicate && !spells(source, types[0].token, "this") {
             let subject = types[0].token;
-            seek_diagnostic(checker, source, subject.start);
-            report_invalid_predicate_parameter(checker.diagnostics, path, checker.position,
-                                               source[subject.start..subject.end]);
-            checker.failed = true;
+            let position = expression_predicate_argument(source, expressions, expression, subject);
+            if position < 0 {
+                seek_diagnostic(checker, source, subject.start);
+                report_invalid_predicate_parameter(checker.diagnostics, path, checker.position, source[subject.start..subject.end]);
+                checker.failed = true;
+            } else {
+                var formal = expression.right;
+                for step in position { formal = expressions[formal].right; }
+                let parameter .= expressions[formal];
+                check_predicate_parameter(checker, source, path, expression.type_start, parameter.left,
+                                          parameter.alternate, parameter.optional, parameter.rest);
+            }
         }
         if !expression.type_accessor { check_type_names(checker, source, path, expression.type_start, expression.type_end); }
         let checkpoint = checker.flow_changes.len;
@@ -30876,6 +30883,7 @@ recursive fn annotation_nullish_type(checker: Checker&, source: const u8[:], sta
         let member .= checker.type_members[index];
         if member.end <= index || member.end > span.end || member.intersection ||
            member.kind == TypeSyntaxKind.Conditional { return TYPE_UNKNOWN; }
+        if member.jsdoc_suffix == '?' || (member.jsdoc_prefix >= 0 && source[member.jsdoc_prefix] == '?') { types |= TYPE_NULL; }
         if member.kind == TypeSyntaxKind.Name && member.base_end == member.end && !member.keyof {
             types |= primitive_type(source, member.token) & TYPE_NULLISH;
             if member.end < span.end || index > span.start {
@@ -36838,6 +36846,15 @@ recursive fn resolve_structural_inference(checker: Checker&, source: const u8[:]
     return resolve_annotation(checker, source, declarations, members, conditional.arguments, conditional.end);
 }
 
+// TypeScript diagnoses the JSDoc modifier but still uses a nullable
+// type when checking assignments and references to this declaration.
+fn jsdoc_nullable(source: const u8[:], syntax: const TypeSyntax&, types: u8) -> u8 {
+    if syntax.jsdoc_suffix == '?' || (syntax.jsdoc_prefix >= 0 && source[syntax.jsdoc_prefix] == '?') {
+        return union_types(types, TYPE_NULL);
+    }
+    return types;
+}
+
 recursive fn resolve_annotation(checker: Checker&, source: const u8[:],
                                 declarations: const Declaration[:], members: const TypeSyntax[:],
                                 start: i64, end: i64) -> u8 {
@@ -36849,10 +36866,11 @@ recursive fn resolve_annotation(checker: Checker&, source: const u8[:],
             let bindings = checker.generic_alias_binding.body;
             if start < bindings.start || start >= bindings.end {
                 let primitive = annotation_member_type(source, head.token);
-                if primitive != TYPE_UNKNOWN { return primitive; }
+                if primitive != TYPE_UNKNOWN { return jsdoc_nullable(source, head, primitive); }
             }
         }
-        return resolve_annotation_member(checker, source, declarations, members, head, start + 1);
+        let resolved = resolve_annotation_member(checker, source, declarations, members, head, start + 1);
+        return jsdoc_nullable(source, head, resolved);
     }
     var result = TYPE_NEVER;
     var term = TYPE_NEVER;
@@ -36894,7 +36912,8 @@ recursive fn resolve_annotation(checker: Checker&, source: const u8[:],
             }
             return resolve_conditional_branch(checker, source, declarations, members, syntax, subject, expected, inferred);
         }
-        let member = resolve_annotation_member(checker, source, declarations, members, syntax, index + 1);
+        let resolved = resolve_annotation_member(checker, source, declarations, members, syntax, index + 1);
+        let member = jsdoc_nullable(source, syntax, resolved);
         if syntax.intersection {
             if term == TYPE_NEVER || member == TYPE_NEVER { term = TYPE_NEVER; }
             else if term == TYPE_UNKNOWN || member == TYPE_UNKNOWN { term = TYPE_UNKNOWN; }
@@ -37011,6 +37030,10 @@ recursive fn return_end_annotation(checker: Checker&, source: const u8[:], start
     return result;
 }
 
+fn annotation_offset(syntax: const TypeSyntax&) -> i64 {
+    return if syntax.jsdoc_prefix >= 0 { syntax.jsdoc_prefix as i64 } else { syntax.token.start };
+}
+
 fn check_return_end(checker: Checker&, source: const u8[:], path: const u8[:], annotation_start: i64,
                     start: i64, end: i64, types: u8, flow: ReturnFlow) {
     if !flow.falls_through || start >= end { return; }
@@ -37022,11 +37045,11 @@ fn check_return_end(checker: Checker&, source: const u8[:], path: const u8[:], a
     if annotation != ReturnEndType.Never && !missing_value &&
        (!checker.strict_null_checks || annotation != ReturnEndType.Required) {
         if checker.no_implicit_returns {
-            grammar_error_at(checker, source, path, checker.type_members[annotation_start].token.start, 7030);
+            grammar_error_at(checker, source, path, annotation_offset(checker.type_members[annotation_start]), 7030);
         }
         return;
     }
-    seek_diagnostic(checker, source, checker.type_members[annotation_start].token.start);
+    seek_diagnostic(checker, source, annotation_offset(checker.type_members[annotation_start]));
     if annotation == ReturnEndType.Never {
         report_reachable_never_end(checker.diagnostics, path, checker.position);
     } else {
@@ -37594,6 +37617,27 @@ fn check_primitive_type_index(checker: Checker&, source: const u8[:], path: cons
     checker.failed = true;
 }
 
+fn check_predicate_parameter(checker: Checker&, source: const u8[:], path: const u8[:], predicate: i64,
+                             first: i64, last: i64, optional: bool, rest: bool) {
+    let marker .= checker.type_members[predicate];
+    if rest {
+        seek_diagnostic(checker, source, marker.token.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS1229: A type predicate cannot reference a rest parameter.\n");
+        checker.failed = true;
+        return;
+    }
+    if first < 0 || first >= last || predicate + 1 >= marker.end { return; }
+    var expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, first, last);
+    if expected == TYPE_UNKNOWN { return; }
+    if optional && checker.strict_null_checks { expected = union_types(expected, TYPE_UNDEFINED); }
+    let actual = resolve_annotation(checker, source, checker.declarations, checker.type_members, predicate + 1, marker.end);
+    if actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { return; }
+    seek_diagnostic(checker, source, annotation_offset(checker.type_members[predicate + 1]));
+    report_incompatible_predicate(checker.diagnostics, path, checker.position, actual, expected);
+    checker.failed = true;
+}
+
 fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                     start: i64, end: i64) {
     let members = checker.type_members[start..end];
@@ -37602,6 +37646,26 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
     for index in members.len {
         while mapped_keys.len > 0 && mapped_keys[mapped_keys.len - 1].end <= index { mapped_keys.pop(); }
         let syntax .= members[index];
+        if syntax.jsdoc_prefix >= 0 {
+            var prefix = syntax.jsdoc_prefix as i64;
+            while prefix < syntax.token.start && (source[prefix] == '?' || source[prefix] == '!') {
+                invalid_jsdoc_modifier(checker, source, path, start + index, syntax.end, source[prefix], prefix);
+                prefix = scan(source, prefix + 1).start;
+            }
+        }
+        for count in syntax.jsdoc_bangs {
+            invalid_jsdoc_modifier(checker, source, path, start + index, syntax.base_end, '!');
+        }
+        if syntax.jsdoc_suffix != 0 {
+            invalid_jsdoc_modifier(checker, source, path, start + index, syntax.end, syntax.jsdoc_suffix);
+        }
+        if syntax.kind == TypeSyntaxKind.Name && spells(source, syntax.token, "*") {
+            seek_diagnostic(checker, source, syntax.token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS8020: JSDoc types can only be used inside documentation comments.\n");
+            checker.failed = true;
+            continue;
+        }
         if (syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Qualified) && syntax.base_end < syntax.end {
             check_primitive_type_index(checker, source, path, start + index);
         }
@@ -37689,18 +37753,11 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             report_invalid_predicate_parameter(checker.diagnostics, path, checker.position, name,
                 signature_query_parameter(source, checker.type_members, start, start + index, name));
             checker.failed = true;
-        } else if syntax.kind == TypeSyntaxKind.Predicate && syntax.base_end > 0 && start + index + 1 < syntax.end {
+        } else if syntax.kind == TypeSyntaxKind.Predicate && syntax.base_end > 0 {
             let formal = syntax.base_end;
             let parameter .= checker.type_members[formal];
-            let expected = resolve_annotation(checker, source, checker.declarations, checker.type_members,
-                                              formal + 1, parameter.end);
-            let actual = resolve_annotation(checker, source, checker.declarations, checker.type_members,
-                                            start + index + 1, syntax.end);
-            if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
-                seek_diagnostic(checker, source, checker.type_members[start + index + 1].token.start);
-                report_incompatible_predicate(checker.diagnostics, path, checker.position, actual, expected);
-                checker.failed = true;
-            }
+            check_predicate_parameter(checker, source, path, start + index, formal + 1, parameter.end,
+                                      parameter.optional, parameter.rest);
         }
         let ambient_type = syntax.kind == TypeSyntaxKind.AmbientInterface || syntax.kind == TypeSyntaxKind.AmbientAlias ||
                            syntax.kind == TypeSyntaxKind.AmbientFunction || syntax.kind == TypeSyntaxKind.AmbientClass ||
@@ -37792,7 +37849,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 array = modifier.kind == TypeSyntaxKind.ArraySuffix;
                 suffix = modifier.end;
             }
-            if !array {
+            if !array || syntax.jsdoc_suffix != 0 {
                 seek_diagnostic(checker, source, syntax.readonly_start);
                 report_invalid_readonly_type(checker.diagnostics, path, checker.position);
                 checker.failed = true;
@@ -58289,6 +58346,15 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             report_invalid_predicate_parameter(checker.diagnostics, input_path, checker.position, name,
                                                 parameter_binding_contains(checker, source, declaration, name));
             checker.failed = true;
+        } else if declaration.function_declaration && members.len > 0 && members[0].kind == TypeSyntaxKind.Predicate &&
+                  !spells(source, members[0].token, "this") {
+            let token = members[0].token;
+            let formal = find_parameter(checker, source, declaration, source[token.start..token.end]);
+            if formal >= 0 {
+                let parameter .= parameters[formal];
+                check_predicate_parameter(checker, source, input_path, declaration.type_start, parameter.type_start,
+                                          parameter.type_end, parameter.optional, parameter.rest);
+            }
         }
         if declaration.ambient_module_body {
             var introduced: Token[>..] = [];

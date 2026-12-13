@@ -5361,6 +5361,41 @@ declare namespace Ambient { using resource = unresolved(); }
 @dec const { a, b } = { a: 1, b: 2 };
 @dec using [x, y] = [1, 2];
 """),
+    "jsdoc_type_modifiers": strict_project("""\
+declare const decorator: any;
+class Example {
+    @decorator() a?: string?;
+    @decorator() b?: string!;
+    @decorator() c?: *;
+}
+type Nested = Array<?number>;
+type Optional = [string?, number?];
+type Conditional<T> = T extends number ? string : boolean;
+type UnknownName = Missing?;
+type ArrayOfNumbers = number![];
+"""),
+    "jsdoc_modifier_assignment_and_narrowing": strict_project("""\
+let text: string? = null;
+let other: ?string = undefined;
+function use(value: ?string) {
+    let invalid: string = value;
+    return value.length;
+}
+"""),
+    "nullable_predicate_and_return_diagnostics": strict_project("""\
+function check(a: string): a is ?string { return true; }
+function get(): !string {}
+function convert(): ?string { return true; }
+"""),
+    "predicate_parameter_assignability": strict_project("""\
+function isNumber(value: string): value is number { return false; }
+declare function narrow(value: string): value is string | number;
+function assertString(value: number): asserts value is string {}
+const invalid = (value: string): value is boolean => false;
+class C { guard(x: number): x is string { return true; } }
+type IsRest = (...xs: number[]) => xs is number[];
+function valid(value?: string): value is undefined { return !value; }
+"""),
     "mapped_type_extra_members": strict_project("""\
 type Key = "a" | "b";
 type Before = { enabled: boolean; [P in Key]: number };

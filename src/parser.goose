@@ -228,6 +228,9 @@ struct TypeSyntax {
     membership_key: bool = false,
     invalid_index_parameter: bool = false,
     duplicate_index_keys: u8 = 0,
+    jsdoc_suffix: u8 = 0,
+    jsdoc_prefix: i32 = -1,
+    jsdoc_bangs: i32 = 0,
     string_index: i64 = -1,
     number_index: i64 = -1,
     argument_end: i64 = 0,
@@ -2521,14 +2524,36 @@ recursive fn parse_declared_type(parser: Parser&, source: const u8[:], name: Tok
     return true;
 }
 
+// A question mark before an expression may belong to a conditional after
+// an 'as' or 'satisfies' type. Only take it at an unambiguous type boundary.
+fn trailing_type_question(source: const u8[:], question: Token) -> bool {
+    let next = scan(source, question.end);
+    return next.kind == TokenKind.End || spells(source, next, ";") || spells(source, next, ",") ||
+           spells(source, next, ")") || spells(source, next, "}") || spells(source, next, "]") ||
+           spells(source, next, "=") || spells(source, next, "=>") || spells(source, next, ":") ||
+           byte_at(source, next.start) == '>';
+}
+
 recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_conditional: bool = true,
-                               context: TypeContext = TypeContext.Other, heritage: bool = false) -> bool {
+                               context: TypeContext = TypeContext.Other, heritage: bool = false,
+                               tuple_element: bool = false) -> bool {
     if spells(source, parser.current, "|") || spells(source, parser.current, "&") {
         advance(parser, source);
     }
     var intersection = false;
+    let first_type = parser.type_members.len;
     loop {
+        if spells(source, parser.current, "*=") { parser.current.end = parser.current.start + 1; }
         var member = advance(parser, source);
+        var prefix: i32 = -1;
+        while spells(source, member, "?") || spells(source, member, "!") || spells(source, member, "??") {
+            if prefix < 0 { prefix = member.start as! i32; }
+            member = advance(parser, source);
+            if spells(source, member, "|") || spells(source, member, "&") {
+                syntax_error(parser, member.start, "TS1110: Type expected.");
+                return false;
+            }
+        }
         if spells(source, member, ")") || spells(source, member, ",") || spells(source, member, ";") ||
            member.kind == TokenKind.End {
             syntax_error(parser, member.start, "TS1110: Type expected.");
@@ -2569,6 +2594,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             invalid_unique: unique && !valid_symbol,
             readonly_start: if readonly_array { readonly_start } else { -1 },
             abstract_constructor: abstract_constructor,
+            jsdoc_prefix: prefix,
         });
         if spells(source, member, "infer") && parser.current.kind == TokenKind.Identifier {
             let name = advance(parser, source);
@@ -2669,7 +2695,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                 }
                 let element = parser.type_members.len;
                 parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.TupleElement, token: token });
-                if !parse_type_members(parser, source) { return false; }
+                if !parse_type_members(parser, source, true, TypeContext.Other, false, true) { return false; }
                 if spells(source, parser.current, "?") {
                     if labeled {
                         parser.grammar.push(GrammarIssue { start: parser.type_members[element + 1].token.start, code: 5086 });
@@ -2725,6 +2751,13 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                             (spells(source, next, ")") && scan_spells(source, next.end, "=>"));
             }
             let following = if parameter { token_after_parentheses(source, parser.current) } else { first };
+            if parameter && first.kind == TokenKind.Identifier && !spells(source, following, "=>") {
+                let question = scan(source, first.end);
+                if spells(source, question, "?") && scan_spells(source, question.end, ")") {
+                    syntax_error(parser, following.start, "TS1005: '=>' expected.");
+                    return false;
+                }
+            }
             if parameter && spells(source, following, "=>") {
                 parser.type_members[index].kind = TypeSyntaxKind.Function;
                 if !parse_signature_parameters(parser, source) { return false; }
@@ -2737,7 +2770,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                 advance(parser, source);
             }
         } else {
-            if member.kind != TokenKind.Identifier &&
+            if member.kind != TokenKind.Identifier && !spells(source, member, "*") &&
                annotation_member_type(source, member) == TYPE_UNKNOWN { return false; }
             var qualified = false;
             if spells(source, member, "void") && spells(source, parser.current, ".") &&
@@ -2762,6 +2795,10 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             }
         }
         parser.type_members[index].base_end = parser.type_members.len;
+        while !parser.current.line_break && spells(source, parser.current, "!") {
+            parser.type_members[index].jsdoc_bangs += 1;
+            advance(parser, source);
+        }
         while !parser.current.line_break && spells(source, parser.current, "[") {
             let bracket = advance(parser, source);
             let suffix = parser.type_members.len;
@@ -2774,6 +2811,31 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             parser.type_members[suffix].end = parser.type_members.len;
         }
         parser.type_members[index].end = parser.type_members.len;
+        if !parser.current.line_break && (spells(source, parser.current, "!") ||
+           (allow_conditional && (!tuple_element || index != first_type) && spells(source, parser.current, "?") &&
+            trailing_type_question(source, parser.current))) {
+            let suffix = advance(parser, source);
+            parser.type_members[index].jsdoc_suffix = source[suffix.start];
+        } else if context == TypeContext.Variable && spells(source, parser.current, "!=") {
+            recover_syntax(parser, "TS1005: ',' expected.");
+            parser.current.start += 1;
+        } else if context == TypeContext.Alias && allow_conditional &&
+                  (spells(source, parser.current, "?") || spells(source, parser.current, "??")) {
+            let question = parser.current;
+            if question.line_break {
+                syntax_error(parser, question.start, "TS1128: Declaration or statement expected.");
+                return false;
+            }
+            recover_syntax(parser, "TS1005: ';' expected.");
+            advance(parser, source);
+            if spells(source, parser.current, "!") { advance(parser, source); }
+            if spells(source, parser.current, "|") || spells(source, parser.current, "&") ||
+               spells(source, parser.current, ";") {
+                syntax_error(parser, parser.current.start, "TS1109: Expression expected.");
+                return false;
+            }
+            return true;
+        }
         intersection = spells(source, parser.current, "&");
         if !intersection && !spells(source, parser.current, "|") { break; }
         advance(parser, source);
@@ -7100,6 +7162,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         advance(parser, source);
         if !parse_type_members(parser, source, true, TypeContext.Alias) { return declaration, false; }
         declaration.type_end = parser.type_members.len;
+        if parser.recovered.len > 0 && spells(source, parser.current, "[") { return declaration, true; }
     } else {
         if declaration.resource == ResourceKind.None && !spells(source, keyword, "const") && !spells(source, keyword, "let") &&
            !spells(source, keyword, "var") { return declaration, false; }
