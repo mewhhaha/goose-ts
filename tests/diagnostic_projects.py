@@ -13,6 +13,34 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "exact_optional_member_writes": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"exactOptionalPropertyTypes":true},"files":["main.ts"]}',
+            "main.ts": """\
+function update(obj: { a?: string; b?: string | undefined },
+                partial: Partial<{ a: string; b: string | undefined }>) {
+  obj.a = undefined;
+  obj.b = undefined;
+  partial.a = "ok";
+  partial.b = "ok";
+  partial.a = undefined;
+  partial.b = undefined;
+}
+""",
+        },
+    ),
+    "partial_receiver_flow": strict_project("""\
+interface Data { rows: { amount: number }[]; title: string; }
+function check(p: Partial<Data>) {
+  p.rows.map(row => row.amount);
+  p.rows?.map(row => { const wrong: string = row.amount; });
+  const title: string = p.title;
+  if (!p.rows) return;
+  p.rows.map(row => row.amount);
+}
+"""),
     "nullable_imported_property_projection": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

@@ -10845,8 +10845,15 @@ fn explicit_builtin_array_argument(checker: Checker&, source: const u8[:], decla
 
 fn partial_record_member(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                          expressions: const Expression[:], owner: i64, access: const Expression&, receiver: Span) -> Span {
-    let operand = partial_operand(checker, source, receiver);
+    let nonnull = nonnull_union_constituent(checker, source, receiver);
+    let operand = partial_operand(checker, source, if nonnull.start < nonnull.end { nonnull } else { receiver });
     if operand.start >= operand.end { return Span { start: 0, end: 0 }; }
+    let token = if access.kind == ExpressionKind.Property { access.token }
+                else { expressions[ungroup(expressions, access.right)].token };
+    if access.kind == ExpressionKind.Property || token.kind == TokenKind.String || token.kind == TokenKind.Number {
+        let first, last = property_annotation(checker, source, declarations, token, operand.start, operand.end);
+        if first < last { return Span { start: first, end: last }; }
+    }
     if access.kind == ExpressionKind.Property {
         let field, _ = record_property_annotation(checker, source, operand.start, operand.end, TYPE_STRING, true,
                                                   object_member_name(source, access.token));
@@ -27579,6 +27586,18 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if member.optional && checker.strict_null_checks && property != TYPE_UNKNOWN { property |= TYPE_UNDEFINED; }
             property = member_value_after_narrowing(checker, source, expressions, owner, index, property, true);
         }
+        if property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
+            let receiver = declared_collection_receiver(checker, source, expressions, owner, expression.left);
+            let base = partial_operand(checker, source, receiver);
+            if base.start < base.end {
+                let first, last = property_annotation(checker, source, declarations, expression.token, base.start, base.end);
+                let types = ambient_primitive_type(source, checker.type_members, first, last);
+                if types != TYPE_UNKNOWN {
+                    property = member_value_after_narrowing(checker, source, expressions, owner, index,
+                                                            types | TYPE_UNDEFINED, true);
+                }
+            }
+        }
         if property == TYPE_UNKNOWN &&
            (checker.has_imported_binding_properties || checker.has_projected_predicates || checker.arrow_scopes.len > 0) {
             let member = imported_expression_property(checker, source, declarations, expressions, owner, index);
@@ -28761,7 +28780,7 @@ fn delete_operand_error(checker: Checker&, source: const u8[:], declarations: co
 
 fn assignment_target(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                      expressions: const Expression[:], owner: i64, target: i64,
-                     accessor_target: bool&) -> u8, i64 {
+                     accessor_target: bool&, exact_optional: bool&) -> u8, i64 {
     let expression = expressions[target];
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         let key = if expression.kind == ExpressionKind.Property { expression.token }
@@ -28789,7 +28808,11 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                 if declared != TYPE_UNKNOWN || accessor_target { return declared, 0; }
             }
             let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
-            let first, last = property_annotation(checker, source, declarations, key, start, end);
+            let operand = partial_operand(checker, source, contextual_type_span(checker, source, start, end));
+            let partial = operand.start < operand.end;
+            let first, last = property_annotation(checker, source, declarations, key,
+                                                   if partial { operand.start } else { start },
+                                                   if partial { operand.end } else { end });
             if first < last {
                 let entry = checker.type_members[first - 1];
                 accessor_target = entry.object_accessor != 0;
@@ -28799,7 +28822,10 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                                               setter, checker.type_members[setter - 1].end), 0;
                 }
                 var types = resolve_annotation(checker, source, declarations, checker.type_members, first, last);
-                if types != TYPE_UNKNOWN && entry.optional { types = union_types(types, TYPE_UNDEFINED); }
+                if types != TYPE_UNKNOWN && (entry.optional || partial) {
+                    if checker.exact_optional_property_types { exact_optional = (types & TYPE_UNDEFINED) == 0; }
+                    else { types = union_types(types, TYPE_UNDEFINED); }
+                }
                 return types, if entry.readonly_property { 2540 } else { 0 };
             }
         }
@@ -29140,10 +29166,26 @@ fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: c
         let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, index);
         cached = Span { start: first, end: last };
     }
-    let annotation = if cached.start < cached.end { cached }
+    var annotation = if cached.start < cached.end { cached }
                      else { recover_member_annotation(checker, source, declarations, expressions, owner, index, 4) };
-    if annotation.start >= annotation.end { return 0; }
-    var types = annotation_nullish_type(checker, source, annotation.start, annotation.end);
+    var types: u8 = 0;
+    if annotation.start >= annotation.end {
+        let receiver = declared_collection_receiver(checker, source, expressions, owner, expression.left);
+        let defined = nonnull_union_constituent(checker, source, receiver);
+        let base = if defined.start < defined.end { defined } else { receiver };
+        let operand = partial_operand(checker, source, base);
+        if operand.start >= operand.end { return 0; }
+        annotation = partial_record_member(checker, source, declarations, expressions, owner, expression, base);
+        if annotation.start < annotation.end {
+            if annotation_absorbs_nullish(checker, source, annotation) { return 0; }
+        } else {
+            let remote = imported_expression_property(checker, source, declarations, expressions, owner, index);
+            if !remote.array && remote.types == TYPE_UNKNOWN && remote.properties.start >= remote.properties.end { return 0; }
+            types = remote.types & TYPE_NULLISH;
+        }
+        types |= TYPE_UNDEFINED;
+    }
+    types |= annotation_nullish_type(checker, source, annotation.start, annotation.end);
     if annotation.start > 0 {
         let member .= checker.type_members[annotation.start - 1];
         if member.kind == TypeSyntaxKind.ObjectProperty && member.optional && member.end == annotation.end &&
@@ -29692,6 +29734,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     var expected = TYPE_UNKNOWN;
     var code = 0;
     var accessor_target = false;
+    var exact_optional = false;
     let collection = if report && index_signature < 0 && target_expression.kind == ExpressionKind.Element {
         collection_assignment(checker, source, declarations, expressions, owner, statement.child)
     } else { CollectionAssignment {} };
@@ -29706,7 +29749,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         expected = resolve_annotation(checker, source, declarations, checker.type_members, signature.base_end, signature.end);
         if signature.readonly_property { code = 2542; }
     } else if check_target {
-        expected, code = assignment_target(checker, source, declarations, expressions, owner, target_index, accessor_target);
+        expected, code = assignment_target(checker, source, declarations, expressions, owner, target_index, accessor_target, exact_optional);
     }
     let reads_target = operator != '=' && code != 2630;
     if report && !reads_target && target_expression.kind == ExpressionKind.Leaf {
@@ -29811,6 +29854,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         if !projected && (collection.negative || collection.out_of_bounds) && operator == '=' &&
            value.kind == ExpressionKind.Leaf && literal_type(source, value.token) != TYPE_UNKNOWN {
             report_tuple_write_literal(checker.diagnostics, path, checker.position, source, value.token);
+        } else if mismatch && exact_optional && (assigned & TYPE_UNDEFINED) != 0 {
+            report_exact_optional_write(checker.diagnostics, path, checker.position, assigned, target);
         } else if mismatch {
             let label = if !projected && operator == '=' {
                 logical_boolean_label(checker, source, owner, statement.expression, assigned)
