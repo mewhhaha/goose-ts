@@ -417,6 +417,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1120 => { message.text.append("TS1120: An export assignment cannot have modifiers.\n"); },
         1193 => { message.text.append("TS1193: An export declaration cannot have modifiers.\n"); },
         1194 => { message.text.append("TS1194: Export declarations are not permitted in a namespace.\n"); },
+        1200 => { message.text.append("TS1200: Line terminator not permitted before arrow.\n"); },
         1211 => { message.text.append("TS1211: A class declaration without the 'default' modifier must have a name.\n"); },
         1324 => { message.text.append("TS1324: Dynamic imports only support a second argument when the '--module' option is set to 'esnext', 'node16', 'node18', 'node20', 'nodenext', or 'preserve'.\n"); },
         1325 => { message.text.append("TS1325: Argument of dynamic import cannot be spread element.\n"); },

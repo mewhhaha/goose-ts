@@ -131,6 +131,74 @@ const holder = { unfrozen } as const;
 holder.unfrozen.x = 2;
 """
     ),
+    "binding_parameter_missing_close": strict_project(
+        """\
+function identity<T>(arg: T: T {
+    return arg;
+}
+"""
+    ),
+    "invalid_binding_keys": strict_project(
+        """\
+var { h? } = { h?: 1 };
+var { 1 } = { 1 };
+var { "name" } = { "name": 1 };
+var { [key] } = obj;
+var { 1: one } = { 1: 1 };
+"""
+    ),
+    "optional_signature_markers": strict_project(
+        """\
+interface I {
+    (): any;
+    ()?: any;
+    ?(): any;
+    new ()?: any;
+    new ?(): any;
+    [idx: number]?: any;
+    ?[idx: number]: any;
+    valid?(): string;
+}
+"""
+    ),
+    "invalid_qualified_declaration_names": strict_project(
+        """\
+interface A.B {}
+class C.D {}
+interface F.G.H {}
+"""
+    ),
+    "arrow_line_breaks": strict_project(
+        """\
+const a = ()
+    => 0;
+const b = (x: number): number /*
+    */ => x + missing;
+const c = x
+    => x;
+const d = async (x: string)
+    => x;
+const e = () =>
+    1;
+"""
+    ),
+    "arrow_missing_delimiters": strict_project(
+        """\
+const a = (x: number) {};
+const b = (...args: string[]) : void {};
+const c = () : void {};
+const d = async (x: number) {};
+const e = x: string => x;
+const g = (x: number): void;
+const h = () => var y = 1; };
+const empty = ();
+const missing = () => ;
+foo((1) => { return 0; });
+(x?) => { return x; } ? y => y : z => z;
+(a/8
+ ){}
+"""
+    ),
     "call_in_field_type": strict_project(
         """\
 class Derived extends Base {

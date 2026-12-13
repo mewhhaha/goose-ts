@@ -1062,13 +1062,26 @@ fn non_constructor_parameter(parser: Parser&, source: const u8[:], first: Token)
 }
 
 fn arrow_parameters_follow(source: const u8[:], first: Token) -> bool {
+    if literal_type(source, first) != TYPE_UNKNOWN { return false; }
     let arrow = token_after_parentheses(source, first);
+    if spells(source, arrow, "=>") { return true; }
+    if !spells(source, arrow, ":") && !spells(source, arrow, "{") && !spells(source, arrow, ";") { return false; }
+    let typed = spells(source, first, "...") || (first.kind == TokenKind.Identifier && scan_spells(source, first.end, ":"));
     if spells(source, arrow, ":") {
         var probe = Parser { current: scan(source, arrow.end), list_keyword: arrow };
-        return parse_return_type(probe, source) && !probe.current.line_break &&
-               spells(source, probe.current, "=>");
+        if !parse_return_type(probe, source) { return false; }
+        return spells(source, probe.current, "=>") || spells(source, probe.current, "{") ||
+               ((typed || spells(source, first, ")")) && spells(source, probe.current, ";"));
     }
-    return !arrow.line_break && spells(source, arrow, "=>");
+    if spells(source, arrow, "{") {
+        if first.kind != TokenKind.Identifier {
+            return typed || spells(source, first, ")") || spells(source, first, "{") || spells(source, first, "[");
+        }
+        let next = scan(source, first.end);
+        return typed || spells(source, next, ")") || spells(source, next, ",") ||
+               spells(source, next, "?") || spells(source, next, "=");
+    }
+    return typed;
 }
 
 fn generic_arrow_follows(source: const u8[:], opening: Token, jsx: bool) -> bool {
@@ -1921,7 +1934,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
     let parenthesized_arrow = generic_arrow || (minimum == 1 && spells(source, first, "(") &&
                               arrow_parameters_follow(source, parser.current));
     let bare_arrow = minimum == 1 && first.kind == TokenKind.Identifier &&
-                     !parser.current.line_break && spells(source, parser.current, "=>") &&
+                     spells(source, parser.current, "=>") &&
                      !(parser.await_parameter && parser.await_allowed && spells(source, first, "await")) &&
                      literal_type(source, first) == TYPE_UNKNOWN;
     if constructing && spells(source, parser.current, ".") {
@@ -2079,8 +2092,14 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if !parse_return_type(parser, source) { return -1; }
         }
         let end = parser.type_members.len;
-        if !function_expression {
-            if !spells(source, parser.current, "=>") || parser.current.line_break { return -1; }
+        let missing_arrow = parenthesized_arrow && !spells(source, parser.current, "=>");
+        if missing_arrow {
+            recover_syntax(parser, "TS1005: '=>' expected.");
+        } else if !function_expression {
+            if !spells(source, parser.current, "=>") { return -1; }
+            if parser.current.line_break {
+                parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1200 });
+            }
             if invalid_async_arrow {
                 recover_syntax(parser, if missing_expression { "TS1109: Expression expected." } else { "TS1005: ';' expected." });
             }
@@ -2092,11 +2111,18 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         let previous_yield = parser.yield_allowed;
         parser.await_allowed = async_function;
         parser.yield_allowed = generator;
-        let block_body = spells(source, parser.current, "{");
+        let missing_brace = !function_expression && (spells(source, parser.current, "var") ||
+                            spells(source, parser.current, "const") || spells(source, parser.current, "return") ||
+                            spells(source, parser.current, "if") || spells(source, parser.current, "throw"));
+        if missing_brace { recover_syntax(parser, "TS1005: '{' expected."); }
+        let block_body = missing_brace || spells(source, parser.current, "{");
         let signature = function_expression && !block_body;
         if signature && (minimum != PRECEDENCE_FUNCTION_DECLARATION || self_name < 0 ||
                          !finish_statement(parser, source)) { return -1; }
-        let body = if signature { -1 } else if block_body { parse_function_body(parser, source) }
+        let empty_body = !function_expression && (spells(source, parser.current, "}") || spells(source, parser.current, ";"));
+        if empty_body && !missing_arrow { recover_syntax(parser, "TS1109: Expression expected."); }
+        let body = if signature { -1 } else if block_body { parse_function_body(parser, source, false, missing_brace) }
+                   else if empty_body || missing_arrow { add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first }) }
                    else { parse_expression(parser, source, 1, allow_in) };
         parser.await_allowed = previous_await;
         parser.await_parameter = previous_parameter;
@@ -2112,12 +2138,20 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             hoisted_function: minimum == PRECEDENCE_FUNCTION_DECLARATION, generator: generator,
             generic_start: generic_start, generic_end: generic_end,
         });
-        if !function_expression && block_body && logical_operator(source, parser.current) != LogicalOperator.None {
-            recover_syntax(parser, if terminator == ExpressionEnd.List { "TS1005: ',' expected." }
-                           else if terminator == ExpressionEnd.Group { "TS1005: ')' expected." }
-                           else { "TS1005: ';' expected." });
+        if !function_expression && block_body && (logical_operator(source, parser.current) != LogicalOperator.None ||
+           spells(source, parser.current, "?")) {
+            let conditional = spells(source, parser.current, "?");
+            let message = if terminator == ExpressionEnd.List { "TS1005: ',' expected." }
+                          else if terminator == ExpressionEnd.Group { "TS1005: ')' expected." }
+                          else { "TS1005: ';' expected." };
+            recover_syntax(parser, message);
             advance(parser, source);
             if parse_expression(parser, source, 1, allow_in, terminator) < 0 { return -1; }
+            if conditional && spells(source, parser.current, ":") {
+                recover_syntax(parser, message);
+                advance(parser, source);
+                if parse_expression(parser, source, 1, allow_in, terminator) < 0 { return -1; }
+            }
         }
         if !function_expression || minimum == PRECEDENCE_FUNCTION_DECLARATION { return left; }
     } else if spells(source, first, "class") {
@@ -2315,6 +2349,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 } else if spells(source, parser.current, ",") || spells(source, parser.current, "}") {
                     recover_syntax(parser, "TS1005: ':' expected.");
                     value = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: name });
+                } else if parser.current.kind == TokenKind.Number || parser.current.kind == TokenKind.String ||
+                          parser.current.kind == TokenKind.Identifier {
+                    recover_syntax(parser, "TS1005: ':' expected.");
+                    value = parse_expression(parser, source, 1);
                 } else {
                     return syntax_error(parser, parser.current.start, "TS1005: ':' expected.");
                 }
@@ -2375,7 +2413,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         left = parse_template(parser, source, first);
         if left < 0 { return -1; }
     } else if spells(source, first, "(") {
-        let inner = parse_sequence(parser, source, ExpressionEnd.Group);
+        let empty = spells(source, parser.current, ")");
+        if empty { recover_syntax(parser, "TS1109: Expression expected."); }
+        let inner = if empty { add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first }) }
+                    else { parse_sequence(parser, source, ExpressionEnd.Group) };
         if inner < 0 { return -1; }
         if !spells(source, parser.current, ")") {
             return syntax_error(parser, parser.current.start, "TS1005: ')' expected.");
@@ -2582,7 +2623,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 else { parser.expressions[tail].right = next; }
                 tail = next;
                 count += 1;
-                if spells(source, parser.current, ":") && scan(source, parser.current.end).kind == TokenKind.Identifier {
+                if spells(source, parser.current, "=>") ||
+                   (spells(source, parser.current, ":") && scan(source, parser.current.end).kind == TokenKind.Identifier) {
                     recover_syntax(parser, "TS1005: ',' expected.");
                     advance(parser, source);
                     continue;
@@ -3733,6 +3775,10 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
     while !spells(source, parser.current, "}") {
         var property = advance(parser, source);
         let property_start = property.start;
+        if spells(source, property, "?") {
+            parser.recovered.push(ParseIssue { start: property.start, message: "TS1131: Property or signature expected." });
+            continue;
+        }
         // A return statement inside a type literal ends the member list.
         // A property named return (including a method) is still legal.
         if spells(source, property, "return") && !parser.current.line_break &&
@@ -3925,7 +3971,8 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             }
             if !parse_signature_parameters(parser, source) { return false; }
         }
-        if method >= 0 && spells(source, parser.current, "?") && scan_spells(source, parser.current.end, ":") {
+        if (method >= 0 || call_signature || construct_signature || kind == TypeSyntaxKind.IndexSignature) &&
+           spells(source, parser.current, "?") {
             recover_syntax(parser, "TS1005: ';' expected.");
             advance(parser, source);
             recover_syntax(parser, "TS1131: Property or signature expected.");
@@ -4131,7 +4178,26 @@ fn parse_heritage_types(parser: Parser&, source: const u8[:], separator: Token, 
     return true;
 }
 
+fn recover_qualified_declaration_name(parser: Parser&, source: const u8[:]) {
+    if !spells(source, parser.current, ".") { return; }
+    recover_syntax(parser, "TS1005: '{' expected.");
+    advance(parser, source);
+    if parser.current.kind != TokenKind.Identifier { return; }
+    let tail = advance(parser, source);
+    if !spells(source, parser.current, ".") {
+        parser.recovered.push(ParseIssue { start: tail.start, message: "TS1434: Unexpected keyword or identifier." });
+        return;
+    }
+    while spells(source, parser.current, ".") {
+        advance(parser, source);
+        if parser.current.kind != TokenKind.Identifier { break; }
+        advance(parser, source);
+    }
+    recover_syntax(parser, "TS1005: ';' expected.");
+}
+
 fn parse_interface_body(parser: Parser&, source: const u8[:]) -> bool {
+    recover_qualified_declaration_name(parser, source);
     var seen = false;
     while heritage_clause(source, parser.current) {
         let clause = advance(parser, source);
@@ -4470,6 +4536,13 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
                 advance(parser, source);
             }
         }
+        if spells(source, parser.current, "=>") {
+            recover_syntax(parser, "TS1005: ';' expected.");
+            advance(parser, source);
+            if spells(source, parser.current, "{") {
+                if parse_function_body(parser, source) < 0 { return binding, false; }
+            } else if parse_expression(parser, source, 1) < 0 { return binding, false; }
+        }
     } else if binding.assignment_assertion < 0 {
         let iteration = for_initializer && (spells(source, parser.current, "in") || spells(source, parser.current, "of"));
         let constant = spells(source, keyword, "const");
@@ -4503,12 +4576,14 @@ fn finish_statement(parser: Parser&, source: const u8[:]) -> bool {
            spells(source, parser.current, "}");
 }
 
-recursive fn parse_function_body(parser: Parser&, source: const u8[:], class_body: bool = false) -> i64 {
+recursive fn parse_function_body(parser: Parser&, source: const u8[:], class_body: bool = false,
+                                 missing_brace: bool = false) -> i64 {
     let enclosing = parser.function_variable_scope;
     let enclosing_variables = parser.has_function_variables;
     parser.function_variable_scope = true;
     parser.has_function_variables = false;
-    let body = parse_statement(parser, source, false, class_body);
+    let body = if missing_brace { parse_block_contents(parser, source, parser.current, false, false) }
+               else { parse_statement(parser, source, false, class_body) };
     if body >= 0 { parser.statements[body].has_function_variables = parser.has_function_variables; }
     parser.function_variable_scope = enclosing;
     parser.has_function_variables = enclosing_variables;
@@ -4547,6 +4622,42 @@ fn block_namespace(source: const u8[:], token: Token) -> bool {
     return !name.line_break && (name.kind == TokenKind.String || (name.kind == TokenKind.Identifier &&
            !reserved_binding_name(source, name) &&
            (scan_spells(source, name.end, "{") || scan_spells(source, name.end, "."))));
+}
+
+recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: Token,
+                                  class_body: bool, namespace_block: bool) -> i64 {
+    let opening_line = parser.consumed_line_breaks;
+    let alias_start = parser.local_type_aliases.len;
+    var head = -1;
+    var tail = -1;
+    while !spells(source, parser.current, "}") {
+        if parser.current.kind == TokenKind.End {
+            return syntax_error(parser, parser.current.start, "TS1005: '}' expected.");
+        }
+        if starts_misplaced_member(source, parser.current) {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            // In a method the class parser can resume at the next member.
+            if class_body { break; }
+            advance(parser, source);
+            continue;
+        }
+        if namespace_block && spells(source, parser.current, "export") { advance(parser, source); }
+        let child = parse_statement(parser, source);
+        if child < 0 { return -1; }
+        if head < 0 { head = child; }
+        else { parser.statements[tail].next = child; }
+        tail = child;
+    }
+    let close = if spells(source, parser.current, "}") { advance(parser, source) } else { parser.current };
+    for index in alias_start..parser.local_type_aliases.len {
+        if parser.local_type_aliases[index].scope_start >= 0 { continue; }
+        parser.local_type_aliases[index].scope_start = token.start;
+        parser.local_type_aliases[index].scope_end = close.end;
+    }
+    let multiline = parser.consumed_line_breaks != opening_line;
+    return add_statement(parser, Statement {
+        kind: StatementKind.Block, token: token, child: head, multiline: multiline, scope_end: close.end,
+    });
 }
 
 recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool = false, class_body: bool = false,
@@ -4889,38 +5000,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     }
     if spells(source, token, "{") {
         advance(parser, source);
-        let opening_line = parser.consumed_line_breaks;
-        let alias_start = parser.local_type_aliases.len;
-        var head = -1;
-        var tail = -1;
-        while !spells(source, parser.current, "}") {
-            if parser.current.kind == TokenKind.End {
-                return syntax_error(parser, parser.current.start, "TS1005: '}' expected.");
-            }
-            if starts_misplaced_member(source, parser.current) {
-                recover_syntax(parser, "TS1128: Declaration or statement expected.");
-                // In a method the class parser can resume at the next member.
-                if class_body { break; }
-                advance(parser, source);
-                continue;
-            }
-            if namespace_block && spells(source, parser.current, "export") { advance(parser, source); }
-            let child = parse_statement(parser, source);
-            if child < 0 { return -1; }
-            if head < 0 { head = child; }
-            else { parser.statements[tail].next = child; }
-            tail = child;
-        }
-        let close = if spells(source, parser.current, "}") { advance(parser, source) } else { parser.current };
-        for index in alias_start..parser.local_type_aliases.len {
-            if parser.local_type_aliases[index].scope_start >= 0 { continue; }
-            parser.local_type_aliases[index].scope_start = token.start;
-            parser.local_type_aliases[index].scope_end = close.end;
-        }
-        let multiline = parser.consumed_line_breaks != opening_line;
-        return add_statement(parser, Statement {
-            kind: StatementKind.Block, token: token, child: head, multiline: multiline, scope_end: close.end,
-        });
+        return parse_block_contents(parser, source, token, class_body, namespace_block);
     }
     if spells(source, token, "if") {
         parser.has_flow = true;
@@ -5229,9 +5309,15 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
             computed_key = parse_expression(parser, source, 1);
             if computed_key < 0 || !spells(source, parser.current, "]") { return -1; }
             advance(parser, source);
-            if !spells(source, parser.current, ":") { return -1; }
         } else if !rest && key.kind != TokenKind.Identifier && key.kind != TokenKind.String &&
                   key.kind != TokenKind.Number { return -1; }
+        if !rest && key.kind == TokenKind.Identifier && spells(source, parser.current, "?") {
+            recover_syntax(parser, "TS1005: ',' expected.");
+            advance(parser, source);
+            if !spells(source, parser.current, "}") {
+                recover_syntax(parser, "TS1180: Property destructuring pattern expected.");
+            }
+        }
         var name = key;
         if rest {
             name = advance(parser, source);
@@ -5243,8 +5329,15 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
         } else if spells(source, parser.current, ":") {
             advance(parser, source);
             name = advance(parser, source);
-        } else if key.kind == TokenKind.String || key.kind == TokenKind.Number || reserved_binding_name(source, key) {
-            return syntax_error(parser, parser.current.start, "TS1005: ':' expected.");
+        } else if computed_key >= 0 || key.kind == TokenKind.String || key.kind == TokenKind.Number || reserved_binding_name(source, key) {
+            recover_syntax(parser, "TS1005: ':' expected.");
+            if parser.current.kind == TokenKind.Identifier { name = advance(parser, source); }
+            else {
+                if spells(source, parser.current, ",") || spells(source, parser.current, ";") { advance(parser, source); }
+                else if !spells(source, parser.current, "}") && parser.current.kind != TokenKind.String &&
+                        parser.current.kind != TokenKind.Number { return -1; }
+                continue;
+            }
         }
         var value = -1;
         if !rest && spells(source, name, "{") {
@@ -5268,6 +5361,11 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
         if head < 0 { head = member; }
         else { parser.expressions[tail].right = member; }
         tail = member;
+        if spells(source, parser.current, ";") {
+            recover_syntax(parser, "TS1005: ',' expected.");
+            advance(parser, source);
+            continue;
+        }
         if !spells(source, parser.current, ",") { break; }
         let comma = advance(parser, source);
         trailing_comma = spells(source, parser.current, "}");
@@ -6010,7 +6108,8 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             declaration.minimum_arguments = parser.parameters.len - declaration.parameter_start;
         }
         declaration.rest_parameter = rest;
-        if spells(source, parser.current, "=>") || spells(source, parser.current, ";") {
+        if spells(source, parser.current, "=>") || spells(source, parser.current, ";") ||
+           (start < end && spells(source, parser.current, ":")) {
             recover_syntax(parser, "TS1005: ',' expected.");
             advance(parser, source);
             continue;
@@ -6337,6 +6436,7 @@ fn recover_field_call(parser: Parser&, source: const u8[:]) -> bool {
 recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Declaration&,
                          ambient_syntax: bool = false) -> bool {
     declaration.class_declaration = true;
+    recover_qualified_declaration_name(parser, source);
     if declaration.decorators >= 0 {
         declaration.local_start = parser.locals.len;
         declaration.local_end = parser.locals.len;
