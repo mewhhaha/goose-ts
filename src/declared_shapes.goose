@@ -182,7 +182,8 @@ fn declared_generic_argument(checker: Checker&, view: DeclaredType, name: const 
     return DeclaredType {}, true;
 }
 
-fn bind_declared_type(checker: Checker&, parent: DeclaredType, origin: i64, arguments: Span) -> DeclaredType {
+fn bind_declared_type(checker: Checker&, parent: DeclaredType, origin: i64, arguments: Span,
+                      contextual: bool = false) -> DeclaredType {
     let file = declaration_source_index(checker, origin);
     if file < 0 { return DeclaredType {}; }
     let declaration .= checker.all_declarations[origin];
@@ -196,6 +197,12 @@ fn bind_declared_type(checker: Checker&, parent: DeclaredType, origin: i64, argu
         let next = if actual < arguments.end { caller[actual].argument_end } else { arguments.end };
         if actual < arguments.end && (next <= actual || next > arguments.end) { return DeclaredType {}; }
         let argument = if actual < arguments.end { declared_type_slice(parent, actual, next) }
+                       else if contextual && parameter.base_end == parameter.end && formal + 1 < parameter.base_end {
+                           // Before inference, the bound supplies the contextual
+                           // signature for an argument with no default type.
+                           DeclaredType { file: file, syntax: Span { start: formal + 1, end: parameter.base_end },
+                                          owner: origin, bindings: binding }
+                       }
                        else { DeclaredType { file: file, syntax: Span { start: parameter.base_end, end: parameter.end },
                                              owner: origin, bindings: binding } };
         checker.declared_type_bindings.push(DeclaredTypeBinding { owner: origin, name: parameter.token,
@@ -2631,7 +2638,7 @@ fn contextual_function_argument(checker: Checker&, owner: i64, origin: i64, call
     let index = first + position;
     if index >= function.parameter_end || parameters[index].rest { return DeclaredType {}; }
     let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
-    let signature = bind_declared_type(checker, caller, origin, Span { start: call.type_start, end: call.type_end });
+    let signature = bind_declared_type(checker, caller, origin, Span { start: call.type_start, end: call.type_end }, true);
     let parameter .= parameters[index];
     return declared_type_slice(signature, parameter.type_start, parameter.type_end);
 }

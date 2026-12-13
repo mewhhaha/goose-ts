@@ -6575,15 +6575,22 @@ const wrong: string = 7;
 type Procedure = (...args: any[]) => any;
 type Constructor = new (...args: any[]) => any;
 export declare function wrap<T extends Procedure | Constructor = Procedure>(fn?: T): T;
+export declare function listen<T extends (text: string) => void>(fn: T): T;
+export declare function free<T>(fn: T): T;
 export interface Tools {
     wrap: typeof wrap;
+    listen: typeof listen;
+    free: typeof free;
     inline: <T extends Procedure = Procedure>(fn?: T) => T;
     method<T extends Procedure = Procedure>(fn?: T): T;
 }
 export declare const tools: Tools;
 """,
             "main.ts": """\
-import { tools, wrap } from "./service";
+import { listen, tools, wrap } from "./service";
+listen(text => text.missing);
+tools.listen(text => text.missing);
+tools.free(missing => missing);
 wrap((a, b) => a + b);
 tools.wrap(a => a.foo());
 tools.wrap<(name: string) => string>(name => name.missing);
