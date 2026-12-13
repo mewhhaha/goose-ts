@@ -1596,6 +1596,10 @@ root struct Checker {
     enum_text: const u8[:],
     has_enum_bindings: bool = false,
     local_enum_base: i64 = 0,
+    enum_initializer_origin: i64 = -1,
+    enum_initializer_owner: i64 = -1,
+    enum_index_pending: bool = false,
+    recovered_enum_members: i64[>..] = [],
     preserve_const_enums: bool = false,
     isolated_modules: bool = false,
     verbatim_module_syntax: bool = false,
@@ -15913,8 +15917,9 @@ fn enum_member_reference(checker: Checker&, source: const u8[:], expressions: co
                                                         false, false, true) >= 0 { return EnumReference {}; }
         }
     }
-    if expression.kind == ExpressionKind.Element && enum_reverse_index(definition) {
-        if member_key(expressions, index, true).kind == TokenKind.Number ||
+    if expression.kind == ExpressionKind.Element && (enum_reverse_index(definition) ||
+       (definition.inlined && (definition.types & TYPE_NUMBER) != 0)) {
+        if (!definition.inlined && member_key(expressions, index, true).kind == TokenKind.Number) ||
            (key.kind == TokenKind.String && decimal_index_name(object_member_name(source, key))) {
             return EnumReference { origin: origin, value: EnumConstant { types: TYPE_STRING }, found: true, reverse: true };
         }
@@ -16050,6 +16055,16 @@ fn check_enum_access(checker: Checker&, source: const u8[:], path: const u8[:], 
             if !checker.no_implicit_any { return; }
             if enum_reverse_index(definition) {
                 if wide == TYPE_NUMBER { return; }
+                if checker.enum_index_pending && key.kind == TokenKind.String {
+                    let active = get(checker.enum_definitions, checker.enum_initializer_origin);
+                    if active != null && active.members.start == definition.members.start {
+                        var display: u8[>..] = [];
+                        display.append("typeof ");
+                        display.append(checker.published_sources[definition.name.start..definition.name.end]);
+                        seek_diagnostic(checker, source, expression_start(expressions, index));
+                        report_missing_object_index(checker.diagnostics, path, checker.position, display, name, name, true, "");
+                    }
+                }
                 seek_diagnostic(checker, source, expression_start(expressions, expression.right));
                 report_non_numeric_index(checker.diagnostics, path, checker.position);
                 checker.failed = true;
@@ -29256,6 +29271,11 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     }
     let literal = literal_type(source, token);
     if literal != TYPE_UNKNOWN { return literal; }
+    if checker.enum_initializer_owner == owner && checker.enum_initializer_origin >= 0 &&
+       local_reference(checker, index) < 0 && arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]) < 0 {
+        let member = enum_initializer_member(checker, source, owner, checker.enum_initializer_origin, index);
+        if member >= 0 { return checker.enum_values[member].value.types; }
+    }
     let enclosing = enclosing_local_class(checker, source, token, index);
     if enclosing >= 0 {
         if report && (checker.class_key_scope >= 0 || checker.decorator_depth >= 0) &&
@@ -36117,7 +36137,8 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         }
     } else if statement.kind == StatementKind.Enum {
         if report {
-            check_enum_declaration(checker, source, path, owner, checker.local_classes[checker.locals[statement.child].enum_binding]);
+            let local = checker.locals[statement.child].enum_binding;
+            check_enum_declaration(checker, source, path, owner, checker.local_classes[local], checker.local_enum_base + local);
         }
     } else if statement.kind == StatementKind.TypeAlias {
         if report {
@@ -41152,9 +41173,97 @@ recursive fn check_folded_enum_accesses(checker: Checker&, source: const u8[:], 
     }
 }
 
-fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          declaration: const Declaration&) {
+// Constant folding sees only preceding members. Once all parts have been
+// published we can distinguish an unknown name from a later member.
+fn enum_initializer_member(checker: Checker&, source: const u8[:], owner: i64, origin: i64, index: i64) -> i64 {
     let expressions = checker.expressions;
+    let item .= expressions[index];
+    if item.kind == ExpressionKind.Leaf && item.token.kind == TokenKind.Identifier {
+        let definition = get(checker.enum_definitions, origin);
+        if definition != null {
+            return find_enum_member(checker.enum_values, checker.published_sources, definition.members,
+                                    source[item.token.start..item.token.end]);
+        }
+    } else if item.kind == ExpressionKind.Property || item.kind == ExpressionKind.Element {
+        let reference = enum_member_reference(checker, source, expressions, owner, index);
+        return reference.member;
+    }
+    return -1;
+}
+
+// A forward reference is diagnosed but counts as a numeric constant for
+// subsequent members. An unresolved identifier still invalidates the expression.
+recursive fn check_enum_dependencies(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                     declaration: const Declaration&, token: Token, index: i64,
+                                     recovered: bool&, depth: i64 = 32) -> bool {
+    if depth == 0 { return false; }
+    let expressions = checker.expressions;
+    let initial = ungroup(expressions, index);
+    let item .= expressions[initial];
+    if item.kind == ExpressionKind.Unary || item.kind == ExpressionKind.Binary {
+        let left = check_enum_dependencies(checker, source, path, owner, declaration, token, item.left, recovered, depth - 1);
+        let op = source[item.token.start..item.token.end];
+        if item.kind == ExpressionKind.Unary { return left && (op == "+" || op == "-" || op == "~"); }
+        let right = check_enum_dependencies(checker, source, path, owner, declaration, token, item.right, recovered, depth - 1);
+        return left && right && contains_sorted_name("% & * ** + - / << >> >>> ^ |", op);
+    }
+    let reference = enum_initializer_member(checker, source, owner, checker.enum_initializer_origin, initial);
+    if reference < 0 {
+        return item.kind == ExpressionKind.Leaf && (item.token.kind == TokenKind.Number || item.token.kind == TokenKind.String);
+    }
+    let value = checker.enum_values[reference];
+    let file = checker.parsed_files[checker.file_id].source;
+    let target = value.name.start - file.start;
+    if target >= token.start && target < token.end {
+        seek_diagnostic(checker, source, expression_start(expressions, initial));
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2565: Property '");
+        checker.diagnostics.text.append(object_member_name(source, token));
+        checker.diagnostics.text.append("' is used before being assigned.\n");
+        checker.failed = true;
+        return false;
+    }
+    if target >= token.end && value.name.start < file.end {
+        if declaration.ambient {
+            if !value.value.known || item.kind == ExpressionKind.Leaf ||
+               spells(source, expressions[item.left].token, source[declaration.name.start..declaration.name.end]) { return false; }
+            recovered = true;
+            return true;
+        }
+        seek_diagnostic(checker, source, expression_start(expressions, initial));
+        report_enum_error(checker.diagnostics, path, checker.position, 2651);
+        checker.failed = true;
+        recovered = true;
+        return true;
+    }
+    for offset in checker.recovered_enum_members {
+        if target == offset { recovered = true; return true; }
+    }
+    return value.value.known;
+}
+
+// Looking up an unqualified member resolves the enum's own numeric index.
+// Qualified accesses can instead encounter the still incomplete enum object.
+recursive fn uses_bare_enum_member(checker: Checker&, source: const u8[:], owner: i64, origin: i64,
+                                   index: i64, depth: i64 = 32) -> bool {
+    if index < 0 || depth == 0 { return false; }
+    let current = ungroup(checker.expressions, index);
+    let item .= checker.expressions[current];
+    if item.kind == ExpressionKind.Leaf {
+        return enum_initializer_member(checker, source, owner, origin, current) >= 0;
+    }
+    if item.kind == ExpressionKind.Binary || item.kind == ExpressionKind.Element {
+        if uses_bare_enum_member(checker, source, owner, origin, item.right, depth - 1) { return true; }
+    } else if item.kind != ExpressionKind.Property && item.kind != ExpressionKind.Unary { return false; }
+    return uses_bare_enum_member(checker, source, owner, origin, item.left, depth - 1);
+}
+
+fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          declaration: const Declaration&, local_origin: i64 = -1) {
+    let expressions = checker.expressions;
+    let origin = if local_origin >= 0 { local_origin } else { checker.declaration_base + owner };
+    var recovered_number = false;
+    var pending = !declaration.ambient && !declaration.const_enum;
     var index = declaration.member_start;
     while index >= 0 {
         let member .= expressions[index];
@@ -41198,8 +41307,9 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
             report_enum_error(checker.diagnostics, path, checker.position, 2432);
             checker.failed = true;
         }
-        let constant = get(checker.enum_sites, index);
-        if constant == null { break; }
+        let folded = get(checker.enum_sites, index);
+        if folded == null { break; }
+        let constant: EnumConstant = folded;
         if checker.isolated_modules && constant.known && member.left >= 0 {
             check_folded_enum_accesses(checker, source, path, owner, member.left);
         }
@@ -41207,14 +41317,31 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
         var types = TYPE_UNKNOWN;
         if !constant.known {
             if member.left < 0 {
-                if !declaration.ambient || declaration.const_enum { error = 1061; }
-            } else if declaration.const_enum { error = 2474; }
-            else if declaration.ambient { error = 1066; }
-            else {
+                if !recovered_number && (!declaration.ambient || declaration.const_enum) { error = 1061; }
+            } else {
+                let saved_origin = checker.enum_initializer_origin;
+                let saved_owner = checker.enum_initializer_owner;
+                let saved_pending = checker.enum_index_pending;
+                checker.enum_index_pending = pending;
+                checker.enum_initializer_origin = origin;
+                checker.enum_initializer_owner = owner;
+                var recovered = false;
+                let valid = check_enum_dependencies(checker, source, path, owner, declaration, token, member.left, recovered);
+                recovered_number = valid && recovered;
                 types = check_expression(checker, source, path, checker.declarations, expressions, owner, member.left, true);
-                if types != TYPE_UNKNOWN && !assignable(types, TYPE_NUMBER, checker.strict_null_checks) { error = 18033; }
+                checker.enum_initializer_origin = saved_origin;
+                checker.enum_initializer_owner = saved_owner;
+                checker.enum_index_pending = saved_pending;
+                if !recovered_number {
+                    if declaration.const_enum { error = 2474; }
+                    else if declaration.ambient { error = 1066; }
+                    else if types != TYPE_UNKNOWN && !assignable(types, TYPE_NUMBER, checker.strict_null_checks) { error = 18033; }
+                }
             }
-        } else if declaration.const_enum && constant.types == TYPE_NUMBER {
+            if recovered_number { checker.recovered_enum_members.push(token.start); }
+        } else { recovered_number = false; }
+        if pending && uses_bare_enum_member(checker, source, owner, origin, member.left) { pending = false; }
+        if constant.known && declaration.const_enum && constant.types == TYPE_NUMBER {
             let number = constant.number;
             if number != number { error = 2478; }
             else if number - number != 0.0 { error = 2477; }
@@ -41223,6 +41350,9 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
             let offset = if member.left >= 0 { expression_start(expressions, member.left) } else { token.start };
             seek_diagnostic(checker, source, offset);
             report_enum_error(checker.diagnostics, path, checker.position, error, types);
+            if checker.diagnostics.track_entries && member.left >= 0 && expressions[member.left].kind == ExpressionKind.Binary {
+                checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+            }
             checker.failed = true;
         }
         index = member.right;
@@ -41300,7 +41430,7 @@ fn check_namespace_export_merge(checker: Checker&, source: const u8[:], path: co
             if paired >= 0 && paired < counterpart && !checker.declarations[paired].ambient { counterpart = paired; }
         }
         else if type_alias != null { counterpart = type_alias; }
-    } else if declaration.function_declaration || declaration.class_declaration || declaration.alias ||
+    } else if declaration.function_declaration || declaration.class_declaration || declaration.alias || declaration.const_enum ||
               module_variable_declaration(source, declaration) {
         let space = get(checker.namespace_declarations, name);
         if space != null { counterpart = space; }
@@ -41311,6 +41441,10 @@ fn check_namespace_export_merge(checker: Checker&, source: const u8[:], path: co
     let value = if declaration.namespace_declaration { counterpart } else { index };
     let merged .= checker.declarations[value];
     if !spells(source, checker.declarations[space].name, name) { return; }
+    if merged.const_enum && ambient_namespace_has_value(checker, source, space) {
+        export_error(checker, source, path, token.start, name, 2567);
+        return;
+    }
     if module_variable_declaration(source, merged) {
         if !declared_namespace_has_value(checker, source, space) { return; }
         // The binder tests the flags of the first declaration in the value scope.

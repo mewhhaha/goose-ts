@@ -547,6 +547,19 @@ fn primitive_enum_display(checker: Checker&, source: const u8[:], owner: i64, re
                           annotation: Span, display: Diagnostics&, widen: bool = false) -> bool {
     let expressions = checker.expressions;
     let node .= expressions[receiver];
+    if node.kind == ExpressionKind.Leaf && checker.enum_initializer_owner == owner && checker.enum_initializer_origin >= 0 {
+        let origin = checker.enum_initializer_origin;
+        let member = enum_initializer_member(checker, source, owner, origin, receiver);
+        let definition = get(checker.enum_definitions, origin);
+        if member >= 0 && definition != null {
+            append_enum_display(checker, definition, false, display.text, origin);
+            if !widen {
+                display.text.push('.');
+                append_token(source, node.token, display.text);
+            }
+            return true;
+        }
+    }
     let init = if node.kind == ExpressionKind.Leaf {
         prior_variable_initializer(checker, source, expressions, owner, receiver, node.token.start, false)
     } else { receiver };

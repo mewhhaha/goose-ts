@@ -1675,6 +1675,7 @@ fn report_enum_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     else if code == 2476 { message.text.append("TS2476: A const enum member can only be accessed using a string literal.\n"); }
     else if code == 2477 { message.text.append("TS2477: 'const' enum member initializer was evaluated to a non-finite value.\n"); }
     else if code == 2478 { message.text.append("TS2478: 'const' enum member initializer was evaluated to disallowed value 'NaN'.\n"); }
+    else if code == 2651 { message.text.append("TS2651: A member initializer in a enum declaration cannot reference members declared after it, including members defined in other enums.\n"); }
     else {
         message.text.append("TS18033: Type '");
         append_type(message, types);

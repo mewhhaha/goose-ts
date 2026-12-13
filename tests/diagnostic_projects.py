@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "enum_initializer_references": strict_project(
+        """\
+enum Codes {
+    First = Next,
+    Other = Codes["Last"],
+    Next = 3,
+}
+enum Codes { Last = 4 }
+const enum Flags { First = Flags.Next, Next = 2, Bad = Flags.Missing }
+enum Circular { Item = Item }
+enum Broken { A = 1, B = A.missing, C = Broken["Unknown"] }
+enum Incomplete { A = 1, C = Incomplete["Unknown"] }
+declare enum AmbientCodes { C = AmbientCodes["Unknown"] }
+const enum Numeric { A }
+const byName = Numeric["2.5"], invalid = Numeric[0];
+const enum Combined { A = B + missing, B = 2 }
+namespace Flags { export const value = 1 }
+"""
+    ),
     "enum_member_type_queries": strict_project(
         """\
 enum Color { Green }
