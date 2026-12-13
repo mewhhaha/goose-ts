@@ -13,6 +13,16 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inherited_named_interface_properties": strict_project("""\
+interface Point { x: number }
+interface Position3D extends Point { y: number; z: number }
+interface Base { p: Point; q?: Position3D; 'r': Point; 1.0?: number }
+interface Good extends Base { p: Position3D; q: Position3D }
+interface Optional extends Base { p?: Position3D }
+interface Narrow extends Base { q?: Point }
+interface Wrong extends Base { r: string }
+interface Numeric extends Base { 1?: boolean }
+"""),
     "indexed_generic_callback_context": strict_project("""\
 interface Events { text: (value: string) => void; count: (value: number) => void }
 declare function listen<K extends keyof Events = "text">(callback: Events[K]): void;

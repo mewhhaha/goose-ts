@@ -1541,6 +1541,86 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+// Compare named interface properties before reducing their types to primitive
+// masks. The optional source union changes both the outer and inner error.
+fn inherited_named_difference(checker: Checker&, source: const u8[:], owner: i64, base: i64,
+                              supplied: TypeSyntax, expected: TypeSyntax, detail: Diagnostics&) -> bool {
+    let members = checker.type_members;
+    if supplied.base_end + 1 != supplied.end || expected.base_end + 1 != expected.end { return false; }
+    let left .= members[supplied.base_end];
+    let right .= members[expected.base_end];
+    if left.kind != TypeSyntaxKind.Name || right.kind != TypeSyntaxKind.Name || left.keyof || right.keyof { return false; }
+    let from = primitive_type(source, left.token);
+    let to = primitive_type(source, right.token);
+    let scalars = TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN;
+    if (from & ~scalars) != 0 || (to & ~scalars) != 0 { return false; }
+    let a = if from == TYPE_UNKNOWN {
+        local_record_declaration(checker, source, Span { start: supplied.base_end, end: supplied.end }, owner)
+    } else { -1 };
+    let b = if to == TYPE_UNKNOWN {
+        local_record_declaration(checker, source, Span { start: expected.base_end, end: expected.end }, base)
+    } else { -1 };
+    if from == TYPE_UNKNOWN && (a < 0 || checker.declarations[a].generic_count > 0 ||
+       !(checker.declarations[a].interface_type || (checker.declarations[a].class_declaration && to != TYPE_UNKNOWN))) { return false; }
+    if to == TYPE_UNKNOWN && (b < 0 || checker.declarations[b].generic_count > 0 ||
+       !(checker.declarations[b].interface_type || (checker.declarations[b].class_declaration && from != TYPE_UNKNOWN))) { return false; }
+    let actual = source[left.token.start..left.token.end];
+    let required = source[right.token.start..right.token.end];
+    let optional = supplied.optional && !expected.optional;
+    let union = supplied.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var mismatch = to != TYPE_UNKNOWN && from != to;
+    if b >= 0 && checker.declarations[b].class_declaration {
+        mismatch = primitive_missing_class_field(checker, source, Span { start: expected.base_end, end: expected.end }, from);
+    } else if b >= 0 && a != b && !(optional && union) {
+        let target = declaration_type_shape(members, checker.declarations[b]);
+        let fields = if a >= 0 { declaration_type_shape(members, checker.declarations[a]) } else { Span { start: 0, end: 0 } };
+        var at = target.start;
+        while at < target.end {
+            let field .= members[at];
+            let start = at;
+            at = field.end;
+            if field.kind == TypeSyntaxKind.Name && a >= 0 &&
+               local_record_declaration(checker, source, Span { start: start, end: at }, b) == a { continue; }
+            if field.kind != TypeSyntaxKind.ObjectProperty { return false; }
+            let key = object_member_name(source, field.token);
+            if field.optional || object_prototype_property(key) { continue; }
+            if a < 0 {
+                if !contains_sorted_name(primitive_members(from), key) { mismatch = true; break; }
+            } else if !inherited_property_may_exist(checker, source, checker.declarations, key, fields) {
+                if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
+                count += 1;
+            }
+        }
+    }
+    // A pure optionality conflict uses the caller's standard property diagnostic.
+    if count == 0 && !mismatch && !(optional && union) { return optional; }
+    detail.text.append("Types of property '");
+    append_token(source, expected.token, detail.text);
+    detail.text.append("' are incompatible.\n    ");
+    if union {
+        detail.text.append("Type '");
+        detail.text.append(actual);
+        detail.text.append(" | undefined' is not assignable to type '");
+        detail.text.append(required);
+        if expected.optional { detail.text.append(" | undefined"); }
+        detail.text.append("'.\n      ");
+    }
+    if count > 0 {
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(detail, "", checker.position, actual, required, source, missing[..shown], count - shown, false, true);
+    } else {
+        detail.text.append("Type '");
+        detail.text.append(if union && optional { "undefined" } else { actual });
+        detail.text.append("' is not assignable to type '");
+        detail.text.append(required);
+        if union && expected.optional && to == TYPE_BOOLEAN { detail.text.append(" | undefined"); }
+        detail.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_inherited_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
                             previous: InheritedProperty, index: i64, key: const u8[:]) -> bool {
     let members = checker.type_members;
@@ -1549,12 +1629,12 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
     let name = object_member_name(source, expected.token);
     var from = ambient_primitive_type(source, members, supplied.base_end, supplied.end);
     var to = ambient_primitive_type(source, members, expected.base_end, expected.end);
-    var signature = Diagnostics {};
+    var detail = Diagnostics {};
     if key.len == 0 && !previous.overloaded && !supplied.optional && !expected.optional &&
        supplied.base_end < supplied.end && expected.base_end < expected.end &&
        (members[supplied.base_end].kind == TypeSyntaxKind.Function || members[supplied.base_end].kind == TypeSyntaxKind.GenericFunction) &&
        (members[expected.base_end].kind == TypeSyntaxKind.Function || members[expected.base_end].kind == TypeSyntaxKind.GenericFunction) {
-        if !inherited_signature_difference(checker, source, supplied, expected, signature) { return false; }
+        if !inherited_signature_difference(checker, source, supplied, expected, detail) { return false; }
     }
     var nested = -1;
     if key.len == 0 && supplied.base_end < supplied.end && expected.base_end < expected.end &&
@@ -1577,11 +1657,15 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
             field = part.end;
         }
     }
-    if signature.text.len == 0 && (from == TYPE_UNKNOWN || to == TYPE_UNKNOWN) { return false; }
+    let unknown = from == TYPE_UNKNOWN || to == TYPE_UNKNOWN;
+    let named = key.len == 0 && !previous.overloaded && detail.text.len == 0 && nested < 0 &&
+                (unknown || (supplied.optional && expected.optional)) &&
+                inherited_named_difference(checker, source, owner, base, supplied, expected, detail);
+    if !named && detail.text.len == 0 && unknown { return false; }
     let optional = supplied.optional && !expected.optional;
     if optional && checker.strict_null_checks && !checker.exact_optional_property_types { from |= TYPE_UNDEFINED; }
-    let compatible = assignable(from, to, checker.strict_null_checks);
-    if compatible && !optional && signature.text.len == 0 { return false; }
+    let compatible = named || assignable(from, to, checker.strict_null_checks);
+    if compatible && !optional && detail.text.len == 0 { return false; }
     let derived = checker.declarations[owner].name;
     let parent = checker.declarations[base].name;
     seek_diagnostic(checker, source, derived.start);
@@ -1593,8 +1677,8 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
     message.text.append("' incorrectly extends interface '");
     append_token(source, parent, message.text);
     message.text.append("'.\n  ");
-    if signature.text.len > 0 {
-        message.text.append(signature.text);
+    if detail.text.len > 0 {
+        message.text.append(detail.text);
         return true;
     }
     if compatible && optional {
@@ -1619,7 +1703,7 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
         message.text.append("' are incompatible between these types.");
     } else {
         message.text.append("Types of property '");
-        message.text.append(name);
+        append_token(source, expected.token, message.text);
         message.text.append("' are incompatible.");
     }
     message.text.append("\n    Type '");
