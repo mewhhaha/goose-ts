@@ -1,3 +1,197 @@
+fn missing_parameter_key(checker: Checker&, source: const u8[:], receiver: const u8[:],
+                         bound: Span, key: Token, generic: bool) -> bool {
+    let members = checker.type_members;
+    if bound.start >= bound.end { return true; }
+    let head .= members[bound.start];
+    if (head.end != bound.end && head.base_end != bound.end) || head.keyof { return false; }
+    let name = source[head.token.start..head.token.end];
+    let property = object_member_name(source, key);
+    let numeric = numeric_index_property(source, key) || spells(source, key, "number");
+    if head.base_end < bound.end {
+        if name == receiver { return true; }
+        if members[head.base_end].kind != TypeSyntaxKind.ArraySuffix { return false; }
+        return !numeric && !augmented_array(checker) && !contains_sorted_name(ARRAY_MEMBERS, property) &&
+               (!object_prototype_property(property) || property == "constructor");
+    }
+    if head.kind == TypeSyntaxKind.Name {
+        if name == "any" || name == "unknown" || name == "object" || name == receiver { return true; }
+        if name == "never" { return generic; }
+        if name == "string" || name == "number" {
+            if name == "string" && numeric { return false; }
+            let properties = if name == "string" { STRING_MEMBERS } else { NUMBER_MEMBERS };
+            return !contains_sorted_name(properties, property) && !object_prototype_property(property);
+        }
+    }
+    if head.kind == TypeSyntaxKind.Generic && name == "Record" && bound.start + 1 < bound.end &&
+       spells(source, members[bound.start + 1].token, "string") && unshadowed_standard_type(checker, source, head.token) {
+        return numeric || generic;
+    }
+    if key.kind == TokenKind.String || key.kind == TokenKind.Number {
+        if head.kind == TypeSyntaxKind.Object {
+            let fields = Span { start: bound.start + 1, end: bound.end };
+            return keyof_fields_presence(checker, source, fields, property) == PropertyPresence.Missing;
+        }
+        if head.kind == TypeSyntaxKind.Generic && head.base_end == bound.end && head.end != bound.end {
+            let origin = get(checker.aliases, name);
+            if origin == null || !checker.declarations[origin].interface_type { return false; }
+            let fields = declaration_type_shape(members, checker.declarations[origin]);
+            return keyof_fields_presence(checker, source, fields, property) == PropertyPresence.Missing;
+        }
+        let presence, _ = object_property_presence(checker, source, checker.declarations, bound, property, 12, true);
+        return presence == PropertyPresence.Missing;
+    }
+    return head.kind == TypeSyntaxKind.Object && head.string_index < 0 && head.number_index < 0;
+}
+
+fn check_parameter_index_chain(checker: Checker&, source: const u8[:], path: const u8[:],
+                               start: i64, suffix: i64, constraint: Span, mapped: const MappedKeyScope[:]) {
+    let members = checker.type_members;
+    let root .= members[suffix - 1];
+    for prior in start..suffix {
+        let part .= members[prior];
+        if part.kind == TypeSyntaxKind.Conditional && suffix >= part.base_end && suffix < part.arguments { return; }
+    }
+    var bound = constraint;
+    var at = suffix;
+    var receiver = Diagnostics {};
+    append_token(source, root.token, receiver.text);
+    while at < root.end {
+        let access .= members[at];
+        if access.kind != TypeSyntaxKind.IndexSuffix || access.end != at + 2 { return; }
+        let key .= members[at + 1];
+        if key.kind != TypeSyntaxKind.Name || key.end != access.end { return; }
+        if at != suffix {
+            if key.token.kind != TokenKind.String || key.keyof { return; }
+            if missing_parameter_key(checker, source, receiver.text, bound, key.token, false) {
+                var display = Diagnostics {};
+                if !append_assignment_literal(source, key.token, display) { return; }
+                seek_diagnostic(checker, source, root.token.start);
+                report_generic_object_index(checker.diagnostics, path, checker.position, display.text, receiver.text);
+                checker.failed = true;
+            }
+        }
+        if access.end >= root.end { return; }
+        receiver.text.push('[');
+        if key.keyof { receiver.text.append("keyof "); }
+        if !append_assignment_literal(source, key.token, receiver) { append_token(source, key.token, receiver.text); }
+        receiver.text.push(']');
+        if bound.start < bound.end {
+            let node .= members[bound.start];
+            if node.end != bound.end { return; }
+            if node.base_end < node.end && members[node.base_end].kind == TypeSyntaxKind.ArraySuffix {
+                if key.token.kind == TokenKind.String && contains_sorted_name(ARRAY_MEMBERS, object_member_name(source, key.token)) {
+                    return;
+                }
+                // A homomorphic mapped type over an array visits the elements,
+                // unlike a free K extends keyof T which also includes methods.
+                var element = numeric_index_property(source, key.token) || spells(source, key.token, "number");
+                for scope in mapped {
+                    let domain .= members[scope.constraint];
+                    if domain.keyof && spells(source, domain.token, source[root.token.start..root.token.end]) &&
+                       spells(source, scope.token, source[key.token.start..key.token.end]) { element = true; }
+                }
+                if element {
+                    if members[node.base_end].end != node.end { return; }
+                    bound.end = node.base_end;
+                } else { bound = Span { start: 0, end: 0 }; }
+            } else if node.kind == TypeSyntaxKind.Object && node.base_end == node.end {
+                let literal = key.token.kind == TokenKind.String || key.token.kind == TokenKind.Number;
+                let selected = select_object_index(checker, source, checker.declarations, members,
+                    if key.token.kind == TokenKind.Number { TYPE_NUMBER } else { TYPE_STRING },
+                    literal, object_member_name(source, key.token), bound.start + 1, bound.end);
+                if selected < 0 { bound = Span { start: 0, end: 0 }; }
+                else {
+                    let member .= members[selected];
+                    let first = if member.kind == TypeSyntaxKind.IndexSignature { member.base_end } else { selected + 1 };
+                    bound = Span { start: first, end: member.end };
+                }
+            } else if node.kind == TypeSyntaxKind.Name && node.base_end == node.end &&
+                      (spells(source, node.token, "object") || spells(source, node.token, "unknown")) {
+                bound = Span { start: 0, end: 0 };
+            } else { return; }
+        }
+        at = access.end;
+    }
+}
+
+// An indexed access on a type parameter must be justified by the receiver
+// constraint or by a key constrained to keyof the receiver.
+fn check_parameter_index(checker: Checker&, source: const u8[:], path: const u8[:], start: i64, suffix: i64,
+                         mapped: const MappedKeyScope[:], inferred: const InferredTypeScope[:]) -> bool {
+    let members = checker.type_members;
+    let head .= members[suffix - 1];
+    if head.base_end != suffix || head.end <= suffix || head.token.kind != TokenKind.Identifier { return false; }
+    let name = source[head.token.start..head.token.end];
+    let parameter = index_parameter_binding(checker, source, name);
+    if parameter < 0 || mapped_key_in(source, name, mapped) ||
+       inferred_type_in(source, name, suffix - start - 1, inferred) { return false; }
+    let bound = parameter_constraint(checker, parameter);
+    let reported = check_first_parameter_key(checker, source, path, start, suffix, bound, mapped, inferred);
+    if members[suffix].end < head.end { check_parameter_index_chain(checker, source, path, start, suffix, bound, mapped); }
+    return reported;
+}
+
+fn check_first_parameter_key(checker: Checker&, source: const u8[:], path: const u8[:], start: i64, suffix: i64,
+                             bound: Span, mapped: const MappedKeyScope[:], inferred: const InferredTypeScope[:]) -> bool {
+    let members = checker.type_members;
+    let head .= members[suffix - 1];
+    let name = source[head.token.start..head.token.end];
+    let end = members[suffix].end;
+    var display = Diagnostics {};
+    var missing = false;
+    for index in suffix + 1..end {
+        let key .= members[index];
+        if key.keyof || key.intersection || key.end != index + 1 { return false; }
+        let text = source[key.token.start..key.token.end];
+        if key.kind == TypeSyntaxKind.Object {
+            display.text.append("{}");
+        } else if key.kind != TypeSyntaxKind.Name || text == "any" || text == "never" { return false; }
+        else if !append_assignment_literal(source, key.token, display) {
+            if primitive_type(source, key.token) == TYPE_UNKNOWN && text != "symbol" && text != "unknown" {
+                if inferred_type_in(source, text, index - start, inferred) { return false; }
+                let key_parameter = index_parameter_binding(checker, source, text);
+                var key_bound = Span { start: 0, end: 0 };
+                if mapped_key_in(source, text, mapped) {
+                    for scope in mapped {
+                        if spells(source, scope.token, text) {
+                            key_bound = Span { start: scope.constraint, end: members[scope.constraint].end };
+                        }
+                    }
+                } else if key_parameter >= 0 { key_bound = parameter_constraint(checker, key_parameter); }
+                else { return false; }
+                if key_bound.start < key_bound.end {
+                    let constraint .= members[key_bound.start];
+                    if constraint.keyof || constraint.end != key_bound.end || bound.start < bound.end ||
+                       constraint.kind != TypeSyntaxKind.Name || constraint.base_end != key_bound.end ||
+                       (constraint.token.kind == TokenKind.Identifier && primitive_type(source, constraint.token) == TYPE_UNKNOWN) {
+                        return false;
+                    }
+                }
+            }
+            display.text.append(text);
+        }
+        if index + 1 < end { display.text.append(" | "); }
+        let generic = key.token.kind == TokenKind.Identifier && index_parameter_binding(checker, source, text) >= 0;
+        var absent = missing_parameter_key(checker, source, name, bound, key.token, generic);
+        // A conditional's true branch supplements the declared constraint.
+        for prior in start + 1..suffix {
+            let conditional .= members[prior];
+            if conditional.kind != TypeSyntaxKind.Conditional || suffix < conditional.base_end ||
+               suffix >= conditional.arguments { continue; }
+            if spells(source, members[prior - 1].token, name) && members[prior - 1].kind == TypeSyntaxKind.Name {
+                let extra = Span { start: prior + 1, end: conditional.base_end };
+                absent = absent && missing_parameter_key(checker, source, name, extra, key.token, generic);
+            } else if members[prior + 1].keyof && spells(source, members[prior + 1].token, name) { return false; }
+        }
+        missing = missing || absent;
+    }
+    if !missing { return false; }
+    seek_diagnostic(checker, source, head.token.start);
+    report_generic_object_index(checker.diagnostics, path, checker.position, display.text, name);
+    checker.failed = true;
+    return true;
+}
+
 fn invalid_index_key(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64, name: const u8[:]) {
     seek_diagnostic(checker, source, offset);
     report_invalid_index_type(checker.diagnostics, path, checker.position, name);

@@ -4618,6 +4618,24 @@ namespace Inner {
 type MissingIndex = number["foo"];
 type GoodIndex = string["length"];
 """),
+    "indexed_type_parameter_constraints": strict_project("""\
+type UnknownKey<T, K> = T[K];
+type ConstrainedKey<T, K extends keyof T> = T[K];
+type UnknownProperty<T> = T["field"];
+type UnknownNested<T> = T[keyof T]["value"];
+type Multiple<T> = T["missing"]["value"];
+type Nested<T extends { field: { value: number } }> = T["field"]["value"];
+type Indexed<T extends { [name: string]: { value: number } }, K extends keyof T> = T[K]["value"];
+type ArrayItem<T extends string[]> = [T[number]["length"], T[number]["missing"]];
+type Values<T extends readonly { x: string }[]> = { [P in keyof T]: T[P]["x"] };
+type OpenKey<T extends readonly { x: string }[], K extends keyof T> = T[K]["x"];
+type Mapped<T> = { [P in keyof T]: T[P] };
+type MappedError<T> = { [P in "key"]: T[P] };
+type Refined<T extends { x: number }> = T extends { y: string } ? [T["x"], T["y"]] : never;
+type Read<T, K> = K extends keyof T ? T[K] : never;
+type BadBoolean<T> = T[boolean];
+type List<T extends string[]> = [T["0"], T["0.0"], string[]["0.0"], string[]["1"]];
+"""),
     "generic_parameter_cycles_and_defaults": strict_project("""\
 class Loop<T extends T> {}
 interface Cycle<A extends B, B extends C, C extends B> {}

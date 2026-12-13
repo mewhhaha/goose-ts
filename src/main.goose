@@ -4769,6 +4769,10 @@ fn index_type_parameter(checker: Checker&, source: const u8[:], first: i64, last
     let head .= checker.type_members[first];
     if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != last || head.token.kind != TokenKind.Identifier { return -1; }
     let name = source[head.token.start..head.token.end];
+    return index_parameter_binding(checker, source, name);
+}
+
+fn index_parameter_binding(checker: Checker&, source: const u8[:], name: const u8[:]) -> i64 {
     var depth = checker.arrow_scopes.len;
     while depth > 0 {
         depth -= 1;
@@ -35321,6 +35325,7 @@ fn check_return_end(checker: Checker&, source: const u8[:], path: const u8[:], a
 
 struct MappedKeyScope {
     token: Token,
+    constraint: i64,
     end: i64,
 }
 
@@ -35802,12 +35807,30 @@ fn check_enum_member_qualifier(checker: Checker&, source: const u8[:], path: con
 fn check_primitive_type_index(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
     let members = checker.type_members;
     let head .= members[index];
-    let suffix = head.base_end;
+    var suffix = head.base_end;
+    var dimensions = 0;
+    while suffix > index && suffix < head.end && members[suffix].kind == TypeSyntaxKind.ArraySuffix {
+        dimensions += 1;
+        suffix = members[suffix].end;
+    }
     if head.keyof || suffix <= index || suffix + 2 > head.end || members[suffix].kind != TypeSyntaxKind.IndexSuffix ||
        members[suffix].end != suffix + 2 { return; }
     let key = members[suffix + 1].token;
     if key.kind != TokenKind.String { return; }
     let property = object_member_name(source, key);
+    if dimensions > 0 {
+        if numeric_index_property(source, key) || object_prototype_property(property) ||
+           contains_sorted_name(ARRAY_MEMBERS, property) || augmented_array(checker) ||
+           head.kind != TypeSyntaxKind.Name || head.token.kind != TokenKind.Identifier { return; }
+        var array: u8[>..] = [];
+        if head.readonly_start >= 0 { array.append("readonly "); }
+        append_token(source, head.token, array);
+        for _ in dimensions { array.append("[]"); }
+        seek_diagnostic(checker, source, key.start);
+        report_missing_property(checker.diagnostics, path, checker.position, property, array);
+        checker.failed = true;
+        return;
+    }
     var node = index;
     var types = TYPE_UNKNOWN;
     var label = source[..0];
@@ -35851,7 +35874,7 @@ fn check_primitive_type_index(checker: Checker&, source: const u8[:], path: cons
     if types == TYPE_UNKNOWN || types == TYPE_NEVER || types == TYPE_VOID { return; }
     if (types & TYPE_NULLISH) == 0 && object_prototype_property(property) { return; }
     if (types & TYPE_NUMBER) != 0 && (contains_sorted_name(NUMBER_MEMBERS, property) || global_binding(checker, "Number").has_type) { return; }
-    if (types & TYPE_STRING) != 0 && (contains_sorted_name(STRING_MEMBERS, property) || tuple_index_position(source, key) >= 0 ||
+    if (types & TYPE_STRING) != 0 && (contains_sorted_name(STRING_MEMBERS, property) || numeric_index_property(source, key) ||
        global_binding(checker, "String").has_type) { return; }
     let display = if label.len > 0 { label } else if types == TYPE_NUMBER { "Number" }
                   else if types == TYPE_STRING { "String" } else if types == TYPE_BOOLEAN { "Boolean" }
@@ -36018,12 +36041,15 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         }
         if syntax.kind == TypeSyntaxKind.IndexSuffix && start + index + 1 < syntax.end {
             let first = start + index + 1;
+            if index > 0 && members[index - 1].kind == TypeSyntaxKind.Name &&
+               check_parameter_index(checker, source, path, start, start + index, mapped_keys, inferred) { continue; }
             check_key_annotation(checker, source, path, first, syntax.end, checker.type_members[first].token.start, true);
             continue;
         }
         if syntax.kind == TypeSyntaxKind.MappedKey {
             // The marker's base_end is its first child in the full type arena.
-            mapped_keys.push(MappedKeyScope { token: syntax.token, end: index + 1 + syntax.end - syntax.base_end });
+            mapped_keys.push(MappedKeyScope { token: syntax.token, constraint: start + index + 1,
+                                             end: index + 1 + syntax.end - syntax.base_end });
             continue;
         }
         if syntax.readonly_start >= 0 {
