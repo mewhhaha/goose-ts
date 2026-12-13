@@ -1,4 +1,5 @@
 import json;
+import math;
 import os;
 import diagnostics;
 import annotation_cycles;
@@ -15682,7 +15683,8 @@ fn enum_value_origin(checker: Checker&, source: const u8[:], expressions: const 
 fn find_enum_member(values: const EnumMemberValue[:], source: const u8[:], members: Span, name: const u8[:]) -> i64 {
     for index in members.start..members.end {
         let item = values[index].name;
-        if source[item.start..item.end] == name { return index; }
+        let declared = source[item.start..item.end];
+        if declared == name || escaped_member_match(declared, name) { return index; }
     }
     return -1;
 }
@@ -15706,8 +15708,13 @@ recursive fn evaluate_enum_initializer(program: Program&, checker: Checker&, sou
                 return EnumConstant { types: TYPE_STRING, text: Span { start: start, end: program.enum_text.len }, known: true };
             }
         } else if token.kind == TokenKind.Identifier {
-            let index = find_enum_member(program.enum_values, program.sources, previous, source[token.start..token.end]);
+            let name = source[token.start..token.end];
+            let index = find_enum_member(program.enum_values, program.sources, previous, name);
             if index >= 0 { return program.enum_values[index].value; }
+            if (name == "NaN" || name == "Infinity") && owner >= 0 &&
+               unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner, root, name) {
+                return numeric_enum_constant(if name == "NaN" { NAN } else { INF });
+            }
         }
     } else if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         let key = member_key(expressions, root);
@@ -15917,10 +15924,10 @@ fn enum_member_reference(checker: Checker&, source: const u8[:], expressions: co
                                                         false, false, true) >= 0 { return EnumReference {}; }
         }
     }
-    if expression.kind == ExpressionKind.Element && (enum_reverse_index(definition) ||
-       (definition.inlined && (definition.types & TYPE_NUMBER) != 0)) {
+    if expression.kind == ExpressionKind.Element && (definition.members.start == definition.members.end ||
+       (definition.types & TYPE_NUMBER) != 0) {
         if (!definition.inlined && member_key(expressions, index, true).kind == TokenKind.Number) ||
-           (key.kind == TokenKind.String && decimal_index_name(object_member_name(source, key))) {
+           (key.kind == TokenKind.String && numeric_index_property(source, key)) {
             return EnumReference { origin: origin, value: EnumConstant { types: TYPE_STRING }, found: true, reverse: true };
         }
     }
@@ -29779,7 +29786,7 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
         }
     }
     if test_left {
-        test_function_reference(checker, source, expressions, owner, expression.left);
+        test_condition_reference(checker, source, path, expressions, owner, expression.left);
         let rhs = ungroup(expressions, expression.right);
         checker.function_test_root = if tested || expressions[rhs].kind == ExpressionKind.Leaf { rhs } else { -1 };
         // The fallback of || or ?? runs when the left operand was not truthy.
@@ -29790,7 +29797,7 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
     if test_left {
         checker.function_test_root = root;
         checker.function_test_floor = floor;
-        if tested { test_function_reference(checker, source, expressions, owner, expression.right); }
+        if tested { test_condition_reference(checker, source, path, expressions, owner, expression.right); }
         else { finish_function_tests(checker, source, path, expressions, tests); }
     }
     return logical_result(source, expressions, expression.left, operator, left, right);
@@ -31149,7 +31156,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     if expression.kind == ExpressionKind.Conditional {
         let tests = checker.function_tests.len;
-        if report && checker.strict_null_checks { test_function_reference(checker, source, expressions, owner, expression.left); }
+        if report && checker.strict_null_checks { test_condition_reference(checker, source, path, expressions, owner, expression.left); }
         let right = check_expression(checker, source, path, declarations, expressions,
                                      owner, expression.right, report, context, array_context,
                                      imported_context, imported_object, contextual_types);
@@ -36450,7 +36457,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             checker.failed = true;
         }
         if report && checker.strict_null_checks && statement.kind == StatementKind.If {
-            test_function_reference(checker, source, expressions, owner, statement.expression);
+            test_condition_reference(checker, source, path, expressions, owner, statement.expression);
         }
         let guards = checker.module_property_guard_count;
         let guarded = report && checker.has_generic_object_result && statement.kind == StatementKind.If;
@@ -38786,6 +38793,16 @@ fn check_index_parameter_type(checker: Checker&, source: const u8[:], path: cons
 fn numeric_index_property(source: const u8[:], token: Token) -> bool {
     if token.kind == TokenKind.Number { return true; }
     let name = object_member_name(source, token);
+    for byte in name {
+        if byte == '\\' {
+            var decoded: u8[>..] = [];
+            return append_escaped_export_name(name, decoded) && numeric_index_name(decoded);
+        }
+    }
+    return numeric_index_name(name);
+}
+
+fn numeric_index_name(name: const u8[:]) -> bool {
     return decimal_index_name(name) || name == "NaN" || name == "Infinity" || name == "-Infinity";
 }
 
@@ -41341,7 +41358,7 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
             if recovered_number { checker.recovered_enum_members.push(token.start); }
         } else { recovered_number = false; }
         if pending && uses_bare_enum_member(checker, source, owner, origin, member.left) { pending = false; }
-        if constant.known && declaration.const_enum && constant.types == TYPE_NUMBER {
+        if member.left >= 0 && constant.known && declaration.const_enum && constant.types == TYPE_NUMBER {
             let number = constant.number;
             if number != number { error = 2478; }
             else if number - number != 0.0 { error = 2477; }
@@ -41350,7 +41367,8 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
             let offset = if member.left >= 0 { expression_start(expressions, member.left) } else { token.start };
             seek_diagnostic(checker, source, offset);
             report_enum_error(checker.diagnostics, path, checker.position, error, types);
-            if checker.diagnostics.track_entries && member.left >= 0 && expressions[member.left].kind == ExpressionKind.Binary {
+            if checker.diagnostics.track_entries && member.left >= 0 &&
+               (expressions[member.left].kind == ExpressionKind.Binary || expressions[member.left].kind == ExpressionKind.Call) {
                 checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
             }
             checker.failed = true;

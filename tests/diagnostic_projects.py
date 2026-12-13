@@ -13,6 +13,23 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "enum_constant_conditions": strict_project(
+        """\
+enum State { Off, On, Label = "on", Empty = "" }
+if (State.Off) {}
+if (State.Label) {}
+const branch = State.Empty ? 1 : 0;
+const guarded = State.On && branch;
+const bracket = State["\\u004Fn"];
+if (State["Off"]) {}
+const alias = State;
+if (alias.Off) {}
+while (State.Off) {}
+const enum Scores { Invalid = NaN, Next, Max = Infinity, Min = -Infinity }
+{ let Infinity = 2; const enum Local { Value = Infinity } }
+declare enum Ambient { Value = missing() }
+"""
+    ),
     "enum_initializer_references": strict_project(
         """\
 enum Codes {

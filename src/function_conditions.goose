@@ -107,9 +107,26 @@ fn required_callable(checker: Checker&, source: const u8[:], expressions: const 
     return false;
 }
 
-fn test_function_reference(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64, condition: i64) {
+fn test_condition_reference(checker: Checker&, source: const u8[:], path: const u8[:],
+                            expressions: const Expression[:], owner: i64, condition: i64) {
     if condition < 0 || owner < 0 { return; }
     let index = ungroup(expressions, condition);
+    let node .= expressions[index];
+    if checker.has_enum_bindings && node.kind == ExpressionKind.Property &&
+       enum_value_origin(checker, source, expressions, owner, node.left) >= 0 {
+        let value = enum_member_reference(checker, source, expressions, owner, index).value;
+        if value.known {
+            let truthy = if value.types == TYPE_STRING { value.text.start < value.text.end }
+                         else { value.number != 0.0 && value.number == value.number };
+            seek_diagnostic(checker, source, expression_start(expressions, index));
+            let message = checker.diagnostics;
+            append_diagnostic_position(message, path, checker.position);
+            message.text.append(if truthy { "TS2845: This condition will always return 'true'.\n" }
+                                else { "TS2845: This condition will always return 'false'.\n" });
+            checker.failed = true;
+            return;
+        }
+    }
     let root = function_reference_root(expressions, index);
     if root < 0 { return; }
     let token = expressions[root].token;
