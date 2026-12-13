@@ -2736,33 +2736,61 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
            expression.kind == ExpressionKind.Object) &&
            check_record_assignment(checker, source, path, owner, -1, value, offset, first, last) { return true; }
     }
-    if checker.strict_null_checks && actual == TYPE_UNKNOWN && value >= 0 &&
-       checker.expressions[value].kind == ExpressionKind.Leaf && structural_target(checker, source, Span { start: first, end: last }) {
-        let nullish = expression_nullish_type(checker, source, checker.declarations, checker.expressions, owner, value);
-        if nullish != 0 {
-            let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
-            let part = nonnull_union_constituent(checker, source, Span { start: start, end: end });
-            var supplied = Diagnostics {};
-            var expected = Diagnostics {};
-            if part.start < part.end && append_jsx_prop_annotation(checker, source, checker.declarations, part, false, supplied) &&
-               append_jsx_prop_annotation(checker, source, checker.declarations, Span { start: first, end: last }, false, expected) &&
-               supplied.text == expected.text {
-                supplied.text.append(" | ");
-                append_type(supplied, nullish);
-                seek_diagnostic(checker, source, offset);
-                report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, expected.text);
-                checker.diagnostics.text.append("  Type '");
-                append_type(checker.diagnostics, if (nullish & TYPE_UNDEFINED) != 0 { TYPE_UNDEFINED } else { TYPE_NULL });
-                checker.diagnostics.text.append("' is not assignable to type '");
-                checker.diagnostics.text.append(expected.text);
-                checker.diagnostics.text.append("'.\n");
-                checker.failed = true;
-                return true;
-            }
-        }
-    }
+    if actual == TYPE_UNKNOWN && check_nullable_object_assignment(checker, source, path, owner,
+        Span { start: first, end: last }, value, offset) { return true; }
     if check_nullish_structure(checker, source, path, owner, Span { start: first, end: last }, actual, offset) { return true; }
     return check_parameter_assignment(checker, source, path, owner, first, last, value, actual, offset);
+}
+
+// Compare the nullish constituents separately when the same structural type
+// occurs on both sides. Optional bindings and properties can contribute an
+// implicit undefined even when their annotation has no union syntax.
+fn check_nullable_object_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                    target: Span, value: i64, offset: i64, optional: bool = false,
+                                    argument: bool = false) -> bool {
+    if !checker.strict_null_checks || target.start >= target.end || value < 0 { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let node .= expressions[index];
+    if node.kind != ExpressionKind.Leaf && node.kind != ExpressionKind.Property { return false; }
+    let part = nonnull_union_constituent(checker, source, target);
+    let base = if part.start < part.end { part } else { target };
+    if !structural_target(checker, source, base) { return false; }
+    var allowed = annotation_nullish_type(checker, source, target.start, target.end);
+    if optional { allowed |= TYPE_UNDEFINED; }
+    if allowed == TYPE_NULLISH { return false; }
+    let nullish = expression_nullish_type(checker, source, checker.declarations, expressions, owner, index);
+    let rejected = nullish & ~allowed;
+    if rejected == 0 { return false; }
+    if node.kind == ExpressionKind.Property && nullish_only_object(checker, source, owner, ungroup(expressions, node.left)) {
+        return false;
+    }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if start >= end { return false; }
+    let input = Span { start: start, end: end };
+    let from = nonnull_union_constituent(checker, source, input);
+    let actual = if from.start < from.end { from } else { input };
+    var supplied = Diagnostics {};
+    var expected = Diagnostics {};
+    if !append_jsx_prop_annotation(checker, source, checker.declarations, actual, false, supplied) ||
+       !append_jsx_prop_annotation(checker, source, checker.declarations, base, false, expected) ||
+       supplied.text != expected.text { return false; }
+    supplied.text.append(" | ");
+    append_type(supplied, nullish);
+    if allowed != 0 {
+        expected.text.append(" | ");
+        append_type(expected, allowed);
+    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
+    if argument && node.kind == ExpressionKind.Property && checker.diagnostics.track_entries {
+        checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+    }
+    checker.diagnostics.text.append("  Type '");
+    append_type(checker.diagnostics, if (rejected & TYPE_UNDEFINED) != 0 { TYPE_UNDEFINED } else { TYPE_NULL });
+    checker.diagnostics.text.append("' is not assignable to type '");
+    checker.diagnostics.text.append(expected.text);
+    checker.diagnostics.text.append("'.\n");
+    return true;
 }
 
 fn check_nullish_structure(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

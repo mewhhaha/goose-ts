@@ -19496,6 +19496,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                    !(actual == TYPE_UNDEFINED && local_signature && checker.parameters[parameter_start + index].optional) {
                     check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
                     check_signature_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
+                    if actual == TYPE_UNKNOWN && local_signature {
+                        let parameter .= checker.parameters[parameter_start + index];
+                        check_nullable_object_assignment(checker, source, path, owner, context, argument.left, offset,
+                                                         parameter.optional || parameter.default_value >= 0, true);
+                    }
                 }
                 if context.start < context.end && overload < 0 &&
                    expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Object {
@@ -28591,7 +28596,9 @@ recursive fn narrow_nullish_type(checker: Checker&, source: const u8[:], owner: 
                narrow_nullish_type(checker, source, owner, flow.right, types, remaining - 1);
     }
     if flow.kind == FlowValueKind.Assignment && logical_assignment(flow.operator) && flow.left >= 0 {
-        return types & logical_assignment_nullish(checker, source, owner, flow.operator, flow.right, flow.left, remaining);
+        let assigned = logical_assignment_nullish(checker, source, owner, flow.operator, flow.right, flow.left, remaining);
+        // Invalid writes leave the binding at its declared type.
+        return if (assigned & ~types) != 0 { types } else { assigned };
     }
     if flow.kind == FlowValueKind.Assignment && flow.operator == '=' && flow.left >= 0 {
         let index = ungroup(checker.expressions, flow.left);
@@ -28600,6 +28607,11 @@ recursive fn narrow_nullish_type(checker: Checker&, source: const u8[:], owner: 
         if undefined_guard(checker, source, checker.declarations[owner], checker.expressions, index) ||
            (expression.kind == ExpressionKind.Unary && spells(source, expression.token, "void")) {
             return types & TYPE_UNDEFINED;
+        }
+        if expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Property {
+            let assigned = expression_nullish_type(checker, source, checker.declarations, checker.expressions,
+                                                    owner, index, true, remaining - 1);
+            return if (assigned & ~types) != 0 { types } else { assigned };
         }
     }
     // Other writes and loop back edges need the assigned expression's type.
@@ -29419,7 +29431,15 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                                                          statement.expression, assigned, target_expression.token.start);
         }
     }
-    if operator == '=' && !projected && !for_in && code == 0 && target == TYPE_UNKNOWN && assigned == TYPE_UNKNOWN &&
+    if !annotation_error && (logical || operator == '=') && !projected && !for_in && code == 0 &&
+       target == TYPE_UNKNOWN && assigned == TYPE_UNKNOWN && target_expression.kind == ExpressionKind.Leaf {
+        let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, target_index);
+        let slot = flow_slot(checker, source, declarations[owner], expressions, target_index) - checker.locals.len;
+        let optional = slot >= 0 && slot < checker.parameters.len && checker.parameters[slot].optional;
+        annotation_error = check_nullable_object_assignment(checker, source, path, owner, Span { start: first, end: last },
+                                                             statement.expression, target_expression.token.start, optional);
+    }
+    if !annotation_error && operator == '=' && !projected && !for_in && code == 0 && target == TYPE_UNKNOWN && assigned == TYPE_UNKNOWN &&
        statement.expression >= 0 && (target_expression.kind == ExpressionKind.Leaf ||
        (target_expression.kind == ExpressionKind.Property && checker.namespace_declarations.count > 0)) {
         let binding = assignment_origin(checker, source, owner, target_index);

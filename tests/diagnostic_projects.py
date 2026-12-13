@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nullable_object_assignment": strict_project("""\
+interface Thing { value: number; next?: Thing; }
+function use(input: Thing | null) {}
+function withDefault(input: Thing = { value: 1 }) {}
+function update(a: Thing | null, b: Thing | undefined, c?: Thing) {
+  use(b);
+  use(b.next);
+  withDefault(b);
+  a &&= a.next;
+  a ??= b;
+  c = a;
+  if (b) { a = b; const x: Thing = b.next; }
+}
+"""),
     "logical_assignment_call_and_array_flow": strict_project("""\
 interface Thing { value: number; next?: Thing; }
 function update(a?: Thing, b?: Thing) {
