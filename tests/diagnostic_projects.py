@@ -142,6 +142,12 @@ const write = { value: 1, update() { this.value = 'bad'; } };
 const indexed = { read() { return this['absent']; } };
 const typo = { field: 1, read(x: number) { return this.fiel; } };
 const conditional = { read() { if (true) return this.bad; return 0; } };
+const computed = { read() { return { [this.key]: "value" }; } };
+const choice = { read() { return this.flag ? 1 : 0; } };
+const indirect = { run() { return this.run.call(this); } };
+const pair = { a() { return this.b(); }, b() { return this.a(); } };
+const mixed = { a() { return this.missing; }, f: (s: string) => 1 };
+const nonCircular = { a() { return this.b(); }, b() { return 1; } };
 """
     ),
     "binding_parameter_missing_close": strict_project(

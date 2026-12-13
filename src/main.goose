@@ -4853,7 +4853,102 @@ fn append_index_property_name(source: const u8[:], token: Token, display: Diagno
     return true;
 }
 
-fn append_literal_method(checker: Checker&, source: const u8[:], index: i64, circular: bool, display: Diagnostics&) -> bool {
+// A method whose return type was resolved before checking the receiver
+// retains the shape of the return expression in a property diagnostic.
+fn append_method_result(checker: Checker&, source: const u8[:], input: i64, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    let node .= expressions[ungroup(expressions, input)];
+    if node.kind == ExpressionKind.TypeAssertion {
+        return append_generic_result_type(checker, source, Span { start: node.type_start, end: node.type_end }, display);
+    }
+    if node.kind == ExpressionKind.Conditional {
+        let a .= expressions[ungroup(expressions, node.right)];
+        let b .= expressions[ungroup(expressions, node.alternate)];
+        if a.kind != ExpressionKind.Leaf || b.kind != ExpressionKind.Leaf ||
+           !plain_discriminant_literal(source, a.token) || !plain_discriminant_literal(source, b.token) ||
+           discriminant_literal_equal(source, a.token, b.token) || literal_type(source, a.token) == TYPE_BOOLEAN { return false; }
+        let first = earlier_array_literal(source, a.token, b.token);
+        if !append_assignment_literal(source, if first { a.token } else { b.token }, display) { return false; }
+        display.text.append(" | ");
+        return append_assignment_literal(source, if first { b.token } else { a.token }, display);
+    }
+    if node.kind == ExpressionKind.Array && node.left >= 0 && expressions[node.left].right < 0 {
+        let value = expressions[node.left].left;
+        if value < 0 || expressions[value].kind != ExpressionKind.Property { return false; }
+        display.text.append("any[]");
+        return true;
+    }
+    if node.kind != ExpressionKind.Object || node.object_spread { return false; }
+    var field = node.left;
+    display.text.push('{');
+    while field >= 0 {
+        let member .= expressions[field];
+        display.text.push(' ');
+        if member.alternate >= 0 { display.text.append("[x: number]"); }
+        else if !append_index_property_name(source, member.token, display) { return false; }
+        display.text.append(": ");
+        let types = literal_type(source, expressions[member.left].token);
+        if types == TYPE_UNKNOWN { display.text.append("any"); }
+        else { append_type(display, types); }
+        display.text.push(';');
+        field = member.right;
+    }
+    display.text.append(" }");
+    return true;
+}
+
+// Follow direct returns through sibling methods and getters. An explicit
+// annotation ends inference, and only a dependency back to the original
+// method makes its return type circular.
+fn receiver_result(checker: Checker&, source: const u8[:], first: i64, index: i64) -> u8, bool {
+    let expressions = checker.expressions;
+    var current = index;
+    for depth in 32 {
+        let method .= checker.local_classes[expressions[current].alternate];
+        if method.method_body < 0 || method.async_function || method.generator { break; }
+        if method.type_start < method.type_end {
+            if method.type_start + 1 == method.type_end {
+                return annotation_member_type(source, checker.type_members[method.type_start].token), false;
+            }
+            break;
+        }
+        let result = sole_return_expression(checker, expressions[method.method_body]);
+        if result < 0 { break; }
+        let returned .= expressions[ungroup(expressions, result)];
+        if returned.kind == ExpressionKind.Leaf { return literal_type(source, returned.token), false; }
+        let call = returned.kind == ExpressionKind.Call;
+        let member .= expressions[ungroup(expressions, if call { returned.left } else { result })];
+        if member.kind != ExpressionKind.Property || !spells(source, expressions[member.left].token, "this") { break; }
+        let name = object_member_name(source, member.token);
+        let target = object_literal_property(source, expressions, first, name);
+        if target < 0 {
+            // Printing the receiver for a missing member can itself require
+            // the caller's return type while resolving the callee.
+            return TYPE_UNKNOWN, checker.typescript && depth == 1 && !call && !object_prototype_property(name);
+        }
+        let child .= expressions[target];
+        if child.kind == ExpressionKind.Leaf && !call { return literal_type(source, child.token), false; }
+        if child.kind != ExpressionKind.ObjectMethod || (!call && checker.local_classes[child.alternate].accessor != 'g') { break; }
+        if target == index { return TYPE_UNKNOWN, true; }
+        if target == current { break; }
+        current = target;
+    }
+    return TYPE_UNKNOWN, false;
+}
+
+fn append_literal_method(checker: Checker&, source: const u8[:], first: i64, field: const Expression&,
+                         circular: bool, display: Diagnostics&) -> bool {
+    let index = field.left;
+    if checker.expressions[index].kind == ExpressionKind.Arrow {
+        let arrow .= checker.expressions[index];
+        if arrow.generator || arrow.generic_start < arrow.generic_end ||
+           !append_index_property_name(source, field.token, display) { return false; }
+        display.text.append(": ");
+        let returned = sole_return_expression(checker, arrow);
+        let types = if returned >= 0 { literal_type(source, checker.expressions[returned].token) } else { TYPE_UNKNOWN };
+        let value = JsxAttributeType { part: index, types: TYPE_UNKNOWN, result: types, result_any: types == TYPE_UNKNOWN };
+        return append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, value, display);
+    }
     let method .= checker.local_classes[checker.expressions[index].alternate];
     if method.async_function || method.generator || method.accessor == 's' || method.method_body < 0 ||
        method.generic_start < method.generic_end { return false; }
@@ -4883,7 +4978,17 @@ fn append_literal_method(checker: Checker&, source: const u8[:], index: i64, cir
         let body .= checker.expressions[method.method_body];
         if body.body >= 0 && checker.statements[body.body].child < 0 { types = TYPE_VOID; }
         let result = sole_return_expression(checker, body);
-        if result >= 0 { types = literal_type(source, checker.expressions[result].token); }
+        if result >= 0 {
+            let resolved, _ = receiver_result(checker, source, first, index);
+            types = resolved;
+            if types == TYPE_UNKNOWN {
+                var result_display = Diagnostics {};
+                if append_method_result(checker, source, result, result_display) {
+                    display.text.append(result_display.text);
+                    return true;
+                }
+            }
+        }
         if types == TYPE_UNKNOWN && method.method_body < checker.arrow_return_types.len {
             types = checker.arrow_return_types[method.method_body].types;
         }
@@ -4924,8 +5029,9 @@ recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], 
         let name = object_member_name(source, member.token);
         if object_literal_property(source, expressions, object.left, name) != member.left { return false; }
         display.text.push(' ');
-        if methods && expressions[member.left].kind == ExpressionKind.ObjectMethod {
-            if !append_literal_method(checker, source, member.left, member.left == circular_method, display) { return false; }
+        if methods && (expressions[member.left].kind == ExpressionKind.ObjectMethod ||
+                       expressions[member.left].kind == ExpressionKind.Arrow) {
+            if !append_literal_method(checker, source, object.left, member, member.left == circular_method, display) { return false; }
             display.text.push(';');
             next = member.right;
             count += 1;
@@ -35605,9 +35711,15 @@ fn literal_receiver_access(checker: Checker&, source: const u8[:], input: i64) -
         index = ungroup(expressions, index);
         let node .= expressions[index];
         if node.kind == ExpressionKind.Call { call = index; }
-        else if node.kind == ExpressionKind.Object {
-            if node.left < 0 { break; }
-            index = expressions[node.left].alternate;
+        else if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array {
+            var field = node.left;
+            index = -1;
+            while field >= 0 {
+                let entry .= expressions[field];
+                if entry.alternate >= 0 { index = entry.alternate; break; }
+                if entry.left >= 0 && expressions[entry.left].kind != ExpressionKind.Leaf { index = entry.left; break; }
+                field = entry.right;
+            }
             continue;
         } else if node.kind == ExpressionKind.Property || node.kind == ExpressionKind.Element {
             let receiver = ungroup(expressions, node.left);
@@ -35621,8 +35733,12 @@ fn literal_receiver_access(checker: Checker&, source: const u8[:], input: i64) -
                 }
                 break;
             }
+        } else if node.kind == ExpressionKind.Binary && expressions[node.left].kind == ExpressionKind.Leaf {
+            index = node.right;
+            continue;
         } else if node.kind != ExpressionKind.Binary && node.kind != ExpressionKind.Conditional &&
-                  node.kind != ExpressionKind.Unary && node.kind != ExpressionKind.NonNullAssertion { break; }
+                  node.kind != ExpressionKind.TypeAssertion && node.kind != ExpressionKind.Unary &&
+                  node.kind != ExpressionKind.NonNullAssertion { break; }
         index = node.left;
     }
     return -1, -1;
@@ -35667,11 +35783,20 @@ recursive fn check_receiver_statements(checker: Checker&, source: const u8[:], p
         let name = object_member_name(source, token);
         if object_prototype_property(name) { continue; }
         let target = object_literal_property(source, expressions, expressions[literal].left, name);
-        let self_call = target == index && call >= 0 && ungroup(expressions, expressions[call].left) == access;
+        let callee = if call < 0 { -1 } else { ungroup(expressions, expressions[call].left) };
+        let self_call = target == index && callee == access;
+        let indirect_call = target == index && callee >= 0 && expressions[callee].kind == ExpressionKind.Property &&
+                            expressions[callee].left == access && (spells(source, expressions[callee].token, "call") ||
+                            spells(source, expressions[callee].token, "apply"));
         let inferred = item.kind == StatementKind.Return && method.type_start == method.type_end;
+        var sibling_cycle = false;
+        if inferred && target >= 0 && target != index && expressions[target].kind == ExpressionKind.ObjectMethod {
+            let _, recursive_result = receiver_result(checker, source, expressions[literal].left, index);
+            sibling_cycle = recursive_result;
+        }
         // TypeScript resolves a missing property against the inferred receiver.
         // Resolving that receiver can itself request the pending return type.
-        let cycle = inferred && (self_call || (target == index && method.accessor == 'g') ||
+        let cycle = inferred && (self_call || indirect_call || sibling_cycle || (target == index && method.accessor == 'g') ||
                     (target < 0 && (checker.typescript || indexed) && call < 0));
         if target < 0 {
             if indexed && !checker.no_implicit_any { continue; }
