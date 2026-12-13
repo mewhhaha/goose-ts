@@ -5616,12 +5616,12 @@ fn property_utility_operand(checker: Checker&, source: const u8[:], span: Span,
 }
 
 fn projected_property_receiver(checker: Checker&, source: const u8[:], start: i64, end: i64,
-                               property: const u8[:]) -> Span {
+                               property: const u8[:], allow_partial: bool = false) -> Span {
     let empty = Span { start: 0, end: 0 };
     var span = contextual_type_span(checker, source, start, end);
     var remaining = checker.type_members.len;
     while span.start < span.end && remaining > 0 {
-        let operand = property_utility_operand(checker, source, span);
+        let operand = property_utility_operand(checker, source, span, allow_partial);
         if operand.start >= operand.end { return span; }
         if operand.end < span.end {
             let keys = contextual_type_span(checker, source, operand.end, span.end);
@@ -9515,7 +9515,10 @@ recursive fn common_array_property(checker: Checker&, source: const u8[:], decla
 fn annotated_imported_properties(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                  expressions: const Expression[:], owner: i64, receiver: i64, property: const u8[:]) -> Span {
     let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, receiver);
-    let span = projected_property_receiver(checker, source, first, last, property);
+    let annotation = contextual_type_span(checker, source, first, last);
+    let defined = nonnull_union_constituent(checker, source, annotation);
+    let base = if defined.start < defined.end { defined } else { annotation };
+    let span = projected_property_receiver(checker, source, base.start, base.end, property, true);
     return imported_type_reference(checker, source, span, true).properties;
 }
 
@@ -9568,7 +9571,7 @@ recursive fn imported_annotated_expression(checker: Checker&, source: const u8[:
     }
     if member_fields.start == member_fields.end && selected.len > 0 &&
        span.start < span.end && checker.type_members[span.start].kind == TypeSyntaxKind.Generic {
-        let base = projected_property_receiver(checker, source, span.start, span.end, selected);
+        let base = projected_property_receiver(checker, source, span.start, span.end, selected, true);
         let filter = object_discriminant_filter(checker, source, base);
         if filter.base.start < filter.base.end {
             let fields = imported_type_reference(checker, source, filter.base).properties;

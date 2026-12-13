@@ -13,6 +13,23 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nullable_imported_property_projection": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "models.ts": "export interface Provider { models: { name: string }[]; driver: string }\n",
+            "main.ts": """\
+import type { Provider } from './models';
+function check(input: { provider?: Pick<Provider, "driver" | "models"> | null | undefined },
+               partial: Partial<Provider>, nested: { provider: Partial<Provider> }) {
+  input.provider?.models.find(model => { const bad: number = model.name; return false; });
+  partial.models?.map(model => { const bad: boolean = model.name; });
+  nested.provider.models?.map(model => { const ok: string = model.name; });
+}
+""",
+        },
+    ),
     "callable_import_array_results": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
