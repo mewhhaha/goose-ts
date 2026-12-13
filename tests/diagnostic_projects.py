@@ -6566,6 +6566,25 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "exported_filtered_rows": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "service.ts": """\
+type Row = { id: number };
+declare const all: readonly Row[];
+export function read() {
+    const rows = all.filter(row => row.id > 0);
+    return { rows };
+}
+""",
+            "main.ts": """\
+import { read } from "./service";
+read().rows.map(row => { const bad: string = row.id; });
+""",
+        },
+    ),
     "spread_array_results": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

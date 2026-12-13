@@ -5483,6 +5483,13 @@ recursive fn array_callback_element_annotation(checker: Checker&, source: const 
                 if known && marker.kind != TypeSyntaxKind.Predicate && value.type_arguments == 0 {
                     return array_callback_element_annotation(checker, source, declarations, expressions, owner, callee.left, limit);
                 }
+            } else if typed && value.type_arguments == 0 {
+                // Keep a single object element through an unannotated filter.
+                // A predicate inferred from its body can narrow a union.
+                let element = array_callback_element_annotation(checker, source, declarations, expressions, owner, callee.left, limit);
+                let shape = contextual_type_span(checker, source, element.start, element.end);
+                if shape.start < shape.end && checker.type_members[shape.start].end == shape.end &&
+                   checker.type_members[shape.start].kind == TypeSyntaxKind.Object { return element; }
             }
         }
         let factory, invoked = inferred_generic_argument(checker, source, declarations, expressions, owner, value);
