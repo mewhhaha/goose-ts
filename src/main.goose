@@ -42724,7 +42724,7 @@ fn publish_literal_element_properties(program: Program&, checker: Checker&, sour
     return Span { start: start, end: program.binding_properties.len };
 }
 
-fn publish_inferred_object_properties(program: Program&, checker: Checker&, file_id: i64,
+recursive fn publish_inferred_object_properties(program: Program&, checker: Checker&, file_id: i64,
                                      source: const u8[:], owner: i64, result: i64, member: ModuleExport&, methods_only: bool = false) {
     if result < 0 { return; }
     let declarations = checker.declarations;
@@ -42736,6 +42736,15 @@ fn publish_inferred_object_properties(program: Program&, checker: Checker&, file
         index = initializer;
     }
     if !methods_only && expressions[index].kind == ExpressionKind.Call {
+        let callback, returned = inferred_factory_expression(checker, source, declarations, expressions, owner, expressions[index]);
+        if returned >= 0 && expressions[ungroup(expressions, returned)].kind == ExpressionKind.Object {
+            let arrow .= expressions[callback];
+            checker.arrow_scopes.push(ArrowScope { owner: owner, expression: callback,
+                first_parameter: arrow.right, self_name: arrow.alternate, immediately_called: false });
+            publish_inferred_object_properties(program, checker, file_id, source, owner, returned, member);
+            checker.arrow_scopes.pop();
+            return;
+        }
         let reader .= imported_value_member(checker, source, declarations, expressions, owner, expressions[index].left);
         let annotation = read_carrier_payload(checker, source, expressions, owner, expressions[index], reader).annotation;
         if annotation.start < annotation.end {

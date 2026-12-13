@@ -6566,6 +6566,29 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "exported_factory_object": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "service.ts": """\
+declare function memo<T>(factory: () => T, deps: readonly unknown[]): T;
+declare const rows: readonly { id: number }[];
+export function read() {
+    return memo(() => ({ rows }), [rows]);
+}
+export const select = () => memo(() => {
+    const labels = ["a", "b"];
+    return { labels };
+}, []);
+""",
+            "main.ts": """\
+import { read, select } from "./service";
+read().rows.map(row => { const bad: string = row.id; });
+select().labels.forEach(label => { const bad: number = label; });
+""",
+        },
+    ),
     "generic_callback_method_results": strict_project("""\
 interface Chain<T> {
     then<U>(fn: (value: T) => Chain<U>): Chain<U>;
