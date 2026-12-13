@@ -222,7 +222,10 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
     var common: u8[>..<] = [];
     var at = annotation.start;
     while at < annotation.end {
-        let part .= nodes[at];
+        var part = nodes[at];
+        let projected = part.kind == TypeSyntaxKind.Object && part.end > annotation.end &&
+                        part.base_end == annotation.end && nodes[part.base_end].kind == TypeSyntaxKind.ArraySuffix;
+        if projected { part.end = annotation.end; }
         if part.intersection || part.keyof || part.end <= at || part.end > annotation.end { return false; }
         let span = Span { start: at, end: part.end };
         if filter_index >= 0 {
@@ -282,6 +285,10 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
         if count > 0 { display.text.append(" | "); }
         let begin = display.text.len;
         if part.kind == TypeSyntaxKind.Name && part.end == at + 1 { display.text.append(type_name); }
+        else if projected {
+            if !append_jsx_object_annotation(checker, source, checker.declarations,
+                                              Span { start: at + 1, end: part.end }, display, 24) { return false; }
+        }
         else if !append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) { return false; }
         if absent && missing.end == 0 {
             missing = Span { start: begin, end: display.text.len };

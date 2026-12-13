@@ -16963,6 +16963,93 @@ fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, 
     return Span { start: index + 1, end: parameter.base_end };
 }
 
+// In a curried call like map(f) assigned to (xs: string[]) => number[],
+// the returned arrow's xs: T[] supplies T before we check f.
+fn returned_arrow_input(checker: Checker&, source: const u8[:], target: i64, expected: Span,
+                         generics: Span, ordinal: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if target < 0 || expected.start >= expected.end { return empty; }
+    let signature = callable_annotation(checker, source, expected.start, expected.end);
+    if signature.parameters.start >= signature.parameters.end { return empty; }
+    let returned = sole_return_expression(checker, checker.expressions[target]);
+    if returned < 0 { return empty; }
+    let arrow .= checker.expressions[ungroup(checker.expressions, returned)];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generic_start < arrow.generic_end { return empty; }
+    let nodes = checker.type_members;
+    var actual = runtime_arrow_parameters(source, checker.expressions, arrow.right);
+    var index = first_contextual_parameter(checker, source, signature.parameters.start);
+    while actual >= 0 && index < signature.parameters.end {
+        let input .= checker.expressions[actual];
+        let parameter .= nodes[index];
+        if input.rest || parameter.rest { break; }
+        let template = Span { start: input.left, end: input.alternate };
+        if type_parameter_index(source, nodes, generics, template) == ordinal {
+            return Span { start: index + 1, end: parameter.end };
+        }
+        if template.start < template.end {
+            let element = array_element_annotation(checker, source, template.start, template.end);
+            if type_parameter_index(source, nodes, generics, element) == ordinal {
+                return array_element_annotation(checker, source, index + 1, parameter.end);
+            }
+        }
+        actual = input.right;
+        index = parameter.end;
+    }
+    return empty;
+}
+
+// Instantiate callback inputs for a generic arrow when ordinary contextual
+// typing would expose the callee's type parameters in the caller's scope.
+fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: const Expression&,
+                              generics: Span, formal: Span, argument: i64, target: i64, expected: Span) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    if call.type_arguments == 0 && call.alternate != 1 { return empty; }
+    let signature = contextual_callable_span(checker, source, formal.start, formal.end);
+    if signature.start + 1 >= signature.end { return empty; }
+    let nodes = checker.type_members;
+    let first = first_contextual_parameter(checker, source, signature.start + 1);
+    var next = first;
+    var input = checker.expressions[argument].right;
+    var substituted = false;
+    while next < signature.end && nodes[next].kind == TypeSyntaxKind.SignatureParameter {
+        let parameter .= nodes[next];
+        if parameter.rest { return empty; }
+        let annotation = Span { start: next + 1, end: parameter.end };
+        if type_parameter_index(source, nodes, generics, annotation) >= 0 {
+            substituted = true;
+        } else if annotation_mentions_parameters(checker, source, annotation, generics) { return empty; }
+        if input >= 0 { input = checker.expressions[input].right; }
+        next = parameter.end;
+    }
+    if !substituted || input >= 0 { return empty; }
+    let start = checker.imported_context_types.len;
+    var index = first;
+    while index < next {
+        let parameter .= nodes[index];
+        var annotation = Span { start: index + 1, end: parameter.end };
+        let ordinal = type_parameter_index(source, nodes, generics, annotation);
+        if ordinal >= 0 {
+            var variable = generics.start;
+            for previous in ordinal { variable = nodes[variable].end; }
+            let entry .= nodes[variable];
+            let inferred = returned_arrow_input(checker, source, target, expected, generics, ordinal);
+            annotation = if call.type_arguments == 0 && inferred.start < inferred.end { inferred }
+            else if call.type_arguments == 0 && entry.base_end < entry.end {
+                Span { start: entry.base_end, end: entry.end }
+            } else { call_parameter_bound(checker, source, generics, call, annotation) };
+        }
+        let slot = checker.imported_context_types.len;
+        var value = CallbackParameter { unknown_type: true };
+        if annotation.start < annotation.end {
+            set_callback_annotation(checker, source, annotation, value, parameter.optional);
+            if !parameter.optional { insert(checker.callback_type_arguments, slot, annotation); }
+        }
+        checker.imported_context_types.push(value);
+        index = parameter.end;
+    }
+    return Span { start: start, end: checker.imported_context_types.len };
+}
+
 fn check_object_constraint(checker: Checker&, source: const u8[:], path: const u8[:],
                            first: i64, last: i64, argument: const TypeSyntax&) -> bool {
     if last != first + 1 || argument.kind != TypeSyntaxKind.Name || argument.keyof || argument.base_end != argument.end { return false; }
@@ -18457,7 +18544,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
                         pipeline_input: const PipelineInput& = EMPTY_PIPELINE_INPUT,
                         forwarded_annotation: Span = Span { start: 0, end: 0 },
-                        forwarded_callback: Span = Span { start: -1, end: -1 }) -> u8 {
+                        forwarded_callback: Span = Span { start: -1, end: -1 },
+                        expected_result: Span = Span { start: 0, end: 0 }) -> u8 {
     var callee_index = call.left;
     var callee .= expressions[callee_index];
     while callee.kind == ExpressionKind.Group || callee.kind == ExpressionKind.NonNullAssertion {
@@ -18792,6 +18880,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var annotation_parameter = -1;
     var annotation_end = 0;
     var arrow_parameter_index = -1;
+    var arrow_target = -1;
     var arrow_generic = Span { start: 0, end: 0 };
     var minimum_arrow_types = 0;
     var return_argument = -1;
@@ -19037,6 +19126,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let inferred = arrow_call_signature(checker, source, declarations, expressions, arrow);
             if inferred.known {
                 arrow_signature_known = true;
+                arrow_target = target;
                 arrow_generic = Span { start: arrow.generic_start, end: arrow.generic_end };
                 generic_count = inferred.type_count;
                 minimum_arrow_types = inferred.minimum_types;
@@ -19656,6 +19746,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if bound.start < bound.end {
                         input_context = bound;
                         if call.type_arguments == 0 { input_types.constraint = bound; }
+                    } else if arrow_signature_known && kind == ExpressionKind.Arrow &&
+                              context.start == context.end && imported_context.start < 0 && array_context.parameters == 0 {
+                        imported_context = instantiate_arrow_callback(checker, source, call, arrow_generic, parameter,
+                                                                      ungroup(expressions, argument.left), arrow_target, expected_result);
+                        if imported_context.start >= 0 { input_types.declared_callback = true; }
                     }
                 }
             }
@@ -22725,7 +22820,12 @@ fn materialize_callback_context(checker: Checker&, signature: Span) -> Span {
 fn set_callback_annotation(checker: Checker&, source: const u8[:], annotation: Span, parameter: CallbackParameter&,
                            optional: bool = false) {
     let declarations = checker.declarations;
-    let types = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
+    // A projected element of T[] shares its head node with the array.
+    let types = if annotation.start < annotation.end && checker.type_members[annotation.start].end > annotation.end {
+        var element = checker.type_members[annotation.start];
+        element.end = annotation.end;
+        resolve_annotation_member(checker, source, declarations, checker.type_members, element, annotation.start + 1)
+    } else { resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end) };
     let array = array_annotation_shape(checker, source, declarations, annotation.start, annotation.end);
     let imported .= imported_type_reference(checker, source, annotation);
     parameter.properties = imported.properties;
@@ -26552,7 +26652,8 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
             return check_call(checker, source, path, declarations, expressions, owner, expression, report, false,
                               EMPTY_PIPELINE_INPUT, context, imported_context);
         }
-        return check_call(checker, source, path, declarations, expressions, owner, expression, report, false);
+        return check_call(checker, source, path, declarations, expressions, owner, expression, report, false,
+                          EMPTY_PIPELINE_INPUT, Span { start: 0, end: 0 }, Span { start: -1, end: -1 }, context);
     }
     return check_compound_expression(checker, source, path, declarations, expressions, owner, index, report, context,
                                      array_context, imported_context, imported_object, contextual_types, object_member, array_elements);

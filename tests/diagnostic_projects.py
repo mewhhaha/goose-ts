@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "curried_array_callback_inputs": strict_project("""\
+const make = <T,>(f: (x: T) => unknown) => (xs: T[]) => xs.map(f);
+const a: (xs: string[]) => unknown[] = make(x => x.length);
+const b: (xs: number[]) => unknown[] = make(x => { const wrong: boolean = x; });
+const c: (xs: { key: string }[]) => unknown[] = make(x => x.missing);
+"""),
+    "generic_arrow_callback_inputs": strict_project("""\
+const apply = <T extends { key: string }, R>(fn: (item: T) => R) => fn;
+apply(item => item.key);
+apply(item => { const wrong: number = item.key; });
+const run = <T,>(fn: (item: T) => void) => fn;
+run<number>(value => { const wrong: string = value; });
+run<{ key: string }>(item => { const wrong: boolean = item.key; });
+"""),
     "reserved_after_trailing_comma": strict_project("""\
 var a,
 return;
