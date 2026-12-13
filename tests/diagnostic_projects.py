@@ -13,6 +13,21 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "switch_clause_recovery": strict_project(
+        """\
+switch (n) { case 1 break; default break; }
+switch (n) { run(); case 1: break; }
+function f() { switch (n) { class Nested {}
+"""
+    ),
+    "class_initializer_block_recovery": strict_project(
+        """\
+class C {
+    field = 1
+    [next]() { return 1; }
+}
+"""
+    ),
     "decorated_expression_recovery": strict_project(
         """\
 declare function dec<T>(target: T): T;

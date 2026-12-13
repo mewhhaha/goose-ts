@@ -2374,7 +2374,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 else { parser.expressions[tail].right = next; }
                 tail = next;
                 count += 1;
-                if minimum == PRECEDENCE_DECORATOR && spells(source, parser.current, ":") {
+                if spells(source, parser.current, ":") && scan(source, parser.current.end).kind == TokenKind.Identifier {
                     recover_syntax(parser, "TS1005: ',' expected.");
                     advance(parser, source);
                     continue;
@@ -4164,6 +4164,17 @@ fn block_namespace(source: const u8[:], token: Token) -> bool {
 recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool = false, class_body: bool = false,
                              namespace_block: bool = false) -> i64 {
     let token = parser.current;
+    // A switch consumes its own labels before entering parse_statement.
+    // A stray case keyword leaves the expression for statement recovery.
+    if spells(source, token, "case") {
+        recover_syntax(parser, "TS1128: Declaration or statement expected.");
+        advance(parser, source);
+        if spells(source, parser.current, ":") || spells(source, parser.current, "=") {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            advance(parser, source);
+        }
+        return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+    }
     if token.escaped && (spells(source, token, "if") || spells(source, token, "while") ||
        spells(source, token, "for") || spells(source, token, "do") || spells(source, token, "return") ||
        spells(source, token, "switch") || spells(source, token, "try") || spells(source, token, "throw") ||
@@ -4564,6 +4575,17 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         var first = -1;
         var last = -1;
         while !spells(source, parser.current, "}") {
+            if parser.current.kind == TokenKind.End {
+                recover_syntax(parser, "TS1005: '}' expected.");
+                break;
+            }
+            if !spells(source, parser.current, "case") && !spells(source, parser.current, "default") {
+                recover_syntax(parser, "TS1130: 'case' or 'default' expected.");
+                // Discard stray separators, but let the enclosing block
+                // resume at a statement outside the switch's clause list.
+                if spells(source, parser.current, ";") { advance(parser, source); continue; }
+                break;
+            }
             let label = advance(parser, source);
             if label.escaped {
                 parser.recovered.push(ParseIssue { start: label.start, message: "TS1260: Keywords cannot contain escape characters." });
@@ -4575,12 +4597,13 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                     test = parse_sequence(parser, source);
                     if test < 0 { return -1; }
                 }
-            } else if !spells(source, label, "default") { return -1; }
-            if !spells(source, parser.current, ":") { return -1; }
-            advance(parser, source);
+            }
+            if spells(source, parser.current, ":") { advance(parser, source); }
+            else { recover_syntax(parser, "TS1005: ':' expected."); }
             var head = -1;
             var tail = -1;
-            while !spells(source, parser.current, "}") && !spells(source, parser.current, "case") &&
+            while parser.current.kind != TokenKind.End &&
+                  !spells(source, parser.current, "}") && !spells(source, parser.current, "case") &&
                   !spells(source, parser.current, "default") {
                 let child = parse_statement(parser, source);
                 if child < 0 { return -1; }
@@ -4595,7 +4618,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             else { parser.statements[last].next = clause; }
             last = clause;
         }
-        let close = advance(parser, source);
+        let close = if spells(source, parser.current, "}") { advance(parser, source) } else { parser.current };
         return add_statement(parser, Statement {
             kind: StatementKind.Switch, token: token, expression: subject, child: first, scope_end: close.end,
         });
@@ -5960,6 +5983,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             advance(parser, source);
             continue;
         }
+        if spells(source, parser.current, "{") {
+            recover_syntax(parser, "TS1068: Unexpected token. A constructor, method, accessor, or property was expected.");
+            return true;
+        }
         let declaration_keyword = spells(source, parser.current, "class") || spells(source, parser.current, "enum") ||
                                   spells(source, parser.current, "var") || spells(source, parser.current, "function");
         let block_keyword = spells(source, parser.current, "try") || spells(source, parser.current, "do");
@@ -6212,10 +6239,11 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     } else if member.initializer >= 0 && spells(source, parser.current, ":") {
                         recover_syntax(parser, "TS1005: ';' expected.");
                         advance(parser, source);
-                    } else if valid_method_name(source, parser.current) {
+                    } else if valid_method_name(source, parser.current) || spells(source, parser.current, "{") {
                         recover_syntax(parser, if member.initializer < 0 && member.type_end > member.type_start {
                             "TS1442: Expected '=' for property initializer."
                         } else { "TS1005: ';' expected." });
+                        if spells(source, parser.current, "{") { return true; }
                     } else { return false; }
                 }
             }
