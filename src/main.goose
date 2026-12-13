@@ -1001,6 +1001,7 @@ struct InferenceArgument {
 
 struct ContextualTypeArguments {
     pipeline_element: Span = Span { start: 0, end: 0 },
+    inferred_element: Span = Span { start: 0, end: 0 },
     constraint: Span = Span { start: 0, end: 0 },
     callback_argument: i64 = -1,
     callback_local: i64 = -1,
@@ -18656,7 +18657,7 @@ fn annotated_callback_input(checker: Checker&, source: const u8[:], first: i64, 
                              generics: Span, ordinal: i64) -> Span {
     var index = first;
     var input = checker.expressions[argument].right;
-    while index < end && input >= 0 {
+    while index < end && input >= 0 && checker.type_members[index].kind == TypeSyntaxKind.SignatureParameter {
         let parameter .= checker.type_members[index];
         let actual .= checker.expressions[input];
         let annotation = Span { start: index + 1, end: parameter.end };
@@ -18668,6 +18669,25 @@ fn annotated_callback_input(checker: Checker&, source: const u8[:], first: i64, 
         input = actual.right;
     }
     return Span { start: 0, end: 0 };
+}
+
+// An explicit callback parameter fixes T before the sibling T[] argument
+// is checked, irrespective of argument order.
+fn callback_element_context(checker: Checker&, source: const u8[:], call: const Expression&, start: i64,
+                            generics: Span, context: Span, index: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if context.start >= context.end { return empty; }
+    let other = if index == 0 { 1 } else { 0 };
+    let argument = pipeline_argument(checker.expressions, call, other as i32);
+    if argument < 0 || checker.expressions[argument].kind != ExpressionKind.Arrow { return empty; }
+    let element = array_element_annotation(checker, source, context.start, context.end);
+    let ordinal = type_parameter_index(source, checker.type_members, generics, element);
+    if ordinal < 0 { return empty; }
+    let callback .= checker.parameters[start + other];
+    let signature = contextual_callable_span(checker, source, callback.type_start, callback.type_end);
+    if signature.start + 1 >= signature.end { return empty; }
+    let first = first_contextual_parameter(checker, source, signature.start + 1);
+    return annotated_callback_input(checker, source, first, signature.end, argument, generics, ordinal);
 }
 
 // A callback can come before the argument that supplies its parameter
@@ -22167,6 +22187,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                             array_context, imported_context);
         }
         contextual_types.pipeline_element = Span { start: 0, end: 0 };
+        contextual_types.inferred_element = if report && local_generic && local_signature && !local_overload &&
+            !call.construct && !call.spread_arguments && !rest_parameter && call.type_arguments == 0 &&
+            parameter_start >= 0 && call.alternate == 2 && call.alternate <= parameter_count {
+            callback_element_context(checker, source, call, parameter_start, arrow_generic, context, index)
+        } else { Span { start: 0, end: 0 } };
         contextual_types.pipeline_receiver = -1;
         if index == callback.index {
             context = Span { start: 0, end: 0 };
@@ -22400,7 +22425,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                             }
                         }
                     }
-                    check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
+                    check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true,
+                                           contextual_types.inferred_element);
                     check_signature_assignment(checker, source, path, owner, context, argument.left, actual, argument.token.start, true);
                     if actual == TYPE_UNKNOWN && local_signature {
                         let parameter .= checker.parameters[parameter_start + index];
@@ -26897,7 +26923,13 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         let item, _ = iterated_element_annotation(checker, source, declarations, context, false);
         let yielded = if delegated { generator_channels(checker, source, context).yielded } else { item };
         iterable = yielded.start < yielded.end;
-        if expression.kind == ExpressionKind.Array { element = yielded; }
+        if expression.kind == ExpressionKind.Array {
+            let inferred = contextual_types.inferred_element;
+            element = if inferred.start < inferred.end && contextual_types.callback_argument >= 0 &&
+                         expressions[contextual_types.callback_argument].token.start == expression.token.start {
+                inferred
+            } else { yielded };
+        }
     }
     let any_elements = element.start < element.end && array_infers_any(checker, source, owner, expression.left);
     var tuple = Span { start: 0, end: 0 };

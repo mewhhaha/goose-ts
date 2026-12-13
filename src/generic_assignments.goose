@@ -3749,14 +3749,18 @@ fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8
 }
 
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          context: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
+                          context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
+                          inferred_element: Span = Span { start: 0, end: 0 }) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
     let array .= checker.expressions[ungroup(checker.expressions, value)];
     if array.kind == ExpressionKind.Array && only_iterator_spreads(checker, source, array.left) &&
        check_iterator_array(checker, source, path, owner, context, array.left, offset, argument) { return true; }
     if actual == TYPE_UNKNOWN && checker.type_members[context.start].kind == TypeSyntaxKind.Generic &&
        check_collection_instance(checker, source, path, owner, context, value, offset, argument) { return true; }
-    let target = assignment_array_type(checker, source, context.start, context.end);
+    let target = if inferred_element.start < inferred_element.end {
+        let expected = assignment_array_type(checker, source, inferred_element.start, inferred_element.end);
+        AssignmentArray { array: true, types: if expected.array { TYPE_UNKNOWN } else { expected.types } }
+    } else { assignment_array_type(checker, source, context.start, context.end) };
     if array.kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN &&
        check_tuple_assignment(checker, source, path, owner, context, target,
                               ungroup(checker.expressions, value), offset, argument) { return true; }
