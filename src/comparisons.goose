@@ -433,6 +433,68 @@ fn switch_literal(checker: Checker&, source: const u8[:], owner: i64, input: i64
     return comparison_literal(checker, source, owner, input, annotation, display);
 }
 
+fn remaining_enum_cases(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                        statement: const Statement&) -> i64, u8 {
+    if !checker.has_enum_bindings || checker.type_owner < 0 { return -1, 0; }
+    let target = ungroup(expressions, statement.expression);
+    if expressions[target].kind != ExpressionKind.Leaf || expressions[target].token.kind != TokenKind.Identifier { return -1, 0; }
+    let annotation = literal_reference_annotation(checker, source, checker.type_owner, target);
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    let part = nonnull_union_constituent(checker, source, span);
+    let expected = enum_annotation_reference(checker, source, if part.start < part.end { part } else { annotation });
+    let definition = get(checker.enum_definitions, expected.origin);
+    if definition == null || definition.members.end <= definition.members.start ||
+       definition.members.end - definition.members.start > 63 { return -1, 0; }
+    var nullish: u8 = 0;
+    if checker.strict_null_checks {
+        nullish = annotation_nullish_type(checker, source, span.start, span.end);
+        let slot = flow_slot(checker, source, checker.declarations[checker.type_owner], expressions, target) - checker.locals.len;
+        if slot >= 0 && slot < checker.parameters.len && checker.parameters[slot].optional { nullish |= TYPE_UNDEFINED; }
+    }
+    var remaining = 0;
+    for i in definition.members.start..definition.members.end {
+        if accepts_enum_member(checker, source, expected, i) {
+            remaining |= (1 as i64) << (i - definition.members.start);
+        }
+    }
+    var clause = statement.child;
+    while clause >= 0 {
+        let branch .= checker.statements[clause];
+        clause = branch.next;
+        if branch.expression < 0 { continue; }
+        let label = ungroup(expressions, branch.expression);
+        if expressions[label].kind == ExpressionKind.Leaf {
+            if spells(source, expressions[label].token, "null") { nullish &= ~TYPE_NULL; }
+            if undefined_guard(checker, source, checker.declarations[checker.type_owner], expressions, label) { nullish &= ~TYPE_UNDEFINED; }
+        }
+        if expressions[label].kind != ExpressionKind.Property && expressions[label].kind != ExpressionKind.Element { continue; }
+        let item = enum_member_reference(checker, source, expressions, checker.type_owner, label);
+        if !item.found || item.reverse || item.origin != expected.origin { continue; }
+        for i in definition.members.start..definition.members.end {
+            let value = checker.enum_values[i].value;
+            if item.member == i || (value.known && item.value.known && equal_enum_constants(checker, value, item.value)) {
+                remaining &= ~((1 as i64) << (i - definition.members.start));
+            }
+        }
+    }
+    return remaining, nullish;
+}
+
+fn narrow_enum_remainder(checker: Checker&, source: const u8[:], function: const Declaration&,
+                         expressions: const Expression[:], target: i64, remaining: i64, nullish: u8) {
+    if checker.flow_facts.len == 0 { return; }
+    let slot = flow_slot(checker, source, function, expressions, target);
+    if slot < 0 { return; }
+    var fact = checker.flow_facts[slot];
+    let index = checker.flow_values.len;
+    let mask = if remaining != 0 { (TYPE_ALL & ~TYPE_NULLISH) | nullish }
+               else if nullish != 0 { nullish } else { TYPE_NEVER };
+    checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value,
+        enum_remaining: remaining, mask: mask });
+    fact.value = index;
+    write_flow(checker, slot, fact);
+}
+
 fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                      input: i64, label: i64, target: u8, actual: u8) {
     let expressions = checker.expressions;
@@ -455,6 +517,22 @@ fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], 
     }
     var expected = Diagnostics {};
     var supplied = Diagnostics {};
+    if checker.has_enum_bindings && annotation.start < annotation.end &&
+       (branch.kind == ExpressionKind.Property || branch.kind == ExpressionKind.Element) {
+        let subject = enum_annotation_reference(checker, source, annotation);
+        let item = enum_member_reference(checker, source, expressions, owner, ungroup(expressions, label));
+        let definition = get(checker.enum_definitions, subject.origin);
+        if definition != null && item.found && !item.reverse && item.origin == subject.origin {
+            if accepts_enum_member(checker, source, subject, item.member) { return; }
+            if subject.found { append_enum_choice(checker, definition, subject.member, expected.text); }
+            else { append_enum_union(checker, source, definition, subject, expected.text); }
+            append_enum_choice(checker, definition, item.member, supplied.text);
+            seek_diagnostic(checker, source, expression_start(expressions, label));
+            report_incomparable_case(checker.diagnostics, path, checker.position, supplied.text, expected.text);
+            checker.failed = true;
+            return;
+        }
+    }
     let fixed = switch_literal(checker, source, owner, input, annotation, expected);
     let literal = switch_literal(checker, source, owner, label, empty, supplied);
     if constructor {

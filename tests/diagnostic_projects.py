@@ -3273,6 +3273,74 @@ function check(state: unknown, final: Final) {
     }
 }
 """),
+    "enum_overload_selection": strict_project("""\
+enum Choice { Yes, No, Maybe }
+declare function read(x: Choice.Yes): string;
+declare function read(x: Choice.No): boolean;
+declare function read(x: Choice): number;
+function check(x: Choice, pair: Choice.Yes | Choice.No) {
+    let yes: string = read(Choice.Yes);
+    let no: boolean = read(Choice.No);
+    let anyChoice: number = read(x);
+    let either: number = read(pair);
+    let wrong: string = read(Choice.No);
+}
+"""),
+    "enum_switch_exhaustiveness": strict_project("""\
+enum Kind { Start, End, Unknown }
+type Known = Kind.Start | Kind.End;
+declare function unreachable(value: never): never;
+function complete(kind: Known): string {
+    switch (kind) {
+        case Kind.Start: return "start";
+        case Kind.End: return "end";
+    }
+    return unreachable(kind);
+}
+function incomplete(kind: Kind): string {
+    switch (kind) {
+        case Kind.Start: return "start";
+        default: return unreachable(kind);
+    }
+}
+function extra(kind: Known): number {
+    switch (kind) {
+        case Kind.Start: return 0;
+        case Kind.Unknown: return 1;
+    }
+    return unreachable(kind);
+}
+"""),
+    "enum_switch_optional_input": strict_project("""\
+enum Tag { A = "a", B = "b" }
+declare function reject(value: never): never;
+function optional(tag?: Tag): number {
+    switch (tag) {
+        case Tag.A: return 0;
+        case Tag.B: return 1;
+    }
+}
+function explicit(tag: Tag | undefined): number {
+    switch (tag) {
+        case Tag.A: return 0;
+        default: return reject(tag);
+    }
+}
+"""),
+    "enum_argument_mismatches": strict_project("""\
+enum Kind { A, B, C }
+enum Other { A, B }
+type Pair = Kind.A | Kind.B;
+declare function pair(value: Pair): void;
+declare function first(value: Kind.A): void;
+declare const item: Pair;
+first(item);
+first(Kind.B);
+pair(Kind.C);
+pair(Other.A);
+pair(0);
+pair(3);
+"""),
     "enum_member_assignment_flow": strict_project("""\
 enum Status { Waiting, Ready }
 enum Phase { Waiting, Ready }
