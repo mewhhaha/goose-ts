@@ -18463,6 +18463,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     let signature_known = parameter_start >= 0 || annotation_parameter >= 0 || arrow_signature_known || map_signature ||
                           conversion_parameter != TYPE_UNKNOWN;
+    var insertion = TYPE_UNKNOWN;
+    if !signature_known && !handled_callee && !call.construct && call.type_arguments == 0 &&
+       callee.kind == ExpressionKind.Property && (checker.libraries & LIB_ES5) != 0 &&
+       (spells(source, token, "push") || spells(source, token, "unshift")) && !augmented_array(checker) {
+        let array = primitive_array_input(checker, source, owner, callee.left);
+        if array.array && !array.frozen {
+            result = TYPE_NUMBER;
+            insertion = array.types;
+        }
+    }
     if !signature_known && !handled_callee && !call.construct && call.type_arguments == 0 &&
        callee.kind == ExpressionKind.Property && (checker.libraries & LIB_ES5) != 0 &&
        contains_sorted_name("abs acos asin atan atan2 ceil cos exp floor log max min pow random round sin sqrt tan",
@@ -18980,6 +18990,21 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
+        if report && insertion != TYPE_UNKNOWN {
+            let spread = spells(source, argument.token, "...");
+            let supplied = if spread { primitive_array_input(checker, source, owner, argument.left).types } else { actual };
+            if supplied != TYPE_UNKNOWN && !assignable(supplied, insertion, checker.strict_null_checks) {
+                var display = Diagnostics {};
+                if !spread {
+                    if insertion == TYPE_NEVER { append_argument_literal(checker, source, owner, argument.left, supplied, display); }
+                    else { argument_literal_display(checker, source, owner, argument.left, supplied, insertion, display); }
+                }
+                seek_diagnostic(checker, source, argument.token.start);
+                report_argument_type(checker.diagnostics, path, checker.position, supplied, insertion, display.text);
+                checker.failed = true;
+                insertion = TYPE_UNKNOWN;
+            }
+        }
         if report && overload >= 0 { check_overload_argument(checker, source, path, overload, index, argument.token, actual); }
         if report && !call.spread_arguments && signature_known &&
            (rest_parameter || call.alternate <= parameter_count) && call.alternate >= minimum_arguments {

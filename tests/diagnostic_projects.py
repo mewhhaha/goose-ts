@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "array_insertions": strict_project("""\
+const numbers: number[] = [];
+numbers.push(1, "bad", false);
+numbers.unshift(...["a", "b"]);
+const size: string = numbers.push(2);
+const mixed = [5, "ok"];
+mixed.unshift(true);
+mixed.push("also ok", 2);
+const growing = [];
+growing.push(1);
+growing.push("ok");
+"""),
     "evolving_empty_array_reads": strict_project("""\
 const items = [];
 items.length;

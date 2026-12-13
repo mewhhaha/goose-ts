@@ -1252,6 +1252,43 @@ fn assignment_array_type(checker: Checker&, source: const u8[:], start: i64, end
     return AssignmentArray { types: types, array: true, frozen: frozen, alias: alias };
 }
 
+fn primitive_array_input(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> AssignmentArray {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let node .= expressions[index];
+    var literal = index;
+    if node.kind != ExpressionKind.Array {
+        let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if start < end { return assignment_array_type(checker, source, start, end); }
+        literal = if initializer >= 0 { initializer } else if node.kind == ExpressionKind.Leaf {
+            prior_variable_initializer(checker, source, expressions, owner, index, node.token.start, false)
+        } else { -1 };
+        if literal < 0 { return AssignmentArray {}; }
+        literal = ungroup(expressions, literal);
+    }
+    let array .= expressions[literal];
+    if array.kind != ExpressionKind.Array { return AssignmentArray {}; }
+    // An unannotated empty variable can grow with each write, whereas a
+    // standalone [] expression in strict mode has element type never.
+    if array.left < 0 {
+        let evolving = index != literal && node.kind == ExpressionKind.Leaf && checker.no_implicit_any;
+        return AssignmentArray { array: true, types: if evolving || !checker.strict_null_checks { TYPE_UNKNOWN } else { TYPE_NEVER } };
+    }
+    var types = TYPE_UNKNOWN;
+    var item = array.left;
+    while item >= 0 {
+        let entry .= expressions[item];
+        if entry.left < 0 || spells(source, entry.token, "...") { return AssignmentArray { array: true }; }
+        let element = evolving_element(source, expressions, entry.left);
+        if element == TYPE_ALL || (!checker.strict_null_checks && (element & TYPE_NULLISH) != 0) {
+            return AssignmentArray { array: true };
+        }
+        types |= element;
+        item = entry.right;
+    }
+    return AssignmentArray { array: true, types: types };
+}
+
 fn append_assignment_array(checker: Checker&, source: const u8[:], display: Diagnostics&, value: AssignmentArray) {
     if value.alias >= 0 {
         append_token(source, checker.type_members[value.alias].token, display.text);
