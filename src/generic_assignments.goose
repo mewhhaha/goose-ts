@@ -2092,7 +2092,9 @@ struct AssignmentArray {
 fn assignment_array_type(checker: Checker&, source: const u8[:], start: i64, end: i64) -> AssignmentArray {
     if start < 0 || start >= end { return AssignmentArray {}; }
     let members = checker.type_members;
-    let span = contextual_type_span(checker, source, start, end);
+    let outer = contextual_type_span(checker, source, start, end);
+    let span = readonly_operand_span(checker, source, outer);
+    if span.start >= span.end { return AssignmentArray {}; }
     let projection = inference_projection(checker, source, members, span.start, span.end);
     let frozen = projection.kind == InferenceShapeKind.ReadonlyArray;
     if projection.kind != InferenceShapeKind.Array && !frozen {
@@ -2113,7 +2115,7 @@ fn assignment_array_type(checker: Checker&, source: const u8[:], start: i64, end
         types |= primitive;
     }
     let alias = if start + 1 == end && members[start].kind == TypeSyntaxKind.Name && span.start != start { start } else { -1 };
-    return AssignmentArray { types: types, array: true, frozen: frozen, alias: alias };
+    return AssignmentArray { types: types, array: true, frozen: frozen || span.start != outer.start, alias: alias };
 }
 
 recursive fn primitive_array_input(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> AssignmentArray {
@@ -3478,6 +3480,7 @@ fn check_iterator_array(checker: Checker&, source: const u8[:], path: const u8[:
 struct AssignmentTuple {
     syntax: Span = Span { start: 0, end: 0 },
     alias: i64 = -1,
+    literal: i64 = -1,
     required: i64 = 0,
     fixed: i64 = 0,
     rest: u8 = TYPE_UNKNOWN,
@@ -3486,7 +3489,8 @@ struct AssignmentTuple {
 }
 
 fn assignment_tuple(checker: Checker&, source: const u8[:], annotation: Span, array: AssignmentArray) -> AssignmentTuple {
-    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    let outer = contextual_type_span(checker, source, annotation.start, annotation.end);
+    let span = readonly_operand_span(checker, source, outer);
     if span.start >= span.end { return AssignmentTuple {}; }
     let members = checker.type_members;
     let alias = if annotation.start + 1 == annotation.end && annotation.start != span.start { annotation.start } else { -1 };
@@ -3501,7 +3505,7 @@ fn assignment_tuple(checker: Checker&, source: const u8[:], annotation: Span, ar
     if node.kind != TypeSyntaxKind.Tuple || node.base_end != span.end || node.end != span.end || node.keyof {
         return AssignmentTuple {};
     }
-    var shape = AssignmentTuple { syntax: span, alias: alias, frozen: spells(source, node.token, "readonly") };
+    var shape = AssignmentTuple { syntax: span, alias: alias, frozen: span.start != outer.start || spells(source, node.token, "readonly") };
     var at = span.start + 1;
     while at < span.end {
         let part .= members[at];
@@ -3520,6 +3524,9 @@ fn assignment_tuple(checker: Checker&, source: const u8[:], annotation: Span, ar
 }
 
 fn append_assignment_tuple(checker: Checker&, source: const u8[:], shape: AssignmentTuple, display: Diagnostics&) -> bool {
+    if shape.literal >= 0 {
+        return append_frozen_tuple(source, checker.expressions, checker.expressions[shape.literal], display);
+    }
     if shape.alias >= 0 {
         append_token(source, checker.type_members[shape.alias].token, display.text);
         return true;
@@ -3531,6 +3538,7 @@ fn append_assignment_tuple(checker: Checker&, source: const u8[:], shape: Assign
         append_assignment_array(checker, source, display, AssignmentArray { types: shape.rest, array: true, frozen: shape.frozen });
         return true;
     }
+    if shape.frozen && !spells(source, checker.type_members[shape.syntax.start].token, "readonly") { display.text.append("readonly "); }
     return append_tuple_diagnostic(checker, source, shape.syntax, display);
 }
 
@@ -3557,7 +3565,7 @@ fn tuple_assignment_difference(checker: Checker&, source: const u8[:], from: Ass
         }
         return true;
     }
-    var left = from.syntax.start + 1;
+    var left = if from.literal >= 0 { checker.expressions[from.literal].left } else { from.syntax.start + 1 };
     var right = to.syntax.start + 1;
     let members = checker.type_members;
     let count = if bounded { to.fixed } else { to.fixed + 1 };
@@ -3576,13 +3584,28 @@ fn tuple_assignment_difference(checker: Checker&, source: const u8[:], from: Ass
             right = members[right].end;
         }
         var supplied = TYPE_NEVER;
+        var distinct = false;
+        var first_literal = -1;
         var end = pos;
         while end < from.fixed {
-            let part .= members[left];
-            if !primitive_constraint(source, members, left + 1, part.end) { return false; }
-            supplied = union_types(supplied, ambient_primitive_type(source, members, left + 1, part.end));
-            if tail && part.optional && checker.strict_null_checks { supplied = union_types(supplied, TYPE_UNDEFINED); }
-            left = part.end;
+            if from.literal >= 0 {
+                let token = const_tuple_literal(source, checker.expressions, left);
+                supplied = union_types(supplied, literal_type(source, token));
+                if first_literal < 0 { first_literal = left; }
+                else if !discriminant_literal_equal(source, token, const_tuple_literal(source, checker.expressions, first_literal)) { distinct = true; }
+                left = checker.expressions[left].right;
+            } else {
+                let part .= members[left];
+                let types = ambient_primitive_type(source, members, left + 1, part.end);
+                if types == TYPE_UNKNOWN { return false; }
+                supplied = union_types(supplied, types);
+                if part.end == left + 2 && literal_type(source, members[left + 1].token) != TYPE_UNKNOWN {
+                    if first_literal < 0 { first_literal = left + 1; }
+                    else if !discriminant_literal_equal(source, members[left + 1].token, members[first_literal].token) { distinct = true; }
+                }
+                if tail && part.optional && checker.strict_null_checks { supplied = union_types(supplied, TYPE_UNDEFINED); }
+                left = part.end;
+            }
             end += 1;
             if !tail { break; }
         }
@@ -3606,7 +3629,7 @@ fn tuple_assignment_difference(checker: Checker&, source: const u8[:], from: Ass
         detail.text.append("' is not assignable to type '");
         append_type(detail, target);
         detail.text.append("'.\n");
-        append_union_mismatch(detail, supplied, target, false, "", if count > 1 { "    " } else { "  " });
+        append_union_mismatch(detail, supplied, target, distinct && supplied != TYPE_BOOLEAN, "", if count > 1 { "    " } else { "  " });
         return true;
     }
     return false;
@@ -3617,11 +3640,26 @@ fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8
     let to = assignment_tuple(checker, source, context, array);
     if to.syntax.start >= to.syntax.end { return false; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
-    if first >= last { return false; }
-    let from = assignment_tuple(checker, source, Span { start: first, end: last }, assignment_array_type(checker, source, first, last));
-    if from.syntax.start >= from.syntax.end { return false; }
-    if checker.type_members[from.syntax.start].kind != TypeSyntaxKind.Tuple &&
-       checker.type_members[to.syntax.start].kind != TypeSyntaxKind.Tuple { return false; }
+    var from = AssignmentTuple {};
+    let tuple_target = checker.type_members[to.syntax.start].kind == TypeSyntaxKind.Tuple;
+    if first >= last {
+        if !tuple_target { return false; }
+        let _, frozen = asserted_tuple(checker, source, owner, input);
+        if frozen < 0 { return false; }
+        from.literal = frozen;
+        from.frozen = true;
+        var item = checker.expressions[frozen].left;
+        while item >= 0 {
+            if const_tuple_literal(source, checker.expressions, item).kind == TokenKind.End { return false; }
+            from.fixed += 1;
+            item = checker.expressions[item].right;
+        }
+        from.required = from.fixed;
+    } else {
+        from = assignment_tuple(checker, source, Span { start: first, end: last }, assignment_array_type(checker, source, first, last));
+        if from.syntax.start >= from.syntax.end ||
+           (!tuple_target && checker.type_members[from.syntax.start].kind != TypeSyntaxKind.Tuple) { return false; }
+    }
     let immutable = from.frozen && !to.frozen;
     var detail = Diagnostics {};
     if !immutable && !tuple_assignment_difference(checker, source, from, to, detail) { return false; }

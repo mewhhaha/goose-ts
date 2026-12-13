@@ -2791,6 +2791,13 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             if spells(source, member, "readonly") { advance(parser, source); }
             parser.type_members[index].kind = TypeSyntaxKind.Tuple;
             while !spells(source, parser.current, "]") {
+                if parser.current.kind == TokenKind.End { break; }
+                if spells(source, parser.current, ";") {
+                    recover_syntax(parser, "TS1110: Type expected.");
+                    if context != TypeContext.Alias { break; }
+                    advance(parser, source);
+                    continue;
+                }
                 let token = parser.current;
                 let rest = spells(source, token, "...");
                 if rest { advance(parser, source); }
@@ -2813,6 +2820,10 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                     parser.grammar.push(GrammarIssue { start: parser.current.start, code: 5087 });
                     advance(parser, source);
                 }
+                if parser.current.kind == TokenKind.End {
+                    parser.recovered.push(ParseIssue { start: parser.previous_end, message: "TS1110: Type expected." });
+                    break;
+                }
                 let element = parser.type_members.len;
                 parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.TupleElement, token: token });
                 if !parse_type_members(parser, source, true, TypeContext.Other, false, true) { return false; }
@@ -2832,11 +2843,19 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                 parser.type_members[element].end = parser.type_members.len;
                 parser.type_members[element].optional = optional;
                 parser.type_members[element].rest = rest;
-                if !spells(source, parser.current, ",") { break; }
-                advance(parser, source);
+                if spells(source, parser.current, ",") {
+                    advance(parser, source);
+                } else if parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String ||
+                          parser.current.kind == TokenKind.Number || spells(source, parser.current, "...") {
+                    recover_syntax(parser, "TS1005: ',' expected.");
+                } else if spells(source, parser.current, ";") {
+                    recover_syntax(parser, "TS1005: ',' expected.");
+                    if context != TypeContext.Alias { break; }
+                    advance(parser, source);
+                } else { break; }
             }
-            if !spells(source, parser.current, "]") { return false; }
-            advance(parser, source);
+            if spells(source, parser.current, "]") { advance(parser, source); }
+            else { recover_syntax(parser, "TS1005: ']' expected."); }
         } else if spells(source, member, "{") {
             if mapped_type_follows(source, parser.current) {
                 parser.type_members[index].kind = TypeSyntaxKind.Mapped;

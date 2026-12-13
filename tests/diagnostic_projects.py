@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "readonly_tuple_elaboration": strict_project(
+        """\
+declare function pair(input: [number, number]): void;
+let point = [1, 2] as const;
+pair(point);
+const mapped: Readonly<number[]> = [1, 2];
+const mutable: number[] = mapped;
+const allowed: readonly number[] = mapped;
+declare const source: [1, 2];
+const incompatible: boolean[] = source;
+const ok: number[] = source;
+"""
+    ),
+    "incomplete_tuple_type": strict_project("type Pair = [number string,\n"),
     "tuple_aliases_and_redeclarations": strict_project(
         """\
 type Pair = [number, string];
