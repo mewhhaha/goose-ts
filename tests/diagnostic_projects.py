@@ -1195,6 +1195,40 @@ wrap<boolean>(true).forEach(b => { const wrong: number = b; });
 """,
         },
     ),
+    "tagged_handlers_on_service_methods": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"types":[],"strict":true,"target":"es2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Pipeable {
+    pipe<S, A>(this: S, stage: (self: S) => A): A;
+}
+export interface Job<out A, out E> extends Pipeable {
+    [Symbol.iterator](): Generator<never, A, unknown>;
+    readonly error: E;
+}
+export declare const recover: {
+    <E, Cases extends { [K in Extract<E, { kind: string }>["kind"]]?: (error: Extract<E, { kind: K }>) => number }>(cases: Cases): <A>(job: Job<A, E>) => Job<A, never>;
+};
+declare const Base: new <T extends object = {}>() => Error & { readonly kind: "missing" } & Readonly<T>;
+export declare class Failure extends Base<{ path: string }> {}
+export interface Reader { readonly read: (path: string) => Job<string, Failure>; }
+export declare const service: Job<Reader, never>;
+""",
+            "main.ts": """\
+import { Reader, service, recover } from "./api";
+declare const local: Reader;
+local.read("a").pipe(recover({ missing: e => { const bad: number = e.kind; return 1; } }));
+function* read() {
+    const reader = yield* service;
+    yield* reader.read("b").pipe(recover({
+        missing: e => { const good: string = e.kind; const bad: number = e.kind; return 1; }
+    }));
+}
+""",
+        },
+    ),
     "tagged_handlers_after_union_stage": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

@@ -608,6 +608,12 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
     if view.nominal && checker.all_declarations[view.owner].class_declaration {
         let member = declared_class_member(checker, view, name, arity, false, key);
         if member.present { return member; }
+        let constructor = get(checker.class_constructor_results, view.owner);
+        if constructor != null {
+            let returned = declared_type_slice(view, constructor.returned.start, constructor.returned.end);
+            let inherited = declared_member(checker, returned, name, arity, remaining - 1, key);
+            if inherited.present { return inherited; }
+        }
         let heritage = get(checker.class_heritage, view.owner);
         if heritage == null || heritage.base < 0 || checker.all_declarations[heritage.base].generic_count > 0 { return member; }
         let base = bind_declared_type(checker, view, heritage.base, Span { start: 0, end: 0 });
@@ -1407,6 +1413,34 @@ recursive fn select_declared_arm(checker: Checker&, source: const u8[:], filter:
     return true;
 }
 
+fn declared_argument_at(checker: Checker&, value: DeclaredType, first: i64, ordinal: i32) -> DeclaredType {
+    let empty = DeclaredType {};
+    if first < 0 || ordinal < 0 { return empty; }
+    let nodes = declared_type_members(checker, value.file);
+    var index = first;
+    for position in (ordinal as i64) {
+        if index >= value.syntax.end || nodes[index].argument_end <= index { return empty; }
+        index = nodes[index].argument_end;
+    }
+    if index >= value.syntax.end || nodes[index].argument_end > value.syntax.end { return empty; }
+    return declared_type_slice(value, index, nodes[index].argument_end);
+}
+
+fn declared_iterator_payload(checker: Checker&, value: DeclaredType) -> DeclaredType {
+    let empty = DeclaredType {};
+    let origin, first = declared_generic_reference(checker, value);
+    if origin < 0 { return empty; }
+    let file = declaration_source_index(checker, origin);
+    if file < 0 { return empty; }
+    let source = declared_type_source(checker, file);
+    let name = checker.all_declarations[origin].name;
+    let slot = get(checker.module_export_indices, ScopedMemberName { owner: file, name: source[name.start..name.end] });
+    if slot == null || slot >= checker.published_exports.len { return empty; }
+    let alias .= checker.published_exports[slot].member.alias;
+    if alias.origin != origin || alias.iterator_return_array { return empty; }
+    return declared_argument_at(checker, value, first, alias.iterator_return_parameter);
+}
+
 recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: i64, expression: i64, remaining: i64) -> DeclaredType {
     if remaining <= 0 { return DeclaredType {}; }
     let expressions = checker.expressions;
@@ -1425,7 +1459,11 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
             return DeclaredType { file: checker.file_id, syntax: value.annotation,
                                   owner: checker.declaration_base + value.owner };
         }
-        return DeclaredType {};
+        let operand = ungroup(expressions, node.left);
+        let imported = imported_declared_value(checker, source, owner, operand, false);
+        let iterator = if imported.file >= 0 { imported }
+                       else { declared_value_type(checker, source, owner, operand, remaining - 1) };
+        return declared_iterator_payload(checker, iterator);
     }
     if node.kind == ExpressionKind.Binary && (spells(source, node.token, "??") || spells(source, node.token, "||")) {
         let fallback .= expressions[ungroup(expressions, node.right)];

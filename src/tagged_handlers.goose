@@ -268,6 +268,18 @@ fn wrapped_instance_fields(checker: Checker&, source: const u8[:], expressions: 
     return if heritage != null { heritage.interface_properties } else { empty };
 }
 
+// The receiver can be a method whose return type lives in another file.
+// Keep its declaration bindings when projecting the handled channel.
+fn declared_handler_argument(checker: Checker&, source: const u8[:], owner: i64, operand: i64,
+                              container: DelegationContainer) -> DeclaredType {
+    let empty = DeclaredType {};
+    if container.parameter < 0 { return empty; }
+    let value = declared_value_type(checker, source, owner, operand, 16);
+    let origin, first = declared_generic_reference(checker, value);
+    if origin != container.origin { return empty; }
+    return declared_argument_at(checker, value, first, container.parameter);
+}
+
 fn apply_tagged_handlers(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
                          call: const Expression&, signature: TaggedHandler, operand: i64, cases: i32) {
     if signature.container.origin < 0 || operand < 0 || call.construct || call.optional || call.spread_arguments ||
@@ -280,6 +292,11 @@ fn apply_tagged_handlers(checker: Checker&, source: const u8[:], expressions: co
     } else { Span { start: 0, end: 0 } };
     if first == last && published.start >= published.end {
         published = wrapped_instance_fields(checker, source, expressions, owner, operand, signature.container);
+        if published.start >= published.end {
+            let argument = declared_handler_argument(checker, source, owner, operand, signature.container);
+            apply_added_handler(checker, source, expressions, call, signature, argument, cases);
+            return;
+        }
     }
     var bindings: TypeViewBinding[>..<] = [];
     let view = resolve_type_view(checker, source, TypeView { syntax: Span { start: first, end: last }, owner: owner }, bindings);
@@ -345,7 +362,7 @@ fn stage_union_arm(checker: Checker&, first: i32, container: DelegationContainer
 }
 
 fn apply_added_handler(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                       call: const Expression&, signature: TaggedHandler, added: DeclaredType) {
+                       call: const Expression&, signature: TaggedHandler, added: DeclaredType, position: i32 = 0) {
     if added.file < 0 || call.construct || call.optional || call.spread_arguments || call.type_arguments != 0 ||
        call.alternate < signature.minimum || call.alternate > signature.maximum { return; }
     let tag = checker.published_sources[signature.discriminator.start..signature.discriminator.end];
@@ -356,7 +373,7 @@ fn apply_added_handler(checker: Checker&, source: const u8[:], expressions: cons
     let token = declared_type_members(checker, literal.file)[literal.syntax.start].token;
     if token.kind != TokenKind.String { return; }
     let name = object_member_name(declared_type_source(checker, literal.file), token);
-    let cases = pipeline_argument(expressions, call, 0);
+    let cases = pipeline_argument(expressions, call, position);
     if cases < 0 || expressions[cases].kind != ExpressionKind.Object { return; }
     let handler = object_literal_property(source, expressions, expressions[cases].left, name);
     if handler < 0 { return; }
