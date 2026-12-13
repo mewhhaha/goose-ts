@@ -42,25 +42,125 @@ fn resource_kind_text(resource: ResourceKind) -> const u8[:] {
     return if resource == ResourceKind.Async { "await using" } else { "using" };
 }
 
-fn check_resource_initializer(checker: Checker&, source: const u8[:], path: const u8[:], expression: i64,
+// Iterator describes the protocol only. IteratorObject and Generator also
+// inherit the built-in disposal method. Their async counterparts require
+// an await using declaration.
+fn nondisposable_annotation(checker: Checker&, source: const u8[:], owner: i64, first: i64, last: i64,
+                            asynchronous: bool, display: Diagnostics&) -> bool {
+    if first >= last { return false; }
+    let node .= checker.type_members[first];
+    if node.end != last || node.keyof || node.intersection { return false; }
+    let view = TypeView { syntax: Span { start: first, end: last }, owner: owner };
+    if node.kind == TypeSyntaxKind.Object && node.base_end == last {
+        return append_jsx_object_annotation(checker, source, checker.declarations,
+                                            Span { start: first + 1, end: last }, display, 8);
+    }
+    if node.kind == TypeSyntaxKind.Name && node.base_end < last {
+        if node.readonly_start >= 0 { display.text.append("readonly "); }
+        return append_assignment_reference(checker, source, view, display);
+    }
+    if (node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Generic) || node.base_end != last { return false; }
+    let name = source[node.token.start..node.token.end];
+    if name == "object" { display.text.append("{}"); return true; }
+    if name == "AsyncDisposable" && !asynchronous && !contains(checker.aliases, name) && !contains(checker.imports, name) {
+        display.text.append(name);
+        return true;
+    }
+    if !unshadowed_standard_type(checker, source, node.token) || global_binding(checker, name).has_type { return false; }
+    if name == "Array" || name == "ReadonlyArray" {
+        if name == "ReadonlyArray" { display.text.append("readonly "); }
+        if node.arguments != 1 || !append_assignment_reference(checker, source, type_argument_view(checker, view, 0), display) { return false; }
+        display.text.append("[]");
+        return true;
+    }
+    let async_only = name == "AsyncGenerator" || name == "AsyncIteratorObject";
+    if async_only && asynchronous { return false; }
+    if !async_only && !contains_sorted_name("AsyncIterable AsyncIterableIterator AsyncIterator Date Iterable IterableIterator Iterator Map Promise ReadonlyMap ReadonlySet Set", name) { return false; }
+    let iterator = async_only || name == "Iterator" || name == "AsyncIterator";
+    let count = if iterator { 3 } else { node.arguments };
+    if iterator && (node.arguments < 1 || node.arguments > 3) { return false; }
+    display.text.append(name);
+    for ordinal in count {
+        display.text.append(if ordinal == 0 { "<" } else { ", " });
+        if ordinal >= node.arguments {
+            display.text.append(if name == "AsyncIteratorObject" { "unknown" } else { "any" });
+        } else if !append_assignment_reference(checker, source, type_argument_view(checker, view, ordinal), display) { return false; }
+    }
+    if count > 0 { display.text.push('>'); }
+    return true;
+}
+
+fn check_resource_initializer(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, expression: i64,
                               types: u8, resource: ResourceKind) {
     if expression < 0 { return; }
-    let value .= checker.expressions[ungroup(checker.expressions, expression)];
-    let empty_object = checker.disposable_library && value.kind == ExpressionKind.Object && value.left < 0;
+    let input = ungroup(checker.expressions, expression);
+    let value .= checker.expressions[input];
     let primitive = (types & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT | TYPE_VOID)) != 0;
-    if !empty_object && !primitive { return; }
     let asynchronous = resource == ResourceKind.Async;
+    var annotation = Span { start: 0, end: 0 };
+    var unknown = UnknownBindingType.Other;
+    var nullable = false;
+    var broad_object = false;
+    if checker.disposable_library && value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+        annotation = Span { start: first, end: last };
+        let member = nonnull_union_constituent(checker, source, annotation);
+        if member.start < member.end { annotation = member; }
+        if checker.strict_null_checks {
+            let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, input);
+            if slot >= 0 {
+                let fact = flow_at(checker, slot, input);
+                if fact.value >= 0 {
+                    let flow .= checker.flow_values[fact.value];
+                    if flow.kind == FlowValueKind.Narrow && (flow.mask & ~(TYPE_NULLISH | TYPE_VOID)) == 0 { return; }
+                }
+            }
+            nullable = expression_nullish_type(checker, source, checker.declarations, checker.expressions, owner, input) != 0;
+        }
+        if types == TYPE_UNKNOWN {
+            unknown = unknown_binding_type(checker, source, checker.declarations, checker.expressions, owner, input);
+            broad_object = annotation.start < annotation.end && spells(source, checker.type_members[annotation.start].token, "object");
+        } else if !primitive { return; }
+    } else if !primitive && (!checker.disposable_library || value.kind != ExpressionKind.Object || value.left >= 0) {
+        return;
+    }
+    var display = Diagnostics {};
+    if primitive && nullable {
+        if !append_assignment_reference(checker, source, TypeView { syntax: annotation, owner: owner }, display) { nullable = false; }
+    } else if !primitive && unknown != UnknownBindingType.Unknown {
+        if value.kind == ExpressionKind.Object || unknown == UnknownBindingType.NonNullish { display.text.append("{}"); }
+        else if !nondisposable_annotation(checker, source, owner, annotation.start, annotation.end, asynchronous, display) { return; }
+    }
     if !checker.disposable_library && (!global_binding(checker, "Disposable").has_type ||
        (asynchronous && !global_binding(checker, "AsyncDisposable").has_type)) { return; }
     seek_diagnostic(checker, source, expression_start(checker.expressions, expression));
     append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append(if asynchronous {
-        "TS2851: The initializer of an 'await using' declaration must be either an object with a '[Symbol.asyncDispose]()' or '[Symbol.dispose]()' method, or be 'null' or 'undefined'.\n"
-    } else if empty_object {
-        "TS2741: Property '[Symbol.dispose]' is missing in type '{}' but required in type 'Disposable'.\n"
-    } else {
-        "TS2850: The initializer of a 'using' declaration must be either an object with a '[Symbol.dispose]()' method, or be 'null' or 'undefined'.\n"
-    });
+    let missing = !primitive && unknown != UnknownBindingType.Unknown;
+    let direct = missing && !nullable && !broad_object;
+    if asynchronous {
+        checker.diagnostics.text.append("TS2851: The initializer of an 'await using' declaration must be either an object with a '[Symbol.asyncDispose]()' or '[Symbol.dispose]()' method, or be 'null' or 'undefined'.\n");
+    } else if !direct {
+        checker.diagnostics.text.append("TS2850: The initializer of a 'using' declaration must be either an object with a '[Symbol.dispose]()' method, or be 'null' or 'undefined'.\n");
+    }
+    if !asynchronous && missing {
+        checker.diagnostics.text.append(if direct { "TS2741: " } else { "  " });
+        checker.diagnostics.text.append("Property '[Symbol.dispose]' is missing in type '");
+        checker.diagnostics.text.append(display.text);
+        checker.diagnostics.text.append("' but required in type 'Disposable'.\n");
+        if !checker.typescript && annotation.start < annotation.end {
+            let node .= checker.type_members[annotation.start];
+            if node.base_end == annotation.end && (spells(source, node.token, "AsyncDisposable") ||
+               spells(source, node.token, "AsyncIteratorObject") || spells(source, node.token, "AsyncGenerator")) {
+                checker.diagnostics.text.append("  This initializer has a '[Symbol.asyncDispose]()' method. Did you mean to use 'await using'?\n");
+            }
+        }
+    } else if nullable && display.text.len > 0 {
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(display.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(if asynchronous { "AsyncDisposable | Disposable | null | undefined" } else { "Disposable" });
+        checker.diagnostics.text.append("'.\n");
+    }
     checker.failed = true;
 }
 

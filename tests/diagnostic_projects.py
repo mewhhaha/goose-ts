@@ -13,6 +13,31 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "disposable_iterator_protocols": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext"},"files":["main.ts"]}',
+            "main.ts": """\
+async function consume(it: Iterator<string>, iter: IteratorObject<string>,
+                       ai: AsyncIterator<number>, asyncIter: AsyncIteratorObject<number>) {
+    using invalid = it;
+    using valid = iter;
+    await using invalidAsync = ai;
+    await using validAsync = asyncIter;
+    await using syncFallback = iter;
+    using needsAwait = asyncIter;
+}
+async function optional(it: Iterator<string> | null, value: unknown) {
+    using invalid = it;
+    await using invalidAsync = it;
+    if (it) { using narrowed = it; }
+    if (it == null) { using valid = it; }
+    using unchecked = value;
+}
+""",
+        },
+    ),
     "export_block_variables": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

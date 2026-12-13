@@ -31409,7 +31409,7 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
     let state = checker.local_states[index];
     if resource != ResourceKind.None {
         if checker.track_reads && text.len > 0 && text[0] == '_' { insert(checker.read_bindings, name.start, true); }
-        check_resource_initializer(checker, source, path, declaration.initializer, state.inferred, resource);
+        check_resource_initializer(checker, source, path, owner, declaration.initializer, state.inferred, resource);
     }
     if declaration.function_scoped {
         if state.merged_variable >= 0 || state.merged_parameter != -1 || state.merged_module >= 0 {
@@ -60009,7 +60009,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         let annotation = checker.values[index].annotation;
         let actual = checker.values[index].inferred;
         if declaration.resource != ResourceKind.None && declaration.binding_pattern < 0 {
-            check_resource_initializer(checker, source, input_path, declaration.initializer, actual, declaration.resource);
+            check_resource_initializer(checker, source, input_path, index, declaration.initializer, actual, declaration.resource);
         }
         if !declaration.function_declaration {
             check_callable_result(checker, source, input_path, expressions, index, declaration.initializer,
