@@ -4934,6 +4934,34 @@ function inspect(input: Parameters<M.Plain["service"]["commit"]>[1]) {
 """,
         },
     ),
+    "overloaded_collection_results": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "collection.ts": """\
+export type Full<T> = readonly [T, ...T[]];
+export declare const copy: <T>(input: readonly T[]) => T[];
+export declare const lengths: <T>(input: readonly T[]) => number[];
+export declare const ordered: {
+    <B>(order: B): <A extends B>(input: Iterable<A>) => A[];
+    <A extends B, B>(input: Full<A>, order: B): Full<A>;
+    <A extends B, B>(input: Iterable<A>, order: B): Array<A>;
+};
+""",
+            "main.ts": """\
+import * as Collections from "./collection";
+declare const rows: readonly string[];
+declare const order: string;
+Collections.copy(rows).map(x => { const bad: number = x; });
+Collections.lengths(rows).map(x => { const bad: string = x; });
+const sorted = Collections.ordered(rows.filter(row => row.length > 0), order);
+sorted.some(x => { const bad: number = x; return false; });
+declare const records: readonly { id: number }[];
+Collections.copy(records).map(row => { const bad: string = row.id; });
+""",
+        },
+    ),
     "generic_result_array_callbacks": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

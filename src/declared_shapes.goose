@@ -1454,6 +1454,71 @@ fn declared_iterator_payload(checker: Checker&, value: DeclaredType) -> Declared
     return declared_argument_at(checker, value, first, alias.iterator_return_parameter);
 }
 
+// For a collection overload such as (items: Iterable<T>, order: Order<U>)
+// => T[], the first argument alone can supply T. Only infer across competing
+// overloads when all of them preserve that element type.
+fn collection_element_parameter(checker: Checker&, view: DeclaredType) -> i64 {
+    let signature = declared_signature_annotation(checker, view);
+    if signature.generic_count == 0 || signature.parameters.start >= signature.parameters.end { return -1; }
+    let nodes = declared_type_members(checker, view.file);
+    let text = declared_type_source(checker, view.file);
+    let parameter .= nodes[signature.parameters.start];
+    if parameter.rest || spells(text, parameter.token, "this") { return -1; }
+    let input = declared_type_slice(view, signature.parameters.start + 1, parameter.end);
+    let result = declared_type_slice(view, signature.returns.start, signature.returns.end);
+    let element = resolve_declared_type(checker, declared_array_annotation(checker, result));
+    if element.file != view.file { return -1; }
+    let ordinal = type_parameter_index(text, nodes, signature.generics, element.syntax);
+    if ordinal < 0 { return -1; }
+    var item = declared_wrapper_argument(checker, input, "Iterable");
+    if item.file < 0 { item = resolve_declared_type(checker, declared_array_annotation(checker, input)); }
+    if item.file != view.file || type_parameter_index(text, nodes, signature.generics, item.syntax) != ordinal { return -1; }
+    var formal = signature.generics.start;
+    for _ in ordinal { formal = nodes[formal].end; }
+    let name = nodes[formal].token;
+    for &part in nodes[parameter.end..signature.parameters.end] {
+        if part.kind == TypeSyntaxKind.Name && spells(text, part.token, text[name.start..name.end]) { return -1; }
+    }
+    return formal;
+}
+
+recursive fn infer_collection_result(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                                     variable: DeclaredType, remaining: i64) -> DeclaredType {
+    let empty = DeclaredType {};
+    if remaining < 2 || call.type_arguments > 0 || call.right < 0 || checker.expressions[call.right].left < 0 { return empty; }
+    let view = resolve_declared_type(checker, variable);
+    if view.file < 0 || view.syntax.start >= view.syntax.end || view.nominal { return empty; }
+    let nodes = declared_type_members(checker, view.file);
+    let head .= nodes[view.syntax.start];
+    if head.end != view.syntax.end || head.base_end != head.end || head.keyof { return empty; }
+    if head.kind != TypeSyntaxKind.Object && head.kind != TypeSyntaxKind.GenericFunction { return empty; }
+    var index = view.syntax.start + (if head.kind == TypeSyntaxKind.Object { 1 } else { 0 });
+    var selected = empty;
+    var formal = -1;
+    while index < view.syntax.end {
+        let node .= nodes[index];
+        let item = declared_type_slice(view, index, node.end);
+        index = node.end;
+        if node.kind != TypeSyntaxKind.GenericFunction && node.kind != TypeSyntaxKind.Function { continue; }
+        if !declared_signature_fits(checker, item, call.alternate) { continue; }
+        formal = collection_element_parameter(checker, item);
+        if formal < 0 { return empty; }
+        selected = item;
+    }
+    if formal < 0 { return empty; }
+    let argument = declared_value_type(checker, source, owner, checker.expressions[call.right].left, remaining - 1);
+    let element = declared_array_annotation(checker, argument);
+    if element.file < 0 { return empty; }
+    checker.declared_type_bindings.push(DeclaredTypeBinding {
+        owner: -2 - checker.parsed_files[view.file].members.start - formal,
+        name: nodes[formal].token, argument: element, previous: selected.bindings,
+    });
+    selected.bindings = checker.declared_type_bindings.len - 1;
+    selected.signature = selected.syntax.start;
+    selected.syntax = declared_signature_annotation(checker, selected).returns;
+    return selected;
+}
+
 recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: i64, expression: i64, remaining: i64) -> DeclaredType {
     if remaining <= 0 { return DeclaredType {}; }
     let expressions = checker.expressions;
@@ -1695,6 +1760,8 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
     if variable.file >= 0 {
         let result = declared_signature_result(checker, source, owner, node, variable, remaining, true);
         if result.file >= 0 { return result; }
+        let collection = infer_collection_result(checker, source, owner, node, variable, remaining);
+        if collection.file >= 0 { return collection; }
     }
     if callee.kind != ExpressionKind.Leaf || callee.token.kind != TokenKind.Identifier ||
        !contains(checker.symbols, source[callee.token.start..callee.token.end]) { return DeclaredType {}; }
@@ -2286,7 +2353,20 @@ fn declared_signature_result(checker: Checker&, source: const u8[:], owner: i64,
     }
     if view.file < 0 { return view; }
     if require_arguments && declared_type_members(checker, view.file)[view.syntax.start].arguments != call.type_arguments {
-        return DeclaredType {};
+        if call.type_arguments != 0 { return DeclaredType {}; }
+        // When only the parameters are generic, no substitution is needed
+        // to use the declared return type (for example <T>(x: T) => number[]).
+        let signature = declared_signature_annotation(checker, view);
+        let nodes = declared_type_members(checker, view.file);
+        let text = declared_type_source(checker, view.file);
+        for &part in nodes[signature.returns.start..signature.returns.end] {
+            let token = part.token;
+            if token.kind == TokenKind.Identifier && type_parameter_in(nodes, text, text[token.start..token.end],
+                                                                        signature.generics.start, signature.generics.end) {
+                return DeclaredType {};
+            }
+        }
+        return declared_type_slice(view, signature.returns.start, signature.returns.end);
     }
     let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
     let bound = instantiate_declared_signature(checker, view, caller, Span { start: call.type_start, end: call.type_end });
