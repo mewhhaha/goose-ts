@@ -2298,6 +2298,25 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     }
     if instance < checker.declaration_base || instance >= checker.declaration_base + checker.declarations.len ||
        many != array || (readonly && !frozen) || checker.all_declarations[instance].generic_count > 0 { return false; }
+    return check_instance_assignment(checker, source, path, instance, target, offset, argument, array, readonly, frozen);
+}
+
+fn check_empty_instance(checker: Checker&, source: const u8[:], path: const u8[:], target: i64, offset: i64) -> bool {
+    let comparison = compare_instance_members(checker, source, -1, target, Span { start: 0, end: 0 },
+                                               false, ContractOverrides {});
+    if comparison.count == 0 { return false; }
+    let shown = if comparison.count > 5 { 4 } else { comparison.count };
+    let name = checker.all_declarations[target].name;
+    seek_diagnostic(checker, source, offset);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, "{}", source[name.start..name.end],
+                                       source, comparison.missing[..shown], comparison.count - shown, false);
+    checker.failed = true;
+    return true;
+}
+
+fn check_instance_assignment(checker: Checker&, source: const u8[:], path: const u8[:],
+                             instance: i64, target: i64, offset: i64, argument: bool,
+                             array: bool = false, readonly: bool = false, frozen: bool = false) -> bool {
     let comparison = compare_class_fields(checker, source, instance, target);
     let count = comparison.count;
     if count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 { return false; }
@@ -5379,7 +5398,8 @@ fn check_parameter_union(checker: Checker&, source: const u8[:], path: const u8[
 }
 
 fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          target: i64, first: i64, index: i64, offset: i64, last: i64 = -1) -> bool {
+                          target: i64, first: i64, index: i64, offset: i64, last: i64 = -1,
+                          argument: bool = false) -> bool {
     let token = checker.expressions[index].token;
     if token.kind != TokenKind.Identifier { return false; }
     if checker.saved_facts.len > 0 {
@@ -5387,11 +5407,11 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
         if fact >= 0 && checker.flow_values[fact].kind != FlowValueKind.Assignment { return false; }
     }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
-    if last > first && (target >= 0 || first + 1 < last) &&
+    if !argument && last > first && (target >= 0 || first + 1 < last) &&
        check_parameter_union(checker, source, path, offset, Span { start: start, end: end },
                              Span { start: first, end: last }) { return true; }
     if last > first + 1 { return false; }
-    if start == end { return check_callback_parameter_source(checker, source, path, owner, target, first, index, offset); }
+    if start == end { return !argument && check_callback_parameter_source(checker, source, path, owner, target, first, index, offset); }
     if start < 0 || start + 1 != end { return false; }
     let input .= checker.type_members[start];
     if input.kind != TypeSyntaxKind.Name || input.keyof { return false; }
@@ -5407,11 +5427,11 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
         if matches || !known || resolved == "never" { return false; }
         bound = resolved;
     }
-    return compare_parameter_source(checker, source, path, target, first, offset, actual, bound);
+    return compare_parameter_source(checker, source, path, target, first, offset, actual, bound, argument);
 }
 
 fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], target: i64, first: i64,
-                            offset: i64, actual: const u8[:], bound: const u8[:]) -> bool {
+                            offset: i64, actual: const u8[:], bound: const u8[:], argument: bool = false) -> bool {
     // The right operand of 'in' has an implicit object requirement.
     let name = if first < 0 { "object" } else {
         let expected .= checker.type_members[first];
@@ -5430,9 +5450,8 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
         let compatible = constraint == "unknown" || (!unconstrained && (bound == constraint ||
             ((constraint == "Object" || constraint == "{}") && (primitive || bound == "object" || bound == "Date")) ||
             (constraint == "object" && bound == "Date")));
-        seek_diagnostic(checker, source, offset);
-        report_parameter_assignment(checker.diagnostics, path, checker.position, actual, name,
-                                    if compatible { constraint } else { "" });
+        report_assignment_difference(checker, source, path, offset, actual, name, argument);
+        append_parameter_mismatch(checker.diagnostics, actual, name, if compatible { constraint } else { "" });
     } else {
         let object_constraint = name != "object" && (bound == "{}" || bound == "object" || bound == "Date" ||
                                                       bound == "RegExp" || bound == "Error");
@@ -5457,7 +5476,8 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
 // instantiation of its type parameter. Keep these diagnostics distinct from
 // ordinary primitive assignments and preserve the type parameter's name.
 fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                              first: i64, last: i64, value: i64, actual: u8, offset: i64, element: bool = false) -> bool {
+                              first: i64, last: i64, value: i64, actual: u8, offset: i64,
+                              element: bool = false, argument: bool = false) -> bool {
     if first < 0 || last <= first || (value < 0 && (actual != TYPE_UNDEFINED || !checker.strict_null_checks)) || actual == TYPE_NEVER ||
        (checker.generic_start == checker.generic_end && checker.arrow_scopes.len == 0) { return false; }
     let node .= checker.type_members[first];
@@ -5467,10 +5487,37 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
         index_parameter_binding(checker, source, source[node.token.start..node.token.end])
     } else { assignment_type_parameter(checker, source, first, last) };
     let index = if value < 0 { -1 } else { ungroup(checker.expressions, value) };
-    if index >= 0 && checker.expressions[index].kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN &&
-       check_parameter_source(checker, source, path, owner, parameter, first, index, offset, last) { return true; }
+    if (!argument || parameter >= 0) && index >= 0 && checker.expressions[index].kind == ExpressionKind.Leaf &&
+       actual == TYPE_UNKNOWN && check_parameter_source(checker, source, path, owner, parameter, first, index, offset,
+                                                        last, argument) { return true; }
     if parameter < 0 || last != first + 1 { return false; }
     let empty = index >= 0 && checker.expressions[index].kind == ExpressionKind.Object && checker.expressions[index].left < 0;
+    if argument && index >= 0 && !empty && actual == TYPE_UNKNOWN {
+        var annotation = Span { start: -1, end: -1 };
+        let origin, _ = class_instance_origin(checker, source, checker.expressions, owner, index, annotation);
+        if origin >= checker.declaration_base && origin < checker.declaration_base + checker.declarations.len &&
+           checker.all_declarations[origin].generic_count == 0 {
+            let supplied = class_display_name(checker, origin);
+            if supplied.len == 0 { return false; }
+            let formal .= checker.type_members[parameter];
+            let name = source[formal.token.start..formal.token.end];
+            var constraint = source[..0];
+            var empty_object = false;
+            if formal.base_end == parameter + 2 {
+                let bound .= checker.type_members[parameter + 1];
+                if bound.kind == TypeSyntaxKind.Object { empty_object = true; }
+                else if bound.kind == TypeSyntaxKind.Name {
+                    if spells(source, bound.token, "object") || spells(source, bound.token, supplied) {
+                        constraint = source[bound.token.start..bound.token.end];
+                    } else if primitive_type(source, bound.token) == TYPE_UNKNOWN { return false; }
+                } else { return false; }
+            } else if formal.base_end > parameter + 1 &&
+                      !primitive_constraint(source, checker.type_members, parameter + 1, formal.base_end) { return false; }
+            report_assignment_difference(checker, source, path, offset, supplied, name, true);
+            append_parameter_mismatch(checker.diagnostics, supplied, name, if empty_object { "{}" } else { constraint });
+            return true;
+        }
+    }
     let constructed = index >= 0 && checker.expressions[index].kind == ExpressionKind.Call &&
                       checker.expressions[index].construct && checker.expressions[index].type_arguments == 0;
     if index >= 0 && !empty && !constructed {
@@ -5513,6 +5560,9 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
             constraint.text.append("unknown");
         } else if bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end && spells(source, bound.token, "object") {
             if empty { constraint.text.append("object"); }
+        } else if argument && bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end &&
+                  primitive_missing_class_field(checker, source, Span { start: start, end: formal.base_end }, actual) {
+            // A missing class member also rules out assignment to its subtype.
         } else {
             var types = TYPE_UNKNOWN;
             var literals = TYPE_UNKNOWN;
@@ -5569,8 +5619,7 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
         if empty { supplied.text.append("{}"); }
         else { append_type(supplied, actual); }
     }
-    seek_diagnostic(checker, source, offset);
-    report_parameter_assignment(checker.diagnostics, path, checker.position, supplied.text, name, constraint.text);
-    checker.failed = true;
+    report_assignment_difference(checker, source, path, offset, supplied.text, name, argument);
+    append_parameter_mismatch(checker.diagnostics, supplied.text, name, constraint.text);
     return true;
 }

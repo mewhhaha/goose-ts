@@ -13,6 +13,28 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "generic_callback_argument_bounds": strict_project(
+        """\
+class Base { x = 1 }
+class Derived extends Base { y = 2 }
+function apply<T extends Base>(item: T, f: (arg: T) => T) {
+    f(item);
+    return f(null);
+}
+apply(new Derived(), value => value);
+apply(null, value => value);
+apply({}, value => value);
+function callback<T, U>(value: U, f: (arg: T) => U) {
+    f(value);
+    f<number>(1);
+}
+declare function pair<T, U extends T>(a: T, b: U): void;
+function use<T, U extends T>(a: T, b: U, base: Base, child: Derived) {
+    pair<T, U>(a, b);
+    pair<T, U>(base, child);
+}
+"""
+    ),
     "union_type_parameter_bounds": strict_project(
         """\
 function compare<Z, A, B extends Z | A>(a: A, b: B, both: A | Z) {

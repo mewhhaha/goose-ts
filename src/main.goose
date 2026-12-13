@@ -21790,7 +21790,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if report && overload >= 0 { check_overload_argument(checker, source, path, overload, index, argument.token, actual); }
-        if report && !call.spread_arguments && signature_known &&
+        if report && !rejected_argument && !call.spread_arguments && signature_known &&
            (rest_parameter || call.alternate <= parameter_count) && call.alternate >= minimum_arguments {
             let offset = expression_start(expressions, argument.left);
             if pick.base.start < pick.base.end {
@@ -21806,6 +21806,32 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                                                     checker.parameters[parameter_start + index].default_value >= 0)));
                 if context.start < context.end && overload < 0 && (!rest_parameter || index < parameter_count - 1) &&
                    !optional_input {
+                    if annotation_parameter >= 0 && generic_count == 0 && call.type_arguments == 0 &&
+                       checker.type_members[context.start].token.start >= declarations[owner].statement_start {
+                        rejected_argument = check_parameter_assignment(checker, source, path, owner, context.start, context.end,
+                                                                       argument.left, actual, offset, false, true);
+                    } else if local_signature && local_generic && generic_count > 0 && index < parameter_count &&
+                              !invalid_arrow_types && !invalid_arrow_constraint {
+                        let formal .= checker.parameters[parameter_start + index];
+                        let input = Span { start: formal.type_start, end: formal.type_end };
+                        let bound = call_parameter_bound(checker, source, arrow_generic, call, input);
+                        if call.type_arguments > 0 && bound.start < bound.end &&
+                           type_parameter_index(source, checker.type_members, arrow_generic, input) < call.type_arguments {
+                            rejected_argument = check_parameter_assignment(checker, source, path, owner, bound.start, bound.end,
+                                                                           argument.left, actual, offset, false, true);
+                        } else if bound.start + 1 == bound.end && checker.type_members[bound.start].kind == TypeSyntaxKind.Name {
+                            let target, array, _ = assignment_class(checker, source, bound);
+                            if target >= 0 && !array {
+                                let value .= expressions[ungroup(expressions, argument.left)];
+                                if value.kind == ExpressionKind.Object && value.left < 0 {
+                                    rejected_argument = check_empty_instance(checker, source, path, target, offset);
+                                } else {
+                                    rejected_argument = check_primitive_structure(checker, source, path, owner, bound,
+                                                                                  argument.left, actual, offset, true);
+                                }
+                            }
+                        }
+                    }
                     check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
                     check_signature_assignment(checker, source, path, owner, context, argument.left, actual, argument.token.start, true);
                     if actual == TYPE_UNKNOWN && local_signature {
@@ -22558,6 +22584,12 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
     if actual == target || actual < 0 || !checker.all_declarations[actual].class_declaration { return result; }
     collect_class_members(checker, actual);
     if !checker.class_members_complete { return result; }
+    return compare_instance_members(checker, source, actual, target, checker.class_members_range, static_side, overrides);
+}
+
+fn compare_instance_members(checker: Checker&, source: const u8[:], actual: i64, target: i64, members: Span,
+                            static_side: bool, overrides: ContractOverrides) -> ClassFieldComparison {
+    var result = ClassFieldComparison {};
     var current = target;
     var remaining = checker.declarations.len;
     while current >= checker.declaration_base && current < checker.declaration_base + checker.declarations.len && remaining > 0 {
@@ -22571,7 +22603,7 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
             if name == "constructor" || object_prototype_property(name) || (static_side && function_object_property(name)) { continue; }
             if contract_redeclares(checker, source, overrides, name) { continue; }
             var found = false;
-            for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            for &member in checker.class_members[members.start..members.end] {
                 if member.static_member != static_side || member.name != name { continue; }
                 found = true;
                 let expected = class_field_primitive(checker, source, index);
@@ -22596,7 +22628,9 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
         current = heritage.base;
         remaining -= 1;
     }
-    if result.count == 0 { result.restriction = class_restriction(checker, actual, target, static_side, source, overrides); }
+    if result.count == 0 && actual >= 0 {
+        result.restriction = class_restriction(checker, actual, target, static_side, source, overrides);
+    }
     return result;
 }
 
