@@ -1081,6 +1081,7 @@ struct BindingProperty {
     plain_string: bool = false,
     closed_alternative: bool = false,
     literal_nullish: u8 = 0,
+    projected_start: i32 = -1,
     // Negative starts represent unnamed union alternatives and index signatures.
     name: Span = Span { start: 0, end: 0 },
     parameter: CallbackParameter = CallbackParameter {},
@@ -9391,6 +9392,29 @@ recursive fn union_branch_selection(checker: Checker&, source: const u8[:], shap
     return false, true;
 }
 
+fn check_projected_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            node: i64, fields: Span, token: const Token&) {
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) || !unrefined_object_receiver(checker, source, checker.declarations,
+                                                                    checker.expressions, owner, node) { return; }
+    let text = checker.published_sources;
+    var closest = Span { start: 0, end: 0 };
+    var distance = (name.len * 2 / 5 + 1) * 10;
+    for &field in checker.published_binding_properties[fields.start..fields.end] {
+        if field.name.start < 0 { return; }
+        let candidate = text[field.name.start..field.name.end];
+        if name == candidate { return; }
+        let score = property_spelling_distance(name, candidate, distance);
+        if score < distance { closest = field.name; distance = score; }
+    }
+    var display = Diagnostics {};
+    var cost = 0;
+    if !append_projected_fields(checker, fields, display, 6, cost, false) { return; }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text, text[closest.start..closest.end]);
+    checker.failed = true;
+}
+
 fn check_imported_union_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                  declarations: const Declaration[:], expressions: const Expression[:],
                                  owner: i64, receiver: i64, annotation: Span, token: const Token&) {
@@ -9406,11 +9430,15 @@ fn check_imported_union_property(checker: Checker&, source: const u8[:], path: c
         fields = imported_type_reference(checker, source, span, false, true).properties;
     } else if kind == ExpressionKind.Leaf && checker.arrow_scopes.len > 0 &&
               expressions[node].token.kind == TokenKind.Identifier {
-        let token = expressions[node].token;
-        let parameter = arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]);
+        let root = expressions[node].token;
+        let parameter = arrow_parameter(checker, source, expressions, owner, source[root.start..root.end]);
         if parameter >= 0 && expressions[parameter].kind == ExpressionKind.ArrowParameter &&
            expressions[parameter].binding < 0 {
             fields = imported_callback_parameter(checker, expressions, parameter).properties;
+            if fields.start < fields.end && checker.published_binding_properties[fields.start].projected_start == fields.start {
+                check_projected_property(checker, source, path, owner, node, fields, token);
+                return;
+            }
         }
     }
     if fields.start == fields.end && checker.has_object_import &&
@@ -29139,7 +29167,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             property = check_literal_member(checker, source, path, owner, expression.left, token, report);
         }
         if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN &&
-           expression.kind == ExpressionKind.Property && checker.union_property_shapes.count > 0 &&
+           expression.kind == ExpressionKind.Property && (checker.union_property_shapes.count > 0 ||
+           (checker.arrow_scopes.len > 0 && checker.value_property_projections.len > 0)) &&
            checker.has_imported_binding_properties {
             check_imported_union_property(checker, source, path, declarations, expressions, owner, expression.left,
                                           receiver_annotation, token);
@@ -50892,6 +50921,11 @@ recursive fn projected_object_properties(program: Program&, checker: Checker&, s
     }
     let start = program.binding_properties.len;
     program.binding_properties.append(scratch[first..scratch.len]);
+    // Preserve the identity of a complete mapped object. A partial copy
+    // of its fields in a different shape cannot establish missing keys.
+    if !spread && mapped_parameter < 0 && start < program.binding_properties.len {
+        program.binding_properties[start].projected_start = start as i32;
+    }
     scratch.resize(first);
     return Span { start: start, end: program.binding_properties.len }, true;
 }

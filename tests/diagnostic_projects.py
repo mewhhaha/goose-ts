@@ -6041,6 +6041,9 @@ b.buckets.map(row=>{const wrong: number = row.model; return row.count;});
 c.buckets.map(row=>{const wrong: number = row.model; return row.count;});
 d.buckets.map(row=>{const wrong: number = row.model; return row.count;});
 e.buckets.map(row=>{const wrong: number = row.model; return row.count;});
+a.buckets.map(row => row.missing);
+b.buckets.map(row => row.modell);
+c.buckets.map(row => "other" in row ? row.other : row.model);
 """,
         },
     ),
