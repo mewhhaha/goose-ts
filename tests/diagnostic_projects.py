@@ -1230,6 +1230,19 @@ interface Identity { read: <T>() => T }
 interface Outer<T> extends Identity { read: () => T }
 """
     ),
+    "generic_class_field_overrides": strict_project(
+        """\
+class Base<T> { value!: T }
+class Wrapper extends Base<string> { value!: String }
+class Bad<T> extends Base<T> { value!: number }
+class Good<T> extends Base<T> { value!: T }
+class Concrete { value!: string }
+class Constrained<T extends String> extends Concrete { value!: T }
+class Valid<T extends string> extends Concrete { value!: T }
+class ObjectBase { prop!: {} }
+class Unconstrained<T> extends ObjectBase { prop!: T }
+"""
+    ),
     "computed_class_contracts": strict_project(
         """\
 declare const key: unique symbol;

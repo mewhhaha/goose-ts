@@ -61748,8 +61748,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
             check_missing_abstract_members(checker, source, input_path, declaration, members, class_base);
-            if !declaration.anonymous && declaration.generic_count == 0 &&
-               (declaration.implements_start >= 0 || class_base >= 0) {
+            if !declaration.anonymous && (declaration.implements_start >= 0 || class_base >= 0) {
                 check_class_contracts(checker, source, input_path, index, class_base);
             }
             if class_base >= 0 { check_accessor_overrides(checker, source, input_path, index, class_base); }

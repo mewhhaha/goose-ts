@@ -4515,6 +4515,19 @@ fn check_inference_arguments(checker: Checker&, source: const u8[:], path: const
     }
 }
 
+fn append_wrapper_mismatch(message: Diagnostics&, standard: const u8[:], expected: const u8[:], indent: const u8[:]) {
+    let primitive = boxed_primitive(standard);
+    if primitive.len == 0 || standard == "BigInt" || expected != primitive { return; }
+    message.text.append(indent);
+    message.text.push('\'');
+    message.text.append(primitive);
+    message.text.append("' is a primitive, but '");
+    message.text.append(standard);
+    message.text.append("' is a wrapper object. Prefer using '");
+    message.text.append(primitive);
+    message.text.append("' when possible.\n");
+}
+
 fn boxed_primitive(name: const u8[:]) -> const u8[:] {
     if name == "String" { return "string"; }
     if name == "Number" { return "number"; }
@@ -5075,16 +5088,7 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     }
     else if !append_assignment_literal(source, checker.type_members[target.start].token, expected) { return false; }
     report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
-    let primitive = boxed_primitive(standard);
-    if primitive.len > 0 && standard != "BigInt" && expected.text[..] == primitive {
-        checker.diagnostics.text.append("  '");
-        checker.diagnostics.text.append(primitive);
-        checker.diagnostics.text.append("' is a primitive, but '");
-        checker.diagnostics.text.append(standard);
-        checker.diagnostics.text.append("' is a wrapper object. Prefer using '");
-        checker.diagnostics.text.append(primitive);
-        checker.diagnostics.text.append("' when possible.\n");
-    }
+    append_wrapper_mismatch(checker.diagnostics, standard, expected.text, "  ");
     return true;
 }
 

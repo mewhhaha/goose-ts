@@ -186,23 +186,32 @@ fn contract_difference(checker: Checker&, source: const u8[:], index: i64,
     return ContractDifference { index: index, actual: actual, expected: expected, callable: callable, method: method };
 }
 
-fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: Token,
-                         parent: Token, index: i64, expected: u8, method: bool, optional: bool = false) -> bool {
-    let difference = contract_difference(checker, source, index, expected, method, optional);
-    if difference.index < 0 { return false; }
-    let actual = difference.actual;
-    let callable = difference.callable;
-    let name = checker.all_declarations[index].name;
+fn begin_contract_error(checker: Checker&, source: const u8[:], path: const u8[:], name: Token, owner: Token,
+                        parent: Token, derived: i64 = -1, arguments: const u8[:] = "") {
     seek_diagnostic(checker, source, name.start);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
     message.text.append("TS2416: Property '");
     append_token(source, name, message.text);
     message.text.append("' in type '");
-    append_token(source, owner, message.text);
+    if derived >= 0 { append_declared_generic_name(checker, source, checker.declarations[derived], message); }
+    else { append_token(source, owner, message.text); }
     message.text.append("' is not assignable to the same property in base type '");
     append_token(source, parent, message.text);
+    message.text.append(arguments);
     message.text.append("'.\n  Type '");
+    checker.failed = true;
+}
+
+fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: Token,
+                         parent: Token, index: i64, expected: u8, method: bool, optional: bool = false,
+                         derived: i64 = -1) -> bool {
+    let difference = contract_difference(checker, source, index, expected, method, optional);
+    if difference.index < 0 { return false; }
+    let actual = difference.actual;
+    let callable = difference.callable;
+    begin_contract_error(checker, source, path, checker.all_declarations[index].name, owner, parent, derived);
+    let message = checker.diagnostics;
     if callable { message.text.append("() => "); }
     append_type(message, actual);
     message.text.append("' is not assignable to type '");
@@ -219,7 +228,6 @@ fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[
         message.text.append("  ");
         append_union_mismatch(message, actual, expected);
     }
-    checker.failed = true;
     return true;
 }
 
@@ -934,10 +942,128 @@ fn check_accessor_overrides(checker: Checker&, source: const u8[:], path: const 
     }
 }
 
+struct OverrideType {
+    types: u8 = TYPE_UNKNOWN,
+    name: const u8[:] = "",
+    parameter: i64 = -1,
+}
+
+fn override_type(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> OverrideType {
+    if span.start >= span.end { return OverrideType {}; }
+    let node .= checker.type_members[span.start];
+    if node.kind == TypeSyntaxKind.Object && span.start + 1 == span.end { return OverrideType { name: "{}" }; }
+    if primitive_constraint(source, checker.type_members, span.start, span.end) {
+        return OverrideType { types: ambient_primitive_type(source, checker.type_members, span.start, span.end) };
+    }
+    if !signature_atom(checker, span) { return OverrideType {}; }
+    let name = source[node.token.start..node.token.end];
+    let class .= checker.declarations[owner];
+    let parameter = find_type_parameter(checker.type_members, source, name, class.generic_start, class.generic_end);
+    if parameter >= 0 { return OverrideType { name: name, parameter: parameter }; }
+    if name == "object" || (boxed_primitive(name).len > 0 && unshadowed_standard_type(checker, source, node.token)) {
+        return OverrideType { name: name };
+    }
+    return OverrideType {};
+}
+
+fn append_override_type(display: Diagnostics&, value: OverrideType) -> bool {
+    if value.types != TYPE_UNKNOWN { append_type(display, value.types); }
+    else if value.name.len > 0 { display.text.append(value.name); }
+    else { return false; }
+    return true;
+}
+
+fn override_accepts(checker: Checker&, actual: OverrideType, target: OverrideType) -> bool {
+    if actual.types == TYPE_NEVER { return true; }
+    if target.name == "{}" { return !checker.strict_null_checks || (actual.types & TYPE_NULLISH) == 0; }
+    if target.name == "object" { return actual.name.len > 0 && actual.name != "{}"; }
+    if target.name.len > 0 {
+        if actual.name.len > 0 { return target.name == actual.name; }
+        var display = Diagnostics {};
+        append_type(display, actual.types);
+        return boxed_primitive(target.name) == display.text[..];
+    }
+    return actual.types != TYPE_UNKNOWN && assignable(actual.types, target.types, checker.strict_null_checks);
+}
+
+// Substitute the direct base's type parameters before comparing the field.
+// The derived class's own parameters stay free and are checked via their bounds.
+fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
+                        index: i64, prior: i64) -> bool {
+    let field .= checker.declarations[index];
+    let original .= checker.all_declarations[prior];
+    let parent .= checker.all_declarations[base];
+    let derived .= checker.declarations[owner];
+    if field.function_declaration || original.function_declaration || field.static_member ||
+       prior <= base || prior > base + parent.class_member_count || source[field.name.start] == '#' ||
+       scan_spells(source, field.name.end, "?") || scan_spells(source, original.name.end, "?") { return false; }
+    var required = Span { start: original.type_start, end: original.type_end };
+    var arguments = Diagnostics {};
+    if parent.generic_count > 0 {
+        if derived.initializer < 0 { return false; }
+        let heritage .= checker.expressions[derived.initializer];
+        let generics = Span { start: parent.generic_start, end: parent.generic_end };
+        let ordinal = type_parameter_index(source, checker.type_members, generics, required);
+        if ordinal < 0 { return false; }
+        var start = heritage.type_start;
+        for i in parent.generic_count {
+            if start >= heritage.type_end { return false; }
+            let span = Span { start: start, end: checker.type_members[start].end };
+            if i == ordinal { required = span; }
+            arguments.text.append(if i == 0 { "<" } else { ", " });
+            if !append_override_type(arguments, override_type(checker, source, owner, span)) { return false; }
+            start = span.end;
+        }
+        if start != heritage.type_end { return false; }
+        arguments.text.push('>');
+    }
+    let target = override_type(checker, source, owner, required);
+    let actual = if field.type_start < field.type_end {
+        override_type(checker, source, owner, Span { start: field.type_start, end: field.type_end })
+    } else { OverrideType { types: class_field_primitive(checker, source, checker.declaration_base + index) } };
+    // Let the ordinary contract check retain its union and optional-property details.
+    if parent.generic_count == 0 && target.types != TYPE_UNKNOWN && actual.types != TYPE_UNKNOWN { return false; }
+    var before = Diagnostics {};
+    var after = Diagnostics {};
+    if !append_override_type(before, actual) || !append_override_type(after, target) ||
+       before.text[..] == after.text[..] || actual.types == TYPE_NEVER { return false; }
+    var constraint = Diagnostics {};
+    if actual.parameter >= 0 || target.parameter >= 0 {
+        if actual.parameter >= 0 && target.parameter >= 0 { return false; }
+        let parameter = if actual.parameter >= 0 { actual.parameter } else { target.parameter };
+        let bound = parameter_constraint(checker, parameter);
+        if bound.start < bound.end {
+            let value = override_type(checker, source, owner, bound);
+            if value.parameter >= 0 || !append_override_type(constraint, value) { return false; }
+            if actual.parameter >= 0 {
+                if override_accepts(checker, value, target) { return false; }
+            } else if !override_accepts(checker, actual, value) { constraint.text.clear(); }
+        } else if actual.parameter >= 0 && target.name == "{}" && !checker.strict_null_checks { return false; }
+    } else if override_accepts(checker, actual, target) { return false; }
+    begin_contract_error(checker, source, path, field.name, derived.name, parent.name, owner, arguments.text);
+    let message = checker.diagnostics;
+    message.text.append(before.text);
+    message.text.append("' is not assignable to type '");
+    message.text.append(after.text);
+    message.text.append("'.\n");
+    if target.parameter >= 0 {
+        message.text.append("  ");
+        append_parameter_mismatch(message, before.text, after.text, constraint.text);
+    } else if constraint.text.len > 0 {
+        message.text.append("    Type '");
+        message.text.append(constraint.text);
+        message.text.append("' is not assignable to type '");
+        message.text.append(after.text);
+        message.text.append("'.\n");
+        append_wrapper_mismatch(message, constraint.text, after.text, "      ");
+    } else { append_wrapper_mismatch(message, before.text, after.text, "    "); }
+    return true;
+}
+
 fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
     var entry = declaration.implements_start;
-    while entry >= 0 && entry < declaration.type_end {
+    while declaration.generic_count == 0 && entry >= 0 && entry < declaration.type_end {
         let next = checker.type_members[entry].end;
         let target = local_record_declaration(checker, source, Span { start: entry, end: next }, owner);
         if target >= 0 && checker.declarations[target].interface_type && checker.declarations[target].generic_count == 0 {
@@ -947,8 +1073,8 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         }
         entry = next;
     }
-    if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len ||
-       checker.all_declarations[base].generic_count != 0 { return; }
+    if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len { return; }
+    let generic = checker.all_declarations[base].generic_count != 0;
     collect_class_members(checker, base);
     var incompatible = false;
     var difference = ContractDifference {};
@@ -958,6 +1084,11 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         if field.static_block || spells(source, field.name, "constructor") { continue; }
         let prior = overridden_member(checker, source, index, base);
         if prior < checker.declaration_base || prior >= checker.declaration_base + checker.declarations.len { continue; }
+        if check_override_field(checker, source, path, owner, base, index, prior) {
+            incompatible = true;
+            continue;
+        }
+        if generic { continue; }
         let expected, method = class_contract_type(checker, source, prior);
         let optional = scan_spells(source, checker.all_declarations[prior].name.end, "?");
         if field.static_member {
@@ -966,11 +1097,11 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
                 static_name = checker.all_declarations[prior].name;
             }
         } else if check_contract_member(checker, source, path, declaration.name, checker.all_declarations[base].name,
-                                        checker.declaration_base + index, expected, method, optional) {
+                                        checker.declaration_base + index, expected, method, optional, owner) {
             incompatible = true;
         }
     }
-    if incompatible { return; }
+    if incompatible || generic || declaration.generic_count > 0 { return; }
     let actual = checker.declaration_base + owner;
     var conflict = class_restriction(checker, actual, base, false);
     let key, supplied, required = class_index_difference(checker, source, actual, base);
