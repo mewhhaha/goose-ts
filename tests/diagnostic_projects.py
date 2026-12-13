@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "deferred_nullish_receiver": strict_project("""\
+interface Item { entries: string[] }
+function capture(input: Item) {
+  let current: Item | null = null;
+  const set = () => { current = input; };
+  set();
+  current?.entries.map(x => x);
+  current = input;
+  current?.entries.map(x => { const wrong: number = x; });
+  let second: Item | null = null;
+  (() => { second = input; })();
+  second?.entries.map(x => x);
+}
+function copy(input: Item | null) {
+  let current: typeof input = null;
+  current = input;
+  current?.entries.map(x => { const wrong: number = x; });
+}
+"""),
     "namespace_factory_parameter_array": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

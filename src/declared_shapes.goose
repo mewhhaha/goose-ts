@@ -1367,6 +1367,18 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         }
         let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
         if start < end {
+            let query .= checker.type_members[start];
+            if end == start + 1 && query.kind == TypeSyntaxKind.Query && !query.keyof && local_reference(checker, index) >= 0 {
+                let name = source[query.token.start..query.token.end];
+                let parameter = find_parameter(checker, source, checker.declarations[owner], name);
+                if parameter >= 0 && arrow_parameter(checker, source, expressions, owner, name) < 0 {
+                    let input .= checker.parameters[parameter];
+                    if input.type_start < input.type_end && input.binding < 0 {
+                        return DeclaredType { file: checker.file_id, syntax: Span { start: input.type_start, end: input.type_end },
+                                              owner: checker.declaration_base + owner };
+                    }
+                }
+            }
             return DeclaredType { file: checker.file_id, syntax: Span { start: start, end: end },
                                   owner: checker.declaration_base + owner };
         }

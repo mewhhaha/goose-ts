@@ -488,6 +488,31 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
     checker.failed = true;
 }
 
+// A write captured by a deferred function does not change the value in
+// the containing flow. A direct assignment or branch join does.
+fn unchanged_nullish_initializer(checker: Checker&, source: const u8[:], index: i64) -> bool {
+    let local = local_reference(checker, index);
+    if local < 0 { return false; }
+    let immediate = checker.local_states[local].immediate_write;
+    if immediate >= 0 && immediate < checker.expressions[index].token.start { return false; }
+    let binding .= checker.locals[local];
+    if binding.initializer < 0 || binding.type_start == binding.type_end || binding.binding_source >= 0 ||
+       !runs_in_current_flow(checker, checker.local_states[local].function_expression) { return false; }
+    let initial .= checker.expressions[ungroup(checker.expressions, binding.initializer)];
+    if initial.kind != ExpressionKind.Leaf || (!spells(source, initial.token, "null") &&
+       !spells(source, initial.token, "undefined")) { return false; }
+    var value = flow_at(checker, local, index).value;
+    while value >= 0 {
+        let flow .= checker.flow_values[value];
+        if flow.kind != FlowValueKind.Narrow && flow.kind != FlowValueKind.MemberNarrow { return false; }
+        value = flow.left;
+    }
+    let span = Span { start: binding.type_start, end: binding.type_end };
+    let head .= checker.type_members[span.start];
+    return (head.kind == TypeSyntaxKind.Query || annotation_nullish_type(checker, source, span.start, span.end) != 0) &&
+           !annotation_absorbs_nullish(checker, source, span);
+}
+
 // A primitive mask cannot represent the object side of a nullable union.
 // Check the declaration and capture boundary before treating it as empty.
 fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> u8 {
@@ -501,6 +526,7 @@ fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, recei
         return TYPE_NEVER;
     }
     let local = local_reference(checker, index);
+    if !asserted && local >= 0 && unchanged_nullish_initializer(checker, source, index) { return TYPE_NEVER; }
     if local >= 0 && checker.locals[local].mutable &&
        (!runs_in_current_flow(checker, checker.local_states[local].function_expression) ||
         contains(checker.guard_binding_writes, checker.locals[local].name.start)) { return TYPE_UNKNOWN; }

@@ -807,6 +807,7 @@ enum LocalConflict { None, Block, Duplicate, Parameter }
 
 struct LocalState {
     file_variable: bool = false,
+    immediate_write: i64 = -1,
     merged_variable: i32 = -1,
     next_variable: i32 = -1,
     merged_parameter: i32 = -1,
@@ -11462,6 +11463,11 @@ recursive fn record_guard_binding_write(checker: Checker&, source: const u8[:], 
         if arrow >= 0 { insert(checker.guard_binding_writes, expressions[arrow].token.start, true); }
         if local >= 0 {
             insert(checker.guard_binding_writes, checker.locals[local].name.start, true);
+            let scope = checker.local_states[local].function_expression;
+            let first = checker.local_states[local].immediate_write;
+            if (first < 0 || first > target.token.start) && runs_in_current_flow(checker, scope) {
+                checker.local_states[local].immediate_write = target.token.start;
+            }
         } else if arrow < 0 {
             let parameter = find_parameter(checker, source, function, name);
             if parameter >= 0 { insert(checker.guard_binding_writes, checker.parameters[parameter].name.start, true); }
@@ -11527,7 +11533,7 @@ recursive fn bind_expression(checker: Checker&, source: const u8[:], function: c
         checker.binding_function_expression = index;
         checker.arrow_scopes.push(ArrowScope { owner: checker.type_owner, expression: index,
                                                first_parameter: expression.right, self_name: expression.alternate,
-                                               immediately_called: false });
+                                               immediately_called: checker.immediate_function_expression == index });
         bind_expression(checker, source, function, expressions, expression.left);
         var next = expression.right;
         while next >= 0 {
@@ -11551,7 +11557,12 @@ recursive fn bind_expression(checker: Checker&, source: const u8[:], function: c
         }
         return;
     }
+    let previous = checker.immediate_function_expression;
+    if expression.kind == ExpressionKind.Call && !expression.construct {
+        checker.immediate_function_expression = ungroup(expressions, expression.left);
+    }
     bind_expression(checker, source, function, expressions, expression.left);
+    checker.immediate_function_expression = previous;
     if expression.kind == ExpressionKind.Assignment || expression.kind == ExpressionKind.Update {
         record_guard_binding_write(checker, source, function, expressions, expression.left);
     }
@@ -18026,6 +18037,11 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
                                       declarations: const Declaration[:], expressions: const Expression[:], owner: i64,
                                       call: const Expression&, callee: const Expression&, argument: const Expression&,
                                       array_context: ArrayCallbackContext&) {
+    if checker.strict_null_checks {
+        let base = optional_chain_receiver(expressions, callee.left);
+        if base >= 0 && expressions[base].kind == ExpressionKind.Leaf &&
+           unchanged_nullish_initializer(checker, source, base) { return; }
+    }
     var known, element = array_callback_receiver(checker, source, declarations, expressions, owner, callee.left, callee.token.start, true, array_context.merged_array);
     if !known {
         let method = source[callee.token.start..callee.token.end];
@@ -26986,7 +27002,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                      receiver_annotation);
             }
             if expression.kind == ExpressionKind.Property && checker.strict_null_checks && left == TYPE_UNKNOWN &&
-               nullish_only_object(checker, source, owner, root) &&
+               (nullish_only_object(checker, source, owner, root) || (expression.optional && root_kind == ExpressionKind.Leaf &&
+                unchanged_nullish_initializer(checker, source, root))) &&
                (expression.optional || expression_nullish_type(checker, source, declarations, expressions, owner, root) == 0) {
                 check_primitive_member(checker, source, path, owner, root, TYPE_NEVER, token);
                 return TYPE_UNKNOWN;
