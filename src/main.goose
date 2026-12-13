@@ -27508,7 +27508,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 if (types & TYPE_NULLISH) == 0 {
                     property = member_value_after_narrowing(checker, source, expressions, owner, index, types, true);
                 }
-            } else if first < last && checker.exact_optional_property_types {
+            } else if first < last {
                 let types = ambient_primitive_type(source, checker.type_members, first, last);
                 if types != TYPE_UNKNOWN {
                     let read = optional_member_types(checker, source, owner, index, types);

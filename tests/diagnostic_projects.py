@@ -19,7 +19,8 @@ declare function hasValue<T>(x: T): x is NonNullable<T>;
 function check(o: { foo?: string } | undefined) {
   if (!!true) {
     requireValue(o?.foo);
-    o.foo;
+    const valid: string = o.foo;
+    const invalid: number = o.foo;
   }
   o.foo;
   if (hasValue(o?.foo)) o.foo;
