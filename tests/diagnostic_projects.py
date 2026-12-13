@@ -13,6 +13,30 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "loop_iterator_values": strict_project("""\
+var target: string;
+for (target of [0, ""].values()) {}
+for (target of [true].keys()) {}
+for (target of [true].entries()) {}
+for (target of [1][Symbol.iterator]()) {}
+for (target of new Set([true]).values()) {}
+function pairs(input: string[]) {
+  for (let [i, value] of input.entries()) {
+    let key: string = i;
+    let n: number = value;
+  }
+}
+"""),
+    "loop_object_writes": strict_project("""\
+var x: string, y: number;
+var rows = [{ x: "", y: true }];
+enum E { x }
+for ({ x, y: y = E.x } of rows) {}
+for ({ x, y = E.x } of rows) {}
+for ({ x, y } of [{x: "", y: 1}, {x: 2, y: 1}]) {}
+for (let { y: value } of rows) { let n: number = value; }
+for (let { y = 0 } of rows) { let n: number = y; }
+"""),
     "loop_binding_inference": strict_project("""\
 for (var x of x) {}
 for (let y of y) {}
