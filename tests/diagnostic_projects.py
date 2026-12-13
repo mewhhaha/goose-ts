@@ -13,6 +13,38 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inferred_generic_array_returns": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"types":[],"strict":true,"target":"esnext"},"files":["main.ts"]}',
+            "api.ts": """\
+export function wrap<T>(x:T) {return [x];}
+export function lines<T>(xs:ReadonlyArray<T>) {return xs.map(x=>String(x));}
+export function clone<T>(xs:ReadonlyArray<T>) {return xs.map(x=>x);}
+export function order<T extends {title:string}>(xs:ReadonlyArray<T>) {return clone(xs).toSorted((a,b)=>a.title.localeCompare(b.title));}
+export const take = <T>(xs: T[]) => xs.filter(x=>true);
+export function known<T>(x:T) {return [1,2,3];}
+export function rows<T>(x:T) {return {items:["abc"]};}
+export const flags = <T>(x:T) => [true,false];
+""",
+            "main.ts": """\
+import {wrap,lines,clone,order,take,known,rows,flags} from "./api";
+wrap(1).map(n=>{const x:string=n;});
+lines([1,2]).forEach(s=>{const x:number=s;});
+clone([1,2]).map(n=>{const x:boolean=n;});
+order([{title:"hi"}]).map(item=>{const x:number=item.title;});
+take(["a"]).some(s=>{const n:number=s;return true;});
+known(1).map(n=>{const s:string=n;});
+rows("a").items.map(s=>{const x:number=s;});
+flags(3).filter(v=>{const n:number=v;return true;});
+function local<T>(x:T){return [true];}
+local(2).filter(v=>{const n:number=v;return true;});
+clone(["a", "b"]).map(s => { const valid: string = s; const wrong: number = s; });
+wrap<boolean>(true).forEach(b => { const wrong: number = b; });
+""",
+        },
+    ),
     "tagged_handlers_after_union_stage": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

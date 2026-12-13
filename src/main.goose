@@ -405,6 +405,8 @@ struct InferenceProjection {
 struct InferenceShape {
     kind: InferenceShapeKind = InferenceShapeKind.Unknown,
     types: u8 = TYPE_UNKNOWN,
+    element_from_value: bool = false,
+    element_from_array: bool = false,
 }
 
 struct PrimitiveTypeArgument {
@@ -10040,15 +10042,107 @@ fn array_result_annotation(checker: Checker&, source: const u8[:], declarations:
     return if known { InferenceShape { kind: InferenceShapeKind.Array, types: elements } } else { InferenceShape {} };
 }
 
+fn forwarded_array_input(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    let expressions = checker.expressions;
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || call.spread_arguments || call.construct || call.optional ||
+       call.alternate != 1 || call.type_arguments != 0 || call.right < 0 { return -1; }
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target >= 0 {
+        if checker.declarations[target].async_function || !checker.values[target].inferred_array.element_from_array { return -1; }
+    } else {
+        let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+        if !member.has_value || !member.array_return || member.awaited_array || !member.array_shape.element_from_array { return -1; }
+    }
+    return ungroup(expressions, expressions[call.right].left);
+}
+
+// Keep the element source on the cached return shape. The caller owns the
+// actual element type, which can differ between instantiations.
+fn generic_array_source(checker: Checker&, source: const u8[:], owner: i64, generic: Span, name: Token, annotation: Span,
+                        body: i64, expression: i64, shape: InferenceShape&) {
+    if shape.kind != InferenceShapeKind.Array || shape.types != TYPE_UNKNOWN || generic.start >= generic.end ||
+       checker.type_members[generic.start].end != generic.end || annotation.start >= annotation.end { return; }
+    var returned = expression;
+    if body >= 0 { single_value_return(checker, body, returned, false); }
+    if returned < 0 { return; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, returned);
+    let wrapped = expressions[index].kind == ExpressionKind.Array;
+    if wrapped {
+        let first = expressions[index].left;
+        if first < 0 || expressions[first].right >= 0 || expressions[first].left < 0 ||
+           spells(source, expressions[first].token, "...") { return; }
+        index = ungroup(expressions, expressions[first].left);
+    } else {
+        while expressions[index].kind == ExpressionKind.Call {
+            let call .= expressions[index];
+            let callee .= expressions[ungroup(expressions, call.left)];
+            if callee.kind == ExpressionKind.Leaf {
+                index = forwarded_array_input(checker, source, owner, index);
+                if index < 0 { return; }
+                continue;
+            }
+            if callee.kind != ExpressionKind.Property || call.construct || call.optional ||
+               call.type_arguments > 0 || call.spread_arguments { return; }
+            let method = object_member_name(source, callee.token);
+            if method == "map" {
+                if call.right < 0 { return; }
+                let arrow .= expressions[ungroup(expressions, expressions[call.right].left)];
+                let result = forwarded_arrow_result(checker, expressions, arrow);
+                if result < 0 || arrow.right < 0 || arrow.async_function || expressions[arrow.right].binding >= 0 { return; }
+                let value .= expressions[ungroup(expressions, result)];
+                if value.kind != ExpressionKind.Leaf ||
+                   !spells(source, value.token, object_member_name(source, expressions[arrow.right].token)) { return; }
+            } else if method == "filter" {
+                if call.right < 0 { return; }
+                let arrow .= expressions[ungroup(expressions, expressions[call.right].left)];
+                let result = forwarded_arrow_result(checker, expressions, arrow);
+                if result < 0 || literal_type(source, expressions[result].token) != TYPE_BOOLEAN { return; }
+            } else if !array_copy_method(method) { return; }
+            index = ungroup(expressions, callee.left);
+        }
+    }
+    let input .= expressions[index];
+    if input.kind != ExpressionKind.Leaf || !spells(source, input.token, source[name.start..name.end]) ||
+       local_reference(checker, index) >= 0 { return; }
+    let element = if wrapped { annotation } else { array_element_annotation(checker, source, annotation.start, annotation.end) };
+    if type_parameter_index(source, checker.type_members, generic, element) != 0 { return; }
+    shape.element_from_value = wrapped;
+    shape.element_from_array = !wrapped;
+}
+
+recursive fn instantiate_array_return(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                      owner: i64, call: const Expression&, shape: InferenceShape) -> u8 {
+    if (!shape.element_from_array && !shape.element_from_value) || call.spread_arguments || call.right < 0 { return shape.types; }
+    if call.type_arguments == 1 {
+        return resolve_annotation(checker, source, checker.declarations, checker.type_members, call.type_start, call.type_end);
+    }
+    let arg = expressions[call.right].left;
+    if shape.element_from_value {
+        return check_expression(checker, source, "", checker.declarations, expressions, owner, arg, false);
+    }
+    let known, element = array_callback_receiver(checker, source, checker.declarations, expressions, owner, arg,
+                                                  expression_start(expressions, call.left));
+    return if known { element } else { TYPE_UNKNOWN };
+}
+
 recursive fn inferred_function_array(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                      expressions: const Expression[:], target: i64) -> InferenceShape {
     if checker.values[target].array_inference_started { return checker.values[target].inferred_array; }
     checker.values[target].array_inference_started = true;
     let declaration = declarations[target];
     if declaration.body >= 0 && declaration.type_start == declaration.type_end &&
-       !declaration.generator && declaration.generic_count == 0 && checker.values[target].first_overload < 0 {
+       !declaration.generator && checker.values[target].first_overload < 0 {
         var returns = ArrayReturns {};
         summarize_array_returns(checker, source, declarations, expressions, target, declaration.body, returns);
+        if !returns.nonarray && declaration.generic_count == 1 && declaration.parameter_start + 1 == declaration.parameter_end {
+            let input .= checker.parameters[declaration.parameter_start];
+            if !input.rest && input.binding < 0 {
+                generic_array_source(checker, source, target, Span { start: declaration.generic_start, end: declaration.generic_end },
+                    input.name, Span { start: input.type_start, end: input.type_end }, declaration.body, -1, returns.shape);
+            }
+        }
         if !returns.nonarray { checker.values[target].inferred_array = returns.shape; }
     }
     return checker.values[target].inferred_array;
@@ -10057,7 +10151,7 @@ recursive fn inferred_function_array(checker: Checker&, source: const u8[:], dec
 recursive fn inferred_function_array_property(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                               expressions: const Expression[:], target: i64, property: Token) -> InferenceShape {
     let declaration .= declarations[target];
-    if declaration.generator || declaration.generic_count > 0 || checker.values[target].first_overload >= 0 {
+    if declaration.generator || checker.values[target].first_overload >= 0 {
         return InferenceShape {};
     }
     if declaration.type_start < declaration.type_end {
@@ -10082,7 +10176,7 @@ recursive fn inferred_arrow_array(checker: Checker&, source: const u8[:], declar
                                   property: Token = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false },
                                   imported_context: Span = Span { start: -1, end: -1 }, local_context: i64 = -1) -> InferenceShape {
     let arrow .= expressions[index];
-    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.generic_start != arrow.generic_end {
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator {
         return InferenceShape {};
     }
     if arrow.type_start < arrow.type_end {
@@ -10111,6 +10205,13 @@ recursive fn inferred_arrow_array(checker: Checker&, source: const u8[:], declar
             known, elements = array_property_receiver(checker, source, declarations, expressions, owner, arrow.left, property);
         }
         if known { result = InferenceShape { kind: InferenceShapeKind.Array, types: elements }; }
+    }
+    if property.kind == TokenKind.End && arrow.generic_start < arrow.generic_end && arrow.right >= 0 {
+        let input .= expressions[arrow.right];
+        if !input.rest && input.binding < 0 && input.right < 0 {
+            generic_array_source(checker, source, owner, Span { start: arrow.generic_start, end: arrow.generic_end },
+                input.token, Span { start: input.left, end: input.alternate }, arrow.body, arrow.left, result);
+        }
     }
     checker.arrow_scopes.pop();
     checker.array_arrow_stack.pop();
@@ -10947,7 +11048,7 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
             }
         } else if member.has_value && member.array_return && !member.awaited_array &&
            member.array_shape.kind != InferenceShapeKind.Unknown {
-            return true, member.array_shape.types;
+            return true, instantiate_array_return(checker, source, expressions, owner, expression, member.array_shape);
         }
     } else if expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Property {
         let member .= imported_value_member(checker, source, declarations, expressions, owner, receiver);
@@ -11016,7 +11117,9 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
             return true, types;
         }
         let shape = inferred_call_array(checker, source, declarations, expressions, owner, candidate, awaited);
-        if shape.kind != InferenceShapeKind.Unknown { return true, shape.types; }
+        if shape.kind != InferenceShapeKind.Unknown {
+            return true, instantiate_array_return(checker, source, expressions, owner, candidate, shape);
+        }
     }
     if expression.kind == ExpressionKind.Leaf && checker.flow_facts.len > 0 {
         let slot = flow_slot(checker, source, declarations[owner], expressions, index);
@@ -17664,14 +17767,16 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
                                                                         source[method.token.start..method.token.end]);
                 }
             }
+            let forwarded = forwarded_array_input(checker, source, owner, receiver);
+            let rows = if forwarded >= 0 { forwarded } else { callee.left };
             array_context.element_annotation = array_callback_element_annotation(checker, source, declarations,
-                                                                                expressions, owner, callee.left);
+                                                                                expressions, owner, rows);
             array_context.untyped_element = exported_annotation_kind(checker, source,
                 array_context.element_annotation.start, array_context.element_annotation.end);
             array_context.unknown_element = annotation_is_unknown(checker, source, array_context.element_annotation);
             set_iteration_context(checker, source, declarations, expressions, owner, callee.left, array_context);
             if array_context.literal_rows < 0 {
-                var base, _, _ = const_literal_source(checker, source, expressions, owner, callee.left);
+                var base, _, _ = const_literal_source(checker, source, expressions, owner, rows);
                 if expressions[base].kind == ExpressionKind.Leaf && array_context.element_annotation.start == array_context.element_annotation.end {
                     let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, base);
                     if start == end {
