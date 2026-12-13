@@ -2135,6 +2135,26 @@ fn report_invalid_labeled_jump(message: Diagnostics&, path: const u8[:], positio
     }
 }
 
+fn report_instance_suggestion(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2663: Cannot find name '");
+    message.text.append(name);
+    message.text.append("'. Did you mean the instance member 'this.");
+    message.text.append(name);
+    message.text.append("'?\n");
+}
+
+fn report_constructor_shadow(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                             field: const u8[:], name: const u8[:], query: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if query { "TS2844: Type of instance member variable '" }
+                        else { "TS2301: Initializer of instance member variable '" });
+    message.text.append(field);
+    message.text.append("' cannot reference identifier '");
+    message.text.append(name);
+    message.text.append("' declared in the constructor.\n");
+}
+
 fn report_invalid_jump(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, code: i64) {
     append_diagnostic_position(message, path, position);
     if code == 1104 {

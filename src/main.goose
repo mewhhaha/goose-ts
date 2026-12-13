@@ -26774,6 +26774,36 @@ fn check_early_class_or_enum(checker: Checker&, source: const u8[:], path: const
     checker.failed = true;
 }
 
+fn constructor_property_named(checker: Checker&, source: const u8[:], parent: i64, name: const u8[:]) -> bool {
+    if parent < 0 { return false; }
+    for index in parent + 1..parent + 1 + checker.declarations[parent].class_member_count {
+        let ctor .= checker.declarations[index];
+        if !decorated_constructor(source, ctor) { continue; }
+        let parameter = find_parameter(checker, source, ctor, name);
+        if parameter >= 0 && checker.parameters[parameter].property { return true; }
+    }
+    return false;
+}
+
+// Downlevel field initializers execute in the constructor body. Its bindings
+// can shadow outer names, even inside closures created by the initializer.
+fn constructor_shadows_field_reference(checker: Checker&, source: const u8[:], owner: i64, name: const u8[:]) -> bool {
+    if owner < 0 { return false; }
+    let field .= checker.declarations[owner];
+    if !field.class_member || field.static_member || field.function_declaration || field.static_block { return false; }
+    let parent = query_class_owner(checker, owner);
+    if parent < 0 { return false; }
+    for index in parent + 1..parent + 1 + checker.declarations[parent].class_member_count {
+        let ctor .= checker.declarations[index];
+        if ctor.body < 0 || !decorated_constructor(source, ctor) { continue; }
+        if find_parameter(checker, source, ctor, name) >= 0 || parameter_binding_contains(checker, source, ctor, name) { return true; }
+        for local in ctor.local_start..ctor.local_end {
+            if checker.local_states[local].scope == ctor.body && spells(source, checker.locals[local].name, name) { return true; }
+        }
+    }
+    return false;
+}
+
 recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                                    expressions: const Expression[:], owner: i64, index: i64, report: bool,
                                    shorthand: bool = false, asserted: bool = false) -> u8 {
@@ -26835,6 +26865,22 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         return arrow_parameter_primitive(checker, source, declarations, expressions, arrow);
     }
     let local = local_reference(checker, index);
+    if !checker.native_class_fields && owner >= 0 && declarations[owner].initializer >= 0 &&
+       token.start > declarations[owner].name.end && (local < 0 || checker.local_states[local].file_variable) &&
+       constructor_shadows_field_reference(checker, source, owner, name) {
+        if report {
+            seek_diagnostic(checker, source, token.start);
+            if local < 0 && !contains(checker.symbols, name) && !contains(checker.imports, name) &&
+               !global_binding(checker, name).has_value && !standard_value(checker.libraries, name) &&
+               constructor_property_named(checker, source, query_class_owner(checker, owner), name) {
+                report_instance_suggestion(checker.diagnostics, path, checker.position, name);
+            } else {
+                report_constructor_shadow(checker.diagnostics, path, checker.position, object_member_name(source, declarations[owner].name), name, false);
+            }
+            checker.failed = true;
+        }
+        return TYPE_UNKNOWN;
+    }
     if local >= 0 {
         let binding .= checker.locals[local];
         if report && checker.track_reads { record_local_read(checker, local); }
@@ -26971,6 +27017,9 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                       (scan_spells(source, token.end, "?.") && scan_spells(source, scan(source, token.end).end, "("))) {
                 append_diagnostic_position(checker.diagnostics, path, checker.position);
                 checker.diagnostics.text.append("TS2311: Cannot find name 'await'. Did you mean to write this in an async function?\n");
+            } else if owner >= 0 && declarations[owner].class_member && !declarations[owner].static_member &&
+                      constructor_property_named(checker, source, query_class_owner(checker, owner), name) {
+                report_instance_suggestion(checker.diagnostics, path, checker.position, name);
             } else {
                 unresolved_name(checker, source, path, owner, name, false, shorthand);
             }
@@ -34289,6 +34338,9 @@ recursive fn query_this_field(checker: Checker&, source: const u8[:], key: Token
                 }
                 return TYPE_UNKNOWN, -1;
             }
+            if !declarations[owner].static_member && constructor_property_named(checker, source, parent, name) {
+                return TYPE_UNKNOWN, -1;
+            }
             if class.initializer < 0 && class.class_index_start < 0 && !class.anonymous &&
                !object_prototype_property(name) &&
                (checker.class_interface_name_mask & class_property_name_bit(name)) == 0 {
@@ -36514,6 +36566,14 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             let token = syntax.token;
             let name = source[token.start..token.end];
             if signature_query_parameter(source, checker.type_members, start, start + index, name) { continue; }
+            if !checker.native_class_fields && constructor_shadows_field_reference(checker, source, checker.type_owner, name) &&
+               !lexical_value_in_type(checker, source, token, name) {
+                let field = checker.declarations[checker.type_owner].name;
+                seek_diagnostic(checker, source, token.start);
+                report_constructor_shadow(checker.diagnostics, path, checker.position, object_member_name(source, field), name, true);
+                checker.failed = true;
+                continue;
+            }
             if name == "this" {
                 let owner = checker.type_owner;
                 if owner < 0 { continue; }

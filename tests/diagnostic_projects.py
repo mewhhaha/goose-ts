@@ -6597,6 +6597,37 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "downlevel_constructor_shadow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2017","useDefineForClassFields":true},"files":["main.ts"]}',
+            "main.ts": """\
+const x = 42, y = 1, z = 2;
+class C {
+    field: string = x;
+    capture = () => y;
+    local = () => { const x = 1; return x; };
+    param = (x: string) => x;
+    static valid = x;
+    valid = z;
+    constructor(x: string) {
+        { var y = 0; let z = 1; }
+    }
+}
+class D {
+    value = item;
+    invalid!: typeof item;
+    valid!: typeof this.item;
+    constructor(public item: number) {}
+}
+""",
+        },
+    ),
+    "native_constructor_scope": strict_project("""\
+const x = 42;
+class C { field: string = x; constructor(x: string) {} }
+"""),
     "jump_boundaries": strict_project("""\
 break;
 continue;
