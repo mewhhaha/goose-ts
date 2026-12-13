@@ -1036,6 +1036,11 @@ fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instant
     let error_start = parser.error_start;
     let error_message = parser.error_message;
     advance(parser, source);
+    if spells(source, parser.current, ">") && scan_spells(source, parser.current.end, "(") {
+        parser.grammar.push(GrammarIssue { start: opening.start, code: 1099 });
+        advance(parser, source);
+        return 0;
+    }
     var count = 0;
     loop {
         let argument = parser.type_members.len;
@@ -2571,7 +2576,14 @@ fn type_list_close(parser: Parser&, source: const u8[:]) -> bool {
 }
 
 recursive fn parse_generic_type_arguments(parser: Parser&, source: const u8[:], index: i64) -> i64 {
-    advance(parser, source);
+    let opening = advance(parser, source);
+    if type_list_close(parser, source) {
+        parser.grammar.push(GrammarIssue { start: opening.start, code: 1099 });
+        if index >= 0 && parser.type_members[index].kind == TypeSyntaxKind.Generic {
+            parser.type_members[index].kind = TypeSyntaxKind.Name;
+        }
+        return advance(parser, source).end;
+    }
     loop {
         let argument = parser.type_members.len;
         if !parse_type_members(parser, source, true, TypeContext.Argument) { return -1; }
@@ -3909,7 +3921,16 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         });
     }
     let statement = parse_simple_statement(parser, source, true, false, true, ambient);
-    if statement < 0 || !finish_statement(parser, source) { return -1; }
+    if statement < 0 { return -1; }
+    if !finish_statement(parser, source) {
+        // Resume at the next block or expression after a misplaced colon.
+        if spells(source, parser.current, "{") {
+            recover_syntax(parser, "TS1005: ';' expected.");
+        } else if spells(source, parser.current, ":") {
+            recover_syntax(parser, "TS1005: ';' expected.");
+            advance(parser, source);
+        } else { return -1; }
+    }
     return statement;
 }
 
@@ -4056,6 +4077,8 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
         } else if spells(source, parser.current, ":") {
             advance(parser, source);
             name = advance(parser, source);
+        } else if key.kind == TokenKind.String || key.kind == TokenKind.Number {
+            return syntax_error(parser, parser.current.start, "TS1005: ':' expected.");
         }
         var value = -1;
         if !rest && spells(source, name, "{") {
@@ -4425,7 +4448,9 @@ fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed:
         advance(parser, source);
         if type_list_close(parser, source) { break; }
     }
-    if !type_list_close(parser, source) { return -1; }
+    if !type_list_close(parser, source) {
+        return syntax_error(parser, parser.current.start, "TS1005: '>' expected.");
+    }
     advance(parser, source);
     return count;
 }
@@ -5017,7 +5042,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     advance(parser, source);
                     if !parse_type_members(parser, source) { return false; }
                 }
-                if !finish_statement(parser, source) { return false; }
+                if !finish_statement(parser, source) {
+                    if !valid_method_name(source, parser.current) { return false; }
+                    recover_syntax(parser, "TS1005: ';' expected.");
+                }
                 parser.type_members[index].end = parser.type_members.len;
                 declaration.class_index_start = index;
                 continue;
@@ -5058,7 +5086,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 }
                 if !parse_function(parser, source, member, optional) { return false; }
             } else {
-                if generator { return false; }
+                if generator {
+                    syntax_error(parser, parser.current.start, "TS1005: '(' expected.");
+                    return false;
+                }
                 member.local_start = parser.locals.len;
                 if !parser.current.line_break && spells(source, parser.current, "!") {
                     member.assignment_assertion = advance(parser, source).start;

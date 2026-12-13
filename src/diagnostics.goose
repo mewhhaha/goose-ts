@@ -425,6 +425,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
                                 else { "' modifier cannot appear on a parameter.\n" });
         },
         1098 => { message.text.append("TS1098: Type parameter list cannot be empty.\n"); },
+        1099 => { message.text.append("TS1099: Type argument list cannot be empty.\n"); },
         1141 => { message.text.append("TS1141: String literal expected.\n"); },
         1169, 1170 => {
             message.text.append(if issue.code == 1169 { "TS1169: A computed property name in an interface" }

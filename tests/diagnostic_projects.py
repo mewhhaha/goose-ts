@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "empty_generic_arguments": strict_project("""\
+class Box<T> {}
+let value: Box<>;
+type Numbers = Array<>;
+declare function echo<T>(x: T): T;
+echo<>(123);
+new Box<>();
+"""),
+    "statement_separator_recovery": strict_project("""\
+class Example {
+  [key: string]: number public count: number;
+  constructor() { this.x: number; this.y: string; }
+}
+obj.method() {}
+"""),
+    "missing_type_parameter_closer": strict_project("function f<T extends Array<string>(x: T) {}\n"),
     "declared_pipe_reader": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
