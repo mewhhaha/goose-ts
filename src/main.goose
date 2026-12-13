@@ -32037,9 +32037,11 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
         let target = jump_frame(checker, source, statement.jump_label, repeat);
         if target < 0 {
             if target == -2 { control.jump_error = 1115; }
-            else if statement.jump_label < 0 || function.function_declaration || function.static_block ||
+            else if function.function_declaration || function.static_block ||
                     checker.jump_boundary > 0 || checker.arrow_scopes.len > 0 {
                 control.jump_error = 1107;
+            } else if statement.jump_label < 0 {
+                control.jump_error = if repeat { 1104 } else { 1105 };
             } else { control.jump_error = if repeat { 1115 } else { 1116 }; }
         } else {
             if reachable { record_loop_path(checker, target, repeat); }
@@ -33508,8 +33510,8 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         }
     } else if report && control.jump_error != 0 {
         seek_diagnostic(checker, source, statement.token.start);
-        if control.jump_error == 1107 {
-            report_invalid_jump(checker.diagnostics, path, checker.position);
+        if control.jump_error <= 1107 {
+            report_invalid_jump(checker.diagnostics, path, checker.position, control.jump_error);
         } else {
             report_invalid_labeled_jump(checker.diagnostics, path, checker.position, control.jump_error == 1115);
         }

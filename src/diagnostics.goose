@@ -2135,9 +2135,15 @@ fn report_invalid_labeled_jump(message: Diagnostics&, path: const u8[:], positio
     }
 }
 
-fn report_invalid_jump(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
+fn report_invalid_jump(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, code: i64) {
     append_diagnostic_position(message, path, position);
-    message.text.append("TS1107: Jump target cannot cross function boundary.\n");
+    if code == 1104 {
+        message.text.append("TS1104: A 'continue' statement can only be used within an enclosing iteration statement.\n");
+    } else if code == 1105 {
+        message.text.append("TS1105: A 'break' statement can only be used within an enclosing iteration or switch statement.\n");
+    } else {
+        message.text.append("TS1107: Jump target cannot cross function boundary.\n");
+    }
 }
 
 fn report_empty_if(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {

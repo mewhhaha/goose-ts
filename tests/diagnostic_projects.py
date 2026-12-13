@@ -6597,6 +6597,14 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "jump_boundaries": strict_project("""\
+break;
+continue;
+switch (1) { default: continue; }
+while (true) { const invalid = () => { break; continue; }; break; }
+function nested() { break; continue; }
+class C { static { break; continue; } }
+"""),
     "interface_predicate_union_arrays": strict_project("""\
 interface Ok<T> { readonly _tag: 'Ok'; readonly rows: T[] }
 interface Bad<T> { readonly _tag: 'Bad'; readonly issues: { readonly reasons: T[] } }
