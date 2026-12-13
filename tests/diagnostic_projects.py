@@ -4618,6 +4618,42 @@ namespace Inner {
 type MissingIndex = number["foo"];
 type GoodIndex = string["length"];
 """),
+    "generic_parameter_cycles_and_defaults": strict_project("""\
+class Loop<T extends T> {}
+interface Cycle<A extends B, B extends C, C extends B> {}
+type Callback = <X extends Y, Y extends X>() => void;
+const circular = <A extends B, B extends C, C extends A>() => {};
+interface Deferred<T extends { child: T }, U extends U[], V extends keyof V> {}
+type Invalid<T = U, U = number, V> = T;
+type Valid<T, U = T[]> = [T, U];
+interface Reference<T = Array<T>> {}
+"""),
+    "merged_type_parameter_identity": strict_project("""\
+interface Change<T extends number> {}
+interface Change<T> {}
+interface Change<T extends string> {}
+interface Extra<T> {}
+interface Extra<T, U> {}
+let missing: Extra<number>;
+class Consistent<T> {}
+interface Consistent<T, U = string> {}
+let one: Consistent<number>;
+let two: Consistent<number, boolean>;
+new Consistent<number, string>();
+class Inherited<T> {}
+interface Inherited<T extends number> {}
+new Inherited<string>();
+interface Combined<T extends number> {}
+interface Combined<T = string> {}
+let bad: Combined<string>;
+interface Parent<P = {}, S = {}> {}
+declare class Parent<P, S> {}
+class Child extends Parent<number> {}
+interface Different<T = number> {}
+interface Different<T = string> {}
+namespace N { interface Local<T> {} export interface Shared<T> {} }
+namespace N { interface Local<U> {} export interface Shared<U> {} }
+"""),
     "circular_namespace_imports": strict_project("""\
 namespace Outer {
     import A = B;

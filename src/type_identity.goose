@@ -212,3 +212,138 @@ fn check_redeclared_structure(checker: Checker&, source: const u8[:], path: cons
         report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, TYPE_UNKNOWN, before.text, after.text);
     }
 }
+
+fn different_parameter_types(checker: Checker&, source: const u8[:], owner: i64, a: Span, b: Span) -> bool {
+    // A constraint or default supplied in just one declaration is shared.
+    if a.start >= a.end || b.start >= b.end { return false; }
+    let members = checker.type_members;
+    var comparison = IdentityComparison {};
+    let left = resolve_type_view(checker, source, TypeView { syntax: a, owner: owner }, comparison.bindings);
+    let right = resolve_type_view(checker, source, TypeView { syntax: b, owner: owner }, comparison.bindings);
+    let x = left.syntax;
+    let y = right.syntax;
+    if x.start >= x.end || y.start >= y.end { return false; }
+    if primitive_constraint(source, members, x.start, x.end) && primitive_constraint(source, members, y.start, y.end) {
+        var first = TYPE_UNKNOWN;
+        var second = TYPE_UNKNOWN;
+        for index in x.start..x.end { first |= primitive_type(source, members[index].token); }
+        for index in y.start..y.end { second |= primitive_type(source, members[index].token); }
+        return first != second;
+    }
+    let kind = members[x.start].kind;
+    if kind == members[y.start].kind && (kind == TypeSyntaxKind.Function || kind == TypeSyntaxKind.Object ||
+       kind == TypeSyntaxKind.GenericFunction) {
+        return distinct_types(checker, source, left, right, comparison, 16);
+    }
+    if x.end - x.start != y.end - y.start { return true; }
+    for offset in x.end - x.start {
+        let l .= members[x.start + offset];
+        let r .= members[y.start + offset];
+        if l.kind != r.kind || l.keyof != r.keyof || l.intersection != r.intersection ||
+           object_member_name(source, l.token) != object_member_name(source, r.token) { return true; }
+    }
+    return false;
+}
+
+struct MergedParameter {
+    constraint: Span,
+    fallback: Span,
+}
+
+fn parameter_constraint(checker: Checker&, index: i64) -> Span {
+    if checker.merged_parameters.count > 0 {
+        let merged = get(checker.merged_parameters, index);
+        if merged != null { return merged.constraint; }
+    }
+    return Span { start: index + 1, end: checker.type_members[index].base_end };
+}
+
+fn merge_parameter_group(checker: Checker&, source: const u8[:], group: const i64[:]) {
+    var longest = group[0];
+    var shortest = checker.declarations[longest].generic_count;
+    var interfaces = false;
+    for index in group {
+        let part .= checker.declarations[index];
+        interfaces = interfaces || part.interface_type;
+        if part.generic_count > checker.declarations[longest].generic_count { longest = index; }
+        if part.generic_count < shortest { shortest = part.generic_count; }
+    }
+    let maximum = checker.declarations[longest].generic_count;
+    if !interfaces || maximum == 0 { return; }
+    var parameters: i64[>..] = [];
+    for index in group { parameters.push(checker.declarations[index].generic_start); }
+    var required = 0;
+    var conflict = false;
+    for ordinal in maximum {
+        var constraint = Span { start: 0, end: 0 };
+        var fallback = Span { start: 0, end: 0 };
+        var name = Span { start: 0, end: 0 };
+        for index, slot in group {
+            if ordinal >= checker.declarations[index].generic_count { continue; }
+            let at = parameters[slot];
+            let node .= checker.type_members[at];
+            let bound = Span { start: at + 1, end: node.base_end };
+            let value = Span { start: node.base_end, end: node.end };
+            if (name.start < name.end && !spells(source, node.token, source[name.start..name.end])) ||
+               different_parameter_types(checker, source, index, constraint, bound) ||
+               different_parameter_types(checker, source, index, fallback, value) { conflict = true; }
+            name = Span { start: node.token.start, end: node.token.end };
+            if bound.start < bound.end { constraint = bound; }
+            if value.start < value.end { fallback = value; }
+        }
+        // The group is in reverse source order. TypeScript uses the first
+        // explicit constraint and default, including on later declarations.
+        for index, slot in group {
+            if ordinal >= checker.declarations[index].generic_count { continue; }
+            let at = parameters[slot];
+            insert(checker.merged_parameters, at, MergedParameter { constraint: constraint, fallback: fallback });
+            parameters[slot] = checker.type_members[at].end;
+        }
+        if fallback.start == fallback.end { required = ordinal + 1; }
+    }
+    for index in group {
+        checker.alias_states[index].parameter_source = longest as i32;
+        checker.alias_states[index].merged_required = required as i32;
+        if conflict || shortest < required { checker.alias_states[index].merge_error = 2428; }
+    }
+}
+
+fn merge_type_parameters(checker: Checker&, source: const u8[:]) {
+    var heads = HashTable<const u8[:], i64> {};
+    var previous: i64[>..<] = [];
+    for &part, index in checker.declarations {
+        if (!part.interface_type && !part.class_declaration) || part.anonymous || part.default_export ||
+           part.global_augmentation { continue; }
+        let name = source[part.name.start..part.name.end];
+        let head: i64& = get_or_insert(heads, name, -1);
+        if head >= 0 {
+            if previous.len == 0 { previous.resize(checker.declarations.len, -1); }
+            previous[index] = head;
+        }
+        head = index;
+    }
+    if previous.len == 0 { return; }
+    var group: i64[>..] = [];
+    for &entry in heads.slots {
+        if entry.tag == 0 { continue; }
+        var head = entry.value;
+        while head >= 0 && previous[head] >= 0 {
+            let part .= checker.declarations[head];
+            group.resize(0, 0);
+            group.push(head);
+            var tail = head;
+            var prior = previous[head];
+            while prior >= 0 {
+                let other .= checker.declarations[prior];
+                if part.namespace_owner == other.namespace_owner || (part.exported && other.exported &&
+                   same_namespace_scope(source, checker.declarations, part.namespace_owner, other.namespace_owner)) {
+                    group.push(prior);
+                    previous[tail] = previous[prior];
+                } else { tail = prior; }
+                prior = previous[prior];
+            }
+            if group.len > 1 { merge_parameter_group(checker, source, group); }
+            head = previous[head];
+        }
+    }
+}

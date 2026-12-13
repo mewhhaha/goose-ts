@@ -369,6 +369,13 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             if issue.first_name >= 0 { message.text.append("TS1005: 'symbol' expected.\n"); }
             else { message.text.append("TS1005: '{' expected.\n"); }
         },
+        2313 => {
+            message.text.append("TS2313: Type parameter '");
+            append_token(source, scan(source, issue.first_name), message.text);
+            message.text.append("' has a circular constraint.\n");
+        },
+        2706 => { message.text.append("TS2706: Required type parameters may not follow optional type parameters.\n"); },
+        2744 => { message.text.append("TS2744: Type parameter defaults can only reference previously declared type parameters.\n"); },
         2368, 2414, 2427, 2431, 2457 => {
             if issue.code == 2368 { message.text.append("TS2368: Type parameter"); }
             else if issue.code == 2414 { message.text.append("TS2414: Class"); }
@@ -1625,6 +1632,12 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     else if code == 2323 { message.text.append(": Cannot redeclare exported variable '"); }
     else if code == 2384 { message.text.append(": Overload signatures must all be ambient or non-ambient.\n"); return; }
     else if code == 2393 { message.text.append(": Duplicate function implementation.\n"); return; }
+    else if code == 2428 {
+        message.text.append(": All declarations of '");
+        message.text.append(name);
+        message.text.append("' must have identical type parameters.\n");
+        return;
+    }
     else if code == 2434 { message.text.append(": A namespace declaration cannot be located prior to a class or function with which it is merged.\n"); return; }
     else if code == 2451 { message.text.append(": Cannot redeclare block-scoped variable '"); }
     else if code == 2492 {

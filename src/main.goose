@@ -388,6 +388,8 @@ struct AliasState {
     types: u8 = TYPE_UNKNOWN,
     duplicate_name: bool = false,
     merge_error: i32 = 0,
+    parameter_source: i32 = -1,
+    merged_required: i32 = -1,
     enum_root: i32 = -1,
     enum_next: i32 = -1,
 }
@@ -1585,6 +1587,7 @@ root struct Checker {
     has_extracted_queries: bool = false,
     extracted_values: HashTable<ScopedMemberName, CallbackParameter>&,
     derived_type_slots: HashTable<i64, i64>&,
+    merged_parameters: HashTable<i64, MergedParameter>&,
     derived_types: ExportedType[>..] = [],
     arrow_return_types: ArrowReturnType[>..] = [],
     captured_arrow_spans: HashTable<i64, Span>&,
@@ -17264,7 +17267,7 @@ fn check_call_type_constraints(checker: Checker&, source: const u8[:], path: con
     while parameter < generic.end && argument < call.type_end {
         let type_parameter = checker.type_members[parameter];
         let type_argument = checker.type_members[argument];
-        var bound = Span { start: parameter + 1, end: type_parameter.base_end };
+        var bound = parameter_constraint(checker, parameter);
         let ordinal = type_parameter_index(source, checker.type_members, generic, bound);
         if ordinal >= 0 { bound = explicit_call_type_argument(checker.type_members, call, ordinal); }
         if check_object_constraint(checker, source, path, bound.start, bound.end, type_argument) { return true; }
@@ -19371,6 +19374,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         async_function = signature.asynchronous;
         generator = signature.generator;
     }
+    if constructed_class >= 0 && call.construct && checker.alias_states[constructed_class].parameter_source >= 0 {
+        let merged .= declarations[checker.alias_states[constructed_class].parameter_source];
+        local_generics = Span { start: merged.generic_start, end: merged.generic_end };
+        generic_count = merged.generic_count;
+    }
     let local_generic = local_generics.start < local_generics.end;
     if local_generic {
         arrow_generic = local_generics;
@@ -19380,6 +19388,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if parameter.base_end == parameter.end { minimum_arrow_types += 1; }
             at = parameter.end;
         }
+    }
+    if constructed_class >= 0 && call.construct && checker.alias_states[constructed_class].merged_required >= 0 {
+        minimum_arrow_types = checker.alias_states[constructed_class].merged_required;
     }
     let generic_signature = local_generic || arrow_signature_known || (construct_type.marker >= 0 && !construct_type.abstract) ||
                             (imported_construct && !imported_constructor.abstract);
@@ -35984,11 +35995,18 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             }
             continue;
         }
-        if syntax.kind == TypeSyntaxKind.TypeParameter && syntax.arguments > 0 && syntax.base_end < syntax.end {
-            let fallback = checker.type_members[syntax.base_end];
-            if fallback.end == syntax.end {
-                check_primitive_alias_constraint(checker, source, path, syntax.base_end - syntax.arguments,
-                                                 syntax.base_end, fallback);
+        if syntax.kind == TypeSyntaxKind.TypeParameter && syntax.base_end < syntax.end {
+            let bound = parameter_constraint(checker, start + index);
+            var fallback = checker.type_members[syntax.base_end];
+            let merged = get(checker.merged_parameters, start + index);
+            var end_default = syntax.end;
+            if merged != null && merged.fallback.start < merged.fallback.end {
+                fallback = checker.type_members[merged.fallback.start];
+                end_default = merged.fallback.end;
+            }
+            if bound.start < bound.end && fallback.end == end_default {
+                check_primitive_alias_constraint(checker, source, path, bound.start, bound.end, fallback,
+                                                 checker.type_members[syntax.base_end].token.start);
             }
         }
         if syntax.string_index >= 0 || syntax.number_index >= 0 {
@@ -36300,7 +36318,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 if checker.track_reads && scoped != checker.type_owner {
                     insert(checker.read_bindings, checker.declarations[scoped].name.start, true);
                 }
-                check_alias_arguments(checker, source, path, checker.declarations[scoped], syntax, members, index + 1);
+                check_alias_arguments(checker, source, path, checker.declarations[scoped], syntax, members, index + 1, scoped);
                 continue;
             }
         }
@@ -36308,8 +36326,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             let declaration = checker.declarations[alias];
             if checker.track_reads && alias != checker.type_owner { insert(checker.read_bindings, declaration.name.start, true); }
             if (declaration.alias || declaration.class_declaration || declaration.enum_declaration) &&
-               (declaration.generic_count > 0 || syntax.kind == TypeSyntaxKind.Generic) {
-                check_alias_arguments(checker, source, path, declaration, syntax, members, index + 1);
+               (declaration.generic_count > 0 || syntax.kind == TypeSyntaxKind.Generic || checker.alias_states[alias].parameter_source >= 0) {
+                check_alias_arguments(checker, source, path, declaration, syntax, members, index + 1, alias);
             }
             continue;
         }
@@ -36547,15 +36565,20 @@ fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: cons
 
 fn check_alias_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
                          alias: Declaration, usage: TypeSyntax, members: const TypeSyntax[:],
-                         first_argument: i64) {
-    let owner = if alias.class_declaration && !alias.local_class { alias.namespace_owner } else { -2 };
+                         first_argument: i64, index: i64 = -1) {
+    if index >= 0 && checker.alias_states[index].parameter_source >= 0 {
+        let part .= checker.declarations[checker.alias_states[index].parameter_source];
+        check_type_arguments(checker, source, path, part.generic_start, part.generic_end, true,
+                             usage, members, first_argument, checker.alias_states[index].merged_required);
+        return;
+    }
     check_type_arguments(checker, source, path, alias.generic_start, alias.generic_end,
-                         alias.class_declaration || alias.interface_type, usage, members, first_argument, owner);
+                         alias.class_declaration || alias.interface_type, usage, members, first_argument);
 }
 
 fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
                         start: i64, end: i64, named_parameters: bool, usage: TypeSyntax,
-                        members: const TypeSyntax[:], first_argument: i64, class_namespace: i64 = -2) {
+                        members: const TypeSyntax[:], first_argument: i64, merged_required: i64 = -1) {
     let count = if usage.kind == TypeSyntaxKind.Generic { usage.arguments } else { 0 };
     var maximum = 0;
     var required = 0;
@@ -36566,22 +36589,7 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
         if parameter.base_end == parameter.end { required += 1; }
         index = parameter.end;
     }
-    // A merged interface can supply defaults omitted by the class declaration.
-    if count < required && class_namespace >= -1 {
-        let name = source[usage.token.start..usage.token.end];
-        for &part in checker.declarations {
-            if !part.interface_type || part.namespace_owner != class_namespace ||
-               part.generic_count != maximum || !spells(source, part.name, name) { continue; }
-            var parameter = part.generic_start;
-            var offset = 0;
-            while parameter < part.generic_end && offset < required {
-                let entry = checker.type_members[parameter];
-                if entry.base_end < entry.end { required = offset; }
-                offset += 1;
-                parameter = entry.end;
-            }
-        }
-    }
+    if merged_required >= 0 { required = merged_required; }
     if count < required || count > maximum {
         let token = usage.token;
         var label: u8[>..] = [];
@@ -36608,8 +36616,9 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
     for offset in count {
         let parameter = checker.type_members[index];
         if argument.argument_end <= 0 || argument.argument_end > usage.base_end { break; }
+        let bound = parameter_constraint(checker, index);
         if argument.end == argument.argument_end &&
-           check_primitive_alias_constraint(checker, source, path, index + 1, parameter.base_end, argument) { break; }
+           check_primitive_alias_constraint(checker, source, path, bound.start, bound.end, argument) { break; }
         if offset + 1 == count || argument.argument_end == usage.base_end { break; }
         argument = checker.type_members[argument.argument_end];
         index = parameter.end;
@@ -36617,7 +36626,7 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
 }
 
 fn check_primitive_alias_constraint(checker: Checker&, source: const u8[:], path: const u8[:],
-                                    start: i64, end: i64, argument: TypeSyntax) -> bool {
+                                    start: i64, end: i64, argument: TypeSyntax, location: i64 = -1) -> bool {
     if check_object_constraint(checker, source, path, start, end, argument) { return true; }
     if start >= end || argument.kind != TypeSyntaxKind.Name || argument.end != argument.base_end ||
        argument.keyof || !primitive_constraint(source, checker.type_members, start, end) { return false; }
@@ -36625,7 +36634,7 @@ fn check_primitive_alias_constraint(checker: Checker&, source: const u8[:], path
     if actual == TYPE_UNKNOWN { return false; }
     let expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, start, end);
     if expected == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { return false; }
-    seek_diagnostic(checker, source, argument.token.start);
+    seek_diagnostic(checker, source, if location < 0 { argument.token.start } else { location });
     report_primitive_alias_constraint(checker.diagnostics, path, checker.position, actual, expected);
     checker.failed = true;
     return true;
@@ -54447,6 +54456,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var local_query_properties = HashTable<i64, i64> {};
     var local_query_literals = HashTable<i64, Span> {};
     var derived_type_slots = HashTable<i64, i64> {};
+    var merged_parameters = HashTable<i64, MergedParameter> {};
     var checker_captured_arrow_spans = HashTable<i64, Span> {};
     var bare_last_writes = HashTable<i64, i64> {};
     var reported_bare_variables = HashTable<i64, bool> {};
@@ -54525,6 +54535,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         tagged_annotations: tagged_annotations,
         local_query_properties: local_query_properties, local_query_literals: local_query_literals,
         extracted_values: extracted_values, derived_type_slots: derived_type_slots,
+        merged_parameters: merged_parameters,
         captured_arrow_spans: checker_captured_arrow_spans,
         bare_last_writes: bare_last_writes, reported_bare_variables: reported_bare_variables,
         scope_names: checker_scope_names,
@@ -55011,6 +55022,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
        (checker.aliases.count > 0 || checker.local_type_aliases.len > 0) {
         checker.contextual_alias_spans.resize(type_members.len, Span { start: -1, end: -1 });
     }
+    if !publish_only && parsed.check_diagnostics { merge_type_parameters(checker, source); }
     if parsed.has_indexed_signature {
         publish_local_indexed_signatures(program, checker, source, file_id);
     }

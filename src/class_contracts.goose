@@ -550,7 +550,8 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
     if resolved >= checker.declaration_base && resolved - checker.declaration_base < checker.declarations.len &&
        checker.all_declarations[resolved].class_declaration {
         let declaration .= checker.all_declarations[resolved];
-        check_alias_arguments(checker, source, path, declaration, usage, checker.type_members, base.type_start);
+        check_alias_arguments(checker, source, path, declaration, usage, checker.type_members,
+                              base.type_start, resolved - checker.declaration_base);
         return false;
     }
     if origin >= 0 || contains(checker.imports, name) || contains(checker.namespace_declarations, name) { return false; }

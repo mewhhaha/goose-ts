@@ -4753,6 +4753,74 @@ recursive fn parse_loop(parser: Parser&, source: const u8[:]) -> i64 {
     });
 }
 
+fn parameter_in_list(source: const u8[:], members: const TypeSyntax[:], first: i64, name: Token) -> i64 {
+    var at = first;
+    while at < members.len {
+        if spells(source, members[at].token, source[name.start..name.end]) { return at; }
+        at = members[at].end;
+    }
+    return -1;
+}
+
+// Only direct dependencies constrain the parameter itself. References in
+// object members, arrays and generic arguments can describe recursive values.
+fn circular_constraint(source: const u8[:], members: const TypeSyntax[:], first: i64, root: i64) -> bool {
+    var pending: i64[>..] = [];
+    var current = root;
+    var next = 0;
+    loop {
+        let end = members[current].base_end;
+        var at = current + 1;
+        while at < end {
+            let node .= members[at];
+            if node.end <= at { break; }
+            let child = at + 1;
+            at = node.end;
+            if node.keyof || (node.base_end < node.end && members[node.base_end].kind == TypeSyntaxKind.ArraySuffix) { continue; }
+            if node.kind == TypeSyntaxKind.Group && node.end == node.base_end {
+                at = child;
+                continue;
+            }
+            if node.kind != TypeSyntaxKind.Name { continue; }
+            let target = parameter_in_list(source, members, first, node.token);
+            if target < 0 { continue; }
+            if target == root { return true; }
+            var seen = false;
+            for prior in pending { if prior == target { seen = true; break; } }
+            if !seen { pending.push(target); }
+        }
+        if next >= pending.len { return false; }
+        current = pending[next];
+        next += 1;
+    }
+}
+
+fn check_parameter_list(parser: Parser&, source: const u8[:], first: i64) {
+    var optional = false;
+    var at = first;
+    while at < parser.type_members.len {
+        let parameter = parser.type_members[at];
+        if parameter.base_end > at + 1 && circular_constraint(source, parser.type_members, first, at) {
+            parser.grammar.push(GrammarIssue { start: parser.type_members[at + 1].token.start,
+                                               code: 2313, first_name: parameter.token.start });
+        }
+        if parameter.end > parameter.base_end {
+            optional = true;
+            for index in parameter.base_end..parameter.end {
+                let node .= parser.type_members[index];
+                if node.kind == TypeSyntaxKind.TypeParameter || node.kind == TypeSyntaxKind.Infer { break; }
+                if (node.kind == TypeSyntaxKind.Name || node.kind == TypeSyntaxKind.Generic) &&
+                   parameter_in_list(source, parser.type_members, at, node.token) >= 0 {
+                    parser.grammar.push(GrammarIssue { start: node.token.start, code: 2744 });
+                }
+            }
+        } else if optional {
+            parser.grammar.push(GrammarIssue { start: parameter.token.start, code: 2706 });
+        }
+        at = parameter.end;
+    }
+}
+
 fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed: bool = false) -> i64 {
     if !opening_consumed { advance(parser, source); }
     if spells(source, parser.current, ">") {
@@ -4805,6 +4873,7 @@ fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed:
     if !type_list_close(parser, source) {
         return syntax_error(parser, parser.current.start, "TS1005: '>' expected.");
     }
+    check_parameter_list(parser, source, first);
     advance(parser, source);
     return count;
 }
