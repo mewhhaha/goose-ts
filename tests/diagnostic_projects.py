@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "await_arrow_parameter_recovery": strict_project(
+        """\
+async function invalid(a = await => await): Promise<void> {}
+const invalidArrow = async (b = await => 0): Promise<number> => 1;
+const untyped = async (c = await => await) => {};
+function valid(a = await => await) {}
+"""
+    ),
+    "invalid_qualified_this_types": strict_project(
+        """\
+class Example {
+    value = 1;
+    alias: typeof this.value;
+    lookup: this["value"];
+    invalid: this.value;
+}
+interface Shape { bad: this.value; }
+type Bad = this.value;
+let bad: this.value;
+"""
+    ),
     "inherited_overload_contracts": strict_project(
         """\
 interface Calls { f: { (x: "a"): string; (x: string): number; }; }
