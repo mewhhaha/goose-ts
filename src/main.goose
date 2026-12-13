@@ -9833,8 +9833,18 @@ fn has_object_rest_binding(source: const u8[:], expressions: const Expression[:]
 fn object_rest_source(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                       expressions: const Expression[:], owner: i64, receiver: i64, property: const u8[:]) -> i64, i64 {
     let index = ungroup(expressions, receiver);
+    if property.len == 0 { return -1, -1; }
+    let pattern, input = const_binding_source(checker, source, declarations, expressions, owner, index);
+    if pattern < 0 { return -1, -1; }
+    let token = expressions[index].token;
+    if !object_rest_keeps_property(source, expressions, pattern, source[token.start..token.end], property) { return -1, -1; }
+    return pattern, input;
+}
+
+fn const_binding_source(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                        expressions: const Expression[:], owner: i64, index: i64) -> i64, i64 {
     let expression .= expressions[index];
-    if property.len == 0 || expression.kind != ExpressionKind.Leaf || expression.token.kind != TokenKind.Identifier {
+    if expression.kind != ExpressionKind.Leaf || expression.token.kind != TokenKind.Identifier {
         return -1, -1;
     }
     let local = local_reference(checker, index);
@@ -9859,8 +9869,7 @@ fn object_rest_source(checker: Checker&, source: const u8[:], declarations: cons
     if input < 0 || expression_start(expressions, input) >= expression.token.start { return -1, -1; }
     let name = source[expression.token.start..expression.token.end];
     if arrow_parameter(checker, source, expressions, owner, name) >= 0 ||
-       (local < 0 && find_parameter(checker, source, declarations[owner], name) >= 0) ||
-       !object_rest_keeps_property(source, expressions, pattern, name, property) { return -1, -1; }
+       (local < 0 && find_parameter(checker, source, declarations[owner], name) >= 0) { return -1, -1; }
     return pattern, input;
 }
 
@@ -31354,7 +31363,7 @@ fn ambient_interface_fields(checker: Checker&, fragment: GlobalNamespace, name: 
     return Span { start: 0, end: 0 }, -1;
 }
 
-recursive fn ambient_delete_property(checker: Checker&, view: AmbientPropertyType, name: const u8[:],
+recursive fn resolve_ambient_property(checker: Checker&, view: AmbientPropertyType, name: const u8[:],
                                      use_index: bool, remaining: i64) -> AmbientPropertyType {
     if view.file < 0 || view.syntax.start >= view.syntax.end || remaining == 0 { return AmbientPropertyType {}; }
     let file .= checker.parsed_files[view.file];
@@ -31365,7 +31374,7 @@ recursive fn ambient_delete_property(checker: Checker&, view: AmbientPropertyTyp
         if head.kind == TypeSyntaxKind.Object {
             var fields = view;
             fields.syntax.start += 1;
-            return ambient_delete_fields(checker, fields, name, use_index, remaining - 1);
+            return resolve_ambient_fields(checker, fields, name, use_index, remaining - 1);
         }
         var scope = view.namespace_head;
         var token = head.token;
@@ -31387,7 +31396,7 @@ recursive fn ambient_delete_property(checker: Checker&, view: AmbientPropertyTyp
             if fields.start < fields.end {
                 let start = AmbientPropertyType { file: fragment.file, namespace_head: namespace_head, syntax: fields,
                     generic_argument: generic, generic_parameter: parameter };
-                let result = ambient_delete_fields(checker, start, name, use_index, remaining - 1);
+                let result = resolve_ambient_fields(checker, start, name, use_index, remaining - 1);
                 if result.file < 0 { continue; }
                 if !result.indexed { return result; }
                 indexed = result;
@@ -31398,7 +31407,7 @@ recursive fn ambient_delete_property(checker: Checker&, view: AmbientPropertyTyp
     return AmbientPropertyType {};
 }
 
-recursive fn ambient_delete_fields(checker: Checker&, view: AmbientPropertyType, name: const u8[:],
+recursive fn resolve_ambient_fields(checker: Checker&, view: AmbientPropertyType, name: const u8[:],
                                    use_index: bool, remaining: i64) -> AmbientPropertyType {
     if remaining == 0 { return AmbientPropertyType {}; }
     let file .= checker.parsed_files[view.file];
@@ -31422,7 +31431,7 @@ recursive fn ambient_delete_fields(checker: Checker&, view: AmbientPropertyType,
         } else if field.kind == TypeSyntaxKind.Name || field.kind == TypeSyntaxKind.Qualified || field.kind == TypeSyntaxKind.Generic {
             var base = view;
             base.syntax = Span { start: at, end: field.end };
-            let result = ambient_delete_property(checker, base, name, use_index, remaining - 1);
+            let result = resolve_ambient_property(checker, base, name, use_index, remaining - 1);
             if result.file >= 0 && (!result.indexed || inherited.file < 0) { inherited = result; }
         }
         at = field.end;
@@ -31430,15 +31439,15 @@ recursive fn ambient_delete_fields(checker: Checker&, view: AmbientPropertyType,
     return if indexed.file < 0 || (inherited.file >= 0 && !inherited.indexed) { inherited } else { indexed };
 }
 
-recursive fn ambient_delete_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+recursive fn ambient_property_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                      owner: i64, receiver: i64, remaining: i64) -> AmbientPropertyType {
     if remaining == 0 { return AmbientPropertyType {}; }
     let index = ungroup(expressions, receiver);
     let value .= expressions[index];
     let key = member_key(expressions, index);
     if key.kind != TokenKind.End {
-        let parent = ambient_delete_receiver(checker, source, expressions, owner, value.left, remaining - 1);
-        return ambient_delete_property(checker, parent, object_member_name(source, key), false, remaining);
+        let parent = ambient_property_receiver(checker, source, expressions, owner, value.left, remaining - 1);
+        return resolve_ambient_property(checker, parent, object_member_name(source, key), false, remaining);
     }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     if last == first + 2 && checker.type_members[first].kind == TypeSyntaxKind.Qualified {
@@ -31513,8 +31522,8 @@ fn delete_operand_error(checker: Checker&, source: const u8[:], declarations: co
             (target.kind == ExpressionKind.Property && object_prototype_property(name))) { return 2790; }
     }
     if dot_index && checker.strict_null_checks {
-        let receiver = ambient_delete_receiver(checker, source, expressions, owner, target.left, 12);
-        let property = ambient_delete_property(checker, receiver, name, true, 12);
+        let receiver = ambient_property_receiver(checker, source, expressions, owner, target.left, 12);
+        let property = resolve_ambient_property(checker, receiver, name, true, 12);
         if property.file >= 0 {
             if property.readonly_property { return 2704; }
             if property.optional { return 0; }

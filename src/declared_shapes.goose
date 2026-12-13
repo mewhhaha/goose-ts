@@ -1799,6 +1799,21 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
            tuple_index_position(source, key) >= 0 {
             return declared_array_annotation(checker, receiver);
         }
+        if !member.present && checker.global_namespaces.len > 0 && node.kind == ExpressionKind.Property &&
+           (receiver.file < 0 || (!receiver.nominal && receiver.syntax.end == receiver.syntax.start + 2 &&
+            declared_type_members(checker, receiver.file)[receiver.syntax.start].kind == TypeSyntaxKind.Qualified)) {
+            let base .= expressions[ungroup(expressions, node.left)];
+            if base.kind == ExpressionKind.Leaf && (receiver.file >= 0 ||
+               global_binding(checker, source[base.token.start..base.token.end]).has_value) {
+                let property = ambient_property_receiver(checker, source, expressions, owner, index, remaining);
+                if property.file >= 0 && property.syntax.start < property.syntax.end {
+                    // The ambient lookup returns a single field. Leave method
+                    // overload selection to the call checker.
+                    let field = DeclaredType { file: property.file, syntax: property.syntax };
+                    if declared_array_annotation(checker, field).file >= 0 { return field; }
+                }
+            }
+        }
         if !member.present && receiver.file < 0 {
             let callback, selected = factory_object_member(checker, source, checker.declarations, expressions, owner,
                                                             node.left, object_member_name(source, key), key.start);
@@ -1945,7 +1960,49 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
                                               owner: checker.declaration_base + owner } } else { DeclaredType {} };
 }
 
+fn rest_array_element(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> DeclaredType {
+    let expressions = checker.expressions;
+    let pattern, input = const_binding_source(checker, source, checker.declarations, expressions, owner, index);
+    if pattern < 0 || expressions[pattern].kind != ExpressionKind.Array { return DeclaredType {}; }
+    let name = expressions[index].token;
+    var last = expressions[pattern].left;
+    var skip = 0;
+    while last >= 0 && expressions[last].right >= 0 {
+        last = expressions[last].right;
+        skip += 1;
+    }
+    if last < 0 || !spells(source, expressions[last].token, "...") { return DeclaredType {}; }
+    let leaf = expressions[last].left;
+    if leaf < 0 || expressions[leaf].kind != ExpressionKind.Leaf ||
+       !spells(source, expressions[leaf].token, source[name.start..name.end]) { return DeclaredType {}; }
+
+    let array = resolve_declared_type(checker, declared_value_type(checker, source, owner, input, 12));
+    if array.file >= 0 && array.syntax.start < array.syntax.end {
+        let nodes = declared_type_members(checker, array.file);
+        let head .= nodes[array.syntax.start];
+        if head.kind == TypeSyntaxKind.Tuple && head.base_end == array.syntax.end {
+            return declared_tuple_element(checker, array, skip);
+        }
+    }
+    let element = declared_array_annotation(checker, array);
+    if element.file >= 0 { return element; }
+    let root = ungroup(expressions, input);
+    let value = if expressions[root].kind == ExpressionKind.Leaf {
+        prior_variable_initializer(checker, source, expressions, owner, root, name.start, true)
+    } else { root };
+    if value >= 0 && expressions[value].kind == ExpressionKind.Array {
+        let literal = literal_assignment_field(checker, source, value);
+        if literal.array { return DeclaredType { file: checker.file_id, combined: literal.types }; }
+    }
+    return DeclaredType {};
+}
+
 fn declared_array_element(checker: Checker&, source: const u8[:], owner: i64, expression: i64) -> DeclaredType {
+    let index = ungroup(checker.expressions, expression);
+    if checker.expressions[index].kind == ExpressionKind.Leaf {
+        let rest = rest_array_element(checker, source, owner, index);
+        if rest.file >= 0 { return rest; }
+    }
     let declared = resolve_declared_type(checker, declared_value_type(checker, source, owner, expression, 12));
     let item = declared_array_annotation(checker, nonnull_declared_type(checker, declared));
     if item.file >= 0 || declared.file >= 0 { return item; }
@@ -1954,11 +2011,20 @@ fn declared_array_element(checker: Checker&, source: const u8[:], owner: i64, ex
 
 // A homogeneous tuple, including [T, ...T[]], has a single element view.
 // Keep its declaring file and generic bindings for nested property access.
-fn declared_tuple_element(checker: Checker&, view: DeclaredType) -> DeclaredType {
+fn declared_tuple_element(checker: Checker&, view: DeclaredType, skip: i64 = -1) -> DeclaredType {
     let nodes = declared_type_members(checker, view.file);
     let source = declared_type_source(checker, view.file);
     var first = DeclaredType {};
     var at = view.syntax.start + 1;
+    for _ in max(skip, 0) {
+        if at >= view.syntax.end { return DeclaredType {}; }
+        if nodes[at].rest { break; }
+        at = nodes[at].end;
+    }
+    if skip >= 0 && at < view.syntax.end && view.file == checker.file_id && view.bindings < 0 {
+        let types = tuple_element_type(checker, source, checker.declarations, nodes, at, view.syntax.end, nodes[at].token, true);
+        if types != TYPE_UNKNOWN { return DeclaredType { file: view.file, combined: types }; }
+    }
     while at < view.syntax.end {
         let entry .= nodes[at];
         if entry.kind != TypeSyntaxKind.TupleElement || entry.optional ||

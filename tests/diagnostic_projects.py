@@ -13,6 +13,37 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "ambient_array_rest_callbacks": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext"},"files":["globals.d.ts","main.ts"]}',
+            "globals.d.ts": """\
+declare namespace Runtime {
+    interface Options {
+        args: string[];
+        on(event: "stop", handler: () => void): void;
+        on(event: "exit", handler: (code: number) => void): void;
+    }
+}
+declare var options: Runtime.Options;
+""",
+            "main.ts": """\
+const args = options.args.slice(1);
+options.on("exit", (code: number) => code.toFixed());
+args.map(x => x.invalid);
+const [head, ...tail] = args;
+tail.some(item => item.invalid);
+function run(config: Runtime.Options, pair: [string, number]) {
+    const [, ...numbers] = pair;
+    numbers.map(n => n.invalid);
+    const [first, ...rest] = config.args;
+    rest.map(arg => arg.toUpperCase());
+    rest.map(arg => arg.invalid);
+}
+""",
+        },
+    ),
     "augmented_array_element_types": strict_project("""\
 interface Collection<T> { first: T; }
 interface Array<T> extends Collection<T> { take(): T; }
