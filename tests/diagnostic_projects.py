@@ -144,6 +144,32 @@ const call = String(1) as const;
 const unknownName = missing.prop as const;
 """
     ),
+    "immediately_invoked_loose_nulls": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
+            "main.ts": """\
+((x?) => x + 1)();
+((x) => x + 1)(null);
+(({x}) => x)();
+(([x]) => x)(undefined);
+((x) => x.toUpperCase())(1);
+""",
+        },
+    ),
+    "immediately_invoked_argument_types": strict_project(
+        """\
+((x, y) => 0)(1);
+((x: number, y) => 0)();
+((x) => x.toUpperCase())(1);
+((x) => { const n: number = x; })("text");
+((x) => x.toFixed())();
+(({}) => 1)();
+(([x]) => x)();
+(({x}) => x)({ x: 1, y: 2 });
+"""
+    ),
     "array_binding_sources": strict_project(
         """\
 function invalid([item]: number, []: void, [head]: { value: string }) {}

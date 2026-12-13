@@ -20642,6 +20642,40 @@ fn check_spread_arguments(checker: Checker&, source: const u8[:], path: const u8
     }
 }
 
+// An unannotated parameter of an immediately invoked function gets its
+// contextual type from the corresponding argument, including omitted ones.
+fn immediate_call_context(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          call: const Expression&, first: i64, report: bool) -> Span {
+    let expressions = checker.expressions;
+    let start = checker.imported_context_types.len;
+    var parameter = first;
+    while parameter >= 0 {
+        checker.imported_context_types.push(CallbackParameter {});
+        parameter = expressions[parameter].right;
+    }
+    let end = checker.imported_context_types.len;
+    var argument = call.right;
+    parameter = first;
+    for slot in start..end {
+        let formal .= expressions[parameter];
+        if formal.left == formal.alternate && !formal.rest {
+            if argument < 0 && !call.spread_arguments && formal.default_value < 0 && checker.strict_null_checks {
+                if formal.binding < 0 { checker.imported_context_types[slot].types = TYPE_UNDEFINED; }
+                else if report { check_undefined_pattern(checker, source, path, formal.binding); }
+            } else if argument >= 0 && formal.binding < 0 && !call.spread_arguments {
+                let input = expressions[argument].left;
+                let types = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
+                if checker.strict_null_checks || (types & TYPE_NULLISH) != types {
+                    checker.imported_context_types[slot].types = types;
+                }
+            }
+        }
+        parameter = formal.right;
+        if argument >= 0 { argument = expressions[argument].right; }
+    }
+    return Span { start: start, end: end };
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -21316,6 +21350,18 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 arrow_parameter_index = runtime_arrow_parameters(source, expressions, arrow.right);
                 parameter_count = inferred.count;
                 minimum_arguments = inferred.minimum;
+                if callee.kind == ExpressionKind.Arrow && call.alternate < minimum_arguments {
+                    var required = 0;
+                    var index = 0;
+                    var next = arrow_parameter_index;
+                    while next >= 0 && index < minimum_arguments {
+                        let formal .= expressions[next];
+                        index += 1;
+                        if formal.left < formal.alternate && !formal.optional && formal.default_value < 0 { required = index; }
+                        next = formal.right;
+                    }
+                    minimum_arguments = required;
+                }
                 rest_parameter = inferred.rest;
                 rest_element = inferred.rest_element;
                 async_function = arrow.async_function;
@@ -21473,11 +21519,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     // The map signature supplies the result without inferring its receiver again.
     if parameter_start < 0 && !handled_callee && (report || !map_signature) {
         let enclosing = checker.immediate_function_expression;
+        let immediate = callee.kind == ExpressionKind.Arrow && arrow_parameter_index >= 0;
+        let parameters = if immediate { immediate_call_context(checker, source, path, owner, call, arrow_parameter_index, report) }
+                         else { Span { start: -1, end: -1 } };
         if report && callee.kind == ExpressionKind.Arrow { checker.immediate_function_expression = callee_index; }
         let context = if callee.kind == ExpressionKind.Arrow && callee.generator { forwarded_annotation }
                       else { Span { start: 0, end: 0 } };
         let actual = check_expression(checker, source, path, declarations, expressions,
-                                      owner, call.left, report, context);
+                                      owner, if immediate { callee_index } else { call.left }, report, context,
+                                      EMPTY_ARRAY_CALLBACK_CONTEXT, parameters);
         checker.immediate_function_expression = enclosing;
         if report && !arity_known && actual != TYPE_UNKNOWN {
             var getter = false;
@@ -22038,7 +22088,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
-        if report && callee.kind == ExpressionKind.Arrow && arrow_parameter_index >= 0 && !call.spread_arguments {
+        if report && callee.kind == ExpressionKind.Arrow && arrow_parameter_index >= 0 && !call.spread_arguments &&
+           (checker.strict_null_checks || actual == TYPE_UNKNOWN || (actual & TYPE_NULLISH) != actual) {
             let formal .= expressions[arrow_parameter_index];
             if formal.binding >= 0 && formal.left == formal.alternate && formal.default_value < 0 && !formal.rest {
                 let pattern .= expressions[formal.binding];
@@ -30375,10 +30426,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                parameter.left == parameter.alternate && parameter.default_value < 0 &&
                !local_setter_has_getter(checker, source, index) {
                 if parameter.binding >= 0 {
-                    // Immediately invoked functions infer bindings from the supplied arguments.
-                    if checker.immediate_function_expression != index {
-                        check_implicit_binding_elements(checker, source, path, expressions, parameter.binding);
-                    }
+                    check_implicit_binding_elements(checker, source, path, expressions, parameter.binding);
                 } else {
                     seek_diagnostic(checker, source, parameter.parameter_start);
                     report_implicit_any_parameter(checker.diagnostics, path, checker.position,
