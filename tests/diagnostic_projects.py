@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "data_view_buffer_and_array_assignments": strict_project("""\
+const view = new DataView(new ArrayBuffer(8));
+const bytes = new Uint8Array(8);
+const raw: ArrayBuffer = bytes;
+const shared: SharedArrayBuffer = view;
+const either: ArrayBufferLike = view;
+const typed: Uint8Array = view;
+const data: DataView = bytes;
+const values: readonly number[] = view;
+new DataView(view);
+new DataView(view.buffer);
+"""),
     "typed_array_element_and_buffer_compatibility": strict_project("""\
 let bytes = new Uint8Array(4);
 bytes = new Int8Array(4);

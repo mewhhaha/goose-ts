@@ -1703,41 +1703,62 @@ fn append_array_element_difference(message: Diagnostics&, supplied: const u8[:],
     }
 }
 
-fn check_data_view_buffer(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, value: i64) {
+fn check_buffer_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, value: i64,
+                       offset: i64, target: const u8[:], argument: bool, constructor: bool = false) -> bool {
     var view = TypedArraySource {};
-    if (checker.libraries & LIB_SYMBOL) == 0 ||
-       typed_array_receiver(checker, source, checker.expressions, owner, value, view) == TYPE_UNKNOWN ||
-       view.name.start == view.name.end { return; }
+    typed_array_receiver(checker, source, checker.expressions, owner, value, view);
+    if view.name.start == view.name.end { return false; }
+    let from = source[view.name.start..view.name.end];
+    let data = from == "DataView";
+    let union = target == "ArrayBufferLike" && (checker.libraries & LIB_SHARED_MEMORY) != 0;
+    let shared = union || target == "SharedArrayBuffer";
+    let expected = if shared { "SharedArrayBuffer" } else { "ArrayBuffer" };
+    var names = if data { "slice" } else { "" };
+    if shared && (checker.libraries & LIB_GROWABLE_BUFFER) != 0 {
+        names = if data { "slice growable maxByteLength grow" } else { "growable maxByteLength grow" };
+    } else if !shared && (checker.libraries & LIB_RESIZABLE_BUFFER) != 0 {
+        names = if data { "slice maxByteLength resizable resize detached transfer transferToFixedLength" }
+                else { "maxByteLength resizable resize detached transfer transferToFixedLength" };
+    }
+    if names.len == 0 && (checker.libraries & LIB_SYMBOL) == 0 { return false; }
     var supplied = Diagnostics {};
     append_typed_array_type(checker, source, supplied, view);
-    let shared = (checker.libraries & LIB_SHARED_MEMORY) != 0;
-    let target = if shared { "ArrayBufferLike & { BYTES_PER_ELEMENT?: undefined; }" }
-                 else { "ArrayBuffer & { BYTES_PER_ELEMENT?: undefined; }" };
-    report_assignment_difference(checker, source, path, expression_start(checker.expressions, value), supplied.text, target, true);
-    let message = checker.diagnostics;
-    message.text.append("  Type '");
-    message.text.append(supplied.text);
-    if shared {
-        message.text.append("' is not assignable to type 'SharedArrayBuffer & { BYTES_PER_ELEMENT?: undefined; }'.\n");
-        message.text.append("    Type '");
-        message.text.append(supplied.text);
-        if (checker.libraries & LIB_GROWABLE_BUFFER) != 0 {
-            message.text.append("' is missing the following properties from type 'SharedArrayBuffer': growable, maxByteLength, grow\n");
-            return;
-        }
-        message.text.append("' is not assignable to type 'SharedArrayBuffer'.\n");
-        append_tag_difference(message, source[view.name.start..view.name.end], "SharedArrayBuffer", 3, "slice");
-    } else {
-        message.text.append("' is not assignable to type 'ArrayBuffer'.\n");
-        append_tag_difference(message, source[view.name.start..view.name.end], "ArrayBuffer", 2);
+    let outer = if !constructor { if union { target } else { expected } }
+                else if union { "ArrayBufferLike & { BYTES_PER_ELEMENT?: undefined; }" }
+                else { "ArrayBuffer & { BYTES_PER_ELEMENT?: undefined; }" };
+    let nested = constructor || union;
+    if nested || names.len == 0 {
+        report_assignment_difference(checker, source, path, offset, supplied.text, outer, argument);
     }
+    let message = checker.diagnostics;
+    var depth = 1;
+    if constructor && union {
+        message.text.append("  Type '");
+        message.text.append(supplied.text);
+        message.text.append("' is not assignable to type 'SharedArrayBuffer & { BYTES_PER_ELEMENT?: undefined; }'.\n  ");
+        depth += 1;
+    }
+    if names.len > 0 {
+        return missing_library_members(checker, source, path, offset, supplied.text, expected, names, nested);
+    }
+    if nested {
+        message.text.append("  Type '");
+        message.text.append(supplied.text);
+        message.text.append("' is not assignable to type '");
+        message.text.append(expected);
+        message.text.append("'.\n");
+        depth += 1;
+    }
+    append_tag_difference(message, from, expected, depth,
+                          if typed_array_buffer(checker, source, view) == expected { "" } else { "slice" });
+    return true;
 }
 
 fn check_typed_array_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: TypedArraySource, value: i64, offset: i64, argument: bool) -> bool {
     var actual = TypedArraySource {};
     let element = typed_array_receiver(checker, source, checker.expressions, owner, value, actual);
-    if element == TYPE_UNKNOWN || actual.name.start == actual.name.end { return false; }
+    if actual.name.start == actual.name.end { return false; }
     let from = source[actual.name.start..actual.name.end];
     let to = source[target.name.start..target.name.end];
     let buffer = typed_array_buffer(checker, source, actual);
@@ -1745,14 +1766,35 @@ fn check_typed_array_target(checker: Checker&, source: const u8[:], path: const 
     if (wanted != "ArrayBuffer" && wanted != "SharedArrayBuffer" && wanted != "ArrayBufferLike") ||
        (buffer != "ArrayBuffer" && buffer != "SharedArrayBuffer" && buffer != "ArrayBufferLike") { return false; }
     let incompatible = wanted != buffer && wanted != "ArrayBufferLike";
-    if !incompatible && (from == to || (checker.libraries & LIB_SYMBOL) == 0) { return false; }
+    if !incompatible && (from == to || ((checker.libraries & LIB_SYMBOL) == 0 && from != "DataView" && to != "DataView")) {
+        return false;
+    }
     var supplied = Diagnostics {};
     var expected = Diagnostics {};
     append_typed_array_type(checker, source, supplied, actual);
     append_typed_array_type(checker, source, expected, target);
     // ts-rust includes the byte encoding methods in ES2026. TS 7 loads them in ESNext.
-    if to == "Uint8Array" && from != to && ((checker.libraries & LIB_UINT8_ENCODING) != 0 ||
-       (!checker.typescript && (checker.libraries & LIB_JSON_CONTEXT) != 0)) {
+    let encoded = to == "Uint8Array" && ((checker.libraries & LIB_UINT8_ENCODING) != 0 ||
+                  (!checker.typescript && (checker.libraries & LIB_ES2026_BUNDLE) != 0));
+    if from == "DataView" && to != from {
+        let bigint = typed_array_element(to) == TYPE_BIGINT;
+        let names = if bigint { "BYTES_PER_ELEMENT copyWithin entries every" } else { "BYTES_PER_ELEMENT copyWithin every fill" };
+        var count = 21;
+        if (checker.libraries & LIB_ITERABLE) != 0 { count += 4; }
+        if (checker.libraries & LIB_ARRAY_INCLUDES) != 0 { count += 1; }
+        if (checker.libraries & LIB_ARRAY_AT) != 0 { count += 1; }
+        if (checker.libraries & LIB_ARRAY_COPY) != 0 { count += 5; }
+        if encoded { count += 4; }
+        return missing_library_members(checker, source, path, offset, supplied.text, expected.text, names, false, count);
+    }
+    if to == "DataView" && from != to {
+        var count = 16;
+        if (checker.libraries & LIB_BIGINT) != 0 { count += 4; }
+        if (checker.libraries & LIB_FLOAT16) != 0 { count += 2; }
+        return missing_library_members(checker, source, path, offset, supplied.text, expected.text,
+                                       "getFloat32 getFloat64 getInt8 getInt16", false, count);
+    }
+    if encoded && from != to {
         return missing_library_members(checker, source, path, offset, supplied.text, expected.text,
                                        "toBase64 setFromBase64 toHex setFromHex");
     }
@@ -1770,12 +1812,17 @@ fn check_typed_array_target(checker: Checker&, source: const u8[:], path: const 
 fn check_typed_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 target: AssignmentArray, index: i64, offset: i64) -> bool {
     var view = TypedArraySource {};
-    if typed_array_receiver(checker, source, checker.expressions, owner, index, view) == TYPE_UNKNOWN ||
-       view.name.start == view.name.end { return false; }
+    typed_array_receiver(checker, source, checker.expressions, owner, index, view);
+    if view.name.start == view.name.end { return false; }
     var supplied = Diagnostics {};
     var expected = Diagnostics {};
     append_typed_array_type(checker, source, supplied, view);
     append_assignment_array(checker, source, expected, target);
+    if source[view.name.start..view.name.end] == "DataView" {
+        let names = if target.frozen { "length concat join slice" } else { "length pop push concat" };
+        return missing_library_members(checker, source, path, offset, supplied.text, expected.text, names,
+                                       false, array_member_count(checker.libraries, target.frozen));
+    }
     // In addition to the readonly members, typed arrays lack five mutating methods.
     let names = if target.frozen { "concat [Symbol.unscopables] flatMap flat toSpliced" }
                 else { "pop push concat shift splice unshift [Symbol.unscopables] flatMap flat toSpliced" };
@@ -1784,7 +1831,7 @@ fn check_typed_array_assignment(checker: Checker&, source: const u8[:], path: co
 
 fn missing_library_members(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                            supplied: const u8[:], expected: const u8[:], names: const u8[:],
-                           nested: bool = false) -> bool {
+                           nested: bool = false, total: i64 = 0) -> bool {
     var missing: Span[5] = default<Span[5]>();
     var count = 0;
     var start = 0;
@@ -1799,6 +1846,7 @@ fn missing_library_members(checker: Checker&, source: const u8[:], path: const u
         }
         start = end + 1;
     }
+    if total > count { count = total; }
     let shown = if count > missing.len { 4 } else { count };
     if !nested { seek_diagnostic(checker, source, offset); }
     report_missing_required_properties(checker.diagnostics, path, checker.position, supplied, expected,
@@ -1815,6 +1863,15 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
         var view = TypedArraySource {};
         if actual == TYPE_UNKNOWN && typed_array_descriptor(checker, source, context, view) {
             return check_typed_array_target(checker, source, path, owner, view, value, offset, argument);
+        }
+        if actual == TYPE_UNKNOWN && context.end == context.start + 1 {
+            let head .= checker.type_members[context.start];
+            let name = source[head.token.start..head.token.end];
+            if head.kind == TypeSyntaxKind.Name && head.base_end == head.end && !head.keyof &&
+               (name == "ArrayBuffer" || name == "ArrayBufferLike" || name == "SharedArrayBuffer") &&
+               unshadowed_standard_type(checker, source, head.token) {
+                return check_buffer_target(checker, source, path, owner, value, offset, name, argument);
+            }
         }
         return actual == TYPE_UNKNOWN && check_class_assignment(checker, source, path, owner, context, value, offset, argument);
     }

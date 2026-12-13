@@ -50,6 +50,7 @@ let LIB_ARRAY_INCLUDES: i64 = 1 << 45;
 let LIB_RESIZABLE_BUFFER: i64 = 1 << 46;
 let LIB_GROWABLE_BUFFER: i64 = 1 << 47;
 let LIB_UINT8_ENCODING: i64 = 1 << 48;
+let LIB_ES2026_BUNDLE: i64 = 1 << 49;
 let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
 let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
@@ -71,7 +72,7 @@ let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT | LIB_UINT8_
 
 fn library_for_target(year: i64) -> i64 {
     if year == 9999 { return LIB_ESNEXT; }
-    if year >= 2026 { return LIB_ES2025 | LIB_JSON_CONTEXT; }
+    if year >= 2026 { return LIB_ES2025 | LIB_JSON_CONTEXT | LIB_ES2026_BUNDLE; }
     if year >= 2025 { return LIB_ES2025; }
     if year == 2024 { return LIB_ES2024; }
     if year == 2023 { return LIB_MODERN; }

@@ -3265,7 +3265,7 @@ fn typed_array_descriptor(checker: Checker&, source: const u8[:], span: Span,
     let head .= checker.type_members[span.start];
     if head.end != span.end || head.base_end != head.end || head.keyof || head.intersection ||
        (head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic) ||
-       typed_array_element(source[head.token.start..head.token.end]) == TYPE_UNKNOWN ||
+       (typed_array_element(source[head.token.start..head.token.end]) == TYPE_UNKNOWN && !spells(source, head.token, "DataView")) ||
        !unshadowed_standard_type(checker, source, head.token) { return false; }
     if !result.allocated && head.arguments > 0 {
         if head.arguments != 1 || span.end != span.start + 2 { return false; }
@@ -3307,12 +3307,14 @@ fn typed_array_buffer_argument(checker: Checker&, source: const u8[:], expressio
 fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                         owner: i64, receiver: i64, result: TypedArraySource? = null) -> u8 {
     var index = ungroup(expressions, receiver);
+    var array_method = false;
     loop {
         let value .= expressions[index];
         let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
         if first < last {
             let element = typed_array_annotation(checker, source, Span { start: first, end: last });
-            if result && element != TYPE_UNKNOWN {
+            // DataView supplies a descriptor for assignments but has no array element type.
+            if result && (element != TYPE_UNKNOWN || !array_method) {
                 let span = contextual_type_span(checker, source, first, last);
                 typed_array_descriptor(checker, source, span, result);
             }
@@ -3357,7 +3359,8 @@ fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: con
         if value.construct || method == "from" || method == "of" {
             let constructor = if value.construct { target } else { ungroup(expressions, callee.left) };
             let element = typed_array_constructor(checker, source, expressions, owner, constructor);
-            if result && element != TYPE_UNKNOWN {
+            if result && (element != TYPE_UNKNOWN || (!array_method && value.construct && method == "DataView" &&
+               standard_static_receiver(checker, source, checker.declarations, expressions, owner, constructor, method))) {
                 let token = expressions[constructor].token;
                 result.name = Span { start: token.start, end: token.end };
                 if !result.allocated && value.construct && value.right >= 0 && !value.spread_arguments {
@@ -3371,6 +3374,7 @@ fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: con
         if !copying && method != "subarray" && method != "slice" && method != "map" && method != "filter" &&
            method != "reverse" && method != "sort" && method != "copyWithin" && method != "fill" { return TYPE_UNKNOWN; }
         // A subarray still views the original buffer. Copies get a fresh ArrayBuffer.
+        array_method = true;
         if result && (copying || method == "slice" || method == "map" || method == "filter") { result.allocated = true; }
         index = ungroup(expressions, callee.left);
     }
@@ -18287,7 +18291,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 } else if report && imported == null && call.construct && name == "DataView" &&
                           call.right >= 0 && call.alternate <= 3 && !call.spread_arguments && call.type_arguments == 0 &&
                           standard_value(checker.libraries, name) && !global_binding(checker, name).has_value {
-                    check_data_view_buffer(checker, source, path, owner, expressions[call.right].left);
+                    let value = expressions[call.right].left;
+                    check_buffer_target(checker, source, path, owner, value, expression_start(expressions, value),
+                                        "ArrayBufferLike", true, true);
                 } else if imported == null && call.construct && name == "Promise" &&
                           standard_value(checker.libraries, name) && !global_binding(checker, name).has_value {
                     handled_callee = true;
@@ -29023,8 +29029,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                                                             assigned, target_expression.token.start, false);
             if !annotation_error && assigned == TYPE_UNKNOWN && standard.len == 0 {
                 var view = TypedArraySource {};
-                if typed_array_receiver(checker, source, expressions, owner, target_index, view) != TYPE_UNKNOWN &&
-                   view.name.start < view.name.end {
+                typed_array_receiver(checker, source, expressions, owner, target_index, view);
+                if view.name.start < view.name.end {
                     annotation_error = check_typed_array_target(checker, source, path, owner, view, statement.expression,
                                                                target_expression.token.start, false);
                 }
