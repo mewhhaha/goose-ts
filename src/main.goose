@@ -7512,7 +7512,14 @@ fn callable_promise_annotation(checker: Checker&, source: const u8[:], declarati
     var first = start;
     var last = end;
     if !interface_body {
-        let span = contextual_type_span(checker, source, start, end);
+        var span = contextual_type_span(checker, source, start, end);
+        if span.start >= span.end { return PromiseResult {}; }
+        let base .= checker.type_members[span.start];
+        if base.end == span.end && base.base_end < span.end && !base.keyof &&
+           checker.type_members[base.base_end].kind == TypeSyntaxKind.IndexSuffix {
+            let projected, _ = local_indexed_type(checker, source, declarations, span.start, span.end);
+            span = contextual_type_span(checker, source, projected.start, projected.end);
+        }
         if span.start >= span.end { return PromiseResult {}; }
         let imported .= imported_named_type(checker, source, span);
         if imported.call_promise.known { return imported.call_promise; }
@@ -7889,7 +7896,42 @@ recursive fn promise_callback_receiver(checker: Checker&, source: const u8[:], d
         let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
         let result = callable_promise_annotation(checker, source, declarations, start, end);
         if result.known { return true, result.types; }
-        let callee .= expressions[ungroup(expressions, expression.left)];
+        let target = ungroup(expressions, expression.left);
+        let callee .= expressions[target];
+        if callee.kind == ExpressionKind.Leaf {
+            // A mutable alias keeps the signature inferred from its initializer.
+            // An explicit annotation (including any) takes precedence.
+            let prior = if start == end {
+                prior_variable_initializer(checker, source, expressions, owner, target, callee.token.start, false)
+            } else { -1 };
+            if prior >= 0 && expressions[prior].kind == ExpressionKind.Property {
+                let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, prior);
+                let promise = callable_promise_annotation(checker, source, declarations, first, last);
+                if promise.known { return true, promise.types; }
+            }
+            if start < end || prior >= 0 {
+                let input = declared_value_type(checker, source, owner, if prior >= 0 { prior } else { target }, 12);
+                let signature = nonnull_declared_type(checker, resolve_declared_type(checker, input));
+                let returned = declared_signature_result(checker, source, owner, expression, signature, 12, true);
+                let value = declared_wrapper_argument(checker, resolve_declared_type(checker, returned), "Promise");
+                if value.file >= 0 { return true, declared_primitive_type(checker, value); }
+            }
+        }
+        if callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element {
+            let method = object_literal_callable(checker, source, owner, target);
+            if method >= 0 && expressions[method].async_function {
+                let promise = local_arrow_promise(checker, source, declarations, expressions, owner, method);
+                if promise.known { return true, promise.types; }
+            }
+            if callee.kind == ExpressionKind.Property && checker.function_returns_ready {
+                var receiver = DeclaredType {};
+                let member = local_method_target(checker, source, expressions, owner, callee, receiver);
+                if member >= 0 && declarations[member].async_function && !declarations[member].generator &&
+                   declarations[member].type_start == declarations[member].type_end {
+                    return true, checker.values[member].types;
+                }
+            }
+        }
         if callee.kind == ExpressionKind.Property && checker.published_objects.len > 0 {
             let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, callee.left);
             let callbacks = imported_object_callbacks(checker, source, Span { start: first, end: last });
@@ -27218,6 +27260,16 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_type_names(checker, source, path, parameter.type_start, parameter.type_end);
             }
             check_type_names(checker, source, path, method.type_start, method.type_end);
+            // Retain the resolved value for a subsequent .then call even
+            // when this method has no contextual signature.
+            if method.async_function && !method.generator && method.type_start == method.type_end && body.body >= 0 {
+                let checkpoint = checker.flow_changes.len;
+                prepare_statement(checker, source, declarations[owner], expressions, body.body, true);
+                restore_flow(checker, checkpoint);
+                let flow = check_statement(checker, source, path, declarations, expressions, owner, body.body, false);
+                restore_flow(checker, checkpoint);
+                checker.arrow_return_types[method.method_body] = ArrowReturnType { checked: true, types: inferred_arrow_return(flow) };
+            }
             checker.arrow_scopes.pop();
         }
         return TYPE_UNKNOWN;

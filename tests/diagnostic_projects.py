@@ -5967,6 +5967,28 @@ api.get().then(value => value);
             "main.ts": 'const a: string = 2; let b = -a ** 3; let c = <number>a ** 2;\n',
         },
     ),
+    "async_member_results": strict_project("""\
+interface Service { read(): Promise<string> }
+function invoke(read: Service["read"]) {
+    read().then(token => { const bad: number = token; });
+}
+function create(input: Service, next: Service) {
+    let read = input.read;
+    const load = () => read().then(token => { const bad: number = token; });
+    read = next.read;
+    let opaque: any = input.read;
+    opaque().then(token => token);
+    return load;
+}
+declare const maybe: (() => Promise<number>) | null;
+if (maybe) maybe().then(n => { const bad: string = n; });
+const service = { async read() { return "hello"; } };
+service.read().then(value => { const bad: number = value; });
+class Reader {
+    async read() { return 1; }
+    test() { this.read().then(value => { const bad: string = value; }); }
+}
+"""),
     "promise_member_context": (
         ["-p", "tsconfig.json"],
         "dist",
