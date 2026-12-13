@@ -20114,6 +20114,149 @@ fn nonconstructable_builtin(checker: Checker&, source: const u8[:], expressions:
     return false;
 }
 
+fn non_tuple_spread(checker: Checker&, source: const u8[:], owner: i64, input: i64, span: Span) -> bool {
+    let node .= checker.expressions[input];
+    if node.kind == ExpressionKind.Call { return node.construct; }
+    if node.kind != ExpressionKind.Leaf { return false; }
+    if node.token.kind != TokenKind.Identifier { return true; }
+    if span.start < span.end {
+        let item .= checker.type_members[span.start];
+        return item.kind == TypeSyntaxKind.Name && (spells(source, item.token, "any") ||
+               annotation_member_type(source, item.token) != TYPE_UNKNOWN);
+    }
+    // An unresolved name acts like any. A bound value without an annotation
+    // may still have an inferred tuple type.
+    let name = source[node.token.start..node.token.end];
+    return owner >= 0 && name != "this" && name != "arguments" &&
+           local_reference(checker, input) < 0 && arrow_parameter(checker, source, checker.expressions, owner, name) < 0 &&
+           find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
+           !contains(checker.symbols, name) && !contains(checker.imports, name) && !global_binding(checker, name).has_value &&
+           !standard_value(checker.libraries, name) && lexical_namespace_member(checker, source, name, false) < 0;
+}
+
+fn spread_parameter_type(checker: Checker&, source: const u8[:], start: i64, size: i64, rest: bool, slot: i64) -> u8 {
+    if size == 0 { return TYPE_UNKNOWN; }
+    if rest && slot >= size - 1 {
+        let last .= checker.parameters[start + size - 1];
+        return array_annotation_shape(checker, source, checker.declarations, last.type_start, last.type_end).types;
+    }
+    return if slot < size { checker.parameter_types[start + slot] } else { TYPE_UNKNOWN };
+}
+
+// Fixed tuples and contextually typed array literals contribute separate
+// arguments. An unbounded spread can only fill optional and rest positions.
+fn check_spread_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          call: const Expression&, offset: i64, start: i64, required: i64, size: i64, variadic: bool) {
+    let expressions = checker.expressions;
+    let members = checker.type_members;
+    var minimum = required;
+    var maximum = size;
+    var rest = variadic;
+    if variadic && size > 0 {
+        let last .= checker.parameters[start + size - 1];
+        let tuple = contextual_array_type_span(checker, source, last.type_start, last.type_end);
+        if tuple.start < tuple.end && members[tuple.start].kind == TypeSyntaxKind.Tuple && members[tuple.start].base_end == tuple.end {
+            let width = fixed_tuple_length(members, tuple);
+            if width < 0 { return; }
+            maximum = size - 1 + width;
+            rest = false;
+            var item = tuple.start + 1;
+            while item < tuple.end && !members[item].optional {
+                minimum += 1;
+                item = members[item].end;
+            }
+        }
+    }
+    var count = 0;
+    var excess = -1;
+    var mismatch = -1;
+    var supplied = TYPE_UNKNOWN;
+    var expected = TYPE_UNKNOWN;
+    var unbounded = false;
+    var next = call.right;
+    while next >= 0 {
+        let argument .= expressions[next];
+        next = argument.right;
+        var width = 1;
+        if spells(source, argument.token, "...") {
+            let input = ungroup(expressions, argument.left);
+            let node .= expressions[input];
+            let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+            var span = contextual_array_type_span(checker, source, first, last);
+            var array = if node.kind == ExpressionKind.Array { input } else { -1 };
+            if first == last && array < 0 {
+                let asserted, literal = asserted_tuple(checker, source, owner, input);
+                array = literal;
+                span = contextual_array_type_span(checker, source, asserted.start, asserted.end);
+            }
+            if array >= 0 {
+                width = 0;
+                var part = expressions[array].left;
+                while part >= 0 {
+                    if spells(source, expressions[part].token, "...") { return; }
+                    width += 1;
+                    part = expressions[part].right;
+                }
+            } else if span.start < span.end && checker.type_members[span.start].kind == TypeSyntaxKind.Tuple &&
+                      checker.type_members[span.start].base_end == span.end {
+                width = 0;
+                var part = span.start + 1;
+                while part < span.end {
+                    let element .= members[part];
+                    let slot = count + width;
+                    if element.rest && (element.end != span.end || !rest || slot < minimum) { return; }
+                    var actual = if element.rest {
+                        array_annotation_shape(checker, source, checker.declarations, part + 1, element.end).types
+                    } else { resolve_annotation(checker, source, checker.declarations, members, part + 1, element.end) };
+                    if element.optional && actual != TYPE_UNKNOWN && checker.strict_null_checks { actual |= TYPE_UNDEFINED; }
+                    let target = spread_parameter_type(checker, source, start, size, variadic, slot);
+                    if mismatch < 0 && target != TYPE_UNKNOWN && actual != TYPE_UNKNOWN &&
+                       !assignable(actual, target, checker.strict_null_checks) {
+                        mismatch = argument.token.start;
+                        supplied = actual;
+                        expected = target;
+                    }
+                    width += 1;
+                    part = element.end;
+                }
+            } else {
+                var known, actual = array_callback_receiver(checker, source, checker.declarations, expressions, owner, input);
+                if count >= minimum && (rest || count < maximum) {
+                    unbounded = true;
+                    if !known && string_receiver(checker, source, checker.declarations, expressions, owner, input) { actual = TYPE_STRING; }
+                    let target = spread_parameter_type(checker, source, start, size, variadic, count);
+                    if mismatch < 0 && target != TYPE_UNKNOWN && actual != TYPE_UNKNOWN &&
+                       !assignable(actual, target, checker.strict_null_checks) {
+                        mismatch = argument.token.start;
+                        supplied = actual;
+                        expected = target;
+                    }
+                    if rest && count >= maximum - 1 { continue; }
+                    break;
+                }
+                if !known && !non_tuple_spread(checker, source, owner, input, span) { return; }
+                seek_diagnostic(checker, source, argument.token.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2556: A spread argument must either have a tuple type or be passed to a rest parameter.\n");
+                checker.failed = true;
+                return;
+            }
+        }
+        count += width;
+        if excess < 0 && count > maximum { excess = argument.token.start; }
+    }
+    if !unbounded && (count < minimum || (!rest && count > maximum)) {
+        seek_diagnostic(checker, source, if count < minimum { offset } else { excess });
+        if rest { report_minimum_argument_count(checker.diagnostics, path, checker.position, minimum, count); }
+        else { report_argument_count(checker.diagnostics, path, checker.position, minimum, maximum, count); }
+        checker.failed = true;
+    } else if mismatch >= 0 {
+        seek_diagnostic(checker, source, mismatch);
+        report_argument_type(checker.diagnostics, path, checker.position, supplied, expected, "", (supplied & (supplied - 1)) != 0);
+        checker.failed = true;
+    }
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -20952,6 +21095,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             checker.failed = true;
         }
     }
+    if report && call.spread_arguments && arity_known && !invalid_arrow_types && local_signature && !local_overload {
+        check_spread_arguments(checker, source, path, owner, call, if call.construct { call.token.start } else { token.start },
+                               parameter_start, minimum_arguments, parameter_count, rest_parameter);
+    }
     if report && arity_known && !invalid_arrow_types && !call.spread_arguments && call.alternate < minimum_arguments {
         let offset = if call.construct { call.token.start }
                      else if callee.kind == ExpressionKind.Arrow { expression_start(expressions, call.left) }
@@ -21490,6 +21637,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
+        if report && call.spread_arguments && spells(source, argument.token, "...") {
+            check_iterator_operand(checker, source, path, expressions, owner, argument.left, actual, IterationKind.Spread);
+        }
         if dynamic_import && report { check_import_input(checker, source, path, owner, argument, index, actual); }
         let insertion = if index == 0 { array_method.first } else if index == 1 { array_method.second } else { array_method.rest };
         if report && insertion != TYPE_UNKNOWN && !(array_method.overloaded && index == 1 && actual == TYPE_UNDEFINED) {

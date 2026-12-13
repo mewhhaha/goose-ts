@@ -1897,12 +1897,12 @@ fn argument_target(actual: u8, expected: u8) -> u8 {
 }
 
 fn report_argument_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                        actual: u8, expected: u8, literal: const u8[:] = "") {
+                        actual: u8, expected: u8, literal: const u8[:] = "", preserve_nullish: bool = false) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2345: Argument of type '");
     if literal.len > 0 { message.text.append(literal); } else { append_type(message, actual); }
     message.text.append("' is not assignable to parameter of type '");
-    append_type(message, argument_target(actual, expected));
+    append_type(message, if preserve_nullish { expected } else { argument_target(actual, expected) });
     message.text.append("'.\n");
     append_union_mismatch(message, actual, expected);
 }

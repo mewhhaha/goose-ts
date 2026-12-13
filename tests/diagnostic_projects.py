@@ -13,6 +13,30 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "spread_call_arity_and_types": strict_project(
+        """\
+declare function pair(left: number, right: number): void;
+declare function required(first: number, ...more: number[]): void;
+declare function optional(first?: number, second?: number): void;
+declare function fixed(...args: readonly [number, number]): void;
+declare const values: number[], mixed: (string | number)[];
+declare const tuple: readonly [number, number], wrong: [number, string];
+declare const tail: [number, ...string[]];
+pair(...tuple);
+pair(...[1, 2]);
+pair(...values);
+pair(...wrong);
+pair(...missing);
+pair(...1);
+optional(...values);
+optional(...mixed);
+required(...values);
+required(1, ...values);
+required(...tail);
+fixed(1, ...tuple);
+fixed(...tuple);
+"""
+    ),
     "class_member_name_suggestions": strict_project(
         """\
 class Base {
