@@ -1547,6 +1547,13 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
     }
     let imported = imported_declared_value(checker, source, owner, callee_index, true);
     if imported.file >= 0 { return imported; }
+    // A callable variable owns a signature inside its annotation, unlike a
+    // function declaration whose annotation already denotes its result.
+    let variable = imported_declared_value(checker, source, owner, callee_index, false);
+    if variable.file >= 0 {
+        let result = declared_signature_result(checker, source, owner, node, variable, remaining, true);
+        if result.file >= 0 { return result; }
+    }
     if callee.kind != ExpressionKind.Leaf || callee.token.kind != TokenKind.Identifier ||
        !contains(checker.symbols, source[callee.token.start..callee.token.end]) { return DeclaredType {}; }
     if node.type_arguments == 0 && node.alternate == 1 && node.right >= 0 {
@@ -2107,16 +2114,38 @@ recursive fn declared_tag_value(checker: Checker&, source: const u8[:], owner: i
     let call .= expressions[ungroup(expressions, expression)];
     if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments { return DeclaredType {}; }
     let value = declared_tag_value(checker, source, owner, call.left, remaining - 1);
+    return declared_signature_result(checker, source, owner, call, value, remaining, false);
+}
+
+fn declared_signature_result(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                             value: DeclaredType, remaining: i64, require_arguments: bool) -> DeclaredType {
     if value.file < 0 { return value; }
+    let expressions = checker.expressions;
     var first = TYPE_UNKNOWN;
-    if call.right >= 0 {
-        let argument .= expressions[ungroup(expressions, expressions[call.right].left)];
-        if argument.kind == ExpressionKind.Leaf { first = literal_type(source, argument.token); }
+    var literal = -1;
+    if call.right >= 0 && expressions[call.right].left >= 0 {
+        let index = ungroup(expressions, expressions[call.right].left);
+        let argument .= expressions[index];
+        if argument.kind == ExpressionKind.Leaf {
+            first = literal_type(source, argument.token);
+            if plain_discriminant_literal(source, argument.token) { literal = index; }
+        }
     }
-    let view, _ = select_declared_signature(checker, value, DeclaredCallSite {
-        arity: call.alternate, type_arguments: call.type_arguments, first_type: first,
-    }, remaining - 1);
+    var view = DeclaredType {};
+    if require_arguments && (first == TYPE_UNKNOWN || literal >= 0) {
+        let selected, _ = declared_call_signature(checker, value, remaining - 1, call.alternate, literal);
+        view = selected;
+    }
+    if view.file < 0 && (!require_arguments || first != TYPE_UNKNOWN) {
+        let selected, _ = select_declared_signature(checker, value, DeclaredCallSite {
+            arity: call.alternate, type_arguments: call.type_arguments, first_type: first,
+        }, remaining - 1);
+        view = selected;
+    }
     if view.file < 0 { return view; }
+    if require_arguments && declared_type_members(checker, view.file)[view.syntax.start].arguments != call.type_arguments {
+        return DeclaredType {};
+    }
     let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
     let bound = instantiate_declared_signature(checker, view, caller, Span { start: call.type_start, end: call.type_end });
     let signature = declared_signature_annotation(checker, bound);

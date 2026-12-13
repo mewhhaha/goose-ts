@@ -13,6 +13,34 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "callable_import_array_results": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "service.ts": """\
+interface Row { name: string }
+export declare const rows: (id: number) => Row[];
+export declare const store: <T>() => { values: () => T[] };
+export declare const fetchRows: { (): Promise<Row[]>; (key: number): Row[] };
+export declare const pick: { (key: 'strings'): string[]; (key: 'numbers'): number[] };
+export declare const loose: (id: number) => any;
+""",
+            "main.ts": """\
+import * as api from './service';
+import { rows, fetchRows, loose } from './service';
+async function run() {
+  rows(1).map(row => { const wrong: number = row.name; });
+  api.rows(2).map(row => { const ok: string = row.name; });
+  api.store<{name:string}>().values().map(row => { const wrong: number = row.name; });
+  fetchRows(3).map(row => { const wrong: number = row.name; });
+  (await fetchRows()).map(row => { const wrong: number = row.name; });
+  api.pick("numbers").map(n => { const wrong: string = n; });
+  loose(4).map(row => row.name);
+}
+""",
+        },
+    ),
     "inherited_type_substitutions": strict_project("""\
 interface A<T> { value: T; }
 interface B<S> extends A<S> {}
