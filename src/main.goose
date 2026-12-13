@@ -21724,7 +21724,10 @@ recursive fn delegated_container_argument(checker: Checker&, source: const u8[:]
     for depth in remaining {
         let value = expressions[index];
         if value.kind == ExpressionKind.Yield && value.delegated_yield && value.left >= 0 {
-            return inferred_delegated_value(checker, source, expressions, owner, value.left, remaining - depth - 1, container);
+            let left = remaining - depth - 1;
+            let direct = inferred_delegated_value(checker, source, expressions, owner, value.left, left, container);
+            if direct.expression >= 0 || direct.annotation.start < direct.annotation.end || direct.array { return direct; }
+            return nested_generator_container(checker, source, expressions, owner, value.left, container, left);
         }
         if value.kind == ExpressionKind.Call && value.type_arguments > 0 && !value.optional && !value.construct &&
            !value.spread_arguments {

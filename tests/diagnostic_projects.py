@@ -4590,16 +4590,27 @@ export declare const box: <T, E = never>() => Box<T, E>;
 export declare const read: <T, E>(input: Box<T, E>) => Task<T, E>;
 """,
             "service.ts": """\
-import { box, read, run, Task } from "./api";
+import { box, read, run, Task, Box } from "./api";
 type Data = { sources: ReadonlyArray<{ key: string }> };
 export const make = run(function* () {
+    const cache = new Map<string, Box<Data, never>>();
+    const cached = function* (key: string) {
+        const result = yield* run(function* () {
+            const previous = cache.get(key);
+            if (previous !== undefined) return previous;
+            const created = box<Data>();
+            cache.set(key, created);
+            return created;
+        });
+        return yield* read(result);
+    };
     const typed = (): Task<Data, never> => read(box<Data>());
     const inferred = function* () {
         const result = box<Data>();
         return yield* read(result);
     };
     const literal = function* () { return { sources: [{ key: "" }] }; };
-    return { typed, inferred, literal } as const;
+    return { typed, inferred, literal, cached } as const;
 });
 """,
             "main.ts": """\
@@ -4610,6 +4621,8 @@ function* test(opaque: any) {
     const a = yield* service.typed();
     const b = yield* service.inferred();
     const c = yield* service.literal();
+    const saved = yield* service.cached("row");
+    saved.sources.map(row => { const bad: number = row.key; });
     a.sources.map(row => { const bad: number = row.key; });
     b.sources.map(row => { const bad: number = row.key; });
     c.sources.map(row => { const bad: number = row.key; });

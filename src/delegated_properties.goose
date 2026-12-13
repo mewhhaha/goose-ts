@@ -124,6 +124,112 @@ fn yields_never(checker: Checker&, source: const u8[:], owner: i64, index: i64) 
     return shape != null && shape < checker.published_callback_types.len && checker.published_callback_types[shape].types == TYPE_NEVER;
 }
 
+fn guarded_lookup_return(checker: Checker&, source: const u8[:], owner: i64, branch: const Statement&,
+                         container: DelegationContainer) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if branch.kind != StatementKind.If || branch.alternate >= 0 || branch.expression < 0 || branch.child < 0 { return empty; }
+    let expressions = checker.expressions;
+    let condition .= expressions[ungroup(expressions, branch.expression)];
+    if condition.kind != ExpressionKind.Binary || !spells(source, condition.token, "!==") ||
+       !undefined_guard(checker, source, checker.declarations[owner], expressions, condition.right) { return empty; }
+    let local = local_reference(checker, ungroup(expressions, condition.left));
+    if local < 0 { return empty; }
+    var child = branch.child;
+    if checker.statements[child].kind == StatementKind.Block {
+        child = checker.statements[child].child;
+        if child < 0 || checker.statements[child].next >= 0 { return empty; }
+    }
+    let ret .= checker.statements[child];
+    if ret.kind != StatementKind.Return || ret.expression < 0 { return empty; }
+    let index = ungroup(expressions, ret.expression);
+    if expressions[index].kind != ExpressionKind.Leaf || local_reference(checker, index) != local { return empty; }
+    let init = prior_const_initializer(checker, source, expressions, owner, index, expressions[index].token.start);
+    if init < 0 { return empty; }
+    let call .= expressions[init];
+    if call.kind != ExpressionKind.Call || call.alternate != 1 || call.optional || call.construct || call.spread_arguments { return empty; }
+    let method .= expressions[ungroup(expressions, call.left)];
+    if method.kind != ExpressionKind.Property || method.optional || !spells(source, method.token, "get") { return empty; }
+    let lookup = map_lookup_signature(checker, source, checker.declarations, expressions, owner, method);
+    let view = TypeView { owner: owner, syntax: lookup.value };
+    if delegation_container_origin(checker, source, view) != container.origin { return empty; }
+    return type_argument_view(checker, view, container.parameter).syntax;
+}
+
+// Only combine early returns with a final result when every path supplies
+// the same named payload. A different or unresolved branch stays unknown.
+recursive fn generator_container_result(checker: Checker&, source: const u8[:], owner: i64, arrow: const Expression&,
+                                       container: DelegationContainer, remaining: i64) -> DelegatedValue {
+    let empty = DelegatedValue { owner: owner };
+    if remaining <= 0 || arrow.body < 0 { return empty; }
+    var next = checker.statements[arrow.body].child;
+    var prior = Span { start: 0, end: 0 };
+    while next >= 0 {
+        let statement .= checker.statements[next];
+        if statement.next < 0 {
+            if statement.kind != StatementKind.Return || statement.expression < 0 { return empty; }
+            let result = delegated_container_argument(checker, source, checker.expressions, owner,
+                                                      statement.expression, container, remaining);
+            if prior.start >= prior.end { return result; }
+            if result.array || result.annotation.start + 1 != result.annotation.end { return empty; }
+            let key = checker.type_members[prior.start].token;
+            let target .= checker.type_members[result.annotation.start];
+            if target.kind != TypeSyntaxKind.Name || !spells(source, target.token, source[key.start..key.end]) { return empty; }
+            return result;
+        }
+        var returned = -1;
+        single_value_return(checker, next, returned, false, source, owner);
+        if returned != -1 {
+            let early = guarded_lookup_return(checker, source, owner, statement, container);
+            if early.start + 1 != early.end || checker.type_members[early.start].kind != TypeSyntaxKind.Name { return empty; }
+            if prior.start < prior.end {
+                let key = checker.type_members[prior.start].token;
+                if !spells(source, checker.type_members[early.start].token, source[key.start..key.end]) { return empty; }
+            }
+            prior = early;
+        }
+        next = statement.next;
+    }
+    return empty;
+}
+
+// Follow transformations that preserve the same iterator payload, then
+// inspect the value returned from the generator in its own lexical scope.
+recursive fn nested_generator_container(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                        owner: i64, input: i64, container: DelegationContainer,
+                                        remaining: i64) -> DelegatedValue {
+    let empty = DelegatedValue { owner: owner };
+    var operand = ungroup(expressions, input);
+    var expected = -1;
+    for depth in remaining {
+        let call .= expressions[operand];
+        if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+           call.type_arguments != 0 || call.alternate != 1 { return empty; }
+        let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+        if !member.has_value { return empty; }
+        let slot = call_delegation_signature(checker, source, expressions, call, member);
+        if slot < 0 || slot >= checker.delegation_signatures.len { return empty; }
+        let signature .= checker.delegation_signatures[slot];
+        if signature.input != 0 || signature.array || signature.output_container.origin >= 0 ||
+           (expected >= 0 && signature.pipe_origin != expected) { return empty; }
+        operand = pipeline_argument(expressions, call, 0);
+        if operand < 0 { return empty; }
+        if signature.inference != DelegationInference.GeneratorReturn {
+            if signature.input_container.origin < 0 || signature.input_container.origin != signature.pipe_origin { return empty; }
+            expected = signature.input_container.origin;
+            continue;
+        }
+        let arrow .= expressions[operand];
+        if arrow.kind != ExpressionKind.Arrow || !arrow.generator || arrow.async_function ||
+           arrow.type_start < arrow.type_end || arrow.generic_start < arrow.generic_end { return empty; }
+        for scope in checker.arrow_scopes { if scope.expression == operand { return empty; } }
+        open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: operand });
+        let result = generator_container_result(checker, source, owner, arrow, container, remaining - depth - 1);
+        checker.arrow_scopes.pop();
+        return result;
+    }
+    return empty;
+}
+
 fn successful_generator_return(checker: Checker&, source: const u8[:], owner: i64, arrow: const Expression&) -> i64 {
     if arrow.body < 0 || checker.delegated_return_shapes.count == 0 { return -1; }
     let body .= checker.statements[arrow.body];
