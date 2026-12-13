@@ -55,6 +55,25 @@ options<null>();
 declare const run: <T extends { key: string }>(cb: (x: T) => void) => void;
 run<number>(x => { const wrong: boolean = x; });
 """),
+    "record_signature_assignability": strict_project("""\
+interface Box<T> { value: T; }
+declare const box: Box<number>;
+let callable: { <T>(arg: T): T } = box;
+declare let ctor: { new <T>(arg: T): T };
+ctor = box;
+declare function accept(f: (n: number) => string): void;
+accept(box);
+accept(n => n.toString());
+let dictionary: { [key: string]: number } = box;
+dictionary = { value: 1 };
+interface Entries { readonly [key: string]: number; }
+declare const entries: Entries;
+let strings: { [index: number]: string } = entries;
+interface Merged { value: string; }
+interface Merged { (n: number): string; }
+declare const merged: Merged;
+accept(merged);
+"""),
     "contextual_literal_properties_and_elements": strict_project("""\
 type Color = "blue" | "red";
 let colors: Color[] = ["blue", "green", true];

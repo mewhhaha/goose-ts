@@ -50,6 +50,10 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         index = param.end;
     }
     display.text.append(if declaration { "): " } else { ") => " });
+    if signature.returns.start + 1 == signature.returns.end && nodes[signature.returns.start].kind == TypeSyntaxKind.ImplicitAny {
+        display.text.append("any");
+        return required, count;
+    }
     if !append_signature_atom(checker, source, signature.returns, display) { return -1, -1; }
     return required, count;
 }
@@ -1436,6 +1440,8 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
     if target.start >= target.end { return false; }
+    if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && element.start == element.end &&
+       check_record_signature_target(checker, source, path, owner, target, value, offset, argument) { return true; }
     let expected, construct, abstract_target = assignment_signature(checker, source, target);
     if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && checker.has_class_binding &&
        (construct || checker.type_members[target.start].kind == TypeSyntaxKind.Query) &&

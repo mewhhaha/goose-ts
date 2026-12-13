@@ -495,8 +495,114 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+// A record containing only named properties has no call or construct signature.
+// Interfaces also lack the implicit index signature available on object literals.
+fn check_record_signature_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  target: Span, value: i64, offset: i64, argument: bool) -> bool {
+    if target.start >= target.end { return false; }
+    let nodes = checker.type_members;
+    let head .= nodes[target.start];
+    if head.end != target.end || head.base_end != target.end || head.keyof { return false; }
+    let first = if head.kind == TypeSyntaxKind.Object { target.start + 1 } else { target.start };
+    if first >= target.end { return false; }
+    let field .= nodes[first];
+    let indexed = field.kind == TypeSyntaxKind.IndexSignature;
+    if field.end != target.end || (!indexed && field.kind != TypeSyntaxKind.GenericFunction &&
+       field.kind != TypeSyntaxKind.Function) || field.abstract_constructor { return false; }
+    let origin = assignment_origin(checker, source, owner, value);
+    if origin < 0 { return false; }
+    let record = assignment_record(checker, source, origin);
+    if record.site < 0 && record.literal < 0 && !record.empty_literal { return false; }
+    let fields = if record.interface_index >= 0 { declaration_type_shape(nodes, checker.declarations[record.interface_index]) }
+                 else { record.fields };
+    var at = fields.start;
+    var indexer = -1;
+    var returns_string = false;
+    while at < fields.end {
+        let part .= nodes[at];
+        if part.kind == TypeSyntaxKind.IndexSignature {
+            if indexed && indexer >= 0 { return false; }
+            indexer = at;
+        } else if part.kind == TypeSyntaxKind.Function || part.kind == TypeSyntaxKind.GenericFunction {
+            if !indexed && spells(source, part.token, "new") == spells(source, field.token, "new") { return false; }
+            if indexed {
+                let signature = callable_annotation(checker, source, at, part.end);
+                if signature.returns.start + 1 == signature.returns.end &&
+                   spells(source, nodes[signature.returns.start].token, "string") { returns_string = true; }
+            }
+        } else if part.kind != TypeSyntaxKind.ObjectProperty { return false; }
+        at = part.end;
+    }
+    var actual = Diagnostics {};
+    if !append_assignment_record(checker, source, record, actual) { return false; }
+    var expected = Diagnostics {};
+    var detail = Diagnostics {};
+    var location = offset;
+    if indexed {
+        if record.interface_index < 0 || field.arguments != 1 || field.base_end != first + 2 ||
+           field.base_end + 1 != field.end || field.invalid_index_parameter { return false; }
+        let key = broad_index_keys(source, nodes, first + 1, field.base_end);
+        if key != TYPE_NUMBER && key != TYPE_STRING { return false; }
+        if key == TYPE_STRING && spells(source, nodes[field.base_end].token, "any") { return false; }
+        // When invoking the source would satisfy the index signature,
+        // TypeScript points to the expression that could be called.
+        if returns_string && key == TYPE_NUMBER && indexer < 0 &&
+           (spells(source, nodes[field.base_end].token, "string") || spells(source, nodes[field.base_end].token, "any") ||
+            spells(source, nodes[field.base_end].token, "unknown")) {
+            location = expression_start(checker.expressions, value);
+        }
+        expected.text.append(if field.readonly_property { "{ readonly [" } else { "{ [" });
+        append_token(source, field.token, expected.text);
+        expected.text.append(": ");
+        append_type(expected, key);
+        expected.text.append("]: ");
+        if !append_signature_atom(checker, source, Span { start: field.base_end, end: field.end }, expected) { return false; }
+        expected.text.append("; }");
+        if indexer >= 0 {
+            let index .= nodes[indexer];
+            if index.arguments != 1 || index.invalid_index_parameter || index.base_end + 1 != index.end { return false; }
+            let from = broad_index_keys(source, nodes, indexer + 1, index.base_end);
+            if from != key && !(from == TYPE_STRING && key == TYPE_NUMBER) { return false; }
+            let given = primitive_type(source, nodes[index.base_end].token);
+            let wanted = primitive_type(source, nodes[field.base_end].token);
+            if given == TYPE_UNKNOWN || wanted == TYPE_UNKNOWN || assignable(given, wanted, checker.strict_null_checks) { return false; }
+            detail.text.append("  '");
+            append_type(detail, from);
+            if from != key { detail.text.append("' and '"); append_type(detail, key); }
+            detail.text.append("' index signatures are incompatible.\n    Type '");
+            append_type(detail, given);
+            detail.text.append("' is not assignable to type '");
+            append_type(detail, wanted);
+        } else {
+            detail.text.append("  Index signature for type '");
+            append_type(detail, key);
+            detail.text.append("' is missing in type '");
+            detail.text.append(actual.text);
+        }
+    } else {
+        let signature, construct, _ = assignment_signature(checker, source, target);
+        if signature.returns.start >= signature.returns.end { return false; }
+        detail.text.append("  Type '");
+        detail.text.append(actual.text);
+        detail.text.append("' provides no match for the signature '");
+        if construct { expected.text.append("new "); detail.text.append("new "); }
+        let _, count = append_simple_signature(checker, source, signature, expected);
+        if count < 0 { return false; }
+        append_simple_signature(checker, source, signature, detail, true);
+    }
+    report_assignment_difference(checker, source, path, location, actual.text, expected.text, argument);
+    checker.diagnostics.text.append(detail.text);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
+    if target >= 0 {
+        let binding .= checker.declarations[target];
+        let annotation = Span { start: binding.type_start, end: binding.type_end };
+        if check_record_signature_target(checker, source, path, owner, annotation, value, offset, argument) { return true; }
+    }
     var wanted = if first < last { annotated_record(checker, source, owner, first, last) }
                  else { assignment_record(checker, source, target) };
     let expression .= checker.expressions[ungroup(checker.expressions, value)];
