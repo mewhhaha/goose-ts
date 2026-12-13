@@ -18666,12 +18666,43 @@ fn annotated_callback_input(checker: Checker&, source: const u8[:], first: i64, 
     return Span { start: 0, end: 0 };
 }
 
+// A callback can come before the argument that supplies its parameter
+// type. Read the other arguments without rechecking their expressions.
+fn callback_inference_source(checker: Checker&, source: const u8[:], call: const Expression&, owner: i64,
+                             start: i64, generics: Span, ordinal: i64) -> u8 {
+    var actual = call.right;
+    var types = TYPE_UNKNOWN;
+    for i in call.alternate {
+        let formal .= checker.parameters[start + i];
+        let input = checker.expressions[actual].left;
+        actual = checker.expressions[actual].right;
+        let span = Span { start: formal.type_start, end: formal.type_end };
+        if span.start >= span.end || formal.rest { continue; }
+        if type_parameter_index(source, checker.type_members, generics, span) == ordinal {
+            if types != TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+            let value = literal_assignment_field(checker, source, input);
+            if value.array || value.types == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+            types = value.types;
+        } else {
+            let element = array_element_annotation(checker, source, span.start, span.end);
+            if type_parameter_index(source, checker.type_members, generics, element) != ordinal { continue; }
+            if types != TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+            let array = primitive_array_input(checker, source, owner, input);
+            if !array.array || array.types == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+            types = array.types;
+        }
+    }
+    return types;
+}
+
 // Instantiate callback inputs for a generic call when ordinary contextual
 // typing would expose the callee's type parameters in the caller's scope.
 fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: const Expression&,
-                              generics: Span, formal: Span, argument: i64, target: i64, expected: Span) -> Span {
+                              generics: Span, formal: Span, argument: i64, target: i64, expected: Span,
+                              owner: i64, parameter_start: i64) -> Span {
     let empty = Span { start: -1, end: -1 };
-    if call.type_arguments == 0 && call.alternate != 1 { return empty; }
+    let infer_inputs = call.type_arguments == 0 && call.alternate != 1;
+    if infer_inputs && parameter_start < 0 { return empty; }
     let signature = contextual_callable_span(checker, source, formal.start, formal.end);
     if signature.start + 1 >= signature.end { return empty; }
     let nodes = checker.type_members;
@@ -18683,7 +18714,10 @@ fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: cons
         let parameter .= nodes[next];
         if parameter.rest { return empty; }
         let annotation = Span { start: next + 1, end: parameter.end };
-        if type_parameter_index(source, nodes, generics, annotation) >= 0 {
+        let ordinal = type_parameter_index(source, nodes, generics, annotation);
+        if ordinal >= 0 {
+            if infer_inputs && callback_inference_source(checker, source, call, owner, parameter_start,
+                                                         generics, ordinal) == TYPE_UNKNOWN { return empty; }
             substituted = true;
         } else if annotation_mentions_parameters(checker, source, annotation, generics) { return empty; }
         if input >= 0 { input = checker.expressions[input].right; }
@@ -18696,6 +18730,13 @@ fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: cons
         let parameter .= nodes[index];
         var annotation = Span { start: index + 1, end: parameter.end };
         let ordinal = type_parameter_index(source, nodes, generics, annotation);
+        if infer_inputs && ordinal >= 0 {
+            var types = callback_inference_source(checker, source, call, owner, parameter_start, generics, ordinal);
+            if parameter.optional && checker.strict_null_checks { types = union_types(types, TYPE_UNDEFINED); }
+            checker.imported_context_types.push(CallbackParameter { types: types });
+            index = parameter.end;
+            continue;
+        }
         if ordinal >= 0 {
             var variable = generics.start;
             for previous in ordinal { variable = nodes[variable].end; }
@@ -22224,8 +22265,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     } else if kind == ExpressionKind.Arrow && imported_context.start < 0 && array_context.parameters == 0 &&
                               ((arrow_signature_known && context.start == context.end) ||
                                (local_generic && !call.construct && !local_overload && expected_result.start == expected_result.end)) {
+                        let start = if local_generic && local_signature && !rest_parameter && parameter_start >= 0 &&
+                                       call.alternate <= parameter_count { parameter_start } else { -1 };
                         imported_context = instantiate_arrow_callback(checker, source, call, arrow_generic, parameter,
-                                                                      ungroup(expressions, argument.left), arrow_target, expected_result);
+                                                                      ungroup(expressions, argument.left), arrow_target, expected_result,
+                                                                      owner, start);
                         if imported_context.start >= 0 { input_types.declared_callback = true; }
                     }
                 }
@@ -31197,7 +31241,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             if expression.kind == ExpressionKind.Property && left != TYPE_UNKNOWN {
                 let defined = left & ~TYPE_NULLISH;
-                let types = if defined == TYPE_NEVER || (checker.strict_null_checks && expression.optional && defined == TYPE_UNKNOWN) {
+                let types = if (defined == TYPE_NEVER && root_kind != ExpressionKind.Call) ||
+                               (checker.strict_null_checks && expression.optional && defined == TYPE_UNKNOWN) {
                     empty_receiver_type(checker, source, owner, root)
                 } else { defined };
                 check_primitive_member(checker, source, path, owner, root, types, token,

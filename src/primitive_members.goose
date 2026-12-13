@@ -714,6 +714,12 @@ fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, recei
     if leaf.kind == ExpressionKind.Leaf && (spells(source, leaf.token, "null") || spells(source, leaf.token, "undefined")) {
         return TYPE_NEVER;
     }
+    if leaf.kind == ExpressionKind.Leaf && checker.arrow_scopes.len > 0 {
+        let parameter = arrow_parameter(checker, source, expressions, owner, source[leaf.token.start..leaf.token.end]);
+        if parameter >= 0 && expressions[parameter].kind == ExpressionKind.ArrowParameter &&
+           expressions[parameter].left == expressions[parameter].alternate &&
+           contextual_primitive_parameter(checker, expressions, parameter) == TYPE_NEVER { return TYPE_NEVER; }
+    }
     let local = local_reference(checker, index);
     if !asserted && local >= 0 && unchanged_nullish_initializer(checker, source, index) { return TYPE_NEVER; }
     if local >= 0 && checker.strict_null_checks && checker.locals[local].iteration_source >= 0 &&
@@ -805,7 +811,11 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
     let annotation = Span { start: first, end: last };
     var display = Diagnostics {};
-    let parameter = if first < last { assignment_type_parameter(checker, source, first, last) } else { -1 };
+    // A concrete call result has already instantiated the callee's T.
+    // Only a reference to a type parameter can narrow to T & primitive.
+    let parameter = if first < last && node.kind != ExpressionKind.Call {
+        assignment_type_parameter(checker, source, first, last)
+    } else { -1 };
     let enum_type = checker.has_enum_bindings && primitive_enum_display(checker, source, owner, receiver,
                           if constraint.start < constraint.end { constraint } else { annotation }, display);
     if !enum_type && parameter >= 0 && missing == types {

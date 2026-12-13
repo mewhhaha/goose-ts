@@ -131,6 +131,20 @@ const holder = { unfrozen } as const;
 holder.unfrozen.x = 2;
 """
     ),
+    "generic_array_inputs": strict_project(
+        """\
+declare function select<T, U>(callback: (item: T) => U, items: T[]): U[];
+declare function visit<T>(items: T[], callback: (item: T) => void): void;
+declare function first<T>(items: T[]): T;
+select(item => item.length, [1]);
+select(item => item.length, ["text"]);
+visit([true], item => item.unknown);
+visit([], item => item.unknown);
+first([]).missing;
+first([1]).toFixed();
+first(["text"]).missing;
+"""
+    ),
     "inferred_object_receivers": strict_project(
         """\
 const data = { value: 1, read() { return this.unknown; } };

@@ -4313,11 +4313,12 @@ fn check_inferred_properties(checker: Checker&, source: const u8[:], path: const
 struct PrimitiveProjection {
     active: bool = false,
     field: i64 = -1,
+    element: bool = false,
     nullish: u8 = TYPE_UNKNOWN,
 }
 
-// A single inference site can supply T directly or through a required
-// property. Preserve null and undefined contributed by the return type.
+// A single inference site can supply T directly, through an array element
+// or through a required property. Preserve nullish return constituents.
 fn primitive_projection(checker: Checker&, source: const u8[:], generics: Span, input: Span, output: Span) -> PrimitiveProjection {
     let empty = PrimitiveProjection {};
     let members = checker.type_members;
@@ -4332,6 +4333,11 @@ fn primitive_projection(checker: Checker&, source: const u8[:], generics: Span, 
         else { return empty; }
     }
     if !result.active || type_parameter_index(source, members, generics, input) == 0 { return result; }
+    let element = array_element_annotation(checker, source, input.start, input.end);
+    if type_parameter_index(source, members, generics, element) == 0 {
+        result.element = true;
+        return result;
+    }
     let shape .= members[input.start];
     if shape.kind != TypeSyntaxKind.Object || shape.base_end != input.end || shape.keyof || input.start + 3 != input.end { return empty; }
     let field .= members[input.start + 1];
@@ -4357,7 +4363,11 @@ fn declaration_projection(checker: Checker&, source: const u8[:], function: cons
 fn projected_argument_primitive(checker: Checker&, source: const u8[:], owner: i64, argument: i64,
                                 actual: u8, projection: PrimitiveProjection) -> u8 {
     var types = actual;
-    if projection.field >= 0 {
+    if projection.element {
+        let array = primitive_array_input(checker, source, owner, argument);
+        if !array.array { return TYPE_UNKNOWN; }
+        types = array.types;
+    } else if projection.field >= 0 {
         let expressions = checker.expressions;
         let key = object_member_name(source, checker.type_members[projection.field].token);
         let literal = prior_const_initializer(checker, source, expressions, owner, argument, 9223372036854775807);
