@@ -2033,6 +2033,13 @@ fn report_invalid_write(message: Diagnostics&, path: const u8[:], position: Diag
     else { message.text.append(" must be a variable or a property access.\n"); }
 }
 
+fn report_symbol_operator(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, operator: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2469: The '");
+    message.text.append(operator);
+    message.text.append("' operator cannot be applied to type 'symbol'.\n");
+}
+
 fn report_arithmetic_operand(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                              code: i64) {
     append_diagnostic_position(message, path, position);

@@ -13,6 +13,28 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "symbol_operator_types": strict_project("""\
+let key = Symbol.for("name");
+const first = Symbol();
+const second = Symbol();
+key * 2;
+1 / key;
+key << key;
+key--;
+key *= key;
+key += "x";
+key > 2;
+key + 1;
+key === 1;
+first === second;
+first === first;
+first === key;
+key in {};
+"prop" in key;
+delete Symbol.iterator;
+function update(s: symbol) { return +s; }
+function shadow(Symbol: () => number) { return Symbol() * 3; }
+"""),
     "symbol_assignment_identity": strict_project("""\
 const key = Symbol("key");
 const copied: string = key;

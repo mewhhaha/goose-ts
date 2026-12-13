@@ -27578,7 +27578,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if spells(source, token, "delete") {
             if report {
                 let operand = ungroup(expressions, expression.left);
-                let code = delete_operand_error(checker, source, declarations, expressions, owner, operand);
+                let code = if expressions[operand].kind == ExpressionKind.Property &&
+                              symbol_source(checker, source, owner, operand) == SymbolSource.WellKnown { 2704 }
+                           else { delete_operand_error(checker, source, declarations, expressions, owner, operand) };
                 if code != 0 {
                     seek_diagnostic(checker, source, expression_start(expressions, operand));
                     report_invalid_delete(checker.diagnostics, path, checker.position, code);
@@ -27593,6 +27595,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         if left == TYPE_UNKNOWN {
             if report && (source[token.start] == '+' || source[token.start] == '-' || source[token.start] == '~') {
+                if symbol_source(checker, source, owner, expression.left) != SymbolSource.None {
+                    seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+                    report_symbol_operator(checker.diagnostics, path, checker.position, source[token.start..token.end]);
+                    checker.failed = true;
+                }
                 check_unknown_receiver(checker, source, path, declarations, expressions, owner, expression.left);
             }
             return left;
@@ -27638,6 +27645,15 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             check_in_operand(checker, source, path, expressions, expression.right, right, false);
             if right == TYPE_UNKNOWN {
                 let operand = ungroup(expressions, expression.right);
+                let symbol = symbol_source(checker, source, owner, operand);
+                if symbol != SymbolSource.None {
+                    var display = Diagnostics {};
+                    symbol_operand_name(checker, source, operand, symbol, right, true, display);
+                    seek_diagnostic(checker, source, expression_start(expressions, expression.right));
+                    report_named_type_mismatch(checker.diagnostics, path, checker.position, display.text, "object");
+                    checker.failed = true;
+                    return TYPE_BOOLEAN;
+                }
                 if expressions[operand].kind != ExpressionKind.Leaf ||
                    !check_parameter_source(checker, source, path, owner, -1, -1, operand, expressions[operand].token.start) {
                     check_unknown_receiver(checker, source, path, declarations, expressions, owner, expression.right);
@@ -27647,11 +27663,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         return TYPE_BOOLEAN;
     }
     if spells(source, token, "instanceof") {
-        if report { check_instanceof_operand(checker, source, path, expressions, expression.left, left, true); }
+        if report { check_instanceof_operand(checker, source, path, expressions, owner, expression.left, left, true); }
         let operand = ungroup(expressions, expression.right);
         if !builtin_instanceof_target(checker, source, declarations[owner], expressions, owner, operand) {
             let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
-            if report { check_instanceof_operand(checker, source, path, expressions, expression.right, right, false); }
+            if report { check_instanceof_operand(checker, source, path, expressions, owner, expression.right, right, false); }
         }
         return TYPE_BOOLEAN;
     }
@@ -27666,7 +27682,7 @@ fn check_numeric_operand(checker: Checker&, source: const u8[:], path: const u8[
         let node .= expressions[value];
         if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array || node.kind == ExpressionKind.Arrow ||
            node.token.kind == TokenKind.RegExp || standard_assignment_source(checker, source, owner, value).len > 0 ||
-           declared_object_source(checker, source, owner, value) {
+           declared_object_source(checker, source, owner, value) || symbol_source(checker, source, owner, value) != SymbolSource.None {
             seek_diagnostic(checker, source, expression_start(expressions, index));
             report_arithmetic_operand(checker.diagnostics, path, checker.position, code);
             checker.failed = true;
@@ -27719,6 +27735,11 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     }
     let unsigned_shift = spells(source, token, ">>>");
     let numeric = precedence >= PRECEDENCE_MULTIPLICATIVE || spells(source, token, "-");
+    if report && !numeric && (left == TYPE_UNKNOWN || right == TYPE_UNKNOWN) &&
+       (shift_or_bitwise || precedence == PRECEDENCE_RELATIONAL || precedence == PRECEDENCE_EQUALITY || spells(source, token, "+")) {
+        check_symbol_operator(checker, source, path, owner, expression.left, expression.right, left, right,
+                              source[token.start..token.end], precedence == PRECEDENCE_EQUALITY);
+    }
     if numeric {
         if report {
             check_numeric_operand(checker, source, path, owner, expression.left, left, 2362);
@@ -29459,8 +29480,8 @@ fn builtin_instanceof_target(checker: Checker&, source: const u8[:], declaration
 }
 
 fn check_instanceof_operand(checker: Checker&, source: const u8[:], path: const u8[:],
-                            expressions: const Expression[:], index: i64, types: u8, left: bool) {
-    if types == TYPE_UNKNOWN || types == TYPE_NEVER { return; }
+                            expressions: const Expression[:], owner: i64, index: i64, types: u8, left: bool) {
+    if types == TYPE_NEVER || (types == TYPE_UNKNOWN && symbol_source(checker, source, owner, index) == SymbolSource.None) { return; }
     seek_diagnostic(checker, source, expression_start(expressions, index));
     report_instanceof_operand(checker.diagnostics, path, checker.position, left);
     checker.failed = true;
@@ -29753,6 +29774,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     let check_operands = !boolean_bitwise && reads_target && !logical && (code == 0 || code == 2448) &&
                          actual == TYPE_UNKNOWN && left != TYPE_UNKNOWN && right != TYPE_UNKNOWN;
     let addition = !update && operator == '+';
+    if reads_target && !projected && !logical && (left == TYPE_UNKNOWN || right == TYPE_UNKNOWN) {
+        check_symbol_operator(checker, source, path, owner, statement.child, statement.expression, left, right,
+                              if addition { "+=" } else { "" }, false, code != 0 && code != 2448);
+    }
     let left_nullish = left & TYPE_NULLISH;
     let right_nullish = right & TYPE_NULLISH;
     if check_operands && !addition && left_nullish == 0 {

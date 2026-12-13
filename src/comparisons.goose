@@ -1,3 +1,59 @@
+fn unique_symbol_source(kind: SymbolSource) -> bool {
+    return kind == SymbolSource.Unique || kind == SymbolSource.WellKnown;
+}
+
+fn symbol_operand_name(checker: Checker&, source: const u8[:], index: i64, kind: SymbolSource,
+                       types: u8, identity: bool, display: Diagnostics&) {
+    if kind == SymbolSource.None { append_type(display, types); }
+    else if !unique_symbol_source(kind) { display.text.append("symbol"); }
+    else if !identity { display.text.append("unique symbol"); }
+    else {
+        display.text.append("typeof ");
+        if kind == SymbolSource.WellKnown { display.text.append("Symbol."); }
+        append_token(source, checker.expressions[ungroup(checker.expressions, index)].token, display.text);
+    }
+}
+
+fn check_symbol_operator(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         lhs: i64, rhs: i64, left: u8, right: u8, operator: const u8[:],
+                         equality: bool = false, skip_left: bool = false) {
+    let a = if !skip_left && left == TYPE_UNKNOWN { symbol_source(checker, source, owner, lhs) } else { SymbolSource.None };
+    let b = if rhs >= 0 && right == TYPE_UNKNOWN { symbol_source(checker, source, owner, rhs) } else { SymbolSource.None };
+    if a == SymbolSource.None && b == SymbolSource.None { return; }
+    let expressions = checker.expressions;
+    let addition = operator == "+" || operator == "+=";
+    let relational = operator == "<" || operator == ">" || operator == "<=" || operator == ">=";
+    let first = expression_start(expressions, lhs);
+    if relational || (addition && ((a == SymbolSource.None && (left == TYPE_UNKNOWN || left == TYPE_STRING)) ||
+                                   (b == SymbolSource.None && (right == TYPE_UNKNOWN || right == TYPE_STRING)))) {
+        seek_diagnostic(checker, source, if a != SymbolSource.None { first } else { expression_start(expressions, rhs) });
+        report_symbol_operator(checker.diagnostics, path, checker.position, operator);
+    } else if equality || addition {
+        let both = unique_symbol_source(a) && unique_symbol_source(b);
+        if equality && !both && ((a == SymbolSource.None && (left & ~TYPE_NULLISH) == 0) ||
+                                (b == SymbolSource.None && (right & ~TYPE_NULLISH) == 0) ||
+                                (a != SymbolSource.None && b != SymbolSource.None)) { return; }
+        var x = Diagnostics {};
+        var y = Diagnostics {};
+        symbol_operand_name(checker, source, lhs, a, left, both, x);
+        symbol_operand_name(checker, source, rhs, b, right, both, y);
+        if equality && x.text[..] == y.text[..] { return; }
+        seek_diagnostic(checker, source, first);
+        if equality { report_disjoint_comparison(checker.diagnostics, path, checker.position, x.text, y.text); }
+        else { report_incompatible_operator(checker.diagnostics, path, checker.position, operator, x.text, y.text); }
+    } else {
+        if a != SymbolSource.None {
+            seek_diagnostic(checker, source, first);
+            report_arithmetic_operand(checker.diagnostics, path, checker.position, if rhs < 0 { 2356 } else { 2362 });
+        }
+        if b != SymbolSource.None {
+            seek_diagnostic(checker, source, expression_start(expressions, rhs));
+            report_arithmetic_operand(checker.diagnostics, path, checker.position, 2363);
+        }
+    }
+    checker.failed = true;
+}
+
 // Equality permits nullish tests even when the static types do not overlap.
 // For other primitive pairs TS displays the widened types, using literal names
 // only when widening would make the two operands appear to be identical.

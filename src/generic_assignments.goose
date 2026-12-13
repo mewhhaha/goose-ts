@@ -2696,7 +2696,12 @@ enum SymbolSource { None, Widened, Unique, WellKnown, Fresh }
 // constant. A copy retains its source identity when checking the assignment.
 fn symbol_source(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> SymbolSource {
     let expressions = checker.expressions;
-    let index = ungroup(expressions, value);
+    var index = ungroup(expressions, value);
+    // Symbols are always truthy and non-nullish.
+    while expressions[index].kind == ExpressionKind.Binary &&
+          (spells(source, expressions[index].token, "||") || spells(source, expressions[index].token, "??")) {
+        index = ungroup(expressions, expressions[index].left);
+    }
     let expression .= expressions[index];
     let token = expression.token;
     var identity = false;
@@ -2720,7 +2725,9 @@ fn symbol_source(checker: Checker&, source: const u8[:], owner: i64, value: i64)
             if end != start + 1 || !spells(source, checker.type_members[start].token, "symbol") { return SymbolSource.None; }
             identity = checker.type_members[start].unique_symbol;
         } else {
-            if initializer < 0 || !symbol_factory(checker, source, owner, initializer) { return SymbolSource.None; }
+            let prior = if initializer >= 0 { initializer }
+                        else { prior_variable_initializer(checker, source, expressions, owner, index, token.start, false) };
+            if prior < 0 || !symbol_factory(checker, source, owner, prior) { return SymbolSource.None; }
             identity = prior_const_initializer(checker, source, expressions, owner, index, token.start) >= 0;
         }
     } else { return SymbolSource.None; }
