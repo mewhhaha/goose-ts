@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "noncallable_arrow_targets": strict_project("""\
+interface Item { size: number; state: "open"; indices: number[] }
+declare const item: Item;
+item.size = () => 1;
+item.state = (n: number) => n + 1;
+item.indices = x => x.values;
+declare function take(n: number | null): void;
+take(async () => 1);
+take(x => x);
+take(1);
+take(null);
+"""),
     "literal_property_writes": strict_project("""\
 type State = "ready" | "done";
 interface Task { state?: State; count: 1 | 2; enabled: true; result: "ok" | null }

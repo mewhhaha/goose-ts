@@ -924,7 +924,9 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
     display.text.push('(');
     var result = TYPE_UNKNOWN;
     if arrow.kind == ExpressionKind.Arrow {
-        if arrow.async_function || arrow.generator { return false; }
+        if arrow.generator || (arrow.async_function && (!returned_type || inferred_target || arrow.type_start < arrow.type_end)) {
+            return false;
+        }
         var next = arrow.right;
         while next >= 0 {
             let item .= expressions[next];
@@ -964,13 +966,33 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
                 let body .= expressions[ungroup(expressions, returned)];
                 if body.kind == ExpressionKind.Leaf { result = literal_type(source, body.token); }
                 if body.kind == ExpressionKind.Template { result = TYPE_STRING; }
-                if returned_type && result == TYPE_UNKNOWN && body.kind == ExpressionKind.Leaf &&
-                   body.token.kind == TokenKind.Identifier {
+                if owner >= 0 && arrow.right < 0 && checker.strict_null_checks &&
+                   undefined_guard(checker, source, checker.declarations[owner], expressions, ungroup(expressions, returned)) {
+                    result = TYPE_UNDEFINED;
+                }
+                if returned_type && result == TYPE_UNKNOWN && !arrow.async_function &&
+                   (body.kind == ExpressionKind.Leaf || body.kind == ExpressionKind.Property || body.kind == ExpressionKind.Binary) {
+                    let receiver .= expressions[ungroup(expressions, if body.kind == ExpressionKind.Leaf { returned } else { body.left })];
+                    if receiver.kind != ExpressionKind.Leaf || receiver.token.kind != TokenKind.Identifier { return false; }
                     var formal = arrow.right;
                     while formal >= 0 {
                         let parameter .= expressions[formal];
-                        if spells(source, parameter.token, source[body.token.start..body.token.end]) {
+                        if spells(source, parameter.token, source[receiver.token.start..receiver.token.end]) {
+                            if body.kind == ExpressionKind.Binary {
+                                if parameter.left + 1 != parameter.alternate || !spells(source, body.token, "+") { return false; }
+                                let right .= expressions[ungroup(expressions, body.right)];
+                                if right.kind != ExpressionKind.Leaf { return false; }
+                                let left = primitive_type(source, checker.type_members[parameter.left].token);
+                                let other = literal_type(source, right.token);
+                                if other == TYPE_STRING || left == TYPE_STRING { result = TYPE_STRING; }
+                                else if left == TYPE_NUMBER && other == TYPE_NUMBER { result = TYPE_NUMBER; }
+                                break;
+                            }
                             if parameter.left == parameter.alternate { display.text.append("any"); return true; }
+                            if body.kind == ExpressionKind.Property { return false; }
+                            if parameter.left + 1 == parameter.alternate {
+                                returned_type.primitive = primitive_type(source, checker.type_members[parameter.left].token);
+                            }
                             return append_signature_atom(checker, source,
                                 Span { start: parameter.left, end: parameter.alternate }, display);
                         }
@@ -1003,6 +1025,12 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
         result = checker.values[target].inferred;
     }
     if result == TYPE_UNKNOWN { return false; }
+    if arrow.kind == ExpressionKind.Arrow && arrow.async_function {
+        display.text.append("Promise<");
+        append_type(display, result);
+        display.text.push('>');
+        return true;
+    }
     if returned_type { returned_type.primitive = result; }
     append_type(display, result);
     return true;
@@ -1131,7 +1159,10 @@ fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64,
                part.intersection || part.keyof { return false; }
             info.primitives |= kind;
         }
-        append_type(display, info.primitives);
+        let defined = info.primitives & ~TYPE_NULLISH;
+        // Only the display drops nullish constituents. The full target
+        // determines whether calling the supplied function would succeed.
+        append_type(display, if defined != 0 && (defined & (defined - 1)) == 0 { defined } else { info.primitives });
         return true;
     }
     if head.end != target.end || head.keyof { return false; }
@@ -1152,6 +1183,9 @@ fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64,
     if signature_atom(checker, target) && primitive_type(source, head.token) != TYPE_UNKNOWN {
         append_token(source, head.token, display.text);
         return true;
+    }
+    if head.kind == TypeSyntaxKind.Name && target.start + 1 == target.end && plain_discriminant_literal(source, head.token) {
+        return append_assignment_literal(source, head.token, display);
     }
     if head.kind == TypeSyntaxKind.Generic && head.base_end == target.end && head.arguments == 2 &&
        spells(source, head.token, "Record") && unshadowed_standard_type(checker, source, head.token) {
@@ -1190,7 +1224,7 @@ fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64,
 }
 
 fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                            target: Span, input: i64, offset: i64, argument: bool) -> bool {
+                            target: Span, input: i64, offset: i64, argument: bool, optional: bool = false) -> bool {
     if input < 0 || owner < 0 { return false; }
     let expressions = checker.expressions;
     let value = ungroup(expressions, input);
@@ -1230,6 +1264,11 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
             if count < 0 { return false; }
         }
     } else if !append_function_value(checker, source, owner, arrow, actual, returned) { return false; }
+    let accepts_undefined = optional && checker.strict_null_checks && !checker.exact_optional_property_types;
+    let defined = info.primitives & ~TYPE_NULLISH;
+    if accepts_undefined && (info.primitives & TYPE_UNDEFINED) == 0 && (defined & (defined - 1)) != 0 {
+        expected.text.append(" | undefined");
+    }
     if info.weak {
         seek_diagnostic(checker, source, offset);
         let message = checker.diagnostics;
@@ -1242,13 +1281,18 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
         checker.failed = true;
         return true;
     }
-    let call_result = if info.primitives != TYPE_UNKNOWN && returned.primitive != TYPE_UNKNOWN {
+    let call_result = if accepts_undefined && returned.primitive == TYPE_UNDEFINED { true }
+                      else if info.primitives != TYPE_UNKNOWN && returned.primitive != TYPE_UNKNOWN {
                           assignable(returned.primitive, info.primitives, checker.strict_null_checks)
                       } else if returned.start >= 0 { actual.text[returned.start..] == expected.text }
                       else { signature_atom(checker, signature.returns) &&
                              spells(source, checker.type_members[signature.returns.start].token, expected.text) };
-    let position = if call_result { expression_start(expressions, input) } else { offset };
+    let position = if call_result && !argument { expression_start(expressions, input) } else { offset };
     report_assignment_difference(checker, source, path, position, actual.text, expected.text, argument);
+    // A bare parameter shares the arrow's start but has a shorter span.
+    if argument && node.kind == ExpressionKind.Arrow && checker.diagnostics.track_entries {
+        checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+    }
     if info.index_type != TYPE_UNKNOWN {
         checker.diagnostics.text.append("  Index signature for type '");
         append_type(checker.diagnostics, info.index_type);

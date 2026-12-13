@@ -21448,7 +21448,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 if context.start < context.end && overload < 0 && (!rest_parameter || index < parameter_count - 1) &&
                    !optional_input {
                     check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
-                    check_signature_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
+                    check_signature_assignment(checker, source, path, owner, context, argument.left, actual, argument.token.start, true);
                     if actual == TYPE_UNKNOWN && local_signature {
                         let parameter .= checker.parameters[parameter_start + index];
                         check_nullable_object_assignment(checker, source, path, owner, context, argument.left, offset,

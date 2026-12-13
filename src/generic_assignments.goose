@@ -4401,6 +4401,9 @@ fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const 
     let field .= checker.type_members[first - 1];
     if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 || field.end != last { return false; }
     let context = Span { start: first, end: last };
+    if actual == TYPE_UNKNOWN && expressions[ungroup(expressions, value)].kind == ExpressionKind.Arrow &&
+       checker.type_members[first].kind == TypeSyntaxKind.Name &&
+       check_noncallable_target(checker, source, path, owner, context, value, offset, false, field.optional) { return true; }
     if actual != TYPE_UNKNOWN && checker.type_members[first].kind == TypeSyntaxKind.Name {
         let input = ungroup(expressions, value);
         if check_contextual_literal(checker, source, path, expressions[input], context, actual, offset, field.optional, input, owner) {
