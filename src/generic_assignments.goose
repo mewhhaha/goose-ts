@@ -4034,6 +4034,9 @@ fn inferred_input(checker: Checker&, source: const u8[:], owner: i64, value: i64
     if types != TYPE_UNKNOWN { return InferredInput { primitive: types }; }
     let index = ungroup(checker.expressions, value);
     let node .= checker.expressions[index];
+    if nullish_array_alternative(checker, source, owner, index) {
+        return InferredInput { primitive: if spells(source, node.token, "null") { TYPE_NULL } else { TYPE_UNDEFINED } };
+    }
     if node.kind == ExpressionKind.Object { return InferredInput { empty: node.left < 0 }; }
     if node.kind == ExpressionKind.Arrow && node.right < 0 && node.type_start == node.type_end &&
        !node.async_function && !node.generator && node.generic_start == node.generic_end {
@@ -4156,45 +4159,74 @@ fn instance_assignable(checker: Checker&, source: const u8[:], instance: i64, ta
     return diff.count == 0 && diff.incompatible < 0 && diff.restriction.supplied < 0;
 }
 
-// For a single object argument, collect all direct candidates before checking
+// For an object argument, collect all direct candidates before checking
 // any property. A later property can supply the common base of earlier ones.
 fn check_inferred_properties(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                              shape: Span, generics: Span, value: i64) {
+                              shape: Span, generics: Span, value: i64, call: const Expression&, parameter_start: i64) -> bool {
     let members = checker.type_members;
     if members[shape.start].kind != TypeSyntaxKind.Object || members[shape.start].base_end != shape.end ||
-       generics.start >= generics.end { return; }
+       generics.start >= generics.end { return false; }
     let bound = Span { start: generics.start + 1, end: members[generics.start].base_end };
     let base, array, _ = assignment_class(checker, source, bound);
-    if bound.start < bound.end && (array || base < 0) { return; }
+    if bound.start < bound.end && (array || base < 0) { return false; }
     let expressions = checker.expressions;
     let head = expressions[ungroup(expressions, value)].left;
-    if head < 0 || expressions[head].right < 0 { return; }
+    if head < 0 { return false; }
     var entry = head;
     var target = InferredInput {};
-    var nullable = false;
+    let explicit = call.type_arguments > 0;
+    if explicit {
+        let span = explicit_call_type_argument(members, call, 0);
+        if span.start + 1 != span.end || members[span.start].kind != TypeSyntaxKind.Name { return false; }
+        target.primitive = primitive_type(source, members[span.start].token);
+        if target.primitive == TYPE_UNKNOWN || target.primitive == TYPE_NEVER { return false; }
+    }
+    var seed = -1;
+    var nullish = TYPE_UNKNOWN;
     while entry >= 0 {
         let property .= expressions[entry];
-        if property.alternate >= 0 || property.left < 0 || spells(source, property.token, "...") { return; }
+        if property.alternate >= 0 || property.left < 0 || spells(source, property.token, "...") { return false; }
         let first, last = own_property_annotation(checker, source, object_member_name(source, property.token),
                                                    shape.start + 1, shape.end);
         if type_parameter_index(source, members, generics, Span { start: first, end: last }) != 0 ||
-           members[first - 1].optional { return; }
+           members[first - 1].optional { return false; }
         let field = literal_assignment_field(checker, source, property.left);
-        if field.array { return; }
+        if field.array { return false; }
         let input = inferred_input(checker, source, owner, property.left, field.types);
-        if input.instance < 0 && !input.empty && input.primitive == TYPE_UNKNOWN { return; }
-        if (input.primitive & TYPE_NULLISH) != 0 { nullable = true; }
-        else if !input.empty {
-            if target.instance < 0 && target.primitive == TYPE_UNKNOWN { target = input; }
+        if input.instance < 0 && !input.empty && input.primitive == TYPE_UNKNOWN { return false; }
+        if (input.primitive & TYPE_NULLISH) != 0 { nullish |= input.primitive; }
+        else if !explicit && !input.empty {
+            if target.instance < 0 && target.primitive == TYPE_UNKNOWN { target = input; seed = property.left; }
             else if target.instance >= 0 && input.instance >= 0 &&
                     instance_assignable(checker, source, target.instance, input.instance) { target = input; }
         }
         entry = property.right;
     }
-    if base >= 0 && ((nullable && checker.strict_null_checks) || target.instance < 0 ||
+    if !explicit && base >= 0 && ((nullish != TYPE_UNKNOWN && checker.strict_null_checks) || target.instance < 0 ||
                      !instance_assignable(checker, source, target.instance, base)) {
         target = InferredInput { instance: base };
     }
+    // Boolean is itself a union of literals. TypeScript retains the nullable
+    // constituents in this diagnostic, including those from later arguments.
+    var expected = target.primitive;
+    if !explicit && expected == TYPE_BOOLEAN && checker.strict_null_checks {
+        expected |= nullish;
+        var next = expressions[call.right].right;
+        var slot = parameter_start + 1;
+        while next >= 0 {
+            let arg .= expressions[next];
+            let param .= checker.parameters[slot];
+            let span = Span { start: param.type_start, end: param.type_end };
+            if type_parameter_index(source, members, generics, span) == 0 &&
+               nullish_array_alternative(checker, source, owner, ungroup(expressions, arg.left)) {
+                let token = expressions[ungroup(expressions, arg.left)].token;
+                expected |= if spells(source, token, "null") { TYPE_NULL } else { TYPE_UNDEFINED };
+            }
+            next = arg.right;
+            slot += 1;
+        }
+    }
+    var rejected = false;
     entry = head;
     while entry >= 0 {
         let property .= expressions[entry];
@@ -4202,22 +4234,34 @@ fn check_inferred_properties(checker: Checker&, source: const u8[:], path: const
         let offset = property.token.start;
         let field = literal_assignment_field(checker, source, property.left);
         let input = inferred_input(checker, source, owner, property.left, field.types);
-        if (input.primitive & TYPE_NULLISH) != 0 && (base < 0 || !checker.strict_null_checks) { continue; }
+        if (input.primitive & TYPE_NULLISH) != 0 && ((!explicit && base < 0) || !checker.strict_null_checks) { continue; }
         if target.instance >= 0 {
             if input.instance >= 0 {
-                check_instance_assignment(checker, source, path, input.instance, target.instance, offset, false);
+                if check_instance_assignment(checker, source, path, input.instance, target.instance, offset, false) { rejected = true; }
             } else if input.empty {
-                check_empty_instance(checker, source, path, target.instance, offset);
+                if check_empty_instance(checker, source, path, target.instance, offset) { rejected = true; }
             } else if missing_inferred_member(checker, source, target.instance, input) {
                 report_assignment_difference(checker, source, path, offset, primitive_name(input.primitive),
                                              class_display_name(checker, target.instance), false);
+                rejected = true;
             }
-        } else if target.primitive != TYPE_UNKNOWN && input.primitive != target.primitive {
+        } else if target.primitive != TYPE_UNKNOWN && (input.primitive == TYPE_UNKNOWN ||
+                  !assignable(input.primitive, expected, checker.strict_null_checks)) {
             var display = Diagnostics {};
+            var wanted = Diagnostics {};
             append_inferred_input(checker, source, input, false, display);
-            report_assignment_difference(checker, source, path, offset, display.text, primitive_name(target.primitive), false);
+            append_type(wanted, expected);
+            report_assignment_difference(checker, source, path, offset, display.text, wanted.text, false);
+            rejected = true;
         }
     }
+    if !rejected && seed >= 0 && target.primitive != TYPE_UNKNOWN && call.alternate > 1 {
+        checker.inference_arguments.push(InferenceArgument {
+            ordinal: 0, value: seed, offset: expression_start(expressions, seed), types: target.primitive, preserve: false,
+            property_nullish: nullish,
+        });
+    }
+    return rejected;
 }
 
 struct PrimitiveProjection {
@@ -4346,6 +4390,7 @@ fn check_inference_arguments(checker: Checker&, source: const u8[:], path: const
         var mismatch = -1;
         var valid = true;
         var wide = !first.preserve;
+        var nullish = first.property_nullish;
         for at in base..end {
             let item = checker.inference_arguments[at];
             if item.ordinal != first.ordinal || item.types == TYPE_NEVER { continue; }
@@ -4355,7 +4400,7 @@ fn check_inference_arguments(checker: Checker&, source: const u8[:], path: const
                 if mismatch < 0 { mismatch = at; }
                 continue;
             }
-            if (item.types & ~TYPE_NULLISH) == 0 { continue; }
+            if (item.types & ~TYPE_NULLISH) == 0 { nullish |= item.types; continue; }
             if at < seed || (item.types & (item.types - 1)) != 0 { valid = false; break; }
             if item.types != first.types {
                 if mismatch < 0 { mismatch = at; }
@@ -4367,7 +4412,8 @@ fn check_inference_arguments(checker: Checker&, source: const u8[:], path: const
         }
         if !valid || mismatch < 0 || mismatch > rejected { continue; }
         var wanted = Diagnostics {};
-        if wide { append_type(wanted, first.types); }
+        let nullable_boolean = wide && checker.strict_null_checks && first.types == TYPE_BOOLEAN && nullish != TYPE_UNKNOWN;
+        if wide { append_type(wanted, if nullable_boolean { first.types | nullish } else { first.types }); }
         else {
             inference_literal(checker, source, owner, first, wanted);
             if wanted.text.len == 0 { continue; }
@@ -4387,7 +4433,7 @@ fn check_inference_arguments(checker: Checker&, source: const u8[:], path: const
         if wrong.types == TYPE_UNKNOWN {
             if !append_collection_source(checker, source, ungroup(checker.expressions, wrong.value), supplied) { continue; }
         } else {
-            if !wide { inference_literal(checker, source, owner, wrong, supplied); }
+            if !wide || nullable_boolean { inference_literal(checker, source, owner, wrong, supplied); }
             if supplied.text.len == 0 { append_type(supplied, wrong.types); }
         }
         report_assignment_difference(checker, source, path, wrong.offset, supplied.text, wanted.text, true);

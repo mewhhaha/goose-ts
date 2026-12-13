@@ -13,6 +13,19 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "generic_object_and_positional_arguments": strict_project(
+        """\
+function select<T>(o: { x: T, y: T }, fallback: T) { return fallback; }
+select({ x: 1, y: 2 }, 3);
+select({ x: 1, y: "bad" }, 3);
+select({ x: 1, y: 2 }, "bad");
+select({ x: true, y: 1 }, null);
+select({ x: undefined, y: false }, 1);
+select<number>({ x: 1, y: null }, 2);
+select<string>({ x: 1, y: 2 }, 3);
+select<string>({ x: "", y: "ok" }, "fallback");
+"""
+    ),
     "generic_standard_library_arguments": strict_project(
         """\
 declare function accept<T>(value: T): void;
