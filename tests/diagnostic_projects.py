@@ -28,6 +28,20 @@ function update(obj: { a?: string; b?: string | undefined },
   partial.a = undefined;
   partial.b = undefined;
 }
+function copy(obj: { title?: string | null; subtitle?: string | undefined }) {
+  obj.title = obj.title;
+  if ('title' in obj) {
+    obj.title.length;
+    obj.title = obj.title;
+  } else {
+    obj.title.length;
+    obj.title = obj.title;
+  }
+  if (obj.hasOwnProperty('subtitle')) {
+    obj.subtitle.length;
+    obj.subtitle = obj.subtitle;
+  }
+}
 """,
         },
     ),

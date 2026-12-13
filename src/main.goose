@@ -12327,10 +12327,12 @@ fn stable_guard_receiver(checker: Checker&, source: const u8[:],
 fn narrow_property_presence(checker: Checker&, source: const u8[:], function: const Declaration&,
                             expressions: const Expression[:], expression: const Expression&, truthy: bool,
                             aliased: bool = false) {
-    let key = presence_key(expressions[ungroup(expressions, expression.left)]);
+    let call = expression.kind == ExpressionKind.Call;
+    let argument = if call { expressions[expression.right].left } else { expression.left };
+    let key = presence_key(expressions[ungroup(expressions, argument)]);
     if key.kind == TokenKind.End || !plain_discriminant_literal(source, key) ||
        object_prototype_property(object_member_name(source, key)) { return; }
-    let receiver = ungroup(expressions, expression.right);
+    let receiver = ungroup(expressions, if call { expressions[expression.left].left } else { expression.right });
     let root = member_path_root(source, expressions, receiver, true);
     if root < 0 { return; }
     let slot = discriminant_flow_slot(checker, source, function, expressions, root);
@@ -13172,6 +13174,13 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
         return;
     }
     if expression.kind == ExpressionKind.Call && !expression.construct && !expression.optional {
+        if checker.exact_optional_property_types && expression.alternate == 1 && expression.right >= 0 &&
+           !expression.spread_arguments && expressions[expression.right].left >= 0 {
+            let method .= expressions[expression.left];
+            if method.kind == ExpressionKind.Property && !method.optional && spells(source, method.token, "hasOwnProperty") {
+                narrow_property_presence(checker, source, function, expressions, expression, truthy);
+            }
+        }
         if truthy {
             narrow_optional_chain(checker, source, function, expressions, expression.left);
             let depth = checker.arrow_scopes.len;
@@ -27463,6 +27472,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 if (types & TYPE_NULLISH) == 0 {
                     property = member_value_after_narrowing(checker, source, expressions, owner, index, types, true);
                 }
+            } else if first < last && checker.exact_optional_property_types {
+                let types = ambient_primitive_type(source, checker.type_members, first, last);
+                if types != TYPE_UNKNOWN {
+                    let read = optional_member_types(checker, source, owner, index, types);
+                    property = member_value_after_narrowing(checker, source, expressions, owner, index, read, true);
+                }
             } else if first == last && start < end {
                 let name = source[token.start..token.end];
                 let signature = if object_prototype_property(name) { -1 } else {
@@ -27593,8 +27608,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 let first, last = property_annotation(checker, source, declarations, expression.token, base.start, base.end);
                 let types = ambient_primitive_type(source, checker.type_members, first, last);
                 if types != TYPE_UNKNOWN {
-                    property = member_value_after_narrowing(checker, source, expressions, owner, index,
-                                                            types | TYPE_UNDEFINED, true);
+                    let read = optional_member_types(checker, source, owner, index, types);
+                    property = member_value_after_narrowing(checker, source, expressions, owner, index, read, true);
                 }
             }
         }
@@ -29143,6 +29158,24 @@ recursive fn recover_member_annotation(checker: Checker&, source: const u8[:], d
     return Span { start: first, end: last };
 }
 
+// A presence check removes the implicit absence of an optional property.
+// An explicit undefined in the declared value type still survives.
+fn optional_member_types(checker: Checker&, source: const u8[:], owner: i64, index: i64, types: u8) -> u8 {
+    if checker.exact_optional_property_types && checker.flow_discriminants.len > 0 {
+        let expressions = checker.expressions;
+        let filter = flow_discriminant_for_expression(checker, source, checker.declarations[owner],
+                                                        expressions, expressions[index].left);
+        if filter >= 0 && checker.flow_discriminants[filter].property_presence {
+            let test .= checker.flow_discriminants[filter];
+            let token = member_key(expressions, index, true);
+            if token.kind != TokenKind.End && object_member_name(source, test.key) == object_member_name(source, token) {
+                return if test.exclude { TYPE_UNDEFINED } else { types };
+            }
+        }
+    }
+    return types | TYPE_UNDEFINED;
+}
+
 fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                          expressions: const Expression[:], owner: i64, index: i64, cached: Span&) -> u8 {
     let expression .= expressions[index];
@@ -29183,13 +29216,17 @@ fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: c
             if !remote.array && remote.types == TYPE_UNKNOWN && remote.properties.start >= remote.properties.end { return 0; }
             types = remote.types & TYPE_NULLISH;
         }
-        types |= TYPE_UNDEFINED;
+        types |= annotation_nullish_type(checker, source, annotation.start, annotation.end);
+        types = optional_member_types(checker, source, owner, index, types);
+    } else {
+        types = annotation_nullish_type(checker, source, annotation.start, annotation.end);
     }
-    types |= annotation_nullish_type(checker, source, annotation.start, annotation.end);
     if annotation.start > 0 {
         let member .= checker.type_members[annotation.start - 1];
         if member.kind == TypeSyntaxKind.ObjectProperty && member.optional && member.end == annotation.end &&
-           !annotation_absorbs_nullish(checker, source, annotation) { types |= TYPE_UNDEFINED; }
+           !annotation_absorbs_nullish(checker, source, annotation) {
+            types = optional_member_types(checker, source, owner, index, types);
+        }
     }
     if types == 0 { return 0; }
     let fact = flow_at(checker, slot, root);

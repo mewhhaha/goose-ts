@@ -134,6 +134,7 @@ fn report_exact_optional_write(message: Diagnostics&, path: const u8[:], positio
     message.text.append("' is not assignable to type '");
     append_type(message, expected);
     message.text.append("' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the type of the target.\n");
+    append_union_mismatch(message, actual, expected);
 }
 
 fn report_named_type_mismatch(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
