@@ -13,6 +13,13 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "keyword_type_argument_recovery": strict_project("""\
+type Bad = string<number>;
+let value: unknown<string>;
+function f(x: boolean<string>) {}
+type Nested = Array<number<never>>;
+"""),
+    "keyword_type_missing_operand": strict_project("type Bad = never<string>\n"),
     "local_generic_references": strict_project("""\
 function f() {
     interface Entry<T, U = number> { key: T; value: U }

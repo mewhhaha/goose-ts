@@ -2181,7 +2181,58 @@ fn parse_type_property(parser: Parser&, source: const u8[:]) -> bool {
     return true;
 }
 
-recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_conditional: bool = true) -> bool {
+enum TypeContext { Other, Alias, Variable, Parameter, Argument }
+
+fn keyword_type(source: const u8[:], token: Token) -> bool {
+    return primitive_type(source, token) != TYPE_UNKNOWN || spells(source, token, "object") ||
+           spells(source, token, "symbol") || spells(source, token, "any") || spells(source, token, "unknown") ||
+           spells(source, token, "this") ||
+           spells(source, token, "true") || spells(source, token, "false");
+}
+
+// A keyword ends the type. The following angle brackets start a misplaced
+// assertion, with a different missing delimiter in each enclosing list.
+recursive fn recover_keyword_arguments(parser: Parser&, source: const u8[:], context: TypeContext) -> bool {
+    if context == TypeContext.Alias {
+        if !parser.current.line_break { recover_syntax(parser, "TS1005: ';' expected."); }
+    } else if context == TypeContext.Argument { recover_syntax(parser, "TS1005: '>' expected."); }
+    else { recover_syntax(parser, "TS1005: ',' expected."); }
+    advance(parser, source);
+    if type_list_close(parser, source) { recover_syntax(parser, "TS1110: Type expected."); }
+    else {
+        if !parse_type_members(parser, source) { return false; }
+        if !type_list_close(parser, source) {
+            recover_syntax(parser, "TS1005: '>' expected.");
+            while spells(source, parser.current, ",") {
+                advance(parser, source);
+                if !parse_type_members(parser, source) { return false; }
+            }
+            if !type_list_close(parser, source) { return true; }
+        }
+    }
+    if context == TypeContext.Parameter { recover_syntax(parser, "TS1005: ',' expected."); }
+    let close = advance(parser, source);
+    if context == TypeContext.Argument && type_list_close(parser, source) {
+        recover_syntax(parser, "TS1109: Expression expected.");
+        let next = scan(source, parser.current.end);
+        if next.kind == TokenKind.End || spells(source, next, ";") {
+            let start = if next.kind == TokenKind.End { parser.current.end } else { next.start };
+            parser.recovered.push(ParseIssue { start: start, message: "TS1109: Expression expected." });
+        }
+    } else if parser.current.kind == TokenKind.End {
+        parser.recovered.push(ParseIssue { start: close.end, message: "TS1109: Expression expected." });
+    } else if spells(source, parser.current, ";") ||
+              spells(source, parser.current, ")") || spells(source, parser.current, "=") ||
+              spells(source, parser.current, "|") || spells(source, parser.current, "&") {
+        recover_syntax(parser, "TS1109: Expression expected.");
+    } else if context == TypeContext.Alias && parser.current.kind == TokenKind.Identifier && !parser.current.line_break {
+        advance(parser, source);
+    }
+    return true;
+}
+
+recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_conditional: bool = true,
+                               context: TypeContext = TypeContext.Other) -> bool {
     if spells(source, parser.current, "|") || spells(source, parser.current, "&") {
         advance(parser, source);
     }
@@ -2393,8 +2444,13 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             }
             if qualified { parser.type_members[index].kind = TypeSyntaxKind.Qualified; }
             if member.kind == TokenKind.Identifier && spells(source, parser.current, "<") {
-                if !qualified { parser.type_members[index].kind = TypeSyntaxKind.Generic; }
-                if parse_generic_type_arguments(parser, source, index) < 0 { return false; }
+                if !qualified && context != TypeContext.Other &&
+                   (keyword_type(source, member) || (context == TypeContext.Alias && spells(source, member, "intrinsic"))) {
+                    if !recover_keyword_arguments(parser, source, context) { return false; }
+                } else {
+                    if !qualified { parser.type_members[index].kind = TypeSyntaxKind.Generic; }
+                    if parse_generic_type_arguments(parser, source, index) < 0 { return false; }
+                }
             }
         }
         parser.type_members[index].base_end = parser.type_members.len;
@@ -2446,7 +2502,7 @@ recursive fn parse_generic_type_arguments(parser: Parser&, source: const u8[:], 
     advance(parser, source);
     loop {
         let argument = parser.type_members.len;
-        if !parse_type_members(parser, source) { return -1; }
+        if !parse_type_members(parser, source, true, TypeContext.Argument) { return -1; }
         parser.type_members[argument].argument_end = parser.type_members.len;
         if index >= 0 { parser.type_members[index].arguments += 1; }
         if !spells(source, parser.current, ",") { break; }
@@ -3289,7 +3345,7 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     }
     if spells(source, parser.current, ":") {
         advance(parser, source);
-        if !parse_type_members(parser, source) { return binding, false; }
+        if !parse_type_members(parser, source, true, TypeContext.Variable) { return binding, false; }
         binding.type_end = parser.type_members.len;
     }
     if spells(source, parser.current, "=") {
@@ -3418,7 +3474,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             if generic && (parse_type_parameters(parser, source) < 0 || !spells(source, parser.current, "=")) { return -1; }
             advance(parser, source);
             let start = parser.type_members.len;
-            if !parse_type_members(parser, source) || !finish_statement(parser, source) { return -1; }
+            if !parse_type_members(parser, source, true, TypeContext.Alias) || !finish_statement(parser, source) { return -1; }
             let alias = parser.local_type_aliases.len;
             parser.local_type_aliases.push(LocalTypeAlias {
                 name: name, type_start: start, type_end: parser.type_members.len, generic_start: generic_start,
@@ -4467,7 +4523,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         let start = parser.type_members.len;
         if spells(source, parser.current, ":") {
             advance(parser, source);
-            if !parse_type_members(parser, source) { return false; }
+            if !parse_type_members(parser, source, true, TypeContext.Parameter) { return false; }
         }
         let end = parser.type_members.len;
         for local in binding_start..binding_end {
@@ -5910,7 +5966,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
         declaration.type_start = parser.type_members.len;
         if !spells(source, parser.current, "=") { return declaration, false; }
         advance(parser, source);
-        if !parse_type_members(parser, source) { return declaration, false; }
+        if !parse_type_members(parser, source, true, TypeContext.Alias) { return declaration, false; }
         declaration.type_end = parser.type_members.len;
     } else {
         if declaration.resource == ResourceKind.None && !spells(source, keyword, "const") && !spells(source, keyword, "let") &&
