@@ -1170,6 +1170,19 @@ interface TooNarrow extends Constructors { make: new (s: "a") => number }
 interface BadConstructor extends Constructors { make: new (s: string) => boolean }
 """
     ),
+    "merged_interface_properties": strict_project(
+        """\
+interface Values { item: any; item: number; key: 1; key: 2 }
+interface Counts { count: 2 | 1; label: "a" | "b" }
+interface Counts { count: number; "label": string }
+interface Repeated { value: string }
+interface Repeated { value: number; value: boolean }
+interface RecordType<T> { value: T; name: string; tag?: string }
+interface RecordType<T> { value: number; name: string; tag: number }
+namespace Group { export interface Shared { prop: unknown } interface Local { prop: string } }
+namespace Group { export interface Shared { prop: number } interface Local { prop: number } }
+"""
+    ),
     "namespace_class_bases": strict_project(
         """\
 declare namespace Nested.Inner {

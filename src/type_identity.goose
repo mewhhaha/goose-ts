@@ -678,7 +678,132 @@ fn merge_parameter_group(checker: Checker&, source: const u8[:], group: const i6
     }
 }
 
-fn merge_type_parameters(checker: Checker&, source: const u8[:]) {
+fn property_literal_union(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) {
+    let kind = checker.type_members[span.start].token.kind;
+    if kind != TokenKind.Number && kind != TokenKind.String { return; }
+    var tokens: Token[>..<] = [];
+    for i in span.start..span.end {
+        let part .= checker.type_members[i];
+        if part.kind != TypeSyntaxKind.Name || part.end != i + 1 || part.intersection || part.keyof ||
+           part.token.kind != kind || (kind == TokenKind.Number && tuple_index_position(source, part.token) < 0) { return; }
+        tokens.push(part.token);
+    }
+    if kind == TokenKind.String { append_sorted_string_literals(source, tokens, display); return; }
+    sort(tokens) { a, b => tuple_index_position(source, a) < tuple_index_position(source, b) }
+    var previous = -1;
+    for token in tokens {
+        let number = tuple_index_position(source, token);
+        if number == previous { continue; }
+        if previous >= 0 { display.text.append(" | "); }
+        append_numeric_or_literal(source, token, false, display);
+        previous = number;
+    }
+}
+
+fn describe_repeated_property(checker: Checker&, source: const u8[:], index: i64, owner: i64,
+                              display: Diagnostics&) -> bool {
+    let field .= checker.type_members[index];
+    let span = Span { start: index + 1, end: field.end };
+    if span.start >= span.end { return false; }
+    let node .= checker.type_members[span.start];
+    // TS2717 compares property reads, including undefined for optional properties.
+    let optional = field.optional && checker.strict_null_checks;
+    if signature_atom(checker, span) {
+        let token = node.token;
+        if spells(source, token, "any") || spells(source, token, "unknown") {
+            append_token(source, token, display.text);
+            return true;
+        }
+        let generics = if owner >= 0 { Span { start: checker.declarations[owner].generic_start,
+                                               end: checker.declarations[owner].generic_end } }
+                       else { Span { start: 0, end: 0 } };
+        if spells(source, token, "object") || spells(source, token, "symbol") ||
+           type_parameter_index(source, checker.type_members, generics, span) >= 0 {
+            append_token(source, token, display.text);
+        } else if primitive_type(source, token) == TYPE_UNKNOWN {
+            append_assignment_literal(source, token, display);
+        }
+    } else if span.start + 1 < span.end {
+        property_literal_union(checker, source, span, display);
+    }
+    if display.text.len == 0 {
+        var types = resolve_annotation(checker, source, checker.declarations, checker.type_members, span.start, span.end);
+        if types != TYPE_UNKNOWN {
+            if optional { types = union_types(types, TYPE_UNDEFINED); }
+            append_type(display, types);
+            return true;
+        }
+        if node.kind != TypeSyntaxKind.Object && !assignment_array_type(checker, source, span.start, span.end).array {
+            return false;
+        }
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) { return false; }
+    }
+    if optional { display.text.append(" | undefined"); }
+    return true;
+}
+
+fn check_property_redeclaration(checker: Checker&, source: const u8[:], path: const u8[:],
+                                previous: i64, current: i64, owner: i64 = -1) {
+    var before = Diagnostics {};
+    var after = Diagnostics {};
+    if !describe_repeated_property(checker, source, previous, owner, before) ||
+       !describe_repeated_property(checker, source, current, owner, after) ||
+       before.text[..] == after.text[..] { return; }
+    let first .= checker.type_members[previous];
+    let next .= checker.type_members[current];
+    if first.optional == next.optional &&
+       !different_parameter_types(checker, source, owner, Span { start: previous + 1, end: first.end },
+                                  Span { start: current + 1, end: next.end }) { return; }
+    let token = type_property_token(source, next);
+    seek_diagnostic(checker, source, token.start);
+    report_repeated_property(checker.diagnostics, path, checker.position, source[token.start..token.end],
+                             TYPE_UNKNOWN, TYPE_UNKNOWN, before.text, after.text);
+    checker.failed = true;
+}
+
+fn check_merged_properties(checker: Checker&, source: const u8[:], path: const u8[:], group: const i64[:],
+                           merged: HashTable<i64, bool>&) {
+    var fields = HashTable<const u8[:], PropertyBinding> {};
+    for offset in group.len {
+        let owner = group[group.len - 1 - offset];
+        let part .= checker.declarations[owner];
+        if !part.interface_type { continue; }
+        var next = interface_heritage_end(checker.type_members, part.type_start, part.type_end);
+        while next < part.type_end {
+            let index = next;
+            let field .= checker.type_members[index];
+            next = field.end;
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 { continue; }
+            let token = type_property_token(source, field);
+            let separator = scan(source, token.end);
+            if !spells(source, separator, ":") &&
+               !(spells(source, separator, "?") && scan_spells(source, separator.end, ":")) { continue; }
+            let name = object_member_name(source, token);
+            let binding: PropertyBinding& = get_or_insert(fields, name, PropertyBinding { first: index });
+            // Same-declaration duplicates are checked by the parser's grammar issues.
+            if binding.first >= part.type_start { continue; }
+            let original .= checker.type_members[binding.first];
+            if original.optional != field.optional || original.readonly_property != field.readonly_property {
+                let first = type_property_token(source, original);
+                for position in [first.start, token.start] {
+                    if position == first.start && binding.modifiers { continue; }
+                    seek_diagnostic(checker, source, position);
+                    report_grammar_issue(checker.diagnostics, path, checker.position, source,
+                                         GrammarIssue { start: position, code: 2687, first_name: first.start });
+                }
+                binding.modifiers = true;
+                checker.failed = true;
+            }
+            // Later declarations compare against the original symbol even
+            // when the same property is also repeated within that declaration.
+            insert(merged, index, true);
+            check_property_redeclaration(checker, source, path, binding.first, index, owner);
+        }
+    }
+}
+
+fn merge_interface_declarations(checker: Checker&, source: const u8[:], path: const u8[:],
+                                merged: HashTable<i64, bool>&) {
     var heads = HashTable<const u8[:], i64> {};
     var previous: i64[>..<] = [];
     for &part, index in checker.declarations {
@@ -712,7 +837,10 @@ fn merge_type_parameters(checker: Checker&, source: const u8[:]) {
                 } else { tail = prior; }
                 prior = previous[prior];
             }
-            if group.len > 1 { merge_parameter_group(checker, source, group); }
+            if group.len > 1 {
+                merge_parameter_group(checker, source, group);
+                check_merged_properties(checker, source, path, group, merged);
+            }
             head = previous[head];
         }
     }

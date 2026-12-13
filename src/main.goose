@@ -60682,7 +60682,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
        (checker.aliases.count > 0 || checker.local_type_aliases.len > 0) {
         checker.contextual_alias_spans.resize(type_members.len, Span { start: -1, end: -1 });
     }
-    if !publish_only && parsed.check_diagnostics { merge_type_parameters(checker, source); }
+    var merged_properties = HashTable<i64, bool> {};
+    if !publish_only && parsed.check_diagnostics {
+        merge_interface_declarations(checker, source, input_path, merged_properties);
+    }
     if parsed.has_indexed_signature {
         publish_local_indexed_signatures(program, checker, source, file_id);
     }
@@ -61391,22 +61394,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 continue;
             }
             if issue.code == 2717 {
-                let first .= type_members[issue.previous_property];
-                let next .= type_members[issue.property];
-                var previous = resolve_annotation(checker, source, declarations, type_members,
-                                                  issue.previous_property + 1, first.end);
-                var current = resolve_annotation(checker, source, declarations, type_members, issue.property + 1, next.end);
-                if previous == TYPE_UNKNOWN || current == TYPE_UNKNOWN { continue; }
-                if checker.strict_null_checks && !checker.exact_optional_property_types {
-                    if first.optional { previous |= TYPE_UNDEFINED; }
-                    if next.optional { current |= TYPE_UNDEFINED; }
+                if !contains(merged_properties, issue.property) {
+                    check_property_redeclaration(checker, source, input_path, issue.previous_property, issue.property);
                 }
-                if previous == current { continue; }
-                seek_diagnostic(checker, source, issue.start);
-                let property = type_property_token(source, next);
-                report_repeated_property(checker.diagnostics, input_path, checker.position,
-                                         object_member_name(source, property), previous, current);
-                checker.failed = true;
                 continue;
             }
             seek_diagnostic(checker, source, issue.start);
