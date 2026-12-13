@@ -23678,6 +23678,12 @@ recursive fn delegated_member_result(checker: Checker&, source: const u8[:], exp
                 let entry = checker.delegated_calls[method.call_delegate];
                 return delegated_call_result(checker, source, expressions, owner, target, entry, selected);
             }
+            if target.alternate == 1 && target.type_arguments == 0 && remaining > 1 {
+                let callback = pipeline_argument(expressions, target, 0);
+                if expressions[callback].kind == ExpressionKind.Arrow {
+                    return delegated_method_callback(checker, source, expressions, owner, target, callback, remaining);
+                }
+            }
         }
     }
     return CallbackParameter {};

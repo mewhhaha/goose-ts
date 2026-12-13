@@ -3856,18 +3856,29 @@ export interface Job<A, E> extends Pipeable {
     readonly error: E;
 }
 export declare const make: <A>(value: A) => Job<A, never>;
+export interface Provider<S> {
+    run<A, E>(f: (service: S) => Job<A, E>): Job<A, E | Error>;
+}
+export interface Store {
+    list(path: string): Job<ReadonlyArray<string>, Error>;
+}
+export declare const provider: Provider<Store>;
 export declare const recover: {
     <E, B>(fallback: (error: E) => B): <A>(job: Job<A, E>) => Job<B | A, never>;
     <A, E, B>(job: Job<A, E>, fallback: (error: E) => B): Job<A | B, never>;
 };
 """,
             "main.ts": """\
-import { make, recover } from "./api";
+import { make, provider, recover } from "./api";
 function* read() {
     const names = yield* make(["x"]).pipe(recover(() => undefined));
     names?.map(name => { const bad: number = name; });
     const ids = yield* make([1]).pipe(recover(() => null));
     if (ids) ids.map(id => { const ok: number = id; const bad: string = id; });
+    const files = yield* provider.run(store => store.list(".")).pipe(recover(() => undefined));
+    files?.map(file => { const bad: boolean = file; });
+    const counts = yield* provider.run(() => make([1]));
+    counts.map(count => { const bad: string = count; });
 }
 """,
         },

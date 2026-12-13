@@ -350,6 +350,63 @@ fn promised_callback_payload(checker: Checker&, source: const u8[:], expressions
                                array: true, array_element: shape.types };
 }
 
+// For a method taking (service: S) => Job<A, E> and returning Job<A, ...>,
+// project the same iterator result from both signatures before following the callback.
+recursive fn delegated_method_callback(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                       owner: i64, call: const Expression&, callback: i64, remaining: i64) -> CallbackParameter {
+    let empty = CallbackParameter {};
+    let arrow .= expressions[callback];
+    let returned = forwarded_arrow_result(checker, expressions, arrow);
+    if returned < 0 || arrow.async_function || expressions[ungroup(expressions, returned)].kind != ExpressionKind.Call { return empty; }
+    for scope in checker.arrow_scopes { if scope.expression == callback { return empty; } }
+    let callee = ungroup(expressions, call.left);
+    let key = member_key(expressions, callee, true);
+    if key.kind == TokenKind.End { return empty; }
+    var receiver = imported_declared_value(checker, source, owner, expressions[callee].left, false);
+    if receiver.file < 0 { receiver = declared_value_type(checker, source, owner, expressions[callee].left, 12); }
+    let member = declared_member(checker, receiver, object_member_name(source, key), 1, 12);
+    let method, signature = declared_callable_type(checker, member.annotation, 1);
+    if method.file < 0 || signature.generic_count == 0 || signature.parameters.start >= signature.parameters.end { return empty; }
+    let nodes = declared_type_members(checker, method.file);
+    let first = signature.parameters.start;
+    if nodes[first].rest || nodes[first].end != signature.parameters.end { return empty; }
+    let input = declared_type_slice(method, first + 1, nodes[first].end);
+    let fn_type, fn_signature = declared_callable_type(checker, input);
+    if fn_type.file != method.file || fn_signature.generic_count != 0 { return empty; }
+    let output = declared_type_slice(method, signature.returns.start, signature.returns.end);
+    let inner = declared_type_slice(fn_type, fn_signature.returns.start, fn_signature.returns.end);
+    let carrier, _ = declared_generic_reference(checker, output);
+    let nested, _ = declared_generic_reference(checker, inner);
+    if carrier < 0 || nested != carrier { return empty; }
+    let text = declared_type_source(checker, method.file);
+    let generic = type_parameter_index(text, nodes, signature.generics, declared_iterator_payload(checker, output).syntax);
+    if generic < 0 || generic != type_parameter_index(text, nodes, signature.generics, declared_iterator_payload(checker, inner).syntax) {
+        return empty;
+    }
+    let context = contextual_declared_callback(checker, input);
+    if context.start < 0 { return empty; }
+    checker.arrow_scopes.push(ArrowScope {
+        owner: owner, expression: callback, immediately_called: false, first_parameter: arrow.right,
+        contextual_types: ContextualTypeArguments { declared_callback: true }, imported_context: context,
+    });
+    checker.declared_context_scopes += 1;
+    var result = imported_delegated_return(checker, source, expressions, owner, returned, "", remaining - 1);
+    if result.pipe_origin < 0 {
+        let actual = declared_value_type(checker, source, owner, returned, 12);
+        let origin, _ = declared_generic_reference(checker, actual);
+        if origin == carrier {
+            let payload = declared_iterator_payload(checker, actual);
+            let element = declared_array_annotation(checker, payload);
+            result = CallbackParameter { declared_payload: remember_declared_type(checker, payload), pipe_origin: carrier as i32,
+                array: element.file >= 0, types: declared_primitive_type(checker, payload),
+                array_element: declared_primitive_type(checker, element) };
+        }
+    }
+    checker.declared_context_scopes -= 1;
+    checker.arrow_scopes.pop();
+    return if result.pipe_origin == carrier { result } else { empty };
+}
+
 recursive fn delegated_callback_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
                                     call: const Expression&, member: const ModuleExport&, remaining: i64) -> CallbackParameter {
     let empty = CallbackParameter {};
