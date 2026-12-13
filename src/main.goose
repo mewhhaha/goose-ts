@@ -21726,6 +21726,22 @@ recursive fn delegated_container_argument(checker: Checker&, source: const u8[:]
         if value.kind == ExpressionKind.Yield && value.delegated_yield && value.left >= 0 {
             return inferred_delegated_value(checker, source, expressions, owner, value.left, remaining - depth - 1, container);
         }
+        if value.kind == ExpressionKind.Call && value.type_arguments > 0 && !value.optional && !value.construct &&
+           !value.spread_arguments {
+            let factory = imported_declared_value(checker, source, owner, ungroup(expressions, value.left), false);
+            let result = declared_signature_result(checker, source, owner, value, factory, 8, true);
+            let origin, first = declared_generic_reference(checker, result);
+            if origin != container.origin || origin < 0 { return empty; }
+            let payload = declared_argument_at(checker, result, first, container.parameter);
+            if payload.file < 0 || payload.syntax.start + 1 != payload.syntax.end { return empty; }
+            let token = declared_type_members(checker, payload.file)[payload.syntax.start].token;
+            let text = declared_type_source(checker, payload.file);
+            let bound, found = declared_generic_argument(checker, payload, text[token.start..token.end]);
+            if found && bound.file == checker.file_id {
+                return DelegatedValue { owner: owner, annotation: bound.syntax };
+            }
+            return empty;
+        }
         let initializer = prior_const_initializer(checker, source, expressions, owner, index, value.token.start);
         if initializer < 0 { break; }
         index = ungroup(expressions, initializer);
@@ -42046,6 +42062,25 @@ fn exported_object_annotation(checker: Checker&, source: const u8[:], index: i64
     return Span { start: signature.type_start, end: signature.type_end };
 }
 
+fn publish_literal_element_properties(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
+                                       object: const Expression&) -> Span {
+    let start = program.binding_properties.len;
+    let expressions = checker.expressions;
+    var next = object.left;
+    while next >= 0 {
+        let field .= expressions[next];
+        next = field.right;
+        let name = object_member_name(source, field.token);
+        if field.alternate >= 0 || field.left < 0 || name == "..." || name == "__proto__" ||
+           object_literal_property(source, expressions, object.left, name) != field.left { continue; }
+        let value = literal_assignment_field(checker, source, field.left);
+        if value.array || value.types == TYPE_UNKNOWN { continue; }
+        program.binding_properties.push(BindingProperty { name: projected_member_span(offset, field.token),
+            parameter: CallbackParameter { types: value.types } });
+    }
+    return Span { start: start, end: program.binding_properties.len };
+}
+
 fn publish_inferred_object_properties(program: Program&, checker: Checker&, file_id: i64,
                                      source: const u8[:], owner: i64, result: i64, member: ModuleExport&, methods_only: bool = false) {
     if result < 0 { return; }
@@ -42107,6 +42142,15 @@ fn publish_inferred_object_properties(program: Program&, checker: Checker&, file
                     array_element_properties: if tuple { Span { start: 0, end: 0 } } else { properties },
                     array: true, array_element: types,
                 };
+                let literal .= expressions[ungroup(expressions, item.left)];
+                if properties.start >= properties.end && literal.kind == ExpressionKind.Array && literal.left >= 0 {
+                    let entry .= expressions[literal.left];
+                    if entry.right < 0 && entry.left >= 0 && !spells(source, entry.token, "...") &&
+                       expressions[ungroup(expressions, entry.left)].kind == ExpressionKind.Object {
+                        parameter.array_element_properties = publish_literal_element_properties(program, checker, source,
+                            offset, expressions[ungroup(expressions, entry.left)]);
+                    }
+                }
             } else if !methods_only {
                 parameter.types = check_expression(checker, source, "", declarations, expressions, owner, item.left, false);
             }
@@ -43308,8 +43352,17 @@ fn publish_generator_value(program: Program&, checker: Checker&, source: const u
     open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: callback });
     let result = factory_method_result(checker, source, owner, returned);
     checker.arrow_scopes.pop();
-    if result < 0 || result >= program.callback_types.len { return; }
-    var value = program.callback_types[result];
+    var value = CallbackParameter {};
+    if result >= 0 && result < program.callback_types.len {
+        value = program.callback_types[result];
+    } else {
+        let previous = checker.type_owner;
+        checker.type_owner = owner;
+        value.properties = publish_generator_object(program, checker, source, owner, callback,
+                                                    program.parsed[checker.file_id].source.start);
+        checker.type_owner = previous;
+        if value.properties.start >= value.properties.end { return; }
+    }
     value.pipe_origin = signature.pipe_origin;
     checker.import_features[checker.declaration_base + owner] |= IMPORT_DELEGATE;
     insert(program.delegated_return_shapes, checker.declaration_base + owner, program.callback_types.len as i32);

@@ -2403,8 +2403,18 @@ fn declared_signature_result(checker: Checker&, source: const u8[:], owner: i64,
         view = selected;
     }
     if view.file < 0 { return view; }
-    if require_arguments && declared_type_members(checker, view.file)[view.syntax.start].arguments != call.type_arguments {
-        if call.type_arguments != 0 { return DeclaredType {}; }
+    let arity = declared_type_members(checker, view.file)[view.syntax.start].arguments;
+    if require_arguments && call.type_arguments > 0 && arity != call.type_arguments {
+        if call.type_arguments > arity { return DeclaredType {}; }
+        let nodes = declared_type_members(checker, view.file);
+        var at = view.syntax.start + 1;
+        for ordinal in arity {
+            let param .= nodes[at];
+            if ordinal >= call.type_arguments && param.base_end >= param.end { return DeclaredType {}; }
+            at = param.end;
+        }
+    }
+    if require_arguments && call.type_arguments == 0 && arity > 0 {
         // When only the parameters are generic, no substitution is needed
         // to use the declared return type (for example <T>(x: T) => number[]).
         let signature = declared_signature_annotation(checker, view);

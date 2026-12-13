@@ -4549,6 +4549,50 @@ function* test() {
 """,
         },
     ),
+    "generator_service_methods": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Task<A, E> { [Symbol.iterator](): Generator<never, A, unknown>; readonly error: E }
+export declare function run<A>(body: () => Generator<never, A, unknown>): Task<A, Error>;
+export interface Box<T, E> { value: T; error: E }
+export declare const box: <T, E = never>() => Box<T, E>;
+export declare const read: <T, E>(input: Box<T, E>) => Task<T, E>;
+""",
+            "service.ts": """\
+import { box, read, run, Task } from "./api";
+type Data = { sources: ReadonlyArray<{ key: string }> };
+export const make = run(function* () {
+    const typed = (): Task<Data, never> => read(box<Data>());
+    const inferred = function* () {
+        const result = box<Data>();
+        return yield* read(result);
+    };
+    const literal = function* () { return { sources: [{ key: "" }] }; };
+    return { typed, inferred, literal } as const;
+});
+""",
+            "main.ts": """\
+import * as Service from "./service";
+import { box, read } from "./api";
+function* test(opaque: any) {
+    const service = yield* Service.make;
+    const a = yield* service.typed();
+    const b = yield* service.inferred();
+    const c = yield* service.literal();
+    a.sources.map(row => { const bad: number = row.key; });
+    b.sources.map(row => { const bad: number = row.key; });
+    c.sources.map(row => { const bad: number = row.key; });
+    const result = box<{ sources: string[] }>();
+    const d = yield* read(result);
+    d.sources.map(row => { const bad: number = row; });
+    opaque.sources.map(row => row.key);
+}
+""",
+        },
+    ),
     "generator_callback_projection": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

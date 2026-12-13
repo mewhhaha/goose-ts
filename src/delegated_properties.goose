@@ -532,6 +532,68 @@ fn projected_generator_callback(program: Program&, checker: Checker&, source: co
     return if selected == callback.container.parameter { callback.parameters } else { empty };
 }
 
+fn generator_method_payload(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
+                            result: TypeView) -> CallbackParameter {
+    var active: i64[>..<] = [];
+    var scratch: BindingProperty[>..<] = [];
+    let resolved = contextual_type_span(checker, source, result.syntax.start, result.syntax.end);
+    let previous = checker.type_owner;
+    publish_inline_query(program, checker, source, offset, result.owner, resolved.start, resolved.end, scratch);
+    checker.type_owner = previous;
+    return publish_delegated_payload(program, checker, source, checker.declarations, offset, result, active, scratch);
+}
+
+fn publish_generator_method(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
+                            value: i64, offset: i64) -> i32 {
+    let expressions = checker.expressions;
+    let init = prior_const_initializer(checker, source, expressions, owner, value, expressions[value].token.start);
+    if init < 0 { return -1; }
+    var callback = init;
+    let wrapped .= expressions[init];
+    if wrapped.kind == ExpressionKind.Call {
+        if !forwards_contextual_callback(checker, source, expressions, owner, wrapped, true) { return -1; }
+        callback = ungroup(expressions, expressions[wrapped.right].left);
+    }
+    let arrow .= expressions[callback];
+    if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generic_start != arrow.generic_end ||
+       (callback != init && !arrow.generator) { return -1; }
+    let signature = arrow_call_signature(checker, source, checker.declarations, expressions, arrow);
+    if !signature.known { return -1; }
+    var payload = CallbackParameter {};
+    if arrow.type_start < arrow.type_end {
+        let span = Span { start: arrow.type_start, end: arrow.type_end };
+        let result = delegated_return_view(checker, source, span, owner);
+        if result.syntax.start >= result.syntax.end { return -1; }
+        payload = generator_method_payload(program, checker, source, offset, result);
+        payload.pipe_origin = published_pipe_carrier(checker, source, span, owner);
+    } else if arrow.generator {
+        var returned = forwarded_arrow_result(checker, expressions, arrow, true);
+        if returned < 0 { returned = successful_generator_return(checker, source, owner, arrow); }
+        if returned < 0 { return -1; }
+        let terminal .= expressions[ungroup(expressions, returned)];
+        open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: callback });
+        if terminal.kind == ExpressionKind.Yield && terminal.delegated_yield && terminal.left >= 0 {
+            let inferred = inferred_delegated_value(checker, source, expressions, owner, terminal.left, 16);
+            if inferred.annotation.start < inferred.annotation.end {
+                let result = TypeView { syntax: inferred.annotation, owner: inferred.owner, array: inferred.array };
+                payload = generator_method_payload(program, checker, source, offset, result);
+            } else {
+                payload = wrapping_operand(checker, source, expressions, owner, terminal.left, 16).payload;
+            }
+        } else if terminal.kind == ExpressionKind.Object {
+            var shape = ModuleExport {};
+            publish_inferred_object_properties(program, checker, checker.file_id, source, owner, returned, shape);
+            payload.properties = shape.object_properties;
+        }
+        checker.arrow_scopes.pop();
+    }
+    if payload.types == TYPE_UNKNOWN && !payload.array && payload.properties.start >= payload.properties.end { return -1; }
+    let id = program.delegated_calls.len as i32;
+    program.delegated_calls.push(DelegatedCall { result: payload, minimum: signature.minimum as i32,
+        maximum: if signature.rest { -1 } else { signature.count as i32 } });
+    return id;
+}
+
 fn publish_generator_object(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
                             callback: i64, offset: i64) -> Span {
     let empty = Span { start: 0, end: 0 };
@@ -559,7 +621,13 @@ fn publish_generator_object(program: Program&, checker: Checker&, source: const 
         if expressions[value].kind != ExpressionKind.Leaf { continue; }
         open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: callback });
         let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, value);
+        let method = if first >= last { publish_generator_method(program, checker, source, owner, value, offset) } else { -1 };
         checker.arrow_scopes.pop();
+        if method >= 0 {
+            fields.push(BindingProperty { name: projected_member_span(offset, field.token),
+                parameter: CallbackParameter { call_delegate: method } });
+            continue;
+        }
         if first >= last { continue; }
         var span = Span { start: first, end: last };
         let head .= checker.type_members[first];
