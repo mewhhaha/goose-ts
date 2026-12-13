@@ -480,12 +480,17 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
         count += 1;
         index = next;
     }
+    let usage = TypeSyntax { kind: TypeSyntaxKind.Generic, token: token, arguments: count, base_end: base.type_end };
+    let scope, local = local_type_declaration(checker, name, token.start);
+    if local >= 0 && checker.local_classes[local].class_declaration {
+        check_alias_arguments(checker, source, path, checker.local_classes[local], usage, checker.type_members, base.type_start);
+        return false;
+    }
     let scoped = lexical_namespace_member(checker, source, name, true);
     let resolved = if scoped >= 0 { scoped + checker.declaration_base } else { origin };
     if resolved >= checker.declaration_base && resolved - checker.declaration_base < checker.declarations.len &&
        checker.all_declarations[resolved].class_declaration {
         let declaration .= checker.all_declarations[resolved];
-        let usage = TypeSyntax { kind: TypeSyntaxKind.Generic, token: token, arguments: count, base_end: base.type_end };
         check_alias_arguments(checker, source, path, declaration, usage, checker.type_members, base.type_start);
         return false;
     }

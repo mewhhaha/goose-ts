@@ -3431,6 +3431,8 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         if name.kind == TokenKind.Identifier && !name.line_break {
             advance(parser, source);
             advance(parser, source);
+            let generic_start = parser.type_members.len;
+            if spells(source, parser.current, "<") && parse_type_parameters(parser, source) < 0 { return -1; }
             let start = parser.type_members.len;
             parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.Object, token: token });
             if !parse_interface_body(parser, source) { return -1; }
@@ -3438,7 +3440,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             parser.type_members[start].end = parser.type_members.len;
             let alias = parser.local_type_aliases.len;
             parser.local_type_aliases.push(LocalTypeAlias {
-                name: name, type_start: start, type_end: parser.type_members.len, generic_start: start,
+                name: name, type_start: start, type_end: parser.type_members.len, generic_start: generic_start,
             });
             return add_statement(parser, Statement { kind: StatementKind.TypeAlias, token: token, child: alias });
         }

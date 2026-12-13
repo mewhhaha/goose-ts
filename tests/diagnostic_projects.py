@@ -13,6 +13,29 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "local_generic_references": strict_project("""\
+function f() {
+    interface Entry<T, U = number> { key: T; value: U }
+    type Id<T extends number> = T;
+    enum Tag { First }
+    let a: Entry;
+    let b: Entry<Tag>;
+    let c: Id<string>;
+    let d: Tag<boolean>;
+}
+"""),
+    "local_generic_shadowing": strict_project("""\
+function f() {
+    type Base = string;
+    {
+        class Base<T> {}
+        class Valid extends Base<string> {}
+        class Missing extends Base {}
+        let entry: Base;
+    }
+    let other: Base;
+}
+"""),
     "non_generic_enum_and_parameter": strict_project("""\
 enum E { A }
 type Bad<T> = T<number>;

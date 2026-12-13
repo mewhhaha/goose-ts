@@ -810,6 +810,7 @@ struct LocalState {
     shadowed_initializer: bool = false,
     scope: i64 = -1,
     previous_class: i64 = -1,
+    type_declaration: i64 = -1,
     function_expression: i64 = -1,
     stack_index: i64 = -1,
     resolved: bool = false,
@@ -11230,7 +11231,10 @@ fn declare_scope_locals(checker: Checker&, source: const u8[:], function: const 
                 let name = module_export_name(checker, source, token);
                 let previous = visible_local(checker, name);
                 checker.local_states[index].scope = scope;
-                if statement.kind == StatementKind.Class {
+                if statement.kind == StatementKind.Class || statement.kind == StatementKind.Enum {
+                    checker.local_states[index].type_declaration = if statement.kind == StatementKind.Class {
+                        statement.expression
+                    } else { checker.locals[index].enum_binding as i64 };
                     let previous_class = get(checker.local_class_names, name);
                     if previous_class != null { checker.local_states[index].previous_class = previous_class; }
                     insert(checker.local_class_names, name, index);
@@ -30104,9 +30108,16 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
     if checker.has_decorator_syntax {
         check_declaration_decorators(checker, source, path, declarations, expressions, owner, declaration, class_expression);
     }
-    if declaration.initializer >= 0 && declaration.abstract_start < 0 {
+    if declaration.initializer >= 0 {
         let base = class_value_origin(checker, source, expressions, owner, declaration.initializer);
-        check_missing_abstract_members(checker, source, path, declaration, members, base, class_expression);
+        let target = ungroup(expressions, declaration.initializer);
+        let binding = local_reference(checker, target);
+        if binding < 0 || checker.locals[binding].class_binding {
+            check_named_base(checker, source, path, expressions[target], base);
+        }
+        if declaration.abstract_start < 0 {
+            check_missing_abstract_members(checker, source, path, declaration, members, base, class_expression);
+        }
     }
     for &member in members {
         if checker.has_decorator_syntax {
@@ -31298,20 +31309,27 @@ recursive fn resolve_local_alias(checker: Checker&, source: const u8[:],
 }
 
 fn local_class_type_scope(checker: Checker&, name: const u8[:], offset: i64) -> i64 {
-    if checker.local_class_names.count == 0 { return -1; }
+    let scope, declaration = local_type_declaration(checker, name, offset);
+    return scope;
+}
+
+fn local_type_declaration(checker: Checker&, name: const u8[:], offset: i64) -> i64, i64 {
+    if checker.local_class_names.count == 0 { return -1, -1; }
     let head = get(checker.local_class_names, name);
-    if head == null { return -1; }
+    if head == null { return -1, -1; }
     var index: i64 = head;
     var nearest = -1;
+    var declaration = -1;
     while index >= 0 {
         let state = checker.local_states[index];
         let scope = checker.statements[state.scope];
         if scope.token.start > nearest && scope.token.start <= offset && offset < scope.scope_end {
             nearest = scope.token.start;
+            declaration = state.type_declaration;
         }
         index = state.previous_class;
     }
-    return nearest;
+    return nearest, declaration;
 }
 
 recursive fn resolve_named_type(checker: Checker&, source: const u8[:],
@@ -33484,11 +33502,21 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             continue;
         }
         let local_alias = local_type_alias(checker, name, token.start);
-        if local_alias >= 0 {
-            if checker.track_reads { insert(checker.read_bindings, checker.local_type_aliases[local_alias].name.start, true); }
+        let scope, local = local_type_declaration(checker, name, token.start);
+        if local >= 0 && (local_alias < 0 || scope >= checker.local_type_aliases[local_alias].scope_start) {
+            let declaration .= checker.local_classes[local];
+            if checker.track_reads { insert(checker.read_bindings, declaration.name.start, true); }
+            check_alias_arguments(checker, source, path, declaration, syntax, members, index + 1);
             continue;
         }
-        if local_class_type_scope(checker, name, token.start) >= 0 { continue; }
+        if local_alias >= 0 {
+            let alias = checker.local_type_aliases[local_alias];
+            if checker.track_reads { insert(checker.read_bindings, alias.name.start, true); }
+            let interface = spells(source, checker.type_members[alias.type_start].token, "interface");
+            check_type_arguments(checker, source, path, alias.generic_start, alias.type_start, interface,
+                                 syntax, members, index + 1);
+            continue;
+        }
         if syntax.kind == TypeSyntaxKind.Name && syntax.base_end + 2 <= syntax.end && !syntax.keyof {
             let suffix .= checker.type_members[syntax.base_end];
             if suffix.kind == TypeSyntaxKind.IndexSuffix && suffix.end == syntax.base_end + 2 {
@@ -33671,20 +33699,29 @@ fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: cons
 fn check_alias_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
                          alias: Declaration, usage: TypeSyntax, members: const TypeSyntax[:],
                          first_argument: i64) {
+    let owner = if alias.class_declaration && !alias.local_class { alias.namespace_owner } else { -2 };
+    check_type_arguments(checker, source, path, alias.generic_start, alias.generic_end,
+                         alias.class_declaration || alias.interface_type, usage, members, first_argument, owner);
+}
+
+fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
+                        start: i64, end: i64, named_parameters: bool, usage: TypeSyntax,
+                        members: const TypeSyntax[:], first_argument: i64, class_namespace: i64 = -2) {
     let count = if usage.kind == TypeSyntaxKind.Generic { usage.arguments } else { 0 };
-    let maximum = alias.generic_count;
+    var maximum = 0;
     var required = 0;
-    var index = alias.generic_start;
-    while index < alias.generic_end {
+    var index = start;
+    while index < end {
+        maximum += 1;
         let parameter = checker.type_members[index];
         if parameter.base_end == parameter.end { required += 1; }
         index = parameter.end;
     }
     // A merged interface can supply defaults omitted by the class declaration.
-    if count < required && alias.class_declaration {
-        let name = source[alias.name.start..alias.name.end];
+    if count < required && class_namespace >= -1 {
+        let name = source[usage.token.start..usage.token.end];
         for &part in checker.declarations {
-            if !part.interface_type || part.namespace_owner != alias.namespace_owner ||
+            if !part.interface_type || part.namespace_owner != class_namespace ||
                part.generic_count != maximum || !spells(source, part.name, name) { continue; }
             var parameter = part.generic_start;
             var offset = 0;
@@ -33700,11 +33737,11 @@ fn check_alias_arguments(checker: Checker&, source: const u8[:], path: const u8[
         let token = usage.token;
         var label: u8[>..] = [];
         append_token(source, token, label);
-        if maximum > 0 && (alias.interface_type || alias.class_declaration) {
+        if maximum > 0 && named_parameters {
             label.push('<');
-            index = alias.generic_start;
-            while index < alias.generic_end {
-                if index > alias.generic_start { label.append(", "); }
+            index = start;
+            while index < end {
+                if index > start { label.append(", "); }
                 let parameter .= checker.type_members[index];
                 append_token(source, parameter.token, label);
                 index = parameter.end;
@@ -33718,7 +33755,7 @@ fn check_alias_arguments(checker: Checker&, source: const u8[:], path: const u8[
     }
     if count == 0 || first_argument >= members.len { return; }
     var argument = members[first_argument];
-    index = alias.generic_start;
+    index = start;
     for offset in count {
         let parameter = checker.type_members[index];
         if argument.argument_end <= 0 || argument.argument_end > usage.base_end { break; }
