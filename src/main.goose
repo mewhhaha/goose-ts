@@ -466,6 +466,7 @@ struct ControlFlow {
 struct ValueState {
     module_flow_slot: i32 = -1,
     paired_class_function: i32 = -1,
+    guarded_receiver: bool = false,
     const_union: bool = false,
     publish_signature: bool = false,
     forwards_parameters: bool = false,
@@ -13386,7 +13387,7 @@ fn qualified_assertion_target(source: const u8[:], expressions: const Expression
     }
 }
 
-fn static_class_predicate(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+fn class_call_predicate(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                           call: const Expression&, callee: const Expression&) -> PublishedPredicate {
     if callee.kind != ExpressionKind.Property || callee.optional || call.spread_arguments { return PublishedPredicate {}; }
     let name = object_member_name(source, callee.token);
@@ -13396,10 +13397,16 @@ fn static_class_predicate(checker: Checker&, source: const u8[:], expressions: c
     let owner = if checker.arrow_scopes.len > 0 { checker.arrow_scopes[checker.arrow_scopes.len - 1].owner }
                 else { checker.type_owner };
     if owner < 0 { return PublishedPredicate {}; }
-    let origin = class_value_origin(checker, source, expressions, owner, callee.left);
+    var origin = class_value_origin(checker, source, expressions, owner, callee.left);
+    let static = origin >= 0;
+    if !static {
+        var annotation = Span { start: 0, end: 0 };
+        let instance, _ = class_instance_origin(checker, source, expressions, owner, callee.left, annotation, false, true);
+        origin = instance;
+    }
     if origin < 0 || !checker.all_declarations[origin].class_declaration { return PublishedPredicate {}; }
     let file = declaration_source_index(checker, origin);
-    let member = declared_class_member(checker, DeclaredType { file: file, owner: origin }, name, call.alternate, true);
+    let member = declared_class_member(checker, DeclaredType { file: file, owner: origin }, name, call.alternate, static);
     let target = if member.method >= 0 { member.method } else { member.field };
     if target < 0 || member.ambiguous_parameters { return PublishedPredicate {}; }
     let method .= checker.all_declarations[target];
@@ -13409,7 +13416,7 @@ fn static_class_predicate(checker: Checker&, source: const u8[:], expressions: c
         return PublishedPredicate {};
     }
     var predicate: PublishedPredicate = stored;
-    if member.field >= 0 { return predicate; }
+    if !static || member.field >= 0 { return predicate; }
     let parsed .= checker.parsed_files[file];
     let formal = checker.all_parameters[parsed.parameters.start + method.parameter_start].name;
     if spells(declared_type_source(checker, file), formal, "this") { predicate.parameter -= 1; }
@@ -13560,7 +13567,12 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 }
             }
             if truthy && checker.class_predicate_name_mask != 0 {
-                let predicate = static_class_predicate(checker, source, expressions, expression, callee);
+                let predicate = class_call_predicate(checker, source, expressions, expression, callee);
+                if predicate.parameter < 0 && predicate.class_origin >= 0 {
+                    narrow_reference(checker, source, function, expressions, callee.left, TYPE_ALL,
+                                     false, -1, false, predicate.class_origin);
+                    return;
+                }
                 if predicate.parameter >= 0 {
                     narrow_call_predicate(checker, source, function, expressions, expression, predicate, true);
                     return;
@@ -16105,6 +16117,24 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
             var target = scoped_namespace_member(checker, source, parent, name, false, false, true);
             if target < 0 { target = scoped_namespace_member(checker, source, parent, name, false, true, true); }
             if target >= 0 { return local_namespace_value(checker, source, target), true; }
+            // A merged namespace also exposes the static side of its class.
+            // Leave those accesses to the ordinary class visibility checks.
+            if checker.has_class_binding {
+                let space .= checker.declarations[parent];
+                let class_name = source[space.name.start..space.name.end];
+                let symbol = get(checker.symbols, class_name);
+                let merged = if space.namespace_owner >= 0 {
+                    scoped_namespace_member(checker, source, space.namespace_owner, class_name, false)
+                } else if symbol != null { symbol } else { -1 };
+                if merged >= 0 && checker.declarations[merged].class_declaration {
+                    let class .= checker.declarations[merged];
+                    for &field in checker.declarations[merged + 1..merged + 1 + class.class_member_count] {
+                        if field.static_member && field.computed_key < 0 && object_member_name(source, field.name) == name {
+                            return null, false;
+                        }
+                    }
+                }
+            }
             if report {
                 let declaration .= checker.declarations[parent];
                 let start = if indexed && !declaration.ambient { expression_start(expressions, access.left) } else { -1 };
@@ -20753,6 +20783,14 @@ fn class_value_origin(checker: Checker&, source: const u8[:], expressions: const
     let target = ungroup(expressions, index);
     let receiver .= expressions[target];
     if receiver.kind == ExpressionKind.Property {
+        if checker.namespace_declarations.count > 0 {
+            let parent = local_namespace_receiver(checker, source, checker.declarations[owner], expressions, owner, receiver.left);
+            if parent >= 0 {
+                let name = source[receiver.token.start..receiver.token.end];
+                let target = scoped_namespace_member(checker, source, parent, name, false, false, true);
+                if target >= 0 && checker.declarations[target].class_declaration { return checker.declaration_base + target; }
+            }
+        }
         let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, target);
         return if member.has_value { member.value_origin } else { -1 };
     }
@@ -20761,7 +20799,12 @@ fn class_value_origin(checker: Checker&, source: const u8[:], expressions: const
     let name = source[receiver.token.start..receiver.token.end];
     var origin = -1;
     let symbol = get(checker.symbols, name);
-    if symbol != null && checker.declarations[symbol].class_declaration {
+    let scoped = if checker.declarations[owner].namespace_owner >= 0 {
+        lexical_namespace_member(checker, source, name, false)
+    } else { -1 };
+    if scoped >= 0 && checker.declarations[scoped].class_declaration {
+        origin = checker.declaration_base + scoped;
+    } else if symbol != null && checker.declarations[symbol].class_declaration {
         origin = checker.declaration_base + symbol;
     } else {
         let imported = get(checker.imports, name);
@@ -23010,6 +23053,24 @@ fn class_display_name(checker: Checker&, origin: i64) -> const u8[:] {
     return checker.published_sources[start + name.start..start + name.end];
 }
 
+fn append_visibility_class(checker: Checker&, origin: i64, output: u8[>..]&) {
+    output.append(class_display_name(checker, origin));
+    if origin < 0 || checker.all_declarations[origin].generic_count == 0 { return; }
+    let declaration .= checker.all_declarations[origin];
+    let file = declaration_source_index(checker, origin);
+    let nodes = declared_type_members(checker, file);
+    let source = declared_type_source(checker, file);
+    output.push('<');
+    var next = declaration.generic_start;
+    while next < declaration.generic_end {
+        if next > declaration.generic_start { output.append(", "); }
+        let part .= nodes[next];
+        output.append(source[part.token.start..part.token.end]);
+        next = part.end;
+    }
+    output.push('>');
+}
+
 fn check_member_visibility(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
                            owner: i64, origin: i64, property: ClassPropertyName, super_receiver: bool) {
     var code = 0;
@@ -23033,9 +23094,12 @@ fn check_member_visibility(checker: Checker&, source: const u8[:], path: const u
     }
     if code == 0 { return; }
     seek_diagnostic(checker, source, token.start);
-    let name = class_display_name(checker, if code == 2446 { enclosing } else { parent });
-    report_member_visibility(checker.diagnostics, path, checker.position, code, property.name, name,
-                             if code == 2446 { class_display_name(checker, origin) } else { "" });
+    var name: u8[>..] = [];
+    if code == 18013 { name.append(class_display_name(checker, parent)); }
+    else { append_visibility_class(checker, if code == 2446 { enclosing } else { parent }, name); }
+    var instance: u8[>..] = [];
+    if code == 2446 { append_visibility_class(checker, origin, instance); }
+    report_member_visibility(checker.diagnostics, path, checker.position, code, property.name, name, instance);
     checker.failed = true;
 }
 
@@ -23141,7 +23205,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         origin = class_value_origin(checker, source, expressions, owner, receiver_index);
         if origin < 0 {
             origin, arguments = class_instance_origin(checker, source, expressions, owner, receiver_index, annotation,
-                                                      access.optional);
+                                                      access.optional, true);
             static = false;
             if origin < 0 && annotation.start < annotation.end {
                 origin = queried_class_origin(checker, source, expressions, owner, annotation, access.optional);
@@ -23181,7 +23245,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     var static_match = false;
     let members = checker.class_members[checker.class_members_range.start..checker.class_members_range.end];
     for candidate in members {
-        if candidate.name != name { continue; }
+        if candidate.name != name && !escaped_member_match(candidate.name, name) { continue; }
         var member = candidate;
         if member.static_member == static {
             if checker.class_key_member >= 0 && checker.class_key_scope >= 0 &&
@@ -27719,7 +27783,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             report_async_return_type(checker.diagnostics, path, checker.position, expected);
             checker.failed = true;
         }
-        if types.len > 0 && types[0].kind == TypeSyntaxKind.Predicate &&
+        if types.len > 0 && types[0].kind == TypeSyntaxKind.Predicate && !spells(source, types[0].token, "this") &&
            expression_predicate_argument(source, expressions, expression, types[0].token) < 0 {
             let subject = types[0].token;
             seek_diagnostic(checker, source, subject.start);
@@ -33898,6 +33962,18 @@ fn append_escaped_export_name(input: const u8[:], output: u8[>..]&) -> bool {
     return true;
 }
 
+fn escaped_member_match(left: const u8[:], right: const u8[:]) -> bool {
+    var escaped = false;
+    for byte in left { if byte == '\\' { escaped = true; break; } }
+    if !escaped {
+        for byte in right { if byte == '\\' { escaped = true; break; } }
+    }
+    if !escaped { return false; }
+    var a: u8[>..] = [];
+    var b: u8[>..] = [];
+    return append_escaped_export_name(left, a) && append_escaped_export_name(right, b) && a[0..a.len] == b[0..b.len];
+}
+
 fn remember_export_name(source: const u8[:], token: Token, names: HashTable<i64, Span>&, bytes: u8[>..]&) {
     if (token.kind != TokenKind.String && token.kind != TokenKind.Identifier) || contains(names, token.start) { return; }
     let input = object_member_name(source, token);
@@ -36422,7 +36498,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             }
             continue;
         }
-        if syntax.kind == TypeSyntaxKind.Predicate && syntax.arguments < 0 {
+        if syntax.kind == TypeSyntaxKind.Predicate && syntax.arguments < 0 && !spells(source, syntax.token, "this") {
             let token = syntax.token;
             seek_diagnostic(checker, source, token.start);
             let name = source[token.start..token.end];
@@ -37275,6 +37351,20 @@ fn predicate_nullish_exclusion(source: const u8[:], members: const TypeSyntax[:]
         else { return TYPE_UNKNOWN; }
     }
     return if found { excluded } else { TYPE_UNKNOWN };
+}
+
+fn store_receiver_predicate(program: Program&, checker: Checker&, source: const u8[:], index: i64, start: i64, end: i64) {
+    let declaration .= checker.declarations[index];
+    let marker .= checker.type_members[start];
+    if !declaration.class_member || declaration.static_member || marker.assertion_predicate ||
+       !spells(source, marker.token, "this") || start + 1 >= end { return; }
+    let origin, _ = class_annotation_origin(checker, source, start + 1, end);
+    if origin < 0 || !checker.all_declarations[origin].class_declaration { return; }
+    let name = object_member_name(source, declaration.name);
+    if name.len == 0 { return; }
+    insert(checker.published_predicates, checker.declaration_base + index, PublishedPredicate { class_origin: origin as i32 });
+    program.class_predicate_name_mask |= class_property_name_bit(name);
+    checker.class_predicate_name_mask = program.class_predicate_name_mask;
 }
 
 fn store_type_predicate(program: Program&, checker: Checker&, source: const u8[:], source_offset: i64,
@@ -55577,6 +55667,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             index_scoped_members(checker, source, index);
         }
         // An interface can merge with a class declared later in the file.
+        if declaration.class_declaration && declaration.namespace_owner >= 0 { checker.has_class_binding = true; }
         if declaration.class_declaration && declaration.namespace_owner < 0 &&
            !declaration.default_export && !declaration.global_augmentation {
             let name = declaration.name;
@@ -55882,6 +55973,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     store_type_predicate(program, checker, source, parsed.source.start, index,
                                          parameter - declaration.parameter_start, start + 1, end,
                                          publish_predicate_shape && declaration.generic_count == 0);
+                } else {
+                    store_receiver_predicate(program, checker, source, index, start, end);
                 }
             }
             let predicate_value = spells(source, declaration.keyword, "const") ||
@@ -55896,11 +55989,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                          publish_predicate_shape && signature.generic_count == 0, marker.base_end);
                 }
             }
-            if declaration.initializer >= 0 && start == end && predicate_value {
+            if declaration.initializer >= 0 && start == end && (predicate_value || declaration.class_member) {
                 let expression .= expressions[ungroup(expressions, declaration.initializer)];
                 if expression.kind == ExpressionKind.Arrow && expression.type_start < expression.type_end {
                     let syntax = type_members[expression.type_start];
-                    if syntax.kind == TypeSyntaxKind.Predicate {
+                    if syntax.kind == TypeSyntaxKind.Predicate && !predicate_value {
+                        store_receiver_predicate(program, checker, source, index, expression.type_start, expression.type_end);
+                    } else if syntax.kind == TypeSyntaxKind.Predicate {
                         let predicate = expression_predicate_argument(source, expressions, expression, syntax.token);
                         store_type_predicate(program, checker, source, parsed.source.start, index, predicate,
                                              expression.type_start + 1, expression.type_end,
@@ -56069,6 +56164,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
         }
     }
+    var receiver_flow = false;
     if prepare_slots {
         checker.saved_facts.resize(expressions.len, SavedFact {});
         for index in declarations.len {
@@ -56107,6 +56203,22 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 flow_slots += 1;
             }
         }
+        if checker.class_predicate_name_mask != 0 {
+            for &call in expressions {
+                if call.kind != ExpressionKind.Call || call.construct { continue; }
+                let member .= expressions[ungroup(expressions, call.left)];
+                if member.kind != ExpressionKind.Property || member.optional { continue; }
+                let name = object_member_name(source, member.token);
+                if name.len == 0 || (checker.class_predicate_name_mask & class_property_name_bit(name)) == 0 { continue; }
+                let input = ungroup(expressions, member.left);
+                let value .= expressions[input];
+                if value.kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { continue; }
+                let symbol = get(checker.symbols, source[value.token.start..value.token.end]);
+                if symbol == null { continue; }
+                checker.values[symbol].guarded_receiver = true;
+                receiver_flow = true;
+            }
+        }
         // Reads through a binding pattern need property guards even when the
         // object itself has a non-nullable type.
         for &binding in locals {
@@ -56141,7 +56253,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                            (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
                                                     declaration.type_start, declaration.type_end));
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
-               (empty || uninitialized || nullable || literals || (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
+               (checker.values[index].guarded_receiver || empty || uninitialized || nullable || literals ||
+                (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
                 checker.module_assignment_flow = checker.module_assignment_flow || empty || uninitialized || nullable || literals ||
                                                  (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
@@ -56184,7 +56297,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
     }
     checker.module_flow_slots = Span { start: bindings, end: flow_slots };
-    var module_assertion_flow = false;
+    var module_assertion_flow = receiver_flow;
     if checker.has_assertion_signatures {
         for index in declarations.len {
             let declaration .= declarations[index];
@@ -56779,7 +56892,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
         }
         if members.len > 0 && members[0].kind == TypeSyntaxKind.Predicate &&
-           checker.values[index].predicate_argument < 0 {
+           checker.values[index].predicate_argument < 0 && !spells(source, members[0].token, "this") {
             let token = members[0].token;
             seek_diagnostic(checker, source, token.start);
             let name = source[token.start..token.end];

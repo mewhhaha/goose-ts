@@ -3091,6 +3091,48 @@ const invalid = { #value: 1, #method() {} };
 var #value = 1;
 function read(#arg: unknown) { return #arg; }
 """),
+    "merged_class_access": strict_project("""\
+class Service {
+    private static secret = 1;
+    static tag = "public";
+    protected key = 0;
+}
+namespace Service { export const value = Service.secret; }
+Service.secret;
+Service["secret"];
+Service.value;
+Service.tag;
+var current = new Service();
+current.key;
+current.missing;
+namespace Data { export class Row { private id = 1; } }
+let row = new Data.Row();
+row.id;
+"""),
+    "class_receiver_guards": strict_project("""\
+class Base {
+    isChild(): this is Child { return this instanceof Child; }
+    isOther = (): this is Other => this instanceof Other;
+}
+class Child extends Base { child() {} }
+class Other extends Base { other() {} }
+let base = new Base();
+if (base.isChild()) { base.child(); base.other(); }
+else if (base.isOther()) { base.other(); base.child(); }
+base.child();
+"""),
+    "generic_class_member_names": strict_project("""\
+class Pair<T, U extends string> {
+    private static key = 1;
+    #id = 1;
+    constructor(public arg1: T, public arg\\u0032: U) {}
+}
+Pair.key;
+var pair = new Pair<number, string>(1, "");
+pair.arg\\u0031;
+pair.arg2;
+pair.#id;
+"""),
     "class_member_visibility": strict_project("""\
 class Base {
     constructor(private key: string) {}
