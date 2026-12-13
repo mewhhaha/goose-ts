@@ -13,6 +13,29 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "guarded_generic_callback": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "result.ts": """\
+interface Success<T> { kind: "ok"; value: T }
+interface Failure { kind: "error"; error: string }
+export type Result<T> = Success<T> | Failure;
+""",
+            "main.ts": """\
+import { Result } from "./result";
+type Payload = { items: ReadonlyArray<{ id: string }> };
+function guarded(input: { result: Result<Payload> }) {
+  if (input.result.kind === "error") return;
+  input.result.value.items.map(item => { const bad: number = item.id; });
+}
+function nested(r: Result<Payload> | { kind: "pending" }) {
+  if (r.kind === "ok") r.value.items.map(item => { const bad: number = item.id; });
+}
+""",
+        },
+    ),
     "labels_and_block_modules": strict_project("""\
 loop: while (true) break loop;
 label: const x = 1;

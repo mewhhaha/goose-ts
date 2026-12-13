@@ -1344,6 +1344,61 @@ fn declared_factory_result(checker: Checker&, owner: i64, origin: i64, call: con
     return bind_declared_type(checker, caller, origin, Span { start: call.type_start, end: call.type_end });
 }
 
+// Preserve the declaration's generic bindings when a guard selects one
+// alternative. A property available on just one arm is insufficient evidence.
+fn narrowed_declared_receiver(checker: Checker&, source: const u8[:], owner: i64,
+                              expression: i64, receiver: DeclaredType, remaining: i64) -> DeclaredType {
+    if receiver.file < 0 || receiver.nominal || owner < 0 || remaining <= 1 || checker.flow_discriminants.len == 0 {
+        return receiver;
+    }
+    let fact = flow_discriminant_for_expression(checker, source, checker.declarations[owner], checker.expressions, expression);
+    if fact < 0 { return receiver; }
+    let filter = checker.flow_discriminants[fact];
+    if filter.property_presence { return receiver; }
+    let view = resolve_declared_type(checker, receiver);
+    if view.file < 0 || view.nominal || view.distributed || view.syntax.start >= view.syntax.end { return view; }
+    let nodes = declared_type_members(checker, view.file);
+    if nodes[view.syntax.start].end >= view.syntax.end { return view; }
+    var selected = DeclaredType {};
+    var budget = 64;
+    if !select_declared_arm(checker, source, filter, view, selected, remaining, budget) { return view; }
+    return if selected.file >= 0 { selected } else { view };
+}
+
+recursive fn select_declared_arm(checker: Checker&, source: const u8[:], filter: DiscriminantFilter,
+                                 view: DeclaredType, selected: DeclaredType&, remaining: i64, budget: i64&) -> bool {
+    if remaining <= 0 { return false; }
+    let nodes = declared_type_members(checker, view.file);
+    let key = object_member_name(source, filter.key);
+    var at = view.syntax.start;
+    while at < view.syntax.end {
+        if budget <= 0 { return false; }
+        budget -= 1;
+        let end = nodes[at].end;
+        if nodes[at].intersection || end <= at || end > view.syntax.end { return false; }
+        let arm = resolve_declared_type(checker, declared_type_slice(view, at, end));
+        if arm.file < 0 || arm.distributed || arm.syntax.start >= arm.syntax.end { return false; }
+        at = end;
+        if !arm.nominal && declared_type_members(checker, arm.file)[arm.syntax.start].end < arm.syntax.end {
+            if !select_declared_arm(checker, source, filter, arm, selected, remaining - 1, budget) { return false; }
+            continue;
+        }
+        let tag = declared_member(checker, arm, key, -1, remaining - 1);
+        if !tag.present || tag.optional { return false; }
+        let label = resolve_declared_type(checker, tag.annotation);
+        if label.file < 0 || label.nominal || label.syntax.end != label.syntax.start + 1 { return false; }
+        let field .= declared_type_members(checker, label.file)[label.syntax.start];
+        let text = declared_type_source(checker, label.file);
+        if field.kind != TypeSyntaxKind.Name || field.keyof || !plain_discriminant_literal(text, field.token) { return false; }
+        let literals: Token[1] = [field.token];
+        if published_flow_discriminant_matches(checker, source, filter, text, literals) {
+            if selected.file >= 0 { return false; }
+            selected = arm;
+        }
+    }
+    return true;
+}
+
 recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: i64, expression: i64, remaining: i64) -> DeclaredType {
     if remaining <= 0 { return DeclaredType {}; }
     let expressions = checker.expressions;
@@ -1443,7 +1498,8 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
     if node.kind == ExpressionKind.Property || node.kind == ExpressionKind.Element {
         let key = member_key(expressions, index, true);
         if key.kind == TokenKind.End { return DeclaredType {}; }
-        let receiver = declared_value_type(checker, source, owner, node.left, remaining - 1);
+        let input = declared_value_type(checker, source, owner, node.left, remaining - 1);
+        let receiver = narrowed_declared_receiver(checker, source, owner, node.left, input, remaining);
         let member = declared_member(checker, receiver, object_member_name(source, key), -1, remaining - 1);
         if !member.present && node.kind == ExpressionKind.Element && !node.optional &&
            tuple_index_position(source, key) >= 0 {
