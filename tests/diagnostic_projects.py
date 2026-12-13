@@ -55,6 +55,32 @@ options<null>();
 declare const run: <T extends { key: string }>(cb: (x: T) => void) => void;
 run<number>(x => { const wrong: boolean = x; });
 """),
+    "primitive_inputs_to_structural_types": strict_project("""\
+interface RequiredField { label: string }
+interface OptionalField { label?: string }
+declare function take(value: RequiredField): void;
+take("bad");
+take(null);
+let wrong: RequiredField = 5;
+take(wrong);
+let weak: OptionalField = true;
+let ok: { length: number } = "ok";
+let lengthError: { length: string } = "bad";
+let tuple: [string, number] | null = "bad";
+let bad: unknown[] = 42;
+let read: ReadonlyArray<{}> = false;
+let dict: { [key: string]: string } = 0;
+let chars: { [i: number]: string } = "ok";
+class Container { field!: number }
+let instance: Container = "bad";
+declare function choose(x: Container): string;
+declare function choose(x: number): number;
+choose(1);
+function use(input: OptionalField = {}) {}
+use(undefined);
+const submit = (event?: { preventDefault: () => void }) => {};
+submit(undefined);
+"""),
     "structural_method_display": strict_project("""\
 declare const item: { get(key: string): number; close?(): void; run: () => string };
 const bad: boolean = item;

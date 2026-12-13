@@ -16890,6 +16890,13 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 if expected == TYPE_UNKNOWN && actual != TYPE_UNKNOWN && actual != TYPE_NEVER &&
                    (actual != TYPE_UNDEFINED || (!param.optional && param.default_value < 0)) &&
                    (checker.strict_null_checks || (actual & ~TYPE_NULLISH) != 0) {
+                    if index + 1 < end {
+                        let first, last = object_member_span(checker, source, declarations, target.start, target.end, true);
+                        if first < last {
+                            let rejected, _ = incompatible_primitive_fields(checker, source, Span { start: first, end: last }, actual);
+                            if rejected != TYPE_UNKNOWN { break; }
+                        } else if primitive_missing_class_field(checker, source, target, actual) { break; }
+                    }
                     let signature, _, _ = assignment_signature(checker, source, target);
                     if signature.returns.start < signature.returns.end {
                         var display = Diagnostics {};
@@ -17733,40 +17740,43 @@ fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: cons
     return Span { start: start, end: checker.imported_context_types.len };
 }
 
-// Check the required fields of an inline constraint against each primitive
+// Check the required fields of a structural type against each primitive
 // constituent. With only optional fields, at least one key must be shared.
-fn check_structural_constraint(checker: Checker&, source: const u8[:], path: const u8[:], fields: Span,
-                               argument: const TypeSyntax&, actual: u8) -> bool {
-    let unknown = actual == TYPE_UNKNOWN && spells(source, argument.token, "unknown");
-    if !unknown && (actual == TYPE_UNKNOWN || actual == TYPE_NEVER) { return false; }
-    var failed = TYPE_UNKNOWN;
-    var weak = false;
+fn incompatible_primitive_fields(checker: Checker&, source: const u8[:], fields: Span, actual: u8) -> u8, bool {
     for kind in [TYPE_UNDEFINED, TYPE_NULL, TYPE_VOID, TYPE_STRING, TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN] {
         if (actual & kind) == 0 { continue; }
-        if (kind & (TYPE_NULLISH | TYPE_VOID)) != 0 { failed = kind; break; }
+        if (kind & (TYPE_NULLISH | TYPE_VOID)) != 0 { return kind, false; }
         let wrapper = if kind == TYPE_NUMBER { "Number" } else if kind == TYPE_STRING { "String" }
                       else if kind == TYPE_BIGINT { "BigInt" } else { "Boolean" };
-        if contains(checker.aliases, wrapper) || global_binding(checker, wrapper).has_type { return false; }
+        if contains(checker.aliases, wrapper) || global_binding(checker, wrapper).has_type { return TYPE_UNKNOWN, false; }
         var shared_key = false;
         var missing_required = false;
         var at = fields.start;
         while at < fields.end {
             let field .= checker.type_members[at];
-            if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at || field.end > fields.end { return false; }
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at || field.end > fields.end { return TYPE_UNKNOWN, false; }
             let name = object_member_name(source, field.token);
             let present = object_prototype_property(name) || contains_sorted_name(primitive_members(kind), name);
+            if kind == TYPE_STRING && name == "length" && at + 2 == field.end {
+                let expected = primitive_type(source, checker.type_members[at + 1].token);
+                if expected != TYPE_UNKNOWN && expected != TYPE_NUMBER { return kind, false; }
+            }
             shared_key = shared_key || present;
             if !field.optional && !present { missing_required = true; break; }
             at = field.end;
         }
         // Without a BigInt wrapper, bigint behaves like {} for weak targets.
         if !missing_required && kind == TYPE_BIGINT && (checker.libraries & LIB_BIGINT) == 0 { continue; }
-        if missing_required || !shared_key {
-            failed = kind;
-            weak = !missing_required;
-            break;
-        }
+        if missing_required || !shared_key { return kind, !missing_required; }
     }
+    return TYPE_UNKNOWN, false;
+}
+
+fn check_structural_constraint(checker: Checker&, source: const u8[:], path: const u8[:], fields: Span,
+                               argument: const TypeSyntax&, actual: u8) -> bool {
+    let unknown = actual == TYPE_UNKNOWN && spells(source, argument.token, "unknown");
+    if !unknown && (actual == TYPE_UNKNOWN || actual == TYPE_NEVER) { return false; }
+    let failed, weak = incompatible_primitive_fields(checker, source, fields, actual);
     if !unknown && failed == TYPE_UNKNOWN { return false; }
     var target = Diagnostics {};
     if !append_jsx_object_annotation(checker, source, checker.declarations, fields, target, 24) { return false; }
@@ -20875,8 +20885,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 check_imported_pick_literal(checker, source, path, expressions, owner, argument.left, pick, offset);
             } else {
                 check_pick_literal(checker, source, path, declarations, expressions, owner, argument.left, context, offset);
+                let optional_input = actual == TYPE_UNDEFINED && (
+                    (annotation_parameter >= 0 && annotation_parameter < annotation_end &&
+                     checker.type_members[annotation_parameter].optional) ||
+                    (arrow_parameter_index >= 0 && (expressions[arrow_parameter_index].optional ||
+                                                     expressions[arrow_parameter_index].default_value >= 0)) ||
+                    (local_signature && index < parameter_count && (checker.parameters[parameter_start + index].optional ||
+                                                                    checker.parameters[parameter_start + index].default_value >= 0)));
                 if context.start < context.end && overload < 0 && (!rest_parameter || index < parameter_count - 1) &&
-                   !(actual == TYPE_UNDEFINED && local_signature && checker.parameters[parameter_start + index].optional) {
+                   !optional_input {
                     check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
                     check_signature_assignment(checker, source, path, owner, context, argument.left, actual, offset, true);
                     if actual == TYPE_UNKNOWN && local_signature {
@@ -35025,7 +35042,8 @@ fn mark_inference_cycle(checker: Checker&, start: i64) {
 
 fn hides_primitive_initializer(checker: Checker&, source: const u8[:], first: i64, last: i64) -> bool {
     if first >= last { return false; }
-    if first + 1 == last && spells(source, checker.type_members[first].token, "object") { return true; }
+    // An invalid initializer does not replace an explicitly declared object type.
+    if structural_target(checker, source, Span { start: first, end: last }) { return true; }
     return untyped_annotation(checker, source, first, last, false);
 }
 

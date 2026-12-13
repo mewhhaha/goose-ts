@@ -2080,6 +2080,124 @@ fn missing_library_members(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
+fn primitive_missing_class_field(checker: Checker&, source: const u8[:], base: Span, actual: u8) -> bool {
+    let origin, _, _ = assignment_class(checker, source, base);
+    if origin < 0 { return false; }
+    let declaration .= checker.all_declarations[origin];
+    for index in origin + 1..origin + 1 + declaration.class_member_count {
+        let field .= checker.all_declarations[index];
+        if field.static_member || field.static_block || field.computed_key >= 0 ||
+           scan_spells(source, field.name.end, "?") { continue; }
+        let name = object_member_name(source, field.name);
+        if name == "constructor" || object_prototype_property(name) { continue; }
+        if !contains_sorted_name(primitive_members(actual), name) { return true; }
+    }
+    return false;
+}
+
+// A primitive element mask cannot represent arrays of objects, tuples, or
+// records. Compare the outer structure before giving up on an unknown mask.
+fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             context: Span, value: i64, actual: u8, offset: i64, argument: bool) -> bool {
+    if (actual & (actual - 1)) != 0 { return false; }
+    let nullish = (actual & TYPE_NULLISH) != 0;
+    if nullish && !checker.strict_null_checks { return false; }
+    let nodes = checker.type_members;
+    let resolved = contextual_type_span(checker, source, context.start, context.end);
+    if resolved.start < 0 || resolved.start >= resolved.end { return false; }
+    let part = nonnull_union_constituent(checker, source, resolved);
+    let nullable = part.start < part.end;
+    let base = if nullable { part } else { resolved };
+    let head .= nodes[base.start];
+    if head.end != base.end || head.keyof || head.intersection { return false; }
+    let jsdoc_nullable = head.jsdoc_suffix == '?' || (head.jsdoc_prefix >= 0 && source[head.jsdoc_prefix] == '?');
+    let allowed = if nullable { annotation_nullish_type(checker, source, resolved.start, resolved.end) }
+                  else if jsdoc_nullable { TYPE_NULL } else { TYPE_UNKNOWN };
+    if nullish && (allowed & actual) != 0 { return false; }
+    let array = (head.base_end < base.end && nodes[base.end - 1].kind == TypeSyntaxKind.ArraySuffix) ||
+        (head.kind == TypeSyntaxKind.Generic && head.arguments == 1 &&
+         (spells(source, head.token, "Array") || spells(source, head.token, "ReadonlyArray")) &&
+         unshadowed_standard_type(checker, source, head.token));
+    let tuple = head.kind == TypeSyntaxKind.Tuple && head.base_end == base.end;
+    var weak = false;
+    var signature = -1;
+    if !array && !tuple {
+        if head.kind != TypeSyntaxKind.Object && head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic {
+            return false;
+        }
+        let first, last = object_member_span(checker, source, checker.declarations, base.start, base.end, true);
+        if first >= last {
+            if head.kind != TypeSyntaxKind.Name || !structural_target(checker, source, base) ||
+               (!nullish && !primitive_missing_class_field(checker, source, base, actual)) { return false; }
+        } else if nodes[first].kind == TypeSyntaxKind.IndexSignature && nodes[first].end == last &&
+                  nodes[first].base_end == first + 2 && nodes[first].base_end < last {
+            let key = nodes[first + 1].token;
+            if !spells(source, key, "string") && !spells(source, key, "symbol") && !spells(source, key, "number") { return false; }
+            // Strings expose a numeric index whose values are strings.
+            if actual == TYPE_STRING && spells(source, key, "number") {
+                let element = resolve_annotation(checker, source, checker.declarations, nodes, first + 2, last);
+                if element == TYPE_UNKNOWN || (element & TYPE_STRING) != 0 { return false; }
+            }
+            signature = first;
+        } else {
+            let rejected, no_common_key = incompatible_primitive_fields(checker, source, Span { start: first, end: last }, actual);
+            if rejected == TYPE_UNKNOWN { return false; }
+            weak = no_common_key;
+        }
+    }
+    let alias = context.start + 1 == context.end && nodes[context.start].kind == TypeSyntaxKind.Name;
+    let target = if alias || nullish { context } else { base };
+    var expected = Diagnostics {};
+    if alias {
+        append_token(source, nodes[context.start].token, expected.text);
+    } else if signature >= 0 && head.kind == TypeSyntaxKind.Object {
+        let index .= nodes[signature];
+        expected.text.append(if index.readonly_property { "{ readonly [" } else { "{ [" });
+        append_token(source, index.token, expected.text);
+        expected.text.append(": ");
+        append_token(source, nodes[signature + 1].token, expected.text);
+        expected.text.append("]: ");
+        let element = Span { start: index.base_end, end: index.end };
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, element, false, expected) { return false; }
+        expected.text.append("; }");
+        if nullish && allowed != TYPE_UNKNOWN { expected.text.append(" | "); append_type(expected, allowed); }
+    } else if tuple {
+        if !append_tuple_diagnostic(checker, source, base, expected) { return false; }
+        if nullish && allowed != TYPE_UNKNOWN { expected.text.append(" | "); append_type(expected, allowed); }
+    } else if array && spells(source, head.token, "*") {
+        expected.text.append("any");
+        for suffix in nodes[head.base_end..base.end] {
+            if suffix.kind != TypeSyntaxKind.ArraySuffix { return false; }
+            expected.text.append("[]");
+        }
+    } else if head.kind == TypeSyntaxKind.Qualified {
+        if !append_assignment_reference(checker, source, TypeView { syntax: target, owner: owner }, expected) { return false; }
+    } else if !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, expected) { return false; }
+    var supplied = Diagnostics {};
+    if checker.has_enum_bindings && (actual == TYPE_NUMBER || actual == TYPE_STRING) {
+        let input = ungroup(checker.expressions, value);
+        let annotation = if checker.expressions[input].kind == ExpressionKind.Leaf {
+            literal_reference_annotation(checker, source, owner, input)
+        } else { Span { start: 0, end: 0 } };
+        primitive_enum_display(checker, source, owner, input, annotation, supplied, true);
+    }
+    if supplied.text.len == 0 && (weak || (alias && nullable)) {
+        append_argument_literal(checker, source, owner, value, actual, supplied);
+    }
+    if supplied.text.len == 0 { append_type(supplied, actual); }
+    if weak {
+        seek_diagnostic(checker, source, offset);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2559: Type '");
+        checker.diagnostics.text.append(supplied.text);
+        checker.diagnostics.text.append("' has no properties in common with type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+        checker.failed = true;
+    } else { report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument); }
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
@@ -2087,11 +2205,14 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
        check_collection_instance(checker, source, path, owner, context, value, offset, argument) { return true; }
     let target = assignment_array_type(checker, source, context.start, context.end);
     if target.types == TYPE_UNKNOWN {
+        if actual != TYPE_UNKNOWN {
+            return check_primitive_structure(checker, source, path, owner, context, value, actual, offset, argument);
+        }
         var view = TypedArraySource {};
-        if actual == TYPE_UNKNOWN && typed_array_descriptor(checker, source, context, view) {
+        if typed_array_descriptor(checker, source, context, view) {
             return check_typed_array_target(checker, source, path, owner, view, value, offset, argument);
         }
-        if actual == TYPE_UNKNOWN && context.end == context.start + 1 {
+        if context.end == context.start + 1 {
             let head .= checker.type_members[context.start];
             let name = source[head.token.start..head.token.end];
             if head.kind == TypeSyntaxKind.Name && head.base_end == head.end && !head.keyof &&
@@ -2100,7 +2221,7 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
                 return check_buffer_target(checker, source, path, owner, value, offset, name, argument);
             }
         }
-        return actual == TYPE_UNKNOWN && check_class_assignment(checker, source, path, owner, context, value, offset, argument);
+        return check_class_assignment(checker, source, path, owner, context, value, offset, argument);
     }
     var supplied = AssignmentArray { types: actual };
     var tuple = -1;
