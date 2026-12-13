@@ -15202,6 +15202,26 @@ function read(flag: boolean): number {
                        'const wrong: string = Count;\n',
         },
     ),
+    "class_index_signature_accessibility": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2022","noEmit":true},"files":["input.ts"]}',
+            "input.ts": (
+                'class Hidden<T> { private [key: string]: T; }\n'
+                'class Visible { public [key: number]: string; }\n'
+                'class Protected { readonly protected [key: string]: number; }\n'
+                'class Duplicate { private public [key: number]: string; }\n'
+                'const key = Symbol();\n'
+                'class Valid {\n'
+                '    readonly [key: string]: boolean;\n'
+                '    static [key: string]: string;\n'
+                '    private [key] = 0;\n'
+                '}\n'
+            ),
+        },
+    ),
     "class_index_signatures": (
         ["-p", "tsconfig.json"],
         "dist",

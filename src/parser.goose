@@ -6571,6 +6571,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         var const_member = false;
         var async_start = -1;
         var accessibility = -1;
+        var first_accessibility = -1;
         var method_modifier = -1;
         var constructor_modifier = -1;
         var order = GrammarIssue { start: -1, code: 0 };
@@ -6589,6 +6590,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             if spells(source, name, "export") { parser.grammar.push(GrammarIssue { start: name.start, code: 1031 }); }
             if order.code == 0 && name.start > statement_start { order = modifier_order_issue(source, statement_start, name); }
             if spells(source, name, "public") || spells(source, name, "protected") || spells(source, name, "private") {
+                if first_accessibility < 0 { first_accessibility = name.start; }
                 accessibility = name.start;
             }
             if spells(source, name, "readonly") || spells(source, name, "accessor") {
@@ -6665,6 +6667,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             let parameter = parser.current;
             if index_parameters_follow(source, parameter) {
                 if decorators >= 0 || auto_accessor { return false; }
+                if first_accessibility >= 0 {
+                    parser.grammar.push(GrammarIssue { start: first_accessibility, code: 1071 });
+                }
                 let index = parser.type_members.len;
                 parser.type_members.push(TypeSyntax {
                     kind: TypeSyntaxKind.IndexSignature, token: parameter,
