@@ -187,13 +187,35 @@ fn local_identity(checker: Checker&, source: const u8[:], owner: i64, local: i64
     return span, types, "";
 }
 
-enum VariableKind { Unresolved, Primitive, Literal, Array, Record, Function, Instance, Constructor, Enum }
+enum VariableKind { Unresolved, Primitive, Literal, Array, Record, Function, Instance, Constructor, Enum, This, Keys }
 
 struct VariableIdentity {
     view: TypeView,
     initializer: i64,
     types: u8,
     label: const u8[:],
+    property_source: i64 = -1,
+}
+
+fn implicit_this_class(checker: Checker&, source: const u8[:], owner: i64) -> i64 {
+    if find_parameter(checker, source, checker.declarations[owner], "this") >= 0 { return -1; }
+    return class_this_owner(checker, source, checker.expressions, owner);
+}
+
+fn variable_key_parameter(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> const u8[:] {
+    let index = ungroup(checker.expressions, input);
+    let value .= checker.expressions[index];
+    if value.kind != ExpressionKind.Leaf { return ""; }
+    if spells(source, value.token, "this") && !checker.declarations[owner].static_member &&
+       implicit_this_class(checker, source, owner) >= 0 { return "this"; }
+    if local_reference(checker, index) >= 0 { return ""; }
+    let parameter = find_parameter(checker, source, checker.declarations[owner], source[value.token.start..value.token.end]);
+    if parameter < 0 { return ""; }
+    let binding .= checker.parameters[parameter];
+    if binding.type_start + 1 != binding.type_end { return ""; }
+    let head .= checker.type_members[binding.type_start];
+    let name = source[head.token.start..head.token.end];
+    return if head.kind == TypeSyntaxKind.Name && declared_type_parameter(checker, source, name) { name } else { "" };
 }
 
 // Classify inferred values separately from their display. In particular,
@@ -204,8 +226,29 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
     let owner = input.view.owner;
     let nodes = checker.type_members;
     let expressions = checker.expressions;
+    if input.property_source >= 0 && span.start == span.end {
+        let key = variable_key_parameter(checker, source, owner, input.property_source);
+        if key.len > 0 {
+            display.text.append("Extract<keyof ");
+            display.text.append(key);
+            display.text.append(", string>");
+            return VariableKind.Keys, -1;
+        }
+    }
     if span.start < span.end {
         let head .= nodes[span.start];
+        if span.start + 1 == span.end && head.kind == TypeSyntaxKind.Name && spells(source, head.token, "this") {
+            display.text.append("this");
+            return VariableKind.This, -1;
+        }
+        if span.start + 1 == span.end && head.kind == TypeSyntaxKind.Query {
+            let target = get(checker.symbols, source[head.token.start..head.token.end]);
+            if target != null && checker.declarations[target].class_declaration {
+                display.text.append("typeof ");
+                append_token(source, head.token, display.text);
+                return VariableKind.Constructor, checker.declaration_base + target;
+            }
+        }
         if span.start + 1 == span.end && head.kind == TypeSyntaxKind.Name &&
            append_assignment_literal(source, head.token, display) { return VariableKind.Literal, -1; }
         let reference = enum_annotation_reference(checker, source, span);
@@ -227,10 +270,16 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
            append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) {
             return VariableKind.Function, -1;
         }
-        if head.kind == TypeSyntaxKind.Name && span.start + 1 == span.end && input.types == TYPE_UNKNOWN {
-            let origin, _ = class_annotation_origin(checker, source, span.start, span.end);
+        let nullable = if checker.strict_null_checks && head.end + 1 == span.end && !nodes[head.end].intersection {
+            annotation_member_type(source, nodes[head.end].token) & TYPE_NULLISH
+        } else { TYPE_UNKNOWN };
+        if (head.kind == TypeSyntaxKind.Name || head.kind == TypeSyntaxKind.Generic) && head.base_end == head.end &&
+           (head.end == span.end || nullable != TYPE_UNKNOWN) && input.types == TYPE_UNKNOWN {
+            let origin, _ = class_annotation_origin(checker, source, span.start, head.end);
             if origin >= 0 && (checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].interface_type) {
-                append_token(source, head.token, display.text);
+                let instance = type_view_slice(input.view, span.start, head.end);
+                if !append_assignment_reference(checker, source, instance, display) { return VariableKind.Unresolved, -1; }
+                if nullable != TYPE_UNKNOWN { display.text.append(" | "); append_type(display, nullable); }
                 return VariableKind.Instance, origin;
             }
             if standard_assignment_annotation(checker, source, span).len > 0 {
@@ -241,6 +290,18 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
     } else if input.initializer >= 0 {
         let index = ungroup(expressions, input.initializer);
         let value .= expressions[index];
+        if value.kind == ExpressionKind.Leaf && spells(source, value.token, "this") {
+            let parent = implicit_this_class(checker, source, owner);
+            if parent >= 0 {
+                if checker.declarations[owner].static_member {
+                    display.text.append("typeof ");
+                    append_token(source, checker.declarations[parent].name, display.text);
+                    return VariableKind.Constructor, checker.declaration_base + parent;
+                }
+                display.text.append("this");
+                return VariableKind.This, -1;
+            }
+        }
         if value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element {
             let member = enum_member_reference(checker, source, expressions, owner, index);
             if member.found && !member.reverse {
@@ -304,7 +365,7 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
 // the underlying representation of an enum or the result of a signature.
 fn definite_primitive(checker: Checker&, source: const u8[:], input: VariableIdentity) -> bool {
     let span = input.view.syntax;
-    if input.label.len > 0 { return true; }
+    if input.label.len > 0 || input.property_source >= 0 { return true; }
     if span.start < span.end {
         for index in span.start..span.end {
             let part .= checker.type_members[index];
@@ -448,12 +509,17 @@ fn check_redeclared_local(checker: Checker&, source: const u8[:], path: const u8
     let b, after, second = local_identity(checker, source, owner, index);
     let initial = if state.merged_variable >= 0 && checker.locals[state.merged_variable].binding_root < 0 {
         checker.locals[state.merged_variable].initializer
+    } else if state.merged_parameter >= 0 { checker.parameters[state.merged_parameter].default_value } else { -1 };
+    let prior_source = if state.merged_variable >= 0 && checker.locals[state.merged_variable].property_iteration {
+        checker.locals[state.merged_variable].iteration_source
     } else { -1 };
     let current = if checker.locals[index].binding_root < 0 { checker.locals[index].initializer } else { -1 };
     compare_variables(checker, source, path, token, name,
-        VariableIdentity { view: TypeView { syntax: a, owner: owner }, initializer: initial, types: before, label: first },
+        VariableIdentity { view: TypeView { syntax: a, owner: owner }, initializer: initial, types: before, label: first,
+                           property_source: prior_source },
         VariableIdentity { view: TypeView { syntax: b, owner: owner }, initializer: current,
-                           types: after, label: second });
+                           types: after, label: second,
+                           property_source: if checker.locals[index].property_iteration { checker.locals[index].iteration_source } else { -1 } });
 }
 
 fn check_redeclared_structure(checker: Checker&, source: const u8[:], path: const u8[:],

@@ -3889,6 +3889,26 @@ function inferred() {
 }
 function signature(f: (x: number) => string) { var f: (y: string) => string; }
 """),
+    "redeclared_polymorphic_this": strict_project("""\
+class Box<T> {
+    inspect(value = this) {
+        var value: Box<T>;
+        var receiver = this;
+        var receiver: Box<T>;
+        var receiver: this;
+        for (var key in {}) {}
+        for (var key in this) {}
+    }
+    static check() {
+        var receiver = this;
+        var receiver: typeof Box;
+    }
+}
+function keys<T extends object>(source: T) {
+    var name: string;
+    for (var name in source) {}
+}
+"""),
     "file_scoped_loop_redeclarations": strict_project("""\
 var key: number;
 for (var key in [1]) {
