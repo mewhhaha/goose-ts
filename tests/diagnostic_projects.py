@@ -6566,6 +6566,25 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "overloaded_interface_callback": strict_project("""\
+interface Chain<T> {
+    then<U>(fn?: (value: T) => Chain<U>): Chain<U>;
+    then<U>(fn?: (value: T) => U): Chain<U>;
+    on(event: "end", fn: (code: number) => void): void;
+    on(event: "data", fn: (chunk: T) => boolean): void;
+    on(event: "data", fn: (chunk: T) => void): void;
+    visit(value: string): void;
+    visit(fn: (value: T) => void): void;
+    accept(fn: any): void;
+    accept(fn: (value: T) => void): void;
+}
+declare const chain: Chain<string>;
+chain.then(function (s) { return 34; });
+chain.then(s => { const wrong: number = s; });
+chain.on("data", s => { const wrong: number = s; });
+chain.visit(s => s.missing());
+chain.accept(s => s);
+"""),
     "generic_library_to_primitive": strict_project("""\
 const set: number = new Set(["a", "b"]);
 const map: string = new Map([["one", 1]]);

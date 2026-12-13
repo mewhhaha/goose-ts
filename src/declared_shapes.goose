@@ -2223,8 +2223,43 @@ fn ambient_method_argument(checker: Checker&, view: DeclaredType, name: const u8
     return DeclaredType {};
 }
 
+// For an overloaded method, the first applicable signature supplies context
+// to an arrow argument. A preceding scalar overload cannot take the arrow,
+// but an any or unknown parameter can and must stop the search.
+fn overloaded_callback_argument(checker: Checker&, receiver: DeclaredType, name: const u8[:],
+                                owner: i64, call: const Expression&, position: i64, key: i64 = -1) -> DeclaredType {
+    let view = resolve_declared_type(checker, receiver);
+    if view.file < 0 || view.syntax.start >= view.syntax.end { return DeclaredType {}; }
+    let nodes = declared_type_members(checker, view.file);
+    let source = declared_type_source(checker, view.file);
+    let interface = view.nominal && checker.all_declarations[view.owner].interface_type;
+    let root .= nodes[view.syntax.start];
+    if !interface && (root.kind != TypeSyntaxKind.Object || root.end != view.syntax.end) { return DeclaredType {}; }
+    let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
+    var at = view.syntax.start + (if interface { 0 } else { 1 });
+    while at < view.syntax.end {
+        let field .= nodes[at];
+        let first = at + 1;
+        at = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 ||
+           object_member_name(source, field.token) != name || first >= at { continue; }
+        let method = declared_type_slice(view, first, at);
+        let marker .= nodes[first];
+        if marker.kind != TypeSyntaxKind.Function && marker.kind != TypeSyntaxKind.GenericFunction { return DeclaredType {}; }
+        if marker.arguments < call.type_arguments || !declared_signature_fits(checker, method, call.alternate, key) { continue; }
+        let arg = signature_argument(checker, method, call.alternate, position, caller,
+                                     Span { start: call.type_start, end: call.type_end });
+        if arg.file < 0 || arg.syntax.start >= arg.syntax.end { return DeclaredType {}; }
+        let parameter .= nodes[arg.syntax.start];
+        if parameter.kind == TypeSyntaxKind.Name && parameter.end == arg.syntax.end &&
+           annotation_member_type(source, parameter.token) != TYPE_UNKNOWN { continue; }
+        return arg;
+    }
+    return DeclaredType {};
+}
+
 fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64, callee: i64, call: const Expression&,
-                              position: i64) -> DeclaredType {
+                              position: i64, arrow: bool) -> DeclaredType {
     let expressions = checker.expressions;
     let property = member_key(expressions, callee, true);
     if property.kind == TokenKind.End { return DeclaredType {}; }
@@ -2243,10 +2278,16 @@ fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64
             if member.method < 0 && member.annotation.file >= 0 {
                 return signature_argument(checker, member.annotation, call.alternate, position);
             }
+            if arrow && member.present && member.method < 0 && !member.ambiguous_parameters {
+                return overloaded_callback_argument(checker, receiver, name, owner, call, position, key);
+            }
         }
     }
     if !member.present { member = declared_member(checker, receiver, name, call.alternate, 12); }
     if member.ambiguous_parameters { return DeclaredType {}; }
+    if arrow && member.present && member.method < 0 && member.annotation.file < 0 {
+        return overloaded_callback_argument(checker, receiver, name, owner, call, position);
+    }
     let file = declaration_source_index(checker, member.method);
     if file < 0 { return DeclaredType {}; }
     let parsed .= checker.parsed_files[file];
@@ -2717,9 +2758,9 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
     if origin >= 0 {
         annotation = contextual_function_argument(checker, owner, origin, call, position);
     }
-    if annotation.file < 0 && (position > 0 || checker.has_class_binding || checker.class_heritage.count > 0) &&
+    if annotation.file < 0 && (position > 0 || checker.has_class_binding || checker.class_heritage.count > 0 || checker.aliases.count > 0) &&
        (checker.expressions[callee].kind == ExpressionKind.Property || checker.expressions[callee].kind == ExpressionKind.Element) {
-        annotation = contextual_method_argument(checker, source, owner, callee, call, position);
+        annotation = contextual_method_argument(checker, source, owner, callee, call, position, kind == ExpressionKind.Arrow);
     }
     if annotation.file < 0 {
         annotation = contextual_callable_argument(checker, source, owner, callee, call, position);
