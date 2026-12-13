@@ -1132,6 +1132,72 @@ fn check_parameter_assertion(checker: Checker&, source: const u8[:], path: const
     checker.failed = true;
 }
 
+fn append_tuple_length_difference(message: Diagnostics&, count: i64, required: i64, length: i64) {
+    message.text.append("  Source has ");
+    format(message.text, count);
+    message.text.append(if count < required { " element(s) but target requires " } else { " element(s) but target allows only " });
+    format(message.text, if count < required { required } else { length });
+    message.text.append(".\n");
+}
+
+fn check_fixed_tuple_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                index: i64, target: Span, offset: i64) {
+    let expressions = checker.expressions;
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    var span = Span { start: first, end: last };
+    if first >= last {
+        let prior, _ = asserted_tuple(checker, source, owner, index);
+        span = prior;
+    }
+    if span.start >= span.end { return; }
+    let members = checker.type_members;
+    let head .= members[span.start];
+    if head.kind != TypeSyntaxKind.Tuple || head.base_end != span.end || head.end != span.end { return; }
+    let count = fixed_tuple_length(members, span);
+    let length = fixed_tuple_length(members, target);
+    if count < 0 || length < 0 { return; }
+    var a = span.start + 1;
+    var b = target.start + 1;
+    var position = -1;
+    var actual = TYPE_UNKNOWN;
+    var expected = TYPE_UNKNOWN;
+    for ordinal in max(count, length) {
+        if (a < span.end && members[a].optional) || (b < target.end && members[b].optional) { return; }
+        if count == length && position < 0 {
+            if members[a].end != a + 2 || members[b].end != b + 2 { return; }
+            let from = primitive_type(source, members[a + 1].token);
+            let to = primitive_type(source, members[b + 1].token);
+            if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN { return; }
+            if !assignable(from, to, checker.strict_null_checks) && !assignable(to, from, checker.strict_null_checks) {
+                position = ordinal;
+                actual = from;
+                expected = to;
+            }
+        }
+        if a < span.end { a = members[a].end; }
+        if b < target.end { b = members[b].end; }
+    }
+    if count == length && position < 0 { return; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_tuple_diagnostic(checker, source, span, left) || !append_tuple_diagnostic(checker, source, target, right) { return; }
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    checker.failed = true;
+    if spells(source, head.token, "readonly") && !spells(source, members[target.start].token, "readonly") {
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS4104: The type '");
+        message.text.append(left.text);
+        message.text.append("' is 'readonly' and cannot be assigned to the mutable type '");
+        message.text.append(right.text);
+        message.text.append("'.\n");
+        return;
+    }
+    report_unrelated_assertion(message, path, checker.position, actual, expected, left.text, right.text);
+    if count != length { append_tuple_length_difference(message, count, length, length); }
+    else { append_collection_assertion_difference(message, actual, expected, count, position); }
+}
+
 fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          operand: i64, left: u8, target: Span, offset: i64) {
     if target.start >= target.end || left == TYPE_NEVER { return; }
@@ -1140,6 +1206,11 @@ fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[
     let node .= expressions[index];
     let members = checker.type_members;
     let head .= members[target.start];
+    if head.kind == TypeSyntaxKind.Tuple && head.base_end == target.end && head.end == target.end &&
+       (node.kind == ExpressionKind.Leaf || node.kind == ExpressionKind.TypeAssertion) {
+        check_fixed_tuple_assertion(checker, source, path, owner, index, target, offset);
+        return;
+    }
     let object = target.start + 1 == target.end && spells(source, head.token, "object");
     let expected = scalar_assertion_type(source, members, target);
     let array = assignment_array_type(checker, source, target.start, target.end);
@@ -1284,7 +1355,12 @@ fn check_collection_assertion(checker: Checker&, source: const u8[:], path: cons
     seek_diagnostic(checker, source, offset);
     let message .= checker.diagnostics;
     report_unrelated_assertion(message, path, checker.position, actual, expected, left.text, right.text);
-    if tuple && count > 1 {
+    append_collection_assertion_difference(message, actual, expected, count, position);
+    checker.failed = true;
+}
+
+fn append_collection_assertion_difference(message: Diagnostics&, actual: u8, expected: u8, count: i64, position: i64) {
+    if position >= 0 && count > 1 {
         message.text.append("  Type at position ");
         format(message.text, position);
         message.text.append(" in source is not compatible with type at position ");
@@ -1306,7 +1382,6 @@ fn check_collection_assertion(checker: Checker&, source: const u8[:], path: cons
         append_type(message, expected);
         message.text.append("'.\n");
     }
-    checker.failed = true;
 }
 
 // Structural types have no primitive mask. Only reject nullish values when
@@ -1452,11 +1527,7 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
     let message .= checker.diagnostics;
     report_named_type_mismatch(message, path, checker.position, actual.text, name);
     if mismatch == TYPE_UNKNOWN {
-        message.text.append("  Source has ");
-        format(message.text, count);
-        message.text.append(if count < required { " element(s) but target requires " } else { " element(s) but target allows only " });
-        format(message.text, if count < required { required } else { length });
-        message.text.append(".\n");
+        append_tuple_length_difference(message, count, required, length);
     } else {
         message.text.append(if count == length + 1 { "  Type at position " } else { "  Type at positions " });
         format(message.text, length);

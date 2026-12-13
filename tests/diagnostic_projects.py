@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "fixed_tuple_assertion_overlap": strict_project("""\
+declare const pair: [number, string];
+declare const frozen: readonly [number, string];
+const longer = <[number, string, boolean]>pair;
+const shorter = longer as [number, string];
+const wrong = pair as [number, number];
+const wrongLength = frozen as [number];
+const allowed = frozen as [number, string];
+const labels = pair as [id: number, name: string];
+const empty = pair as [];
+"""),
     "tuple_assertion_targets": strict_project("""\
 const a = undefined as readonly ["a", "b", "c"];
 const b = null as [x: number, y?: string];
