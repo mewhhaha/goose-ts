@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "parameter_default_references": strict_project("""\
+function selfReference(x = x, y: string = y) {}
+function forward(x = y, y = 1, z = y) {}
+const read = (x = x, y = z, z = 1) => x;
+function capture(x = () => y, y = 1) {}
+function property(x = { y: 1 }, y = x.y) {}
+function delayed(x = (async () => y)(), y = 1) {}
+function immediate(x = (() => y)(), y = 1) {}
+function nested({ a = a } = {}, [b = b] = []) {}
+function renamed({ key: x = y } = {}, y = 1) {}
+function pattern({ a } = { a: b }, b = 1) {}
+"""),
     "resource_await_index_assignment": strict_project("""\
 async function test() { await using[a] = null; }
 """),

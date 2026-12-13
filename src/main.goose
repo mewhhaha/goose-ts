@@ -5,6 +5,7 @@ import comparisons;
 import index_keys;
 import index_properties;
 import binding_members;
+import parameter_defaults;
 import primitive_members;
 import name_suggestions;
 import query_callbacks;
@@ -1527,6 +1528,7 @@ struct LocalClassScope {
 }
 
 root struct Checker {
+    parameter_default: ParameterDefault = ParameterDefault {},
     indexed_signature_paths: HashTable<ScopedMemberName, i64>&,
     indexed_signature_slots: HashTable<Span, i32>&,
     indexed_overload_groups: HashTable<i32, Span>&,
@@ -11364,20 +11366,27 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
     return false, TYPE_UNKNOWN;
 }
 
-recursive fn binding_contains(source: const u8[:], expressions: const Expression[:],
-                              index: i64, name: const u8[:]) -> bool {
+fn binding_contains(source: const u8[:], expressions: const Expression[:], index: i64, name: const u8[:]) -> bool {
+    return binding_leaf_index(source, expressions, index, name) >= 0;
+}
+
+recursive fn binding_leaf_index(source: const u8[:], expressions: const Expression[:],
+                                index: i64, name: const u8[:]) -> i64 {
     let binding .= expressions[index];
-    if binding.kind == ExpressionKind.Leaf { return spells(source, binding.token, name); }
+    if binding.kind == ExpressionKind.Leaf { return if spells(source, binding.token, name) { index } else { -1 }; }
     if binding.kind == ExpressionKind.BindingDefault {
-        return binding_contains(source, expressions, binding.left, name);
+        return binding_leaf_index(source, expressions, binding.left, name);
     }
     var next = binding.left;
     while next >= 0 {
         let item .= expressions[next];
-        if item.left >= 0 && binding_contains(source, expressions, item.left, name) { return true; }
+        if item.left >= 0 {
+            let leaf = binding_leaf_index(source, expressions, item.left, name);
+            if leaf >= 0 { return leaf; }
+        }
         next = item.right;
     }
-    return false;
+    return -1;
 }
 
 recursive fn annotated_binding_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -26176,6 +26185,9 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     if literal != TYPE_UNKNOWN { return literal; }
     if enclosing_local_class(checker, source, token, index) >= 0 { return TYPE_UNKNOWN; }
     let name = module_export_name(checker, source, token);
+    if report && checker.parameter_default.owner == owner {
+        check_default_reference(checker, source, path, token, name);
+    }
     if name.len > 0 && name[0] == '#' && checker.this_class >= 0 && scan_spells(source, token.end, "in") {
         let parent = checker.this_class;
         for &member in declarations[parent + 1..parent + 1 + declarations[parent].class_member_count] {
@@ -26865,7 +26877,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 } else { Span { start: start, end: end } };
                 check_pattern_expressions(checker, source, path, declarations, expressions, owner, parameter.binding,
                                           annotation, annotation.start == annotation.end && parameter.default_value < 0 &&
-                                          position >= array_context.parameters && position >= callback_context.end - callback_context.start);
+                                          position >= array_context.parameters && position >= callback_context.end - callback_context.start,
+                                          next, index);
                 check_object_binding_properties(checker, source, path, declarations, expressions, parameter.binding, annotation);
             }
             let rest_context = parameter.rest && (contextual_start >= 0 || array_context.parameters > 0 ||
@@ -26896,8 +26909,15 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                       parameter.alternate, parameter.optional);
             }
             if parameter.default_value >= 0 {
+                let saved_default = checker.parameter_default;
+                checker.parameter_default = ParameterDefault {
+                    owner: owner, arrow: index, parameter: next, value: parameter.default_value,
+                    infer: parameter.left == parameter.alternate && !context,
+                    name: Span { start: parameter.token.start, end: parameter.token.end },
+                };
                 let actual = check_expression(checker, source, path, declarations, expressions,
                                               owner, parameter.default_value, report);
+                checker.parameter_default = saved_default;
                 if report && !context && parameter.binding >= 0 && parameter.left == parameter.alternate &&
                    expressions[parameter.binding].kind == ExpressionKind.Array {
                     check_iterator_operand(checker, source, path, expressions, owner, parameter.default_value, actual,
@@ -27995,15 +28015,24 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
 recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], path: const u8[:],
                                     declarations: const Declaration[:], expressions: const Expression[:],
                                     owner: i64, index: i64, annotation: Span = Span { start: 0, end: 0 },
-                                    inferred_object: bool = false) {
+                                    inferred_object: bool = false, parameter: i64 = -1, arrow: i64 = -1) {
     if index < 0 { return; }
     let pattern = expressions[index];
     if pattern.kind == ExpressionKind.BindingDefault {
-        check_pattern_expressions(checker, source, path, declarations, expressions, owner, pattern.left, annotation);
+        check_pattern_expressions(checker, source, path, declarations, expressions, owner, pattern.left, annotation, false, parameter, arrow);
+        let saved_default = checker.parameter_default;
+        if parameter >= 0 {
+            let key = expressions[pattern.left].token;
+            checker.parameter_default = ParameterDefault {
+                owner: owner, arrow: arrow, parameter: parameter, value: pattern.right,
+                name: Span { start: key.start, end: key.end }, infer: annotation.start == annotation.end,
+            };
+        }
         let types = ContextualTypeArguments { assignment_target: pattern.left, assignment_value: pattern.right };
         let actual = check_expression(checker, source, path, declarations, expressions, owner, pattern.right, true,
                                       annotation, EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 },
                                       Span { start: 0, end: 0 }, types);
+        checker.parameter_default = saved_default;
         if annotation.start < annotation.end && actual != TYPE_UNKNOWN {
             let expected = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
             if expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
@@ -28032,7 +28061,7 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
                     child = Span { start: first, end: last };
                 }
             }
-            check_pattern_expressions(checker, source, path, declarations, expressions, owner, item.left, child);
+            check_pattern_expressions(checker, source, path, declarations, expressions, owner, item.left, child, false, parameter, arrow);
             position += 1;
             next = item.right;
         }
@@ -54953,7 +54982,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 }
                 check_pattern_expressions(checker, source, input_path, declarations, expressions, index, parameter.binding,
                                           Span { start: parameter.type_start, end: parameter.type_end },
-                                          parameter.type_start == parameter.type_end && parameter.default_value < 0);
+                                          parameter.type_start == parameter.type_end && parameter.default_value < 0, parameter_index);
                 check_object_binding_properties(checker, source, input_path, declarations, expressions, parameter.binding,
                                                 Span { start: parameter.type_start, end: parameter.type_end });
                 if parameter.default_value >= 0 && parameter.type_start < parameter.type_end {
@@ -54985,8 +55014,14 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     if (checker.no_implicit_any || checker.typescript) && parameter.binding >= 0 && parameter.type_start == parameter.type_end {
                         check_implicit_binding_elements(checker, source, input_path, expressions, parameter.binding, parameter.default_value);
                     }
+                    checker.parameter_default = ParameterDefault {
+                        owner: index, parameter: parameter_index, value: parameter.default_value,
+                        infer: parameter.type_start == parameter.type_end,
+                        name: Span { start: parameter.name.start, end: parameter.name.end },
+                    };
                     let actual = check_expression(checker, source, input_path, declarations, expressions,
                                                   index, parameter.default_value, true);
+                    checker.parameter_default = ParameterDefault {};
                     if parameter.binding >= 0 && parameter.type_start == parameter.type_end &&
                        expressions[parameter.binding].kind == ExpressionKind.Array {
                         check_iterator_operand(checker, source, input_path, expressions, index, parameter.default_value,
