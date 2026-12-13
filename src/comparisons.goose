@@ -317,9 +317,135 @@ fn incompatible_primitive_operator(a: u8, b: u8, relational: bool) -> bool {
     return a != b || (a != TYPE_NUMBER && a != TYPE_BIGINT);
 }
 
+fn narrow_declared_enum(checker: Checker&, source: const u8[:], function: const Declaration&,
+                        expressions: const Expression[:], target: i64, other: i64, equal: bool) -> bool {
+    let owner = checker.type_owner;
+    let input .= expressions[target];
+    let test .= expressions[other];
+    if owner < 0 || input.kind != ExpressionKind.Leaf || input.token.kind != TokenKind.Identifier { return false; }
+    let property = test.kind == ExpressionKind.Property || test.kind == ExpressionKind.Element;
+    if !property && (test.kind != ExpressionKind.Leaf ||
+       (test.token.kind != TokenKind.Number && test.token.kind != TokenKind.String)) { return false; }
+    let slot = flow_slot(checker, source, function, expressions, target);
+    if slot < 0 || (slot >= checker.locals.len && slot < checker.locals.len + checker.parameters.len &&
+                    checker.parameters[slot - checker.locals.len].optional) { return false; }
+    let annotation = literal_reference_annotation(checker, source, owner, target);
+    let declared = enum_annotation_reference(checker, source, annotation);
+    let definition = get(checker.enum_definitions, declared.origin);
+    if definition == null || definition.members.end - definition.members.start > 63 { return false; }
+    let current = enum_flow_reference(checker, source, owner, target, declared, slot, checker.flow_facts[slot].value, 6);
+    let item = if property { enum_member_reference(checker, source, expressions, owner, other) } else { EnumReference {} };
+    if property && (!item.found || item.reverse || declared.origin != item.origin) { return false; }
+    var literal = Diagnostics {};
+    if !property && !comparison_token(source, test.token, literal) { return false; }
+    var remaining = 0;
+    for i in definition.members.start..definition.members.end {
+        if !accepts_enum_member(checker, source, current, i) { continue; }
+        let value = checker.enum_values[i].value;
+        var matches = item.member == i;
+        if property {
+            matches = matches || (value.known && item.value.known && equal_enum_constants(checker, value, item.value));
+        } else {
+            if !value.known { return false; }
+            var display = Diagnostics {};
+            emit_enum_constant(value, checker.enum_text, display.text);
+            matches = display.text == literal.text;
+        }
+        if matches == equal { remaining |= (1 as i64) << (i - definition.members.start); }
+    }
+    narrow_enum_remainder(checker, source, function, expressions, target, remaining, 0);
+    return true;
+}
+
+fn comparison_enum(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> EnumReference {
+    let value .= checker.expressions[index];
+    if value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element {
+        let member = enum_member_reference(checker, source, checker.expressions, owner, index);
+        if member.found && !member.reverse { return member; }
+    } else if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier &&
+              literal_type(source, value.token) == TYPE_UNKNOWN {
+        return assigned_enum_reference(checker, source, owner, index);
+    }
+    return EnumReference {};
+}
+
+fn append_comparison_enum(checker: Checker&, source: const u8[:], definition: EnumDefinition,
+                          item: EnumReference, precise: bool, output: u8[>..]&) {
+    if precise && item.found && definition.members.end - definition.members.start > 1 {
+        append_enum_choice(checker, definition, item.member, output);
+    } else if precise && item.joined != 0 && item.joined != enum_member_mask(definition.members) {
+        for i in definition.members.start..definition.members.end {
+            if !accepts_enum_member(checker, source, item, i) { continue; }
+            if output.len > 0 { output.append(" | "); }
+            append_enum_choice(checker, definition, i, output);
+        }
+    } else if precise && item.choices.start < item.choices.end {
+        append_enum_union(checker, source, definition, item, output);
+    } else {
+        append_enum_display(checker, definition, false, output);
+    }
+}
+
+fn compare_enum_operands(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         expression: const Expression&, left: u8, right: u8) -> bool {
+    let first = ungroup(checker.expressions, expression.left);
+    let second = ungroup(checker.expressions, expression.right);
+    let a = comparison_enum(checker, source, owner, first);
+    let b = comparison_enum(checker, source, owner, second);
+    if a.origin < 0 && b.origin < 0 { return false; }
+    let primary = if a.origin >= 0 { a } else { b };
+    let definition = get(checker.enum_definitions, primary.origin);
+    if definition == null { return false; }
+    var lhs = Diagnostics {};
+    var rhs = Diagnostics {};
+    if a.origin >= 0 && b.origin >= 0 {
+        let other = get(checker.enum_definitions, b.origin);
+        if other == null { return false; }
+        if a.origin == b.origin {
+            for i in definition.members.start..definition.members.end {
+                if accepts_enum_member(checker, source, a, i) && accepts_enum_member(checker, source, b, i) { return true; }
+            }
+        } else if checker.published_sources[definition.name.start..definition.name.end] ==
+                  checker.published_sources[other.name.start..other.name.end] {
+            return false;
+        }
+        append_comparison_enum(checker, source, definition, a, a.origin == b.origin, lhs.text);
+        append_comparison_enum(checker, source, other, b, a.origin == b.origin, rhs.text);
+    } else {
+        let other = if a.origin >= 0 { second } else { first };
+        let types = if a.origin >= 0 { right } else { left };
+        let precise = (left & right) != 0;
+        var literal = Diagnostics {};
+        if precise {
+            if !comparison_literal(checker, source, owner, other, Span { start: 0, end: 0 }, literal) { return true; }
+            for i in definition.members.start..definition.members.end {
+                if !accepts_enum_member(checker, source, primary, i) { continue; }
+                let value = checker.enum_values[i].value;
+                if !value.known { return true; }
+                var display = Diagnostics {};
+                emit_enum_constant(value, checker.enum_text, display.text);
+                if display.text == literal.text { return true; }
+            }
+        } else { append_type(literal, types); }
+        if a.origin >= 0 {
+            append_comparison_enum(checker, source, definition, primary, precise, lhs.text);
+            rhs.text.append(literal.text);
+        } else {
+            lhs.text.append(literal.text);
+            append_comparison_enum(checker, source, definition, primary, precise, rhs.text);
+        }
+    }
+    seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
+    report_disjoint_comparison(checker.diagnostics, path, checker.position, lhs.text, rhs.text);
+    checker.failed = true;
+    return true;
+}
+
 fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           expression: const Expression&, left: u8, right: u8) {
     let allowed = TYPE_NUMBER | TYPE_BOOLEAN | TYPE_STRING | TYPE_BIGINT;
+    if checker.has_enum_bindings && left != TYPE_UNKNOWN && right != TYPE_UNKNOWN &&
+       ((left | right) & ~allowed) == 0 && compare_enum_operands(checker, source, path, owner, expression, left, right) { return; }
     if (left & allowed) != 0 && (right & allowed) != 0 && (left & right) == 0 &&
        ((left | right) & ~(allowed | TYPE_NULLISH)) == 0 {
         incompatible_operands(checker, source, path, owner, expression, left, right, true);

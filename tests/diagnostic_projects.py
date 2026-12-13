@@ -3273,6 +3273,28 @@ function check(state: unknown, final: Final) {
     }
 }
 """),
+    "enum_comparisons_and_guards": strict_project("""\
+enum Signal { Red, Green, Blue = 4 }
+enum Color { Red, Green }
+type Primary = Signal.Red | Signal.Green;
+function check(value: Signal, primary: Primary) {
+    value === Color.Red;
+    value === Signal.Green;
+    value === 2;
+    value === 4;
+    primary === Signal.Blue;
+    if (value !== Signal.Blue) value === Signal.Blue;
+    if (value === Signal.Red || value !== Signal.Green) value === Signal.Green;
+}
+"""),
+    "string_enum_comparisons": strict_project("""\
+enum Level { High = "high", Low = "low" }
+function check(level: Level) {
+    if (level === "high") return level === Level.Low;
+    if (level === "medium") return true;
+    return level === Level.High;
+}
+"""),
     "enum_overload_selection": strict_project("""\
 enum Choice { Yes, No, Maybe }
 declare function read(x: Choice.Yes): string;

@@ -12908,7 +12908,8 @@ fn narrow_enum_alternatives(checker: Checker&, source: const u8[:], function: co
             checker.binary_chain.push(test.left);
             continue;
         }
-        if !spells(source, test.token, if truthy { "===" } else { "!==" }) { break; }
+        if !spells(source, test.token, "===") && !spells(source, test.token, "!==") { break; }
+        let equal = (source[test.token.start] == '=') == truthy;
         var target = ungroup(expressions, test.left);
         var other = ungroup(expressions, test.right);
         if expressions[other].kind == ExpressionKind.Leaf {
@@ -12922,7 +12923,9 @@ fn narrow_enum_alternatives(checker: Checker&, source: const u8[:], function: co
         let item = enum_member_reference(checker, source, expressions, checker.type_owner, other);
         if !item.found || item.reverse || item.value.types == TYPE_UNKNOWN { break; }
         let initial = checker.flow_facts[slot];
-        narrow_reference(checker, source, function, expressions, target, item.value.types, false, -1, false, -1, other as i32);
+        if equal {
+            narrow_reference(checker, source, function, expressions, target, item.value.types, false, -1, false, -1, other as i32);
+        } else if !narrow_declared_enum(checker, source, function, expressions, target, other, false) { break; }
         let fact = checker.flow_facts[slot];
         write_flow(checker, slot, initial);
         combined = if selected < 0 { fact } else { join_fact(checker, combined, fact) };
@@ -14041,6 +14044,10 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 }
             } else if structural {
                 narrow_reference(checker, source, function, expressions, target, TYPE_ALL, true);
+            } else if strict && checker.has_enum_bindings &&
+                      (narrow_declared_enum(checker, source, function, expressions, target, compared, equal == truthy) ||
+                       narrow_declared_enum(checker, source, function, expressions, compared, target, equal == truthy)) {
+                return;
             } else if equal == truthy {
                 if other.kind == ExpressionKind.Leaf && literal_type(source, other.token) != TYPE_UNKNOWN {
                     narrow_reference(checker, source, function, expressions, target, literal_type(source, other.token),
@@ -16241,6 +16248,11 @@ fn enum_choice(checker: Checker&, source: const u8[:], i: i64) -> i64 {
 }
 
 fn accepts_enum_member(checker: Checker&, source: const u8[:], expected: EnumReference, member: i64) -> bool {
+    if expected.joined != 0 {
+        let definition = get(checker.enum_definitions, expected.origin);
+        if definition == null || member < definition.members.start || member >= definition.members.end { return false; }
+        return (expected.joined & ((1 as i64) << (member - definition.members.start))) != 0;
+    }
     if !expected.found && expected.choices.start == expected.choices.end { return true; }
     let value = checker.enum_values[member].value;
     if expected.found {
