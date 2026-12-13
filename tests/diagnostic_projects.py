@@ -3133,6 +3133,25 @@ pair.arg\\u0031;
 pair.arg2;
 pair.#id;
 """),
+    "class_destructuring_visibility": strict_project("""\
+class RecordBase {
+    private id = 1;
+    protected state = 0;
+    private static key = "id";
+    read() { const { id, state } = this; }
+}
+class Derived extends RecordBase {
+    read() { const { id, state } = this; }
+}
+const field = "id";
+let record = new RecordBase();
+const { [field]: value, state, missing } = record;
+const { key } = RecordBase;
+function read({ id, state }: RecordBase) {}
+const getId = ({ "id": id }: RecordBase) => id;
+let result = 0;
+([{ record: { [field]: result } }] = [{ record: new RecordBase() }]);
+"""),
     "class_member_visibility": strict_project("""\
 class Base {
     constructor(private key: string) {}

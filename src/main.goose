@@ -27728,7 +27728,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                           annotation, annotation.start == annotation.end && parameter.default_value < 0 &&
                                           position >= array_context.parameters && position >= callback_context.end - callback_context.start,
                                           next, index);
-                check_object_binding_properties(checker, source, path, declarations, expressions, parameter.binding, annotation);
+                check_object_binding_properties(checker, source, path, declarations, expressions, owner, parameter.binding, annotation);
             }
             let rest_context = parameter.rest && (contextual_start >= 0 || array_context.parameters > 0 ||
                                                    callback_context.start >= 0);
@@ -28948,14 +28948,15 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
 
 recursive fn check_object_binding_properties(checker: Checker&, source: const u8[:], path: const u8[:],
                                             declarations: const Declaration[:], expressions: const Expression[:],
-                                            pattern: i64, annotation: Span) {
+                                            owner: i64, pattern: i64, annotation: Span) {
     if pattern < 0 || annotation.start >= annotation.end { return; }
     let object .= expressions[pattern];
     if object.kind == ExpressionKind.BindingDefault {
-        check_object_binding_properties(checker, source, path, declarations, expressions, object.left, annotation);
+        check_object_binding_properties(checker, source, path, declarations, expressions, owner, object.left, annotation);
         return;
     }
     if object.kind != ExpressionKind.Object { return; }
+    check_class_pattern(checker, source, path, owner, object, -1, annotation);
     var next = object.left;
     while next >= 0 {
         let item .= expressions[next];
@@ -28968,7 +28969,7 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
         if expressions[binding].kind == ExpressionKind.BindingDefault { binding = expressions[binding].left; }
         if expressions[binding].kind == ExpressionKind.Object {
             let first, last = property_annotation(checker, source, declarations, token, annotation.start, annotation.end);
-            check_object_binding_properties(checker, source, path, declarations, expressions, binding,
+            check_object_binding_properties(checker, source, path, declarations, expressions, owner, binding,
                                              Span { start: first, end: last });
         }
     }
@@ -30677,6 +30678,9 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
         var literal = if initializer >= 0 { iteration_expression(expressions, initializer) }
                       else { Expression { kind: ExpressionKind.Leaf, token: target.token } };
         if checker.track_reads { record_pattern_reads(checker, source, owner, target, initializer); }
+        if target.kind == ExpressionKind.Object {
+            check_class_pattern(checker, source, path, owner, target, initializer, annotation);
+        }
         let length = if target.kind == ExpressionKind.Array && initializer >= 0 {
             check_tuple_pattern(checker, source, path, owner, assignment_operand(expressions, destination), initializer, annotation)
         } else { -1 };
@@ -57012,7 +57016,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 check_pattern_expressions(checker, source, input_path, declarations, expressions, index, parameter.binding,
                                           Span { start: parameter.type_start, end: parameter.type_end },
                                           parameter.type_start == parameter.type_end && parameter.default_value < 0, parameter_index);
-                check_object_binding_properties(checker, source, input_path, declarations, expressions, parameter.binding,
+                check_object_binding_properties(checker, source, input_path, declarations, expressions, index, parameter.binding,
                                                 Span { start: parameter.type_start, end: parameter.type_end });
                 if parameter.default_value >= 0 && parameter.type_start < parameter.type_end {
                     let expected = checker.parameter_types[parameter_index];

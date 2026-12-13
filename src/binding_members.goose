@@ -104,6 +104,64 @@ fn binding_input_is_any(checker: Checker&, source: const u8[:], owner: i64, inpu
     return start < end && untyped_annotation(checker, source, start, end, false);
 }
 
+fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       pattern: const Expression&, input: i64, annotation: Span) {
+    if !checker.has_class_binding || pattern.left < 0 || owner < 0 { return; }
+    let expressions = checker.expressions;
+    var origin = -1;
+    var static = false;
+    if annotation.start < annotation.end {
+        let annotated, _ = class_annotation_origin(checker, source, annotation.start, annotation.end);
+        origin = annotated;
+    } else if input >= 0 {
+        let index = ungroup(expressions, input);
+        let receiver .= expressions[index];
+        if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this") {
+            let parent = class_this_owner(checker, source, expressions, owner);
+            if parent < 0 { return; }
+            origin = checker.declaration_base + parent;
+            static = checker.declarations[owner].static_member;
+        } else {
+            origin = class_value_origin(checker, source, expressions, owner, index);
+            static = origin >= 0;
+            if !static {
+                var context = annotation;
+                let instance, _ = class_instance_origin(checker, source, expressions, owner, index, context, false, true);
+                origin = instance;
+            }
+        }
+    }
+    if origin < 0 || !checker.all_declarations[origin].class_declaration ||
+       checker.all_declarations[origin].anonymous || !contains(checker.class_heritage, origin) { return; }
+    var next = pattern.left;
+    while next >= 0 {
+        let item .= expressions[next];
+        next = item.right;
+        if item.left < 0 || spells(source, item.token, "...") { continue; }
+        let name = if item.alternate >= 0 { computed_context_name(checker, source, expressions, owner, item.alternate) }
+                   else { object_member_name(source, item.token) };
+        if name.len == 0 || object_prototype_property(name) { continue; }
+        collect_class_members(checker, origin);
+        var found = false;
+        for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if member.static_member != static || (member.name != name && !escaped_member_match(member.name, name)) { continue; }
+            if member.visibility != 0 {
+                check_member_visibility(checker, source, path, item.token, owner, origin, member, false);
+            }
+            found = true;
+            break;
+        }
+        if found || static || !checker.class_members_complete || checker.all_declarations[origin].generic_count != 0 { continue; }
+        if checker.has_class_indexes {
+            let _, covered = class_index_type(checker, source, origin, static, TYPE_STRING, name);
+            if covered { continue; }
+        }
+        seek_diagnostic(checker, source, item.token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, class_display_name(checker, origin));
+        checker.failed = true;
+    }
+}
+
 fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              pattern: i64, input: i64, context: Span) {
     let expressions = checker.expressions;
@@ -156,6 +214,7 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
         let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
         annotation = Span { start: first, end: last };
         if first == last {
+            check_class_pattern(checker, source, path, owner, expressions[pattern], input, annotation);
             let value, named, frozen = const_literal_source(checker, source, expressions, owner, input);
             check_literal_binding(checker, source, path, owner, pattern, value, !named, frozen, kind != ExpressionKind.Satisfies, 16);
             return;
@@ -166,7 +225,7 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
             if single.start < single.end { annotation = single; }
         }
     }
-    check_object_binding_properties(checker, source, path, checker.declarations, expressions, pattern, annotation);
+    check_object_binding_properties(checker, source, path, checker.declarations, expressions, owner, pattern, annotation);
 }
 
 // For a fresh literal the binding pattern supplies an implied object type.
