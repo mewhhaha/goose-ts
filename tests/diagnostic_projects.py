@@ -144,6 +144,28 @@ const call = String(1) as const;
 const unknownName = missing.prop as const;
 """
     ),
+    "array_binding_sources": strict_project(
+        """\
+function invalid([item]: number, []: void, [head]: { value: string }) {}
+declare function ambient([raw]: unknown, [id]: number | null): void;
+type Handler = ([value]: boolean, { other }: undefined) => void;
+for (const [missing] of [{ value: 1 }]) {}
+for (const { missing } of [{ value: 1 }]) {}
+for (const { field } of [undefined]) {}
+for (const { fallback = 1 } of [{}]) {}
+let optional: number;
+for ({ optional = 0 } of [{}]) {}
+const empty = {};
+for (const { absent = 1 } of [empty]) {}
+const arrow = ([bad]: string | null) => bad;
+const []: {} = {};
+const {}: undefined = 1;
+(([]) => 0)({});
+(({}) => 0)(undefined);
+for (const [,] of []) {}
+for (const [] of []) {}
+"""
+    ),
     "computed_binding_index_signatures": strict_project(
         """\
 let key = "name";

@@ -183,14 +183,82 @@ fn check_empty_binding(checker: Checker&, source: const u8[:], path: const u8[:]
     }
 }
 
+fn check_array_binding_annotation(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  offset: i64, annotation: Span, ambient: bool = false) {
+    if (checker.libraries & LIB_ITERABLE) == 0 || annotation.start >= annotation.end { return; }
+    let nodes = checker.type_members;
+    let head .= nodes[annotation.start];
+    var types = resolve_annotation(checker, source, checker.declarations, nodes, annotation.start, annotation.end);
+    if ambient && types != TYPE_UNKNOWN && checker.strict_null_checks {
+        types &= ~(TYPE_NULLISH | TYPE_VOID);
+        if types == TYPE_UNKNOWN { types = TYPE_NEVER; }
+    }
+    var invalid = (types & ~(TYPE_STRING | TYPE_NULLISH)) != 0 ||
+                  (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
+    if head.kind == TypeSyntaxKind.Object && head.end == annotation.end && head.base_end == head.end {
+        var index = annotation.start + 1;
+        while index < annotation.end {
+            if iterator_member(checker, source, nodes[index]) { return; }
+            index = nodes[index].end;
+        }
+        invalid = true;
+    } else if annotation.start + 1 == annotation.end && head.kind == TypeSyntaxKind.Name {
+        let name = source[head.token.start..head.token.end];
+        invalid = invalid || contains_sorted_name("Boolean Number Object Symbol object symbol unknown", name);
+    } else if checker.strict_null_checks && !ambient {
+        let part = nonnull_union_constituent(checker, source, annotation);
+        if part.start < part.end && !untyped_annotation(checker, source, part.start, part.end, false) { invalid = true; }
+    }
+    if !invalid { return; }
+    var display = Diagnostics {};
+    if types != TYPE_UNKNOWN && (ambient || literal_type(source, head.token) == TYPE_UNKNOWN) { append_type(display, types); }
+    else if head.kind == TypeSyntaxKind.Name && annotation.start + 1 == annotation.end && types == TYPE_UNKNOWN {
+        if ambient && spells(source, head.token, "unknown") { display.text.append("{}"); }
+        else { append_token(source, head.token, display.text); }
+    } else if !append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display) { return; }
+    seek_diagnostic(checker, source, offset);
+    report_non_iterable(checker.diagnostics, path, checker.position, display.text, false);
+    checker.failed = true;
+}
+
+fn check_undefined_pattern(checker: Checker&, source: const u8[:], path: const u8[:], pattern: i64) {
+    let expressions = checker.expressions;
+    let target .= expressions[pattern];
+    if target.kind == ExpressionKind.Array {
+        if (checker.libraries & LIB_ITERABLE) == 0 { return; }
+        seek_diagnostic(checker, source, target.token.start);
+        report_non_iterable(checker.diagnostics, path, checker.position, "undefined", false);
+        checker.failed = true;
+    } else if target.kind == ExpressionKind.Object {
+        var index = target.left;
+        if index < 0 { check_empty_binding(checker, source, path, target.token.start, TYPE_UNDEFINED, false); }
+        while index >= 0 {
+            let part .= expressions[index];
+            let key = binding_key_token(expressions, part);
+            if key.kind != TokenKind.End && !spells(source, key, "...") {
+                missing_binding_member(checker, source, path, key, "undefined");
+            }
+            index = part.right;
+        }
+    }
+}
+
 fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                             pattern: i64, input: i64, context: Span) {
+                             pattern: i64, input: i64, context: Span, argument: bool = false) {
     let expressions = checker.expressions;
     if pattern < 0 { return; }
     let array = expressions[pattern].kind == ExpressionKind.Array;
     if !array && expressions[pattern].kind != ExpressionKind.Object { return; }
+    if array && context.start < context.end {
+        check_array_binding_annotation(checker, source, path, expressions[pattern].token.start, context);
+    }
     // An empty binding still requires an object-coercible initializer.
     if expressions[pattern].left < 0 && input >= 0 {
+        if !array && context.start < context.end {
+            let types = resolve_annotation(checker, source, checker.declarations, checker.type_members, context.start, context.end);
+            check_empty_binding(checker, source, path, expressions[pattern].token.start, types, annotation_is_unknown(checker, source, context));
+            return;
+        }
         if binding_input_is_any(checker, source, owner, input) { return; }
         let types = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
         let unknown = expression_has_unknown_type(checker, source, checker.declarations, expressions, owner, input) ||
@@ -233,7 +301,8 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
         if first == last {
             check_class_pattern(checker, source, path, owner, expressions[pattern], input, annotation);
             let value, named, frozen = const_literal_source(checker, source, expressions, owner, input);
-            check_literal_binding(checker, source, path, owner, pattern, value, !named, frozen, kind != ExpressionKind.Satisfies, 16);
+            check_literal_binding(checker, source, path, owner, pattern, value, !named && !argument,
+                                  frozen, !argument && kind != ExpressionKind.Satisfies, 16);
             return;
         }
         if narrowed && annotation_is_unknown(checker, source, annotation) { return; }
@@ -435,7 +504,7 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
         if item.left < 0 || spells(source, item.token, "...") { continue; }
         let key = binding_key_token(expressions, item);
         if key.kind == TokenKind.End {
-            if !fresh || expressions[item.left].kind != ExpressionKind.BindingDefault {
+            if !fresh || !assignment_default(source, expressions[item.left]) {
                 check_computed_binding(checker, source, path, owner, item, Span { start: 0, end: 0 }, input, frozen);
             }
             continue;
@@ -451,7 +520,7 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
         let field = binding_source_property(checker, source, owner, input, name);
         let binding .= expressions[item.left];
         if field < 0 {
-            if (fresh && binding.kind == ExpressionKind.BindingDefault) || object_prototype_property(name) { continue; }
+            if (fresh && assignment_default(source, binding)) || object_prototype_property(name) { continue; }
             var display = Diagnostics {};
             if !append_binding_source(checker, source, owner, input, frozen, display) { return; }
             missing_binding_member(checker, source, path, key, display.text);
@@ -556,6 +625,10 @@ recursive fn check_signature_elements(checker: Checker&, source: const u8[:], pa
 fn check_signature_pattern(checker: Checker&, source: const u8[:], path: const u8[:], start: i64, index: i64) {
     let members = checker.type_members;
     let parameter .= members[index];
+    let annotation = Span { start: index + 1, end: parameter.end };
+    if source[parameter.token.start] == '[' {
+        check_array_binding_annotation(checker, source, path, parameter.token.start, annotation);
+    }
     var parser = Parser { current: parameter.token, list_keyword: parameter.token };
     let pattern = signature_pattern(parser, source, parameter.token);
     if pattern < 0 { return; }
@@ -569,4 +642,22 @@ fn check_signature_pattern(checker: Checker&, source: const u8[:], path: const u
     let implicit = checker.no_implicit_any && index + 1 < parameter.end && members[index + 1].kind == TypeSyntaxKind.ImplicitAny &&
                    !all_unused_renames(source, parser.expressions, pattern, scope);
     check_signature_elements(checker, source, path, parser.expressions, pattern, scope, implicit);
+    if annotation.start >= annotation.end { return; }
+    if parser.expressions[pattern].kind == ExpressionKind.Array && members[annotation.start].kind == TypeSyntaxKind.Tuple {
+        let length = fixed_tuple_length(members, annotation);
+        var display = Diagnostics {};
+        if length >= 0 && append_tuple_diagnostic(checker, source, annotation, display) {
+            report_tuple_pattern_bounds(checker, source, path, parser.expressions, parser.expressions[pattern].left, length, display);
+        }
+    }
+    if parser.expressions[pattern].kind == ExpressionKind.Object {
+        var element = parser.expressions[pattern].left;
+        while element >= 0 {
+            let member .= parser.expressions[element];
+            if member.alternate < 0 && !spells(source, member.token, "...") {
+                check_binding_member(checker, source, path, annotation, member.token);
+            }
+            element = member.right;
+        }
+    }
 }

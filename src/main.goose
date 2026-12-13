@@ -22038,6 +22038,26 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
+        if report && callee.kind == ExpressionKind.Arrow && arrow_parameter_index >= 0 && !call.spread_arguments {
+            let formal .= expressions[arrow_parameter_index];
+            if formal.binding >= 0 && formal.left == formal.alternate && formal.default_value < 0 && !formal.rest {
+                let pattern .= expressions[formal.binding];
+                if pattern.kind == ExpressionKind.Object {
+                    check_binding_initializer(checker, source, path, owner, formal.binding, argument.left, Span { start: 0, end: 0 }, true);
+                } else if pattern.kind == ExpressionKind.Array && (checker.libraries & LIB_ITERABLE) != 0 {
+                    let input = ungroup(expressions, argument.left);
+                    var display = Diagnostics {};
+                    let primitive = actual != TYPE_UNKNOWN && actual != TYPE_STRING;
+                    if primitive { append_type(display, actual); }
+                    if primitive || (expressions[input].kind == ExpressionKind.Object &&
+                                     append_collection_source(checker, source, input, display)) {
+                        seek_diagnostic(checker, source, pattern.token.start);
+                        report_non_iterable(checker.diagnostics, path, checker.position, display.text, false);
+                        checker.failed = true;
+                    }
+                }
+            }
+        }
         if report && call.spread_arguments && spells(source, argument.token, "...") {
             check_iterator_operand(checker, source, path, expressions, owner, argument.left, actual, IterationKind.Spread);
         }
@@ -30355,7 +30375,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                parameter.left == parameter.alternate && parameter.default_value < 0 &&
                !local_setter_has_getter(checker, source, index) {
                 if parameter.binding >= 0 {
-                    check_implicit_binding_elements(checker, source, path, expressions, parameter.binding);
+                    // Immediately invoked functions infer bindings from the supplied arguments.
+                    if checker.immediate_function_expression != index {
+                        check_implicit_binding_elements(checker, source, path, expressions, parameter.binding);
+                    }
                 } else {
                     seek_diagnostic(checker, source, parameter.parameter_start);
                     report_implicit_any_parameter(checker.diagnostics, path, checker.position,
@@ -31663,7 +31686,7 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
 
 recursive fn check_object_binding_properties(checker: Checker&, source: const u8[:], path: const u8[:],
                                             declarations: const Declaration[:], expressions: const Expression[:],
-                                            owner: i64, pattern: i64, annotation: Span) {
+                                            owner: i64, pattern: i64, annotation: Span, ambient: bool = false) {
     if pattern < 0 || annotation.start >= annotation.end { return; }
     let object .= expressions[pattern];
     if object.kind == ExpressionKind.BindingDefault {
@@ -31671,6 +31694,7 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
         return;
     }
     if object.kind == ExpressionKind.Array {
+        check_array_binding_annotation(checker, source, path, object.token.start, annotation, ambient);
         var element = object.left;
         var position = 0;
         while element >= 0 {
@@ -31685,6 +31709,11 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
         return;
     }
     if object.kind != ExpressionKind.Object { return; }
+    if ambient {
+        let head = checker.type_members[annotation.start].token;
+        if object.left < 0 || (annotation.start + 1 == annotation.end &&
+           contains_sorted_name("null undefined void", source[head.start..head.end])) { return; }
+    }
     if object.left < 0 {
         let types = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
         check_empty_binding(checker, source, path, object.token.start, types, annotation_is_unknown(checker, source, annotation));
@@ -31701,7 +31730,9 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
             check_computed_binding(checker, source, path, owner, item, annotation, -1);
             continue;
         }
-        check_binding_member(checker, source, path, annotation, token);
+        if ambient && annotation_is_unknown(checker, source, annotation) {
+            if !object_prototype_property(object_member_name(source, token)) { missing_binding_member(checker, source, path, token, "{}"); }
+        } else { check_binding_member(checker, source, path, annotation, token); }
         var binding = item.left;
         if expressions[binding].kind == ExpressionKind.BindingDefault { binding = expressions[binding].left; }
         if expressions[binding].kind == ExpressionKind.Object {
@@ -36186,15 +36217,37 @@ fn check_for_in_pattern(checker: Checker&, source: const u8[:], path: const u8[:
 
 fn check_iteration_pattern(checker: Checker&, source: const u8[:], path: const u8[:],
                            owner: i64, statement: const Statement&, pattern: i64) {
-    if pattern < 0 || checker.expressions[pattern].kind != ExpressionKind.Array ||
-       statement.expression < 0 || (checker.libraries & LIB_ITERABLE) == 0 { return; }
+    if pattern < 0 || statement.expression < 0 || (checker.libraries & LIB_ITERABLE) == 0 { return; }
+    let target .= checker.expressions[pattern];
+    let iterable = iteration_expression(checker.expressions, statement.expression);
+    let empty = iterable.kind == ExpressionKind.Array && iterable.left < 0;
+    if empty && !checker.strict_null_checks {
+        if target.left >= 0 { check_undefined_pattern(checker, source, path, pattern); }
+        return;
+    }
+    if target.kind == ExpressionKind.Object && iterable.kind == ExpressionKind.Array && iterable.left >= 0 {
+        let item .= checker.expressions[iterable.left];
+        if item.right < 0 && item.left >= 0 && !spells(source, item.token, "...") {
+            let input, named, frozen = const_literal_source(checker, source, checker.expressions, owner, item.left);
+            check_literal_binding(checker, source, path, owner, pattern, input, !named, frozen, false, 16);
+        }
+        return;
+    }
+    if target.kind != ExpressionKind.Array { return; }
     let types = iteration_binding_type(checker, source, checker.declarations, checker.expressions, owner, LocalDeclaration {
         name: checker.expressions[pattern].token, type_start: 0, type_end: 0,
         iteration_source: statement.expression, await_iteration: statement.iteration_await != IterationAwait.None,
     });
-    if (types & (TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT | TYPE_VOID)) == 0 { return; }
+    let nullable = types == TYPE_NULL || types == TYPE_UNDEFINED;
     var display = Diagnostics {};
-    append_type(display, types);
+    if !empty && !nullable && (types & (TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT | TYPE_VOID | TYPE_NEVER)) == 0 {
+        if iterable.kind != ExpressionKind.Array || iterable.left < 0 { return; }
+        let item .= checker.expressions[iterable.left];
+        if item.right >= 0 || item.left < 0 || spells(source, item.token, "...") { return; }
+        let input = ungroup(checker.expressions, item.left);
+        if checker.expressions[input].kind != ExpressionKind.Object ||
+           !append_collection_source(checker, source, input, display) { return; }
+    } else { append_type(display, if empty { TYPE_NEVER } else { types }); }
     seek_diagnostic(checker, source, checker.expressions[pattern].token.start);
     report_non_iterable(checker.diagnostics, path, checker.position, display.text, false);
     checker.failed = true;
@@ -61129,7 +61182,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                           Span { start: parameter.type_start, end: parameter.type_end },
                                           parameter.type_start == parameter.type_end && parameter.default_value < 0, parameter_index);
                 check_object_binding_properties(checker, source, input_path, declarations, expressions, index, parameter.binding,
-                                                Span { start: parameter.type_start, end: parameter.type_end });
+                                                Span { start: parameter.type_start, end: parameter.type_end },
+                                                declaration.ambient && !declaration.overload_signature);
                 if parameter.default_value >= 0 && parameter.type_start < parameter.type_end {
                     let expected = checker.parameter_types[parameter_index];
                     let actual = check_expression(checker, source, input_path, declarations, expressions,
