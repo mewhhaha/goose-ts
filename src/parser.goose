@@ -1762,6 +1762,9 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if parenthesized_arrow || function_expression {
             if !spells(source, parser.current, ")") { return -1; }
             advance(parser, source);
+            if head >= 0 && (head != tail || parser.expressions[head].binding >= 0) {
+                check_expression_parameter_names(parser, source, head);
+            }
             if grouped_parameter { recover_syntax(parser, "TS1005: ';' expected."); }
         }
         let start = parser.type_members.len;
@@ -5017,6 +5020,34 @@ fn record_parameter_name(parser: Parser&, source: const u8[:], seen: HashTable<c
         binding.duplicate = true;
     }
     parser.grammar.push(GrammarIssue { start: token.start, code: 2300, first_name: first });
+}
+
+recursive fn record_parameter_binding(parser: Parser&, source: const u8[:],
+                                      seen: HashTable<const u8[:], PropertyBinding>&, pattern: i64) {
+    let binding .= parser.expressions[pattern];
+    if binding.kind == ExpressionKind.Leaf {
+        record_parameter_name(parser, source, seen, binding.token);
+    } else if binding.kind == ExpressionKind.BindingDefault {
+        record_parameter_binding(parser, source, seen, binding.left);
+    } else {
+        var next = binding.left;
+        while next >= 0 {
+            let member .= parser.expressions[next];
+            if member.left >= 0 { record_parameter_binding(parser, source, seen, member.left); }
+            next = member.right;
+        }
+    }
+}
+
+fn check_expression_parameter_names(parser: Parser&, source: const u8[:], first: i64) {
+    var seen = HashTable<const u8[:], PropertyBinding> {};
+    var at = first;
+    while at >= 0 {
+        let parameter .= parser.expressions[at];
+        if parameter.binding < 0 { record_parameter_name(parser, source, seen, parameter.token); }
+        else { record_parameter_binding(parser, source, seen, parameter.binding); }
+        at = parameter.right;
+    }
 }
 
 fn check_parameter_names(parser: Parser&, source: const u8[:], start: i64, end: i64) {

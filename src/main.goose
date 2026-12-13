@@ -53310,6 +53310,17 @@ fn mark_import_cycles(checker: Checker&, source: const u8[:]) {
 
 fn bind_qualified_imports(program: Program&, checker: Checker&, source: const u8[:],
                           qualified: const i64[:]) {
+    if qualified.len > 1 {
+        var seen = HashTable<const u8[:], i64> {};
+        for index in qualified {
+            let name = checker.declarations[index].name;
+            let first: i64 = get_or_insert(seen, source[name.start..name.end], index);
+            if first != index {
+                checker.alias_states[first].duplicate_name = true;
+                checker.alias_states[index].duplicate_name = true;
+            }
+        }
+    }
     var progress = true;
     while progress {
         progress = false;

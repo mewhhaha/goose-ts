@@ -5227,6 +5227,15 @@ const allowed = { private: 1, yield: 2 };
             "mod.ts": "export function yield() {}\n",
         },
     ),
+    "duplicate_expression_parameters": strict_project("""\
+const fn = function (x: string, x: number) {};
+const arrow = <T>(left: T, left: T) => {};
+const pattern = ({ a: x }: { a: number }, [x]: number[]) => {};
+const local = (x: string) => (x: string) => x;
+namespace M { export const key = 0; }
+import k = M.key;
+import k = M.key;
+"""),
     "duplicate_signature_bindings": strict_project("""\
 interface Duplicate<T, T> { name: string; name: string }
 interface More { x: number; x: number; x: string; maybe?: number; maybe: number }
