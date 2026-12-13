@@ -26487,6 +26487,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                         checker.failed = true;
                     }
+                } else if actual != TYPE_UNKNOWN && !(optional && actual == TYPE_UNDEFINED) &&
+                          part.token.start >= declarations[owner].statement_start && part.token.start < member.token.start &&
+                          check_parameter_assignment(checker, source, path, owner, property_context.start, property_context.end,
+                                                     member.left, actual, member.token.start, true) {
+                    incompatible = true;
                 } else if expression.kind == ExpressionKind.Array && !(optional && actual == TYPE_UNDEFINED) &&
                           check_primitive_structure(checker, source, path, owner, property_context, member.left,
                                                     actual, member.token.start, false, true) {

@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "contextual_generic_elements": strict_project(
+        """\
+function invalid<T, U>(): [[T, U]] {
+    return [[undefined, undefined]];
+}
+function defaults<T extends string | null>(): { value: T } {
+    return { value: "fallback" };
+}
+function numbers<T extends number>(): T[] { return [1]; }
+function exact<T extends 1 | 2>(): [T] { return [1]; }
+function valid<T>(value: T): [T, T[]] { return [value, [value]]; }
+function optional<T>(): [T?] { return [undefined]; }
+"""
+    ),
     "readonly_tuple_elaboration": strict_project(
         """\
 declare function pair(input: [number, number]): void;

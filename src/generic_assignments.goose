@@ -5335,10 +5335,15 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
 // instantiation of its type parameter. Keep these diagnostics distinct from
 // ordinary primitive assignments and preserve the type parameter's name.
 fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                              first: i64, last: i64, value: i64, actual: u8, offset: i64) -> bool {
+                              first: i64, last: i64, value: i64, actual: u8, offset: i64, element: bool = false) -> bool {
     if first < 0 || last != first + 1 || (value < 0 && (actual != TYPE_UNDEFINED || !checker.strict_null_checks)) || actual == TYPE_NEVER ||
        (checker.generic_start == checker.generic_end && checker.arrow_scopes.len == 0) { return false; }
-    let parameter = assignment_type_parameter(checker, source, first, last);
+    let node .= checker.type_members[first];
+    // A contextual element of T[] shares its syntax node with the array.
+    let parameter = if element && node.kind == TypeSyntaxKind.Name && node.end > last && !node.keyof &&
+                       node.base_end == last && checker.type_members[last].kind == TypeSyntaxKind.ArraySuffix {
+        index_parameter_binding(checker, source, source[node.token.start..node.token.end])
+    } else { assignment_type_parameter(checker, source, first, last) };
     let index = if value < 0 { -1 } else { ungroup(checker.expressions, value) };
     if index >= 0 && checker.expressions[index].kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN &&
        check_parameter_source(checker, source, path, owner, parameter, first, index, offset) { return true; }
@@ -5388,7 +5393,8 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
             if empty { constraint.text.append("object"); }
         } else {
             var types = TYPE_UNKNOWN;
-            var literal = false;
+            var literals = TYPE_UNKNOWN;
+            var object = false;
             for part in start..formal.base_end {
                 let member .= checker.type_members[part];
                 if member.kind != TypeSyntaxKind.Name || member.end != part + 1 || member.intersection || member.keyof {
@@ -5402,15 +5408,17 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
                 }
                 let primitive = primitive_type(source, member.token);
                 if primitive != TYPE_UNKNOWN { types |= primitive; }
-                else if literal_type(source, member.token) != TYPE_UNKNOWN { literal = true; }
+                else if literal_type(source, member.token) != TYPE_UNKNOWN { literals |= literal_type(source, member.token); }
+                else if spells(source, member.token, "object") { object = true; }
                 else if (actual & TYPE_NULLISH) == 0 && !standard_type(checker.libraries, source[member.token.start..member.token.end]) {
                     return false;
                 }
             }
-            if literal && index >= 0 {
+            if literals != TYPE_UNKNOWN && index >= 0 {
                 let expression .= checker.expressions[index];
-                if expression.kind != ExpressionKind.Leaf || literal_type(source, expression.token) == TYPE_UNKNOWN { return false; }
-                var matched = false;
+                if expression.kind != ExpressionKind.Leaf || (literal_type(source, expression.token) == TYPE_UNKNOWN &&
+                   actual != TYPE_UNDEFINED) { return false; }
+                var matched = (types & actual) != 0;
                 for part in start..formal.base_end {
                     let token = checker.type_members[part].token;
                     if part != start { constraint.text.append(" | "); }
@@ -5419,12 +5427,20 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
                        object_member_name(source, token) == object_member_name(source, expression.token) { matched = true; }
                 }
                 if !matched { constraint.text.clear(); }
-                if (types & actual) == 0 {
-                    if expression.token.kind == TokenKind.String {
-                        if !append_jsx_string_literal(source, expression.token, supplied) { return false; }
-                    } else { append_token(source, expression.token, supplied.text); }
-                }
-            } else if (types & actual) != 0 { append_type(constraint, types); }
+            } else if (types & actual) != 0 {
+                append_type(constraint, types);
+                if object { constraint.text.append(" | object"); }
+            }
+            // A literal constraint preserves the expression's literal type.
+            // Contextually typed members widen unrelated strings and numbers.
+            let preserve = literals != TYPE_UNKNOWN || (types & TYPE_NULLISH) != 0 ||
+                           ((types & TYPE_BOOLEAN) != 0 && types != TYPE_BOOLEAN);
+            if preserve && index >= 0 && (!element || actual == TYPE_BOOLEAN || ((types | literals) & actual) != 0) {
+                let expression .= checker.expressions[index];
+                if expression.kind == ExpressionKind.Leaf && (actual & TYPE_NULLISH) == 0 &&
+                   literal_type(source, expression.token) != TYPE_UNKNOWN &&
+                   !append_assignment_literal(source, expression.token, supplied) { return false; }
+            }
         }
     }
     if supplied.text.len == 0 {
