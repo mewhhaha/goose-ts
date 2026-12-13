@@ -4096,6 +4096,47 @@ const handlers: Methods = {
 """,
         },
     ),
+    "service_factory_callback_result": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Task<A> { [Symbol.iterator](): Generator<never, A, unknown> }
+type Body = { <A, Args extends any[]>(fn: (...args: Args) => Generator<never, A, unknown> | Task<A>): (...args: Args) => Task<A> };
+export declare const trace: Body & { (name: string): Body };
+interface Key<T> extends Task<T> {
+    new (_: never): object;
+    accept(this: void, value: T): T;
+    erase(value: T): any;
+}
+export declare const key: <Self, T>() => (name: string) => Key<T>;
+""",
+            "service.ts": """\
+import { key, trace } from "./api";
+interface Server { url: string }
+export class Owner extends key<Owner, {
+    readonly use: <T>(callback: (server: Server) => T) => T;
+}>()("Owner") {}
+export const make = trace("make")(function* (input: Server) {
+    return Owner.accept({ use: callback => callback(input) });
+});
+export const direct = Owner.accept({ use: callback => callback({ url: "" }) });
+""",
+            "main.ts": """\
+import * as S from "./service";
+function* start() {
+    const owner = yield* S.make({ url: "" });
+    owner.use(s => { const bad: number = s.url; });
+    S.direct.use(s => { const bad: number = s.url; });
+    const local = S.Owner.accept({ use: cb => cb({ url: "" }) });
+    local.use(s => { const bad: number = s.url; });
+    const erased = S.Owner.erase(local);
+    erased.use(s => s.url);
+}
+""",
+        },
+    ),
     "delegated_nested_generator_fields": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

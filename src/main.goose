@@ -1795,6 +1795,8 @@ root struct Checker {
     factory_method_contexts: HashTable<i64, Span>&,
     factory_method_names: HashTable<const u8[:], bool>&,
     factory_result_methods: HashTable<const u8[:], bool>&,
+    // Published callback slot, or -1 minus the declaration index for a constant.
+    factory_result_types: HashTable<i64, DeclaredType>&,
     factory_instance_contexts: HashTable<i64, Span>&,
     factory_instance_bindings: HashTable<i64, Span>&,
     delegated_objects: HashTable<i64, Span>&,
@@ -37220,6 +37222,7 @@ root struct Program {
     factory_method_contexts: HashTable<i64, Span>&,
     factory_method_names: HashTable<const u8[:], bool>&,
     factory_result_methods: HashTable<const u8[:], bool>&,
+    factory_result_types: HashTable<i64, DeclaredType>&,
     factory_instance_contexts: HashTable<i64, Span>&,
     factory_instance_bindings: HashTable<i64, Span>&,
     delegated_objects: HashTable<i64, Span>&,
@@ -42088,6 +42091,16 @@ fn publish_delegated_return(program: Program&, checker: Checker&, file_id: i64, 
     if inferred {
         if declaration.initializer < 0 { return; }
         if member.parameter_start < 0 {
+            if checker.factory_method_contexts.count > 0 && spells(source, declaration.keyword, "const") {
+                let result = factory_method_result(checker, source, index, declaration.initializer);
+                if result >= 0 {
+                    let published = get(program.factory_result_types, result as i64);
+                    if published != null {
+                        let result_type: DeclaredType = published;
+                        insert(program.factory_result_types, -1 - member.value_origin, result_type);
+                    }
+                }
+            }
             if checker.delegation_signatures.len > 0 && spells(source, declaration.keyword, "const") {
                 publish_generator_value(program, checker, source, index, declaration.initializer);
             }
@@ -42112,6 +42125,19 @@ fn publish_delegated_return(program: Program&, checker: Checker&, file_id: i64, 
             checker.type_owner = index;
             let fields = publish_generator_object(program, checker, source, index, callback, program.parsed[file_id].source.start);
             checker.type_owner = previous;
+            if fields.start >= fields.end && checker.factory_method_contexts.count > 0 {
+                var returned = forwarded_arrow_result(checker, expressions, arrow, true);
+                if returned < 0 { returned = successful_generator_return(checker, source, index, arrow); }
+                if returned >= 0 {
+                    open_delegated_callback(checker, expressions, DelegatedValue { owner: index, callback: callback });
+                    let result = factory_method_result(checker, source, index, returned);
+                    checker.arrow_scopes.pop();
+                    if result >= 0 {
+                        checker.import_features[member.value_origin] |= IMPORT_DELEGATE;
+                        insert(program.delegated_return_shapes, member.value_origin, result);
+                    }
+                }
+            }
             if fields.start < fields.end {
                 checker.import_features[member.value_origin] |= IMPORT_DELEGATE;
                 insert(program.delegated_return_shapes, member.value_origin, program.callback_types.len as i32);
@@ -50107,7 +50133,7 @@ fn publish_factory_method_contexts(program: Program&, checker: Checker&, source:
             var returned: i32 = -1;
             if method.returns_input && !instance {
                 let value = publish_binding_parameter(program, checker, source, checker.declarations, offset, annotation, active, bindings);
-                if value.properties.start < value.properties.end || value.array || value.types != TYPE_UNKNOWN {
+                if value.properties.start < value.properties.end || value.array || value.types != TYPE_UNKNOWN || object.start < object.end {
                     let fields = resolve_binding_shape(program.binding_properties[..], value.properties);
                     for &field in program.binding_properties[fields.start..fields.end] {
                         if field.name.start >= 0 && field.parameter.call_types != TYPE_UNKNOWN {
@@ -50115,6 +50141,8 @@ fn publish_factory_method_contexts(program: Program&, checker: Checker&, source:
                         }
                     }
                     returned = program.callback_types.len as i32;
+                    insert(program.factory_result_types, returned as i64,
+                           DeclaredType { file: checker.file_id, owner: origin, syntax: annotation });
                     program.callback_types.push(value);
                 }
             }
@@ -53759,6 +53787,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         value_property_projections: program.value_property_projections[..],
         factory_method_contexts: program.factory_method_contexts,
         factory_method_names: program.factory_method_names, factory_result_methods: program.factory_result_methods,
+        factory_result_types: program.factory_result_types,
         factory_instance_contexts: program.factory_instance_contexts, factory_instance_bindings: program.factory_instance_bindings,
         delegated_objects: program.delegated_objects, delegated_callbacks: program.delegated_callbacks, iterator_argument_sources: program.iterator_argument_sources,
         table_callbacks: program.table_callbacks,
@@ -56478,6 +56507,7 @@ fn main() {
     var program_factory_method_contexts = HashTable<i64, Span> {};
     var program_factory_method_names = HashTable<const u8[:], bool> {};
     var program_factory_result_methods = HashTable<const u8[:], bool> {};
+    var program_factory_result_types = HashTable<i64, DeclaredType> {};
     var program_factory_instance_bindings = HashTable<i64, Span> {};
     var program_factory_instance_contexts = HashTable<i64, Span> {};
     var program_delegated_objects = HashTable<i64, Span> {};
@@ -56565,6 +56595,7 @@ fn main() {
         interface_factory_methods: program_interface_factory_methods,
         factory_method_contexts: program_factory_method_contexts,
         factory_method_names: program_factory_method_names, factory_result_methods: program_factory_result_methods,
+        factory_result_types: program_factory_result_types,
         factory_instance_contexts: program_factory_instance_contexts, factory_instance_bindings: program_factory_instance_bindings,
         delegated_objects: program_delegated_objects, delegated_callbacks: program_delegated_callbacks, iterator_argument_sources: program_iterator_argument_sources,
         table_callbacks: program_table_callbacks,

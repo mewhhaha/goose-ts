@@ -1004,6 +1004,10 @@ fn imported_declared_value(checker: Checker&, source: const u8[:], owner: i64, e
     let file = declaration_source_index(checker, origin);
     if file < 0 { return DeclaredType {}; }
     let declaration .= checker.all_declarations[origin];
+    if !called && !declaration.function_declaration && declaration.type_start == declaration.type_end {
+        let factory = get(checker.factory_result_types, -1 - origin);
+        if factory != null { return factory; }
+    }
     if declaration.function_declaration != called || declaration.class_declaration || declaration.generator ||
        declaration.generic_count > 0 || declaration.type_start >= declaration.type_end { return DeclaredType {}; }
     return DeclaredType { file: file, syntax: Span { start: declaration.type_start, end: declaration.type_end },
@@ -1469,6 +1473,19 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
                                   owner: checker.declaration_base + value.owner };
         }
         let operand = ungroup(expressions, node.left);
+        let operation .= expressions[operand];
+        if checker.factory_result_types.count > 0 && operation.kind == ExpressionKind.Call &&
+           !operation.construct && !operation.optional && !operation.spread_arguments && operation.type_arguments == 0 {
+            let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, operation.left);
+            if member.has_value && member.parameter_start >= 0 && operation.alternate >= member.minimum_arguments &&
+               (member.rest_parameter || operation.alternate <= member.parameter_end - member.parameter_start) {
+                let slot = get(checker.delegated_return_shapes, member.value_origin);
+                if slot != null {
+                    let result = get(checker.factory_result_types, slot as i64);
+                    if result != null { return result; }
+                }
+            }
+        }
         let imported = imported_declared_value(checker, source, owner, operand, false);
         let iterator = if imported.file >= 0 { imported }
                        else { declared_value_type(checker, source, owner, operand, remaining - 1) };
@@ -1553,6 +1570,13 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
     if node.kind == ExpressionKind.Property || node.kind == ExpressionKind.Element {
         let key = member_key(expressions, index, true);
         if key.kind == TokenKind.End { return DeclaredType {}; }
+        if checker.factory_result_types.count > 0 && node.kind == ExpressionKind.Property {
+            let exported .= imported_value_member(checker, source, checker.declarations, expressions, owner, index);
+            if exported.has_value && exported.value_origin >= 0 {
+                let result = get(checker.factory_result_types, -1 - exported.value_origin);
+                if result != null { return result; }
+            }
+        }
         let input = declared_value_type(checker, source, owner, node.left, remaining - 1);
         let receiver = narrowed_declared_receiver(checker, source, owner, node.left, input, remaining);
         let member = declared_member(checker, receiver, object_member_name(source, key), -1, remaining - 1);
@@ -1590,6 +1614,13 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         if key.kind == TokenKind.End { return DeclaredType {}; }
         let receiver = declared_value_type(checker, source, owner, callee.left, remaining - 1);
         let method_name = object_member_name(source, key);
+        if node.alternate == 1 && contains(checker.factory_method_names, method_name) {
+            let slot = factory_method_result(checker, source, owner, index);
+            if slot >= 0 {
+                let result = get(checker.factory_result_types, slot as i64);
+                if result != null { return result; }
+            }
+        }
         if node.type_arguments == 0 && (method_name == "slice" || method_name == "filter" ||
            method_name == "sort" || method_name == "toSorted" || method_name == "reverse" || method_name == "toReversed") {
             let array = nonnull_declared_type(checker, resolve_declared_type(checker, receiver));
@@ -2453,7 +2484,7 @@ fn contextual_callable_argument(checker: Checker&, source: const u8[:], owner: i
 
 fn signature_argument(checker: Checker&, value: DeclaredType, arity: i64, position: i64) -> DeclaredType {
     let view, signature = declared_callable_type(checker, value, arity);
-    if view.file < 0 || signature.generic_count > 0 { return DeclaredType {}; }
+    if view.file < 0 { return DeclaredType {}; }
     let nodes = declared_type_members(checker, view.file);
     let text = declared_type_source(checker, view.file);
     var index = signature.parameters.start;
@@ -2462,7 +2493,20 @@ fn signature_argument(checker: Checker&, value: DeclaredType, arity: i64, positi
         let parameter .= nodes[index];
         if parameter.rest { break; }
         if !spells(text, parameter.token, "this") {
-            if slot == position { return declared_type_slice(view, index + 1, parameter.end); }
+            if slot == position {
+                let argument = declared_type_slice(view, index + 1, parameter.end);
+                if signature.generic_count == 0 { return argument; }
+                // A callback can have concrete inputs even when its result
+                // participates in inference for the enclosing signature.
+                if argument.file < 0 || nodes[index + 1].kind != TypeSyntaxKind.Function { return DeclaredType {}; }
+                let callback = declared_signature_annotation(checker, argument);
+                for &part in nodes[callback.parameters.start..callback.parameters.end] {
+                    if (part.kind == TypeSyntaxKind.Name || part.kind == TypeSyntaxKind.Generic) &&
+                       type_parameter_in(nodes, text, text[part.token.start..part.token.end],
+                                         signature.generics.start, signature.generics.end) { return DeclaredType {}; }
+                }
+                return argument;
+            }
             slot += 1;
         }
         index = parameter.end;
