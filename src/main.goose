@@ -54128,6 +54128,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             seek_diagnostic(checker, source, issue.start);
             report_grammar_issue(checker.diagnostics, input_path, checker.position, source, issue);
+            // ts-rust also reports unresolved dependencies of misplaced module declarations.
+            if !checker.typescript && (issue.code == 1232 || issue.code == 1233) && issue.first_name >= 0 {
+                let binding = get(checker.import_types, issue.first_name);
+                if binding != null && binding.missing_module {
+                    let specifier = scan(source, issue.first_name);
+                    seek_diagnostic(checker, source, specifier.start);
+                    report_missing_module(checker.diagnostics, input_path, checker.position,
+                                          source[specifier.start + 1..specifier.end - 1]);
+                }
+            }
             if issue.code == 1155 && checker.no_implicit_any {
                 let name = scan(source, issue.start);
                 if !scan_spells(source, name.end, ":") {

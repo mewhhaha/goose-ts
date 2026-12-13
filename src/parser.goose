@@ -3581,8 +3581,51 @@ fn starts_misplaced_member(source: const u8[:], token: Token) -> bool {
            !spells(source, name, "instanceof") && !spells(source, name, "as") && !spells(source, name, "satisfies");
 }
 
-recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool = false, class_body: bool = false) -> i64 {
+fn misplaced_module_statement(parser: Parser&, token: Token, first: i64, code: i64) -> i64 {
+    let last = parser.type_members.len - 1;
+    let module = if last >= first && parser.type_members[last].kind == TypeSyntaxKind.ImportSpecifier {
+        parser.type_members[last].token.start
+    } else { -1 };
+    parser.grammar.push(GrammarIssue { start: token.start, code: code, first_name: module });
+    return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+}
+
+fn block_namespace(source: const u8[:], token: Token) -> bool {
+    if !spells(source, token, "namespace") && !spells(source, token, "module") { return false; }
+    let name = scan(source, token.end);
+    return !name.line_break && (name.kind == TokenKind.String || (name.kind == TokenKind.Identifier &&
+           (scan_spells(source, name.end, "{") || scan_spells(source, name.end, "."))));
+}
+
+recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool = false, class_body: bool = false,
+                             namespace_block: bool = false) -> i64 {
     let token = parser.current;
+    let modifier = spells(source, token, "export") || spells(source, token, "declare");
+    let keyword = if modifier { scan(source, token.end) } else { token };
+    if block_namespace(source, keyword) {
+        if modifier { advance(parser, source); }
+        advance(parser, source);
+        let name = advance(parser, source);
+        let quoted = name.kind == TokenKind.String;
+        parser.grammar.push(GrammarIssue { start: token.start, code: if quoted { 1234 } else { 1235 } });
+        while spells(source, parser.current, ".") {
+            advance(parser, source);
+            if advance(parser, source).kind != TokenKind.Identifier { return -1; }
+        }
+        if quoted && finish_statement(parser, source) && !spells(source, parser.current, "{") {
+            return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+        }
+        if !spells(source, parser.current, "{") { return -1; }
+        return parse_statement(parser, source, false, false, true);
+    }
+    if spells(source, token, "import") {
+        let next = scan(source, token.end);
+        if !spells(source, next, "(") && !spells(source, next, ".") {
+            let first = parser.type_members.len;
+            if !parse_ambient_import(parser, source, false) { return -1; }
+            return misplaced_module_statement(parser, token, first, 1232);
+        }
+    }
     if spells(source, token, "private") || spells(source, token, "public") || spells(source, token, "protected") {
         let next = scan(source, token.end);
         if next.kind == TokenKind.Identifier && !next.line_break && !spells(source, next, "as") &&
@@ -3592,8 +3635,29 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             return parse_statement(parser, source, ambient, class_body);
         }
     }
-    if spells(source, token, "export") || spells(source, token, "declare") {
-        let next = scan(source, token.end);
+    if modifier {
+        var next = keyword;
+        if spells(source, token, "export") {
+            if ambient_export_list_follows(next, source) || spells(source, next, "*") {
+                let first = parser.type_members.len;
+                advance(parser, source);
+                let valid = if spells(source, next, "*") { parse_ambient_star_export(parser, source, token) }
+                            else { parse_ambient_export_list(parser, source, token) };
+                if !valid { return -1; }
+                return misplaced_module_statement(parser, token, first, 1233);
+            }
+            if spells(source, next, "=") || spells(source, next, "default") {
+                advance(parser, source);
+                let assignment = spells(source, next, "=");
+                next = scan(source, next.end);
+                if assignment || (!spells(source, next, "class") && !spells(source, next, "function")) {
+                    parser.grammar.push(GrammarIssue { start: token.start, code: if assignment { 1231 } else { 1258 } });
+                    advance(parser, source);
+                    if parse_expression(parser, source, 1) < 0 || !finish_statement(parser, source) { return -1; }
+                    return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+                }
+            }
+        }
         if spells(source, next, "var") || spells(source, next, "let") || spells(source, next, "const") ||
            spells(source, next, "function") || spells(source, next, "class") {
             parser.grammar.push(GrammarIssue { start: token.start, code: 1184 });
@@ -3605,8 +3669,14 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         parser.has_flow = true;
         advance(parser, source);
         advance(parser, source);
+        let namespace_declaration = block_namespace(source, parser.current);
         let child = parse_statement(parser, source);
         if child < 0 { return -1; }
+        let kind = parser.statements[child].kind;
+        if namespace_declaration || kind == StatementKind.Local || kind == StatementKind.Function || kind == StatementKind.Class ||
+           kind == StatementKind.Enum || kind == StatementKind.TypeAlias {
+            parser.grammar.push(GrammarIssue { start: token.start, code: 1344 });
+        }
         return add_statement(parser, Statement { kind: StatementKind.Labeled, token: token, child: child });
     }
     if spells(source, token, "type") {
@@ -3828,6 +3898,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                 advance(parser, source);
                 continue;
             }
+            if namespace_block && spells(source, parser.current, "export") { advance(parser, source); }
             let child = parse_statement(parser, source);
             if child < 0 { return -1; }
             if head < 0 { head = child; }

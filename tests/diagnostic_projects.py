@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "labels_and_block_modules": strict_project("""\
+loop: while (true) break loop;
+label: const x = 1;
+label: namespace Inner { export interface I {} }
+{
+  import { x as y } from "pkg";
+  export * from "other";
+  declare module "ambient" {}
+  export default x;
+}
+"""),
     "computed_comma_expression": strict_project("""\
 const object = { [0, 1]: true, [(0, 2)]: false };
 class Container { [0, 1] = 1; [0, 2]() {} }
