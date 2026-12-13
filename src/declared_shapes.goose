@@ -1634,6 +1634,34 @@ fn declared_return_projection(checker: Checker&, annotation: DeclaredType) -> De
     return declared_type_slice(view, signature.returns.start, signature.returns.end);
 }
 
+// A factory member such as <F = Default>(fn?: F) => Wrapper<F> binds
+// the callback itself, including its tuple of parameters.
+fn declared_callback_factory_result(checker: Checker&, owner: i64, call: const Expression&,
+                                   view: DeclaredType, signature: CallableAnnotation) -> DeclaredType {
+    let empty = DeclaredType {};
+    let first = signature.parameters.start;
+    if first + 2 != signature.parameters.end || call.spread_arguments || call.alternate > 1 { return empty; }
+    let nodes = declared_type_members(checker, view.file);
+    let parameter .= nodes[first];
+    let argument = Span { start: first + 1, end: parameter.end };
+    if parameter.rest || type_parameter_index(declared_type_source(checker, view.file), nodes, signature.generics, argument) != 0 {
+        return empty;
+    }
+    var caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
+    if call.alternate == 0 {
+        let formal .= nodes[signature.generics.start];
+        if !parameter.optional || formal.end <= signature.generics.start + 1 { return empty; }
+    } else {
+        if call.right < 0 || checker.expressions[call.right].left < 0 { return empty; }
+        let index = ungroup(checker.expressions, checker.expressions[call.right].left);
+        if checker.expressions[index].kind != ExpressionKind.Arrow { return empty; }
+        caller.callback_expression = index;
+    }
+    let bound = instantiate_declared_signature(checker, view, caller, Span { start: 0, end: 0 });
+    if caller.callback_expression >= 0 { checker.declared_type_bindings[bound.bindings].argument = caller; }
+    return declared_type_slice(bound, signature.returns.start, signature.returns.end);
+}
+
 recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: i64, expression: i64, remaining: i64) -> DeclaredType {
     if remaining <= 0 { return DeclaredType {}; }
     let expressions = checker.expressions;
@@ -1863,6 +1891,10 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         }
         let view, signature = declared_callable_type(checker, field);
         if view.file >= 0 && signature.generic_count == 0 { return declared_type_slice(view, signature.returns.start, signature.returns.end); }
+        if view.file >= 0 && signature.generic_count == 1 && node.type_arguments == 0 && !method.ambiguous_parameters {
+            let result = declared_callback_factory_result(checker, owner, node, view, signature);
+            if result.file >= 0 { return result; }
+        }
         if method.present && node.type_arguments == 0 && node.alternate == 1 && node.right >= 0 && expressions[node.right].left >= 0 {
             let callback = ungroup(expressions, expressions[node.right].left);
             if expressions[callback].kind == ExpressionKind.Arrow {

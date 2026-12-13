@@ -24,15 +24,23 @@ export interface Tracked<F extends (...args: any[]) => any> {
 }
 type Procedure = (...args: any[]) => any;
 export declare function track<F extends Procedure = Procedure>(fn?: F): Tracked<F>;
-export declare const api: { track: typeof track; build: <T>(callback: () => T) => T };
+export declare const api: {
+    track: typeof track;
+    record: <F extends Procedure>(fn?: F) => Tracked<F>;
+    build: <T>(callback: () => T) => T;
+};
 """,
             "main.ts": """\
 import { api } from "./lib";
 const box = api.build(() => ({
     typed: api.track<(name: string, id: number) => void>(),
     inferred: api.track((count: number, label: string) => label),
-    loose: api.track()
+    loose: api.track(),
+    other: api.record((name: string) => name),
+    fallback: api.record()
 }));
+box.other.info.calls.map(([name]) => name.invalid);
+box.fallback.info.calls.filter(([x]) => x);
 box.typed.info.calls.map(([name, id]) => { name.invalid; id.invalid; });
 box.inferred.info.calls.filter(row => row[0].invalid);
 box.loose.info.calls.filter(([x, y]) => x + y);
