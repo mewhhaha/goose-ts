@@ -1034,6 +1034,7 @@ fn generic_arrow_follows(source: const u8[:], opening: Token, jsx: bool) -> bool
 }
 
 fn type_arguments_followed_by_expression_end(source: const u8[:], token: Token) -> bool {
+    if token.line_break && token.kind == TokenKind.Identifier { return true; }
     if spells(source, token, "?.") || spells(source, token, ".") { return true; }
     return token.kind == TokenKind.End || spells(source, token, ")") || spells(source, token, "]") ||
            spells(source, token, "}") || spells(source, token, ",") || spells(source, token, ";") ||
@@ -2064,7 +2065,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             parser.recovered.push(ParseIssue { start: parser.current.start,
                 message: "TS1034: 'super' must be followed by an argument list or member access." });
         }
-        parser.has_import_expression = parser.has_import_expression || spells(source, first, "import");
+        if spells(source, first, "import") {
+            parser.has_import_expression = true;
+            if !spells(source, parser.current, "(") && !spells(source, parser.current, ".") && !spells(source, parser.current, "<") {
+                parser.recovered.push(ParseIssue { start: first.start, message: "TS1109: Expression expected." });
+            }
+        }
         left = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
     } else {
         if first.kind == TokenKind.Invalid && first.end == first.start + 1 {
@@ -3757,7 +3763,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     }
     if spells(source, token, "import") {
         let next = scan(source, token.end);
-        if !spells(source, next, "(") && !spells(source, next, ".") {
+        if !spells(source, next, "(") && !spells(source, next, ".") && !spells(source, next, "<") {
             let first = parser.type_members.len;
             if !parse_ambient_import(parser, source, false) { return -1; }
             return misplaced_module_statement(parser, token, first, 1232);
@@ -5934,7 +5940,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     var import_declaration = false;
     if starts_statement && spells(source, first, "import") {
         let next = scan(source, first.end);
-        import_declaration = !spells(source, next, "(") && !spells(source, next, ".");
+        import_declaration = !spells(source, next, "(") && !spells(source, next, ".") && !spells(source, next, "<");
     }
     var declare_modifier = false;
     if starts_statement && spells(source, first, "declare") {

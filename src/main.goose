@@ -1,6 +1,7 @@
 import json;
 import os;
 import diagnostics;
+import dynamic_imports;
 import comparisons;
 import index_keys;
 import index_properties;
@@ -1810,6 +1811,7 @@ root struct Checker {
     applied_selectors: HashTable<i64, i64>&,
     is_module: bool = false,
     top_level_await_options: bool = true,
+    import_options: bool = false,
     libraries: i64 = LIB_MODERN | LIB_DOM,
     disposable_library: bool = false,
     no_implicit_any: bool = true,
@@ -4609,11 +4611,13 @@ fn append_index_property_name(source: const u8[:], token: Token, display: Diagno
         display.text.append(name);
         return true;
     }
-    return append_jsx_string_literal(source, token, display);
+    append_token(source, token, display.text);
+    return true;
 }
 
 recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                                        value: i64, frozen: bool, display: Diagnostics&, depth: i64) -> bool {
+                                        value: i64, frozen: bool, display: Diagnostics&, depth: i64,
+                                        owner: i64 = -1, frozen_member: const u8[:] = "") -> bool {
     if depth == 0 { return false; }
     var index = ungroup(expressions, value);
     var readonly = frozen;
@@ -4646,17 +4650,19 @@ recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], 
         display.text.append(": ");
         let child = ungroup(expressions, member.left);
         let actual .= expressions[child];
-        let types = if actual.kind == ExpressionKind.Leaf { literal_type(source, actual.token) } else { TYPE_UNKNOWN };
+        let types = if owner >= 0 && undefined_guard(checker, source, checker.declarations[owner], expressions, child) {
+            TYPE_UNDEFINED
+        } else if actual.kind == ExpressionKind.Leaf { literal_type(source, actual.token) } else { TYPE_UNKNOWN };
         if types != TYPE_UNKNOWN {
-            if (types & TYPE_NULLISH) != 0 && (!checker.strict_null_checks || spells(source, actual.token, "undefined")) {
-                return false;
-            }
+            if (types & TYPE_NULLISH) != 0 && !checker.strict_null_checks { return false; }
             if readonly && actual.token.kind == TokenKind.String {
                 if !append_jsx_string_literal(source, actual.token, display) { return false; }
             } else if readonly {
                 append_token(source, actual.token, display.text);
             } else { append_type(display, types); }
-        } else if !append_closed_index_object(checker, source, expressions, child, readonly, display, depth - 1) {
+        } else if !append_closed_index_object(checker, source, expressions, child,
+                                              readonly || (frozen_member.len > 0 && name == frozen_member),
+                                              display, depth - 1, owner) {
             return false;
         }
         display.text.push(';');
@@ -7878,6 +7884,13 @@ recursive fn promise_callback_receiver(checker: Checker&, source: const u8[:], d
                 module_function_promise(checker, source, declarations, expressions, owner, expression.left)
             };
             if result.known { return true, result.types; }
+        }
+    }
+    if first == last && initializer < 0 && expression.kind == ExpressionKind.Leaf {
+        let prior = prior_variable_initializer(checker, source, expressions, owner, index, initializer_limit, false);
+        if prior >= 0 && expressions[prior].kind == ExpressionKind.Call && !expressions[prior].construct {
+            let callee .= expressions[expressions[prior].left];
+            if callee.kind == ExpressionKind.Leaf && spells(source, callee.token, "import") { return true, TYPE_UNKNOWN; }
         }
     }
     if first == last && initializer >= 0 {
@@ -18785,9 +18798,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var context_overload = -1;
     var imported_origin: i64 = -1;
     var imported_parameter_start = -1;
-    if callee.kind == ExpressionKind.Leaf && spells(source, token, "import") && !call.construct {
+    let dynamic_import = callee.kind == ExpressionKind.Leaf && spells(source, token, "import") && !call.construct;
+    if dynamic_import {
         handled_callee = true;
         if report {
+            check_import_syntax(checker, source, path, token, call);
             let argument = dynamic_import_argument(source, expressions, call);
             if argument >= 0 { check_runtime_module(checker, source, path, expressions[argument].token); }
         }
@@ -19457,7 +19472,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         checker.failed = true;
     }
     var invalid_arrow_constraint = false;
-    if report && call.type_arguments > 0 {
+    if report && call.type_arguments > 0 && !dynamic_import {
         let types = checker.type_members[call.type_start..call.type_end];
         seek_diagnostic(checker, source, types[0].token.start);
         let position = checker.position;
@@ -19923,6 +19938,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
+        if dynamic_import && report { check_import_input(checker, source, path, owner, argument, index, actual); }
         let insertion = if index == 0 { array_method.first } else if index == 1 { array_method.second } else { array_method.rest };
         if report && insertion != TYPE_UNKNOWN && !(array_method.overloaded && index == 1 && actual == TYPE_UNDEFINED) {
             let spread = spells(source, argument.token, "...");
@@ -27048,8 +27064,15 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     if expression.kind == ExpressionKind.Property {
         if report { check_class_property(checker, source, path, expressions, owner, expression, receiver_annotation); }
         let receiver .= expressions[expression.left];
-        if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "import") &&
-           spells(source, token, "meta") { return TYPE_UNKNOWN; }
+        if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "import") {
+            if report && !spells(source, token, "meta") {
+                seek_diagnostic(checker, source, token.start);
+                report_grammar_issue(checker.diagnostics, path, checker.position, source,
+                    GrammarIssue { start: token.start, code: 17012, first_name: receiver.token.start });
+                checker.failed = true;
+            }
+            return TYPE_UNKNOWN;
+        }
         if import_meta_expression(source, expressions, expression.left) {
             let dom = (checker.libraries & LIB_DOM) != 0;
             if dom && spells(source, token, "url") { return TYPE_STRING; }
@@ -27378,6 +27401,14 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     } else if expression.kind == ExpressionKind.ConstAssertion || expression.kind == ExpressionKind.Group {
         context
     } else { Span { start: 0, end: 0 } };
+    if expression.kind == ExpressionKind.Instantiation && expressions[expression.left].kind == ExpressionKind.Leaf &&
+       spells(source, expressions[expression.left].token, "import") {
+        if report {
+            check_import_syntax(checker, source, path, expressions[expression.left].token, expression);
+            check_type_names(checker, source, path, expression.type_start, expression.type_end);
+        }
+        return TYPE_UNKNOWN;
+    }
     let previous_assertion = checker.asserted_context;
     if expression.kind == ExpressionKind.TypeAssertion { checker.asserted_context = asserted_context; }
     let left = if expression.kind == ExpressionKind.NonNullAssertion && expressions[expression.left].kind == ExpressionKind.Leaf {
@@ -37379,6 +37410,7 @@ root struct Program {
     jsx_fragment_factory: u8[>..] = [],
     jsx_runtime: u8[>..] = [],
     top_level_await_options: bool = true,
+    import_options: bool = false,
     libraries: i64 = LIB_MODERN | LIB_DOM,
     disposable_library: bool = false,
     no_lib: bool = false,
@@ -53882,6 +53914,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         returned_element_callbacks: program.returned_element_callbacks,
         callback_wrappers: program.callback_wrappers, initializer_signatures: program.initializer_signatures, applied_selectors: program.applied_selectors,
         is_module: parsed.is_module, top_level_await_options: program.top_level_await_options,
+        import_options: program.import_options,
         libraries: program.libraries, disposable_library: program.disposable_library,
         no_implicit_any: program.no_implicit_any,
         no_implicit_this: program.no_implicit_this,
@@ -56494,6 +56527,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.no_emit_helpers = config.options.no_emit_helpers == 1;
     program.experimental_decorators = config.options.experimental_decorators == 1;
     let module = config.options.module_await;
+    program.import_options = config.options.import_options;
     program.module_assignment = config.options.module_assignment;
     program.synthetic_default_imports = config.options.synthetic_default_imports != 0 && config.options.module_interop != 0;
     program.preserve_const_enums = config.options.preserve_const_enums == 1;

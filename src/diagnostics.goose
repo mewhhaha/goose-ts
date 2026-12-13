@@ -388,6 +388,9 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2670 => { message.text.append("TS2670: Augmentations for the global scope should have 'declare' modifier unless they appear in already ambient context.\n"); },
         1120 => { message.text.append("TS1120: An export assignment cannot have modifiers.\n"); },
         1211 => { message.text.append("TS1211: A class declaration without the 'default' modifier must have a name.\n"); },
+        1324 => { message.text.append("TS1324: Dynamic imports only support a second argument when the '--module' option is set to 'esnext', 'node16', 'node18', 'node20', 'nodenext', or 'preserve'.\n"); },
+        1325 => { message.text.append("TS1325: Argument of dynamic import cannot be spread element.\n"); },
+        1326 => { message.text.append("TS1326: This use of 'import' is invalid. 'import()' calls can be written, but they must have parentheses and cannot have type arguments.\n"); },
         1330 => { message.text.append("TS1330: A property of an interface or type literal whose type is a 'unique symbol' type must be 'readonly'.\n"); },
         1331 => { message.text.append("TS1331: A property of a class whose type is a 'unique symbol' type must be both 'static' and 'readonly'.\n"); },
         1332 => { message.text.append("TS1332: A variable whose type is a 'unique symbol' type must be 'const'.\n"); },
@@ -396,7 +399,11 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         17012 => {
             message.text.append("TS17012: '");
             append_token(source, scan(source, issue.start), message.text);
-            message.text.append("' is not a valid meta-property for keyword 'new'. Did you mean 'target'?\n");
+            if issue.first_name >= 0 {
+                message.text.append("' is not a valid meta-property for keyword 'import'. Did you mean 'meta'?\n");
+            } else {
+                message.text.append("' is not a valid meta-property for keyword 'new'. Did you mean 'target'?\n");
+            }
         },
         2335 => { message.text.append("TS2335: 'super' can only be referenced in a derived class.\n"); },
         2336 => { message.text.append("TS2336: 'super' cannot be referenced in constructor arguments.\n"); },

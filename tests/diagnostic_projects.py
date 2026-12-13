@@ -1818,6 +1818,45 @@ n++--;
 const bad = ++n++;
 f(n++++);
 """),
+    "dynamic_import_grammar": strict_project("""\
+declare const specifier: string;
+import(...[specifier]);
+const empty = import();
+import(specifier, "invalid");
+import<string, number>
+const other = import<Missing>;
+import<AlsoMissing>(specifier);
+"""),
+    "dynamic_import_options": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"module":"esnext"},"files":["main.ts"]}',
+            "main.ts": """\
+declare const nameToLoad: string;
+import(nameToLoad, {with: {type: "json"}});
+import(nameToLoad, {with: {type: "json", extra: 1}});
+import(nameToLoad, {with: {"bad-key": undefined}});
+import(nameToLoad, {assert: {type: "json"}});
+import(nameToLoad, {assert: {type: false}});
+import(nameToLoad, {type: "json"});
+import(nameToLoad, null);
+import(nameToLoad, "invalid");
+import.foo;
+""",
+        },
+    ),
+    "dynamic_import_specifier": strict_project("""\
+declare function choose(): boolean;
+declare const spec: object;
+var pending = import(choose());
+pending.then(module => module.value);
+import(spec);
+import(choose() ? choose() : "default");
+import(1);
+import(["a", "b"]);
+import(() => "a");
+"""),
     "import_meta_global_augmentation": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

@@ -83,6 +83,7 @@ struct ProjectOptions {
     removed_resolution: const u8[:] = "",
     downlevel_iteration: bool = false,
     module_await: i64 = -1,
+    import_options: bool = false,
     module_assignment: ModuleAssignmentMode = ModuleAssignmentMode.Unspecified,
     preserve_const_enums: i64 = -1,
     force_modules: i64 = -1,
@@ -592,6 +593,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let target, valid_target = json::as_string(target_node);
     let target_year = if valid_target { config_target_year(target) } else { -1 };
     var module_await = -1;
+    var import_options = false;
     var module_assignment = ModuleAssignmentMode.Unspecified;
     let module_node = json::member(compiler, "module");
     let module, valid_module = json::as_string(module_node);
@@ -602,9 +604,9 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
         if lower == "amd" { removed_module = "module=AMD"; }
         if lower == "umd" { removed_module = "module=UMD"; }
         if lower == "system" { removed_module = "module=System"; }
-        module_await = if lower == "es2022" || lower == "esnext" || lower == "system" ||
-                          lower == "node16" || lower == "node18" || lower == "node20" ||
-                          lower == "nodenext" || lower == "preserve" { 1 } else { 0 };
+        import_options = lower == "esnext" || lower == "node16" || lower == "node18" ||
+                         lower == "node20" || lower == "nodenext" || lower == "preserve";
+        module_await = if lower == "es2022" || lower == "system" || import_options { 1 } else { 0 };
         module_assignment = if lower == "preserve" { ModuleAssignmentMode.Preserve }
                             else if lower == "commonjs" { ModuleAssignmentMode.CommonJS }
                             else if lower == "node16" || lower == "node18" || lower == "node20" || lower == "nodenext" {
@@ -717,7 +719,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             define_class_fields: read_config_bool(config, json::member(compiler, "useDefineForClassFields"), path),
             removed_target: removed_target, removed_module: removed_module,
             removed_resolution: removed_resolution, downlevel_iteration: iteration != null,
-            module_await: module_await, module_assignment: module_assignment,
+            module_await: module_await, import_options: import_options, module_assignment: module_assignment,
             preserve_const_enums: read_config_bool(config, json::member(compiler, "preserveConstEnums"), path),
             force_modules: force_modules,
             libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
@@ -789,6 +791,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.downlevel_iteration { base.downlevel_iteration = true; }
     if override.module_await >= 0 { base.module_await = override.module_await; }
     if override.module_assignment != ModuleAssignmentMode.Unspecified {
+        base.import_options = override.import_options;
         base.module_assignment = override.module_assignment;
         base.removed_module = override.removed_module;
     }
