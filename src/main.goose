@@ -26194,15 +26194,21 @@ fn append_jsx_inferred_arrow(checker: Checker&, source: const u8[:], declaration
     var slot = context.start;
     while next >= 0 {
         let parameter .= expressions[next];
-        if parameter.rest || parameter.optional || parameter.default_value >= 0 { return false; }
+        if parameter.rest || ((parameter.optional || parameter.default_value >= 0) && context.start < 0) { return false; }
         if next != arrow.right { display.text.append(", "); }
         if parameter.binding < 0 { append_token(source, parameter.token, display.text); }
         else if !append_jsx_destructured_parameter(source, expressions, parameter.binding, display, false) { return false; }
+        if parameter.optional || parameter.default_value >= 0 { display.text.push('?'); }
         display.text.append(": ");
         let annotation = Span { start: parameter.left, end: parameter.alternate };
         if annotation.start == annotation.end {
             if parameter.binding < 0 && slot >= 0 && slot < context.end && checker.imported_context_types[slot].types != TYPE_UNKNOWN {
                 append_type(display, checker.imported_context_types[slot].types);
+            } else if parameter.default_value >= 0 {
+                let value .= expressions[ungroup(expressions, parameter.default_value)];
+                let types = literal_type(source, value.token);
+                if value.kind != ExpressionKind.Leaf || types == TYPE_UNKNOWN { return false; }
+                append_type(display, types);
             } else if parameter.binding < 0 { display.text.append("any"); }
             else if !append_jsx_destructured_parameter(source, expressions, parameter.binding, display, true) { return false; }
         }
@@ -26225,9 +26231,11 @@ fn append_jsx_inferred_arrow(checker: Checker&, source: const u8[:], declaration
             return true;
         }
     }
+    if arrow.async_function { display.text.append("Promise<"); }
     if attribute.result_any { display.text.append("any"); }
     else if attribute.result != TYPE_UNKNOWN { append_type(display, attribute.result); }
     else { return false; }
+    if arrow.async_function { display.text.push('>'); }
     return true;
 }
 
@@ -31553,9 +31561,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         }
         check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true, context,
                          EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types);
-        if arity.minimum > arity.maximum {
-            report_assigned_member_arity(checker, source, path, ungroup(expressions, statement.expression),
-                                         expression_start(expressions, statement.child), arity, callback);
+        if arity.minimum > arity.maximum || callback.start >= 0 {
+            check_assigned_member_result(checker, source, path, ungroup(expressions, statement.expression),
+                                          expression_start(expressions, statement.child), arity, callback);
         }
     }
     return actual;

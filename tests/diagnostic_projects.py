@@ -6566,6 +6566,23 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "assigned_member_signature": strict_project("""\
+declare class Reader {
+    count(value: string): number;
+    parse: (value: string) => number;
+    log(value: string): void;
+}
+declare const reader: Reader;
+reader.count = text => text;
+reader.count = text => { return "wrong"; };
+reader.count = (text: boolean) => 1;
+reader.parse = (text: boolean) => "wrong";
+reader.parse = async text => 1;
+reader.parse = (text, radix = 10) => {};
+reader.log = text => 1;
+reader.log = (x, y) => 1;
+reader.count = text => 1;
+"""),
     "assigned_overloaded_class_callback": strict_project("""\
 declare class Target {
     add(dx: number, dy: string): void;

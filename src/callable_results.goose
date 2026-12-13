@@ -490,25 +490,110 @@ fn report_declared_callback_arity(checker: Checker&, source: const u8[:], path: 
     report_callback_count_difference(checker, source, path, index, offset, wanted.text, minimum, maximum, argument);
 }
 
-fn report_assigned_member_arity(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
-                                arity: CallbackArityError, context: Span) {
-    if arity.method < 0 {
-        let view, signature = declared_callable_type(checker, arity.callable);
-        if view.file >= 0 {
-            report_declared_callback_arity(checker, source, path, index, offset, view, signature, arity.minimum, arity.maximum);
+fn assigned_parameter_conflict(checker: Checker&, source: const u8[:], arrow: const Expression&, method: i64,
+                               signature: CallableAnnotation, detail: Diagnostics&) -> bool {
+    var at = signature.parameters.start;
+    var end = signature.parameters.end;
+    if method >= 0 {
+        at = checker.all_declarations[method].parameter_start;
+        end = checker.all_declarations[method].parameter_end;
+    }
+    var next = arrow.right;
+    while next >= 0 && at < end {
+        let item .= checker.expressions[next];
+        var name = item.token;
+        var input = Span { start: 0, end: 0 };
+        if method >= 0 {
+            let formal .= checker.parameters[at];
+            if formal.rest || formal.optional || formal.binding >= 0 || spells(source, formal.name, "this") { return false; }
+            input = Span { start: formal.type_start, end: formal.type_end };
+            name = formal.name;
+            at += 1;
+        } else {
+            let formal .= checker.type_members[at];
+            if formal.rest || formal.optional || spells(source, formal.token, "this") { return false; }
+            input = Span { start: at + 1, end: formal.end };
+            name = formal.token;
+            at = formal.end;
         }
+        if item.binding < 0 && !item.rest && !item.optional && signature_atom(checker, input) &&
+           signature_atom(checker, Span { start: item.left, end: item.alternate }) &&
+           signature_atom_difference(checker, source, input.start, item.left, false, false, true, detail,
+                                     method >= 0, item.token, name) { return true; }
+        next = item.right;
+    }
+    return false;
+}
+
+fn check_assigned_member_result(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
+                                arity: CallbackArityError, context: Span) {
+    let arrow .= checker.expressions[index];
+    if arrow.generator || arrow.generic_start < arrow.generic_end { return; }
+    let view = arity.callable;
+    let overloaded = arity.method_end > arity.method + 1;
+    let too_many = arity.minimum > arity.maximum;
+    var signature = CallableAnnotation {};
+    var expected = TYPE_UNKNOWN;
+    if arity.method < 0 {
+        let callable, target = declared_callable_type(checker, view);
+        if callable.file < 0 { return; }
+        if too_many && !arrow.async_function {
+            report_declared_callback_arity(checker, source, path, index, offset, callable, target, arity.minimum, arity.maximum);
+            return;
+        }
+        if callable.file != checker.file_id || target.generic_count > 0 { return; }
+        signature = target;
+        expected = declared_primitive_type(checker, declared_type_slice(callable, target.returns.start, target.returns.end));
+    } else if !overloaded {
+        let method .= checker.all_declarations[arity.method];
+        expected = declared_primitive_type(checker, declared_type_slice(view, method.type_start, method.type_end));
+    }
+    let actual = checker.arrow_return_types[index].types;
+    let mismatch = expected != TYPE_UNKNOWN && (too_many || expected != TYPE_VOID) && actual != TYPE_UNKNOWN &&
+                   actual != TYPE_NEVER && (arrow.async_function || !assignable(actual, expected, checker.strict_null_checks));
+    var detail = Diagnostics {};
+    let conflict = !too_many && !overloaded && view.file == checker.file_id &&
+                   assigned_parameter_conflict(checker, source, arrow, arity.method, signature, detail);
+    if !too_many && !mismatch && !conflict { return; }
+    var returned = Diagnostics {};
+    var target_result = Diagnostics {};
+    if mismatch && !conflict {
+        append_type(target_result, expected);
+        if arrow.async_function { returned.text.append("Promise<"); }
+        append_type(returned, actual);
+        if arrow.async_function { returned.text.push('>'); }
+        if arrow.body < 0 && arrow.type_start == arrow.type_end {
+            report_assignment_difference(checker, source, path, expression_start(checker.expressions, arrow.left),
+                                         returned.text, target_result.text, false);
+            return;
+        }
+    }
+    var wanted = Diagnostics {};
+    if arity.method < 0 {
+        let _, count = append_simple_signature(checker, source, signature, wanted);
+        if count < 0 { return; }
+    } else {
+        if overloaded { wanted.text.append("{ "); }
+        for method in arity.method..max(arity.method_end, arity.method + 1) {
+            if !append_assigned_method(checker, view, method, overloaded, wanted) { return; }
+            if overloaded { wanted.text.append("; "); }
+        }
+        if overloaded { wanted.text.push('}'); }
+    }
+    if too_many {
+        report_callback_count_difference(checker, source, path, index, offset, wanted.text, arity.minimum, arity.maximum, false, context);
         return;
     }
-    let view = arity.callable;
-    var wanted = Diagnostics {};
-    let overloaded = arity.method_end > arity.method + 1;
-    if overloaded { wanted.text.append("{ "); }
-    for method in arity.method..max(arity.method_end, arity.method + 1) {
-        if !append_assigned_method(checker, view, method, overloaded, wanted) { return; }
-        if overloaded { wanted.text.append("; "); }
-    }
-    if overloaded { wanted.text.push('}'); }
-    report_callback_count_difference(checker, source, path, index, offset, wanted.text, arity.minimum, arity.maximum, false, context);
+    var supplied = Diagnostics {};
+    let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: actual, result_any: actual == TYPE_UNKNOWN };
+    if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, attribute, supplied, context) { return; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    if conflict { checker.diagnostics.text.append(detail.text); return; }
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(returned.text);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    checker.diagnostics.text.append(target_result.text);
+    checker.diagnostics.text.append("'.\n");
 }
 
 fn append_assigned_method(checker: Checker&, view: DeclaredType, index: i64, overloaded: bool, wanted: Diagnostics&) -> bool {
