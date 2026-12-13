@@ -1290,6 +1290,7 @@ struct PipelineTransform {
     callback: i32 = -1,
     curried: bool = false,
     delegated_callback: bool = false,
+    fallback: bool = false,
 }
 
 struct PipelineInput {
@@ -19064,7 +19065,7 @@ struct PipelineCallback {
 recursive fn call_pipeline_callback(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                     owner: i64, call: const Expression&, origin: i64, input: const PipelineInput&) -> PipelineCallback {
     let signature = pipeline_call_signature(checker, origin, call);
-    if signature.callback < 0 || signature.carrier < 0 { return PipelineCallback {}; }
+    if signature.callback < 0 || signature.carrier < 0 || signature.fallback { return PipelineCallback {}; }
     if !signature.curried {
         let operand = pipeline_argument(expressions, call, signature.input);
         if operand >= 0 {
@@ -23394,6 +23395,17 @@ recursive fn mapped_pipeline_result(checker: Checker&, source: const u8[:], expr
     let arrow .= expressions[callback];
     if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator ||
        arrow.generic_start < arrow.generic_end { return PipelineInput { payload: empty }; }
+    if transform.fallback {
+        let returned = forwarded_arrow_result(checker, expressions, arrow);
+        if returned < 0 || arrow.right >= 0 { return PipelineInput { payload: empty }; }
+        let leaf = ungroup(expressions, returned);
+        if expressions[leaf].kind != ExpressionKind.Leaf { return PipelineInput { payload: empty }; }
+        let kind = check_expression(checker, source, "", checker.declarations, expressions, owner, leaf, false);
+        if kind != TYPE_UNDEFINED && kind != TYPE_NULL { return PipelineInput { payload: empty }; }
+        var merged = input;
+        if checker.strict_null_checks && merged.payload.types != TYPE_UNKNOWN { merged.payload.types |= kind; }
+        return merged;
+    }
     if arrow.type_start < arrow.type_end {
         let annotation = Span { start: arrow.type_start, end: arrow.type_end };
         var result = empty;
@@ -23610,6 +23622,20 @@ recursive fn delegated_expression_result(checker: Checker&, source: const u8[:],
     if call && member.has_value && target.type_arguments == 0 && generator_call_argument(expressions, target, true) {
         let result = delegated_callback_payload(checker, source, expressions, owner, target, member, remaining);
         if result.types != TYPE_UNKNOWN || result.array || result.properties.start < result.properties.end { return result; }
+    }
+    if call && member.has_value && target.type_arguments == 0 && target.alternate == 1 {
+        let argument = pipeline_argument(expressions, target, 0);
+        if expressions[argument].kind == ExpressionKind.Array {
+            let slot = call_delegation_signature(checker, source, expressions, target, member);
+            if slot >= 0 && slot < checker.delegation_signatures.len {
+                let signature .= checker.delegation_signatures[slot];
+                if signature.input == 0 && signature.inference == DelegationInference.Argument && !signature.array &&
+                   signature.input_container.origin < 0 && signature.output_container.origin < 0 && signature.pipe_origin >= 0 {
+                    let known, element = array_callback_receiver(checker, source, checker.declarations, expressions, owner, argument);
+                    if known { return CallbackParameter { pipe_origin: signature.pipe_origin, array: true, array_element: element }; }
+                }
+            }
+        }
     }
     if call && target.type_arguments == 0 && (checker.pipe_wrappers.count > 0 || checker.pipeline_transform_ranges.count > 0) {
         let found, payload = delegated_transform_result(checker, source, expressions, owner, target, member, selected, remaining);
@@ -52195,6 +52221,37 @@ fn unary_stage_rest(checker: Checker&, source: const u8[:], outer: CallableAnnot
     return array.kind == InferenceShapeKind.Array || array.kind == InferenceShapeKind.ReadonlyArray, limit;
 }
 
+// (f: (...) => B) => <A>(self: Box<A>) => Box<A | B>.
+// Only the result of f participates in the union. Its parameter isn't the input payload.
+fn pipeline_fallback(checker: Checker&, source: const u8[:], outer: CallableAnnotation, inner: CallableAnnotation,
+                     result: TypeView, payload: TypeView, bindings: TypeViewBinding[>..<]&,
+                     carrier: i32, entry: PipelineTransform&) {
+    let nodes = checker.type_members;
+    let start = payload.syntax.start;
+    if start + 2 != payload.syntax.end || nodes[start + 1].intersection { return; }
+    let receiver = inner.parameters.start;
+    let param = outer.parameters.start;
+    if param >= outer.parameters.end || nodes[param].end != outer.parameters.end || nodes[param].rest || nodes[param].optional ||
+       nodes[receiver].end != inner.parameters.end || nodes[receiver].rest || nodes[receiver].optional { return; }
+    let callback = callable_annotation(checker, source, param + 1, nodes[param].end);
+    if callback.generic_count != 0 { return; }
+    let fallback = type_parameter_index(source, nodes, outer.generics, callback.returns);
+    if fallback < 0 { return; }
+    let input = type_view_slice(result, receiver + 1, nodes[receiver].end);
+    if pipe_carrier(checker, source, input, bindings) != carrier { return; }
+    let value = project_iterator_return(checker, source, input, bindings, false, 20);
+    if value.array || value.generic < outer.generic_count { return; }
+    let a = resolve_type_view(checker, source, type_view_slice(payload, start, start + 1), bindings);
+    let b = resolve_type_view(checker, source, type_view_slice(payload, start + 1, start + 2), bindings);
+    if !((a.generic == value.generic && b.generic == fallback) ||
+         (b.generic == value.generic && a.generic == fallback)) { return; }
+    entry.input = 0;
+    entry.callback = 0;
+    entry.carrier = carrier;
+    entry.curried = true;
+    entry.fallback = true;
+}
+
 fn pipeline_transform_signature(checker: Checker&, source: const u8[:], owner: i64,
                                 outer: CallableAnnotation) -> PipelineTransform {
     let arity = delegated_method_arity(checker, source, outer);
@@ -52227,6 +52284,9 @@ fn pipeline_transform_signature(checker: Checker&, source: const u8[:], owner: i
     if carrier < 0 { return entry; }
     if curried { record_preserved_pipe_arguments(checker, source, outer, transform, result, bindings, carrier, entry); }
     let payload = project_iterator_return(checker, source, result, bindings, false, 20);
+    if curried && !payload.array && payload.generic < 0 {
+        pipeline_fallback(checker, source, outer, inner, result, payload, bindings, carrier, entry);
+    }
     if payload.array || payload.generic < 0 { return entry; }
     let output = bindings[payload.generic].name;
     var formal = transform.parameters.start;
@@ -53705,6 +53765,7 @@ fn publish_generic_delegation(program: Program&, checker: Checker&, source: cons
         entry.input = -1;
     }
     if entry.inference == DelegationInference.GeneratorReturn || entry.inference == DelegationInference.PromiseReturn ||
+       (entry.inference == DelegationInference.Argument && !entry.array && entry.output_container.origin < 0) ||
        (entry.input_container.origin >= 0 && entry.output_container.origin < 0) {
         if entry.inference == DelegationInference.GeneratorReturn {
             let container, _ = delegation_container_parameter(checker, source, returns, bindings, payload);

@@ -3842,6 +3842,36 @@ declare const tag: any;
 tag`\x\u\u{}${1}\u{abcdef}`;
 const valid = "\\u{110000}\x00\uABCD\u{000000000000010FFFF}";
 """),
+    "nullable_pipeline_results": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Pipeable {
+    pipe<S, A>(this: S, stage: (self: S) => A): A;
+}
+export interface Job<A, E> extends Pipeable {
+    [Symbol.iterator](): Generator<never, A, unknown>;
+    readonly error: E;
+}
+export declare const make: <A>(value: A) => Job<A, never>;
+export declare const recover: {
+    <E, B>(fallback: (error: E) => B): <A>(job: Job<A, E>) => Job<B | A, never>;
+    <A, E, B>(job: Job<A, E>, fallback: (error: E) => B): Job<A | B, never>;
+};
+""",
+            "main.ts": """\
+import { make, recover } from "./api";
+function* read() {
+    const names = yield* make(["x"]).pipe(recover(() => undefined));
+    names?.map(name => { const bad: number = name; });
+    const ids = yield* make([1]).pipe(recover(() => null));
+    if (ids) ids.map(id => { const ok: number = id; const bad: string = id; });
+}
+""",
+        },
+    ),
     "tagged_constructor_handler_inputs": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
