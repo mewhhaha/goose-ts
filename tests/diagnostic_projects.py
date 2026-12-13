@@ -6566,6 +6566,31 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "decorator_callback_context": strict_project("""\
+@((target, context) => {
+    const name: string = context.name;
+    context.name.length;
+})
+class Decorated {
+    @((target, context) => {
+        const value: number = target;
+        const kind: number = context.kind;
+        const isPrivate: string = context.private;
+        const isStatic: boolean = context.static;
+        target.value;
+    })
+    field = 1;
+    @((target, { name }) => {}) method() {}
+    @((target, context) => {}) accessor count = 1;
+}
+"""),
+    "nullish_receiver_literals": strict_project("""\
+null.value;
+undefined.value;
+(null).value;
+(undefined).value;
+[undefined].map(item => item.value);
+"""),
     "decorator_this_parameter": strict_project("""\
 declare const dec: any;
 function f( @dec this: number) {}

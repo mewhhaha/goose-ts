@@ -928,8 +928,11 @@ struct IterationElement {
 
 enum StaticCallback { None, JsonParse, JsonStringify, ObjectGroup, MapGroup }
 
+enum DecoratorContext { None, Class, Member, Computed }
+
 struct ArrayCallbackContext {
     parameters: i64 = 0,
+    decorator: DecoratorContext = DecoratorContext.None,
     static_callback: StaticCallback = StaticCallback.None,
     group_key: u8 = TYPE_UNKNOWN,
     invalid_group_input: bool = false,
@@ -28545,6 +28548,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
            json_reviver_context(checker, source, owner, ungroup(expressions, expression.left)) {
             property = if checker.strict_null_checks { TYPE_STRING | TYPE_UNDEFINED } else { TYPE_STRING };
         }
+        if property == TYPE_UNKNOWN && checker.has_decorator_syntax && expression.kind == ExpressionKind.Property {
+            property = decorator_context_property(checker, source, expressions, owner, expression);
+        }
         if property == TYPE_UNKNOWN && checker.dom_event_scopes > 0 {
             property = dom_event_property_type(checker, source, expressions, owner, expression);
         }
@@ -30201,6 +30207,12 @@ fn optional_member_types(checker: Checker&, source: const u8[:], owner: i64, ind
 fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                          expressions: const Expression[:], owner: i64, index: i64, cached: Span&) -> u8 {
     let expression .= expressions[index];
+    if checker.has_decorator_syntax && expression.kind == ExpressionKind.Property && spells(source, expression.token, "name") {
+        let types = decorator_context_property(checker, source, expressions, owner, expression);
+        if types != TYPE_UNKNOWN {
+            return member_value_after_narrowing(checker, source, expressions, owner, index, types) & TYPE_NULLISH;
+        }
+    }
     if expression.kind == ExpressionKind.Element || spells(source, expression.token, "stack") {
         let builtin = builtin_string_property(checker, source, declarations, expressions, owner, expression);
         if builtin == (TYPE_STRING | TYPE_UNDEFINED) {
@@ -30546,9 +30558,15 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
     } else if literal || (root.kind == ExpressionKind.Leaf && known != TYPE_UNKNOWN && (known & ~TYPE_NULLISH) == 0 &&
                           empty_receiver_type(checker, source, owner, index) == TYPE_NEVER) {
         known & TYPE_NULLISH
+    } else if root.kind == ExpressionKind.Leaf && (known & TYPE_NULLISH) != 0 && (known & ~TYPE_NULLISH) == 0 &&
+              checker.arrow_scopes.len > 0 {
+        let parameter = arrow_parameter(checker, source, expressions, owner, source[root.token.start..root.token.end]);
+        if parameter >= 0 && expressions[parameter].binding < 0 && expressions[parameter].left == expressions[parameter].alternate &&
+           contextual_primitive_parameter(checker, expressions, parameter) == known { known }
+        else { expression_nullish_type(checker, source, declarations, expressions, owner, index) }
     } else { expression_nullish_type(checker, source, declarations, expressions, owner, index) };
     if types == 0 { return; }
-    report_nullish_access(checker, source, path, expressions, receiver, types);
+    check_nullish_operand(checker, source, path, expressions, receiver, types);
 }
 
 fn report_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -32436,9 +32454,33 @@ fn decorator_callable_arity(checker: Checker&, source: const u8[:], owner: i64, 
     return inferred_callable_arity(checker, source, owner, index);
 }
 
+fn decorator_context_property(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                              owner: i64, access: const Expression&) -> u8 {
+    let value .= expressions[ungroup(expressions, access.left)];
+    if value.kind != ExpressionKind.Leaf || checker.arrow_scopes.len == 0 { return TYPE_UNKNOWN; }
+    let name = object_member_name(source, access.token);
+    if name != "kind" && name != "name" && name != "private" && name != "static" { return TYPE_UNKNOWN; }
+    for &scope in checker.arrow_scopes {
+        let kind = scope.array_context.decorator;
+        if kind == DecoratorContext.None || scope.first_parameter < 0 { continue; }
+        let second = expressions[scope.first_parameter].right;
+        if second < 0 || second != arrow_parameter(checker, source, expressions, owner, source[value.token.start..value.token.end]) { continue; }
+        let parameter .= expressions[second];
+        if parameter.rest || parameter.binding >= 0 || parameter.left != parameter.alternate { return TYPE_UNKNOWN; }
+        if name == "kind" { return TYPE_STRING; }
+        if name == "name" {
+            if kind == DecoratorContext.Computed { return TYPE_UNKNOWN; }
+            return if kind == DecoratorContext.Class && checker.strict_null_checks { TYPE_STRING | TYPE_UNDEFINED } else { TYPE_STRING };
+        }
+        if kind != DecoratorContext.Class { return TYPE_BOOLEAN; }
+    }
+    return TYPE_UNKNOWN;
+}
+
 recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: const u8[:],
                                   declarations: const Declaration[:], expressions: const Expression[:],
-                                  owner: i64, head: i64, placement: i64, signature: i64) {
+                                  owner: i64, head: i64, placement: i64, signature: i64,
+                                  field: bool = false, computed: bool = false) {
     if head < 0 { return; }
     if placement != 0 {
         seek_diagnostic(checker, source, expressions[head].token.start);
@@ -32454,15 +32496,26 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
             report_decorator_placement(checker.diagnostics, path, checker.position, 8038);
             checker.failed = true;
         }
-        let types = check_expression(checker, source, path, declarations, expressions, owner, decorator.left, true);
+        var context = ArrayCallbackContext {};
+        let legacy = checker.experimental_decorators;
+        let arguments = if !legacy || signature == 1240 { 2 } else if signature == 1238 { 1 } else { 3 };
+        let arity = decorator_callable_arity(checker, source, owner, decorator.left);
+        if arity.minimum <= arguments && expressions[ungroup(expressions, decorator.left)].kind == ExpressionKind.Arrow {
+            context.parameters = arguments;
+            context.second_element = TYPE_UNKNOWN;
+            if !legacy {
+                context.decorator = if signature == 1238 { DecoratorContext.Class }
+                                    else if computed { DecoratorContext.Computed } else { DecoratorContext.Member };
+                if field { context.element = TYPE_UNDEFINED; }
+            }
+        }
+        let types = check_expression(checker, source, path, declarations, expressions, owner, decorator.left, true,
+                                     Span { start: 0, end: 0 }, context);
         if types == TYPE_NUMBER || types == TYPE_STRING || types == TYPE_BOOLEAN {
             seek_diagnostic(checker, source, expression_start(expressions, decorator.left));
             report_primitive_decorator(checker.diagnostics, path, checker.position, signature, types);
             checker.failed = true;
         } else if types == TYPE_UNKNOWN {
-            let arity = decorator_callable_arity(checker, source, owner, decorator.left);
-            let legacy = checker.experimental_decorators;
-            let arguments = if !legacy || signature == 1240 { 2 } else if signature == 1238 { 1 } else { 3 };
             let shortest = if legacy { arguments } else { 1 };
             if arity.minimum > arguments || (arity.maximum >= 0 && arity.maximum < shortest) {
                 let token = expressions[decorator.left].token;
@@ -32508,7 +32561,8 @@ recursive fn check_declaration_decorators(checker: Checker&, source: const u8[:]
         }
         let signature = if declaration.class_declaration { 1238 }
                         else if declaration.function_declaration { 1241 } else { 1240 };
-        check_decorator_list(checker, source, path, declarations, expressions, owner, declaration.decorators, placement, signature);
+        check_decorator_list(checker, source, path, declarations, expressions, owner, declaration.decorators, placement, signature,
+                             signature == 1240 && !declaration.auto_accessor, declaration.computed_key >= 0);
     }
     if declaration.parameter_start < declaration.parameter_end {
         let allowed = legacy && declaration.class_member && !class_expression && declaration.body >= 0;
@@ -39023,6 +39077,7 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             (parser.declaration_file || parser.global_augmentation || spells(source, parser.current, "declare") ||
             spells(source, parser.current, "export")) &&
            namespace_index < 0 && parse_ambient_jsx_namespace(parser, source, syntax) { continue; }
+        let decorator_locals = parser.locals.len;
         let leading = if !parser.continuing_list && spells(source, parser.current, "@") {
             parse_decorators(parser, source)
         } else { -1 };
@@ -39185,6 +39240,7 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
         parser.error_start = -1;
         var declaration = parsed;
         declaration.namespace_owner = namespace_index;
+        if declaration.class_declaration && declaration.decorators >= 0 { declaration.local_start = decorator_locals; }
         if namespace_index >= 0 && declaration.default_export {
             let named = declaration.class_declaration || declaration.function_declaration || declaration.interface_type;
             let start = if named { scan(source, scan(source, offset).end).start } else { offset };
@@ -55648,6 +55704,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                         insert(checker.scope_names, name, local);
                         checker.scope_entries.push(ScopedLocal { index: local, previous: previous });
                     }
+                }
+                var decorator = declaration.decorators;
+                while decorator >= 0 {
+                    bind_expression(checker, source, declaration, expressions, expressions[decorator].left);
+                    decorator = expressions[decorator].right;
                 }
                 for parameter in parameters[declaration.parameter_start..declaration.parameter_end] {
                     bind_pattern_expressions(checker, source, declaration, expressions, parameter.binding);

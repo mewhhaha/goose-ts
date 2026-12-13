@@ -5515,6 +5515,10 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
 recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Declaration&,
                          ambient_syntax: bool = false) -> bool {
     declaration.class_declaration = true;
+    if declaration.decorators >= 0 {
+        declaration.local_start = parser.locals.len;
+        declaration.local_end = parser.locals.len;
+    }
     if !declaration.anonymous { check_type_declaration_name(parser, source, declaration.name, 2414); }
     if !parse_declaration_type_parameters(parser, source, declaration) { return false; }
     declaration.type_start = parser.type_members.len;
@@ -5590,6 +5594,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 return true;
             }
         }
+        let decorator_locals = parser.locals.len;
         var decorators = if spells(source, parser.current, "@") { parse_decorators(parser, source) } else { -1 };
         if decorators == -2 { return false; }
         var name = advance(parser, source);
@@ -5839,6 +5844,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         }
         if declaration.local_class && member.function_declaration && member.body >= 0 {
             member.method_body = method_function_expression(parser, member);
+        }
+        if decorators >= 0 {
+            member.local_start = decorator_locals;
+            member.local_end = parser.locals.len;
         }
         parser.class_members.push(member);
         declaration.class_member_count += 1;
