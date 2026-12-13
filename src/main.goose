@@ -23320,6 +23320,12 @@ fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:],
     checker.computed_key_depth -= 1;
     checker.class_key_scope = enclosing;
     let operand .= expressions[ungroup(expressions, key)];
+    if report && operand.kind == ExpressionKind.Binary && spells(source, operand.token, ",") {
+        if field { grammar_error_at(checker, source, path, token.start, 1166); }
+        else if expressions[key].kind != ExpressionKind.Group {
+            grammar_error_at(checker, source, path, expression_start(expressions, key), 1171);
+        }
+    }
     var receiver = class_key && operand.kind == ExpressionKind.Leaf && spells(source, operand.token, "this");
     if report && class_key && operand.kind == ExpressionKind.Property {
         let base .= expressions[ungroup(expressions, operand.left)];

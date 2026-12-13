@@ -499,6 +499,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         },
         1162 => { message.text.append("TS1162: An object member cannot be declared optional.\n"); },
         1164 => { message.text.append("TS1164: Computed property names are not allowed in enums.\n"); },
+        1171 => { message.text.append("TS1171: A comma expression is not allowed in a computed property name.\n"); },
         1015 => { message.text.append("TS1015: Parameter cannot have question mark and initializer.\n"); },
         1016 => { message.text.append("TS1016: A required parameter cannot follow an optional parameter.\n"); },
         1017 => { message.text.append("TS1017: An index signature cannot have a rest parameter.\n"); },
@@ -2125,7 +2126,7 @@ fn diagnostic_sort_key(text: const u8[:], entry: const DiagnosticEntry&) -> i64 
     }
     // At a shared start, TypeScript puts the shorter span first, then
     // orders by code. A binary expression extends beyond its left operand.
-    let binary = code == 2365 || code == 2367;
+    let binary = code == 2365 || code == 2367 || code == 1171;
     return if binary || entry.extended_span { (1 << 32) + code } else { code };
 }
 

@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "computed_comma_expression": strict_project("""\
+const object = { [0, 1]: true, [(0, 2)]: false };
+class Container { [0, 1] = 1; [0, 2]() {} }
+"""),
+    "recover_unary_operands": strict_project("""\
+var a = 1 delete ;
+var b = ~[1, 2], "";
+var c = typeof ;
+var d = -;
+"""),
+    "recover_member_and_expression_errors": strict_project("""\
+enum E { a: 1, b: 2 = 3, c; d }
+namespace M { private y = 1; }
+function* gen() { <number> (yield 0); <number> yield 0; }
+class C extends void {}
+switch (1) {
+  case : 1 +
+  case 2: 2 +
+  default: break;
+}
+"""),
     "exact_optional_member_writes": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
