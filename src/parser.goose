@@ -5817,9 +5817,12 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     parser.new_target_allowed = false;
                     let outer_top_level = parser.top_level_await;
                     let outer_await = parser.await_allowed;
+                    let outer_yield = parser.yield_allowed;
                     parser.top_level_await = false;
                     parser.await_allowed = false;
+                    parser.yield_allowed = false;
                     member.initializer = parse_expression(parser, source, 1);
+                    parser.yield_allowed = outer_yield;
                     parser.top_level_await = outer_top_level;
                     parser.await_allowed = outer_await;
                     parser.new_target_allowed = new_target_allowed;

@@ -23071,7 +23071,7 @@ fn member_modifiers(source: const u8[:], start: i64, end: i64) -> u8, bool {
         if spells(source, modifier, "private") { visibility = 1; }
         if spells(source, modifier, "protected") { visibility = 2; }
         if spells(source, modifier, "readonly") { readonly = true; }
-        if !class_modifier(source, modifier) { break; }
+        if !class_modifier(source, modifier) && !spells(source, modifier, "declare") && !spells(source, modifier, "accessor") { break; }
         modifier = scan(source, modifier.end);
     }
     return visibility, readonly;
@@ -24007,6 +24007,7 @@ fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: con
     let value .= expressions[index];
     if value.kind == ExpressionKind.Array || value.kind == ExpressionKind.Object ||
        value.kind == ExpressionKind.Arrow || value.kind == ExpressionKind.Class { return true; }
+    if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.RegExp { return true; }
     if value.kind == ExpressionKind.Property &&
        (spells(source, value.token, "prototype") || spells(source, value.token, "keyFor") ||
         spells(source, value.token, "for")) &&
@@ -24073,6 +24074,25 @@ fn invalid_this_key(checker: Checker&, source: const u8[:], property: Token, sta
     return false;
 }
 
+// Class fields require a literal or a dotted name syntactically, even
+// when a more complex expression has a literal return type.
+fn simple_class_key(source: const u8[:], expressions: const Expression[:], key: i64) -> bool {
+    let node .= expressions[key];
+    if node.kind == ExpressionKind.Template { return node.right < 0; }
+    if node.kind == ExpressionKind.Unary && (spells(source, node.token, "+") || spells(source, node.token, "-")) {
+        return expressions[node.left].kind == ExpressionKind.Leaf && expressions[node.left].token.kind == TokenKind.Number;
+    }
+    if node.kind == ExpressionKind.Leaf && (node.token.kind == TokenKind.Number || node.token.kind == TokenKind.String) {
+        return true;
+    }
+    var root = key;
+    while expressions[root].kind == ExpressionKind.Property { root = expressions[root].left; }
+    let name = expressions[root].token;
+    return expressions[root].kind == ExpressionKind.Leaf && name.kind == TokenKind.Identifier &&
+           !spells(source, name, "true") && !spells(source, name, "false") && !spells(source, name, "null") &&
+           !spells(source, name, "this") && !spells(source, name, "super");
+}
+
 fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                       expressions: const Expression[:], owner: i64, token: Token, key: i64, report: bool,
                       class_key: bool = false, field: bool = false) -> u8 {
@@ -24083,26 +24103,16 @@ fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:],
     checker.computed_key_depth -= 1;
     checker.class_key_scope = enclosing;
     let operand .= expressions[ungroup(expressions, key)];
-    if report && operand.kind == ExpressionKind.Binary && spells(source, operand.token, ",") {
-        if field { grammar_error_at(checker, source, path, token.start, 1166); }
-        else if expressions[key].kind != ExpressionKind.Group {
-            grammar_error_at(checker, source, path, expression_start(expressions, key), 1171);
-        }
-    }
-    if report && field && (symbol_factory(checker, source, owner, key) ||
-       operand.kind == ExpressionKind.Object || operand.kind == ExpressionKind.Array ||
-       (operand.kind == ExpressionKind.Leaf && (spells(source, operand.token, "true") ||
-        spells(source, operand.token, "false") || spells(source, operand.token, "null"))) ||
-       spells(source, operand.token, "void") ||
-       ((types == TYPE_STRING || types == TYPE_NUMBER) && (operand.kind == ExpressionKind.Call ||
-        (operand.kind == ExpressionKind.Binary && !spells(source, operand.token, ","))))) {
+    if report && field && !simple_class_key(source, expressions, key) {
         grammar_error_at(checker, source, path, token.start, 1166);
+    } else if report && operand.kind == ExpressionKind.Binary && spells(source, operand.token, ",") &&
+              expressions[key].kind != ExpressionKind.Group {
+        grammar_error_at(checker, source, path, expression_start(expressions, key), 1171);
     }
     var receiver = class_key && operand.kind == ExpressionKind.Leaf && spells(source, operand.token, "this");
     if report && class_key && operand.kind == ExpressionKind.Property {
         let base .= expressions[ungroup(expressions, operand.left)];
         if base.kind == ExpressionKind.Leaf && spells(source, base.token, "this") {
-            if field { grammar_error_at(checker, source, path, token.start, 1166); }
             let frame = checker.local_receiver;
             if frame.class >= 0 && frame.member >= 0 {
                 receiver = invalid_this_key(checker, source, operand.token, checker.local_classes[frame.member].static_member,

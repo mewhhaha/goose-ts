@@ -6566,6 +6566,25 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "computed_class_field_forms": strict_project("""\
+declare const obj: any, key: number;
+declare function getKey(): "literal";
+class Forms {
+    [obj.name] = 1;
+    [obj["name"]] = 2;
+    [getKey()] = 3;
+    [(key)] = 4;
+    [-1] = 5;
+    [-key] = 6;
+    [`field${key}`] = 7;
+    [getKey()]() {}
+}
+function* build(): Generator<number> {
+    class Inside { [yield 1] = yield 2; }
+}
+class Parent { x = 1; }
+class Hidden extends Parent { declare private x: number; }
+"""),
     "defined_fields_overwrite_base": strict_project("""\
 class Base<T> { data!: T; }
 class Derived extends Base<string> { data!: string; }
