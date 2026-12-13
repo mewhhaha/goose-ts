@@ -245,9 +245,27 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
     check_object_binding_properties(checker, source, path, checker.declarations, expressions, owner, pattern, annotation);
 }
 
+fn resolved_binding_key(checker: Checker&, source: const u8[:], owner: i64, item: const Expression&) -> Token {
+    let expressions = checker.expressions;
+    let direct = binding_key_token(expressions, item);
+    if direct.kind != TokenKind.End { return direct; }
+    let input = ungroup(expressions, item.alternate);
+    var value, _, _ = const_literal_source(checker, source, expressions, owner, input);
+    if value == input && expressions[input].kind == ExpressionKind.Leaf {
+        let prior = prior_variable_initializer(checker, source, expressions, owner, input, expressions[input].token.start, false);
+        if prior >= 0 && expressions[prior].kind == ExpressionKind.ConstAssertion {
+            value = ungroup(expressions, expressions[prior].left);
+        }
+    }
+    let literal .= expressions[value];
+    if literal.kind == ExpressionKind.Leaf &&
+       (literal.token.kind == TokenKind.String || literal.token.kind == TokenKind.Number) { return literal.token; }
+    return direct;
+}
+
 // For a fresh literal the binding pattern supplies an implied object type.
 // Each default makes that property optional, and rest accepts additional keys.
-recursive fn append_binding_target(checker: Checker&, source: const u8[:], pattern: i64,
+recursive fn append_binding_target(checker: Checker&, source: const u8[:], owner: i64, pattern: i64,
                                    display: Diagnostics&, remaining: i64) -> bool {
     let expressions = checker.expressions;
     var next = expressions[pattern].left;
@@ -255,7 +273,7 @@ recursive fn append_binding_target(checker: Checker&, source: const u8[:], patte
     display.text.push('{');
     while next >= 0 {
         let item .= expressions[next];
-        let key = binding_key_token(expressions, item);
+        let key = resolved_binding_key(checker, source, owner, item);
         if key.kind == TokenKind.End || item.left < 0 || spells(source, item.token, "...") { return false; }
         display.text.push(' ');
         if !append_index_property_name(source, key, display) { return false; }
@@ -267,7 +285,7 @@ recursive fn append_binding_target(checker: Checker&, source: const u8[:], patte
             if checker.strict_null_checks && !checker.exact_optional_property_types { display.text.append(" | undefined"); }
         } else if value.kind == ExpressionKind.Object {
             display.text.append(": ");
-            if !append_binding_target(checker, source, item.left, display, remaining - 1) { return false; }
+            if !append_binding_target(checker, source, owner, item.left, display, remaining - 1) { return false; }
         } else if value.kind == ExpressionKind.Leaf { display.text.append(": any"); }
         else { return false; }
         display.text.push(';');
@@ -277,9 +295,45 @@ recursive fn append_binding_target(checker: Checker&, source: const u8[:], patte
     return true;
 }
 
-fn append_binding_source(checker: Checker&, source: const u8[:], input: i64, frozen: bool, display: Diagnostics&) -> bool {
+fn binding_source_property(checker: Checker&, source: const u8[:], owner: i64, input: i64, key: const u8[:]) -> i64 {
     let expressions = checker.expressions;
-    if !frozen || expressions[input].left < 0 { return append_collection_source(checker, source, input, display); }
+    let object .= expressions[input];
+    var next = object.left;
+    while next >= 0 {
+        if spells(source, expressions[next].token, "...") {
+            var fields: PickLiteralMember[>..<] = [];
+            if !collect_pick_members(checker, source, expressions, owner, object, fields) { return -1; }
+            for field in fields {
+                if object_member_name(source, field.token) == key { return field.value; }
+            }
+            return -1;
+        }
+        next = expressions[next].right;
+    }
+    return object_literal_property(source, expressions, object.left, key);
+}
+
+fn append_binding_source(checker: Checker&, source: const u8[:], owner: i64, input: i64, frozen: bool, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    if !frozen || expressions[input].left < 0 {
+        if append_collection_source(checker, source, input, display) { return true; }
+        if display.text.len != 0 { return false; }
+        var fields: PickLiteralMember[>..<] = [];
+        if !collect_pick_members(checker, source, expressions, owner, expressions[input], fields) { return false; }
+        display.text.push('{');
+        for field in fields {
+            let value = literal_assignment_field(checker, source, field.value);
+            if value.types == TYPE_UNKNOWN { return false; }
+            display.text.push(' ');
+            if !append_index_property_name(source, field.token, display) { return false; }
+            display.text.append(": ");
+            append_assignment_array(checker, source, display, AssignmentArray { types: value.types, array: value.array });
+            display.text.push(';');
+        }
+        if fields.len > 0 { display.text.push(' '); }
+        display.text.push('}');
+        return true;
+    }
     var next = expressions[input].left;
     display.text.push('{');
     while next >= 0 {
@@ -297,15 +351,75 @@ fn append_binding_source(checker: Checker&, source: const u8[:], input: i64, fro
     return true;
 }
 
-fn binding_contains_key(source: const u8[:], expressions: const Expression[:], pattern: i64, name: const u8[:]) -> bool {
+fn binding_contains_key(checker: Checker&, source: const u8[:], owner: i64, pattern: i64, name: const u8[:]) -> bool {
+    let expressions = checker.expressions;
     var next = expressions[pattern].left;
     while next >= 0 {
         let field .= expressions[next];
-        let key = binding_key_token(expressions, field);
+        let key = resolved_binding_key(checker, source, owner, field);
         if key.kind == TokenKind.End || object_member_name(source, key) == name { return true; }
         next = field.right;
     }
     return false;
+}
+
+fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          item: const Expression&, annotation: Span, value: i64, frozen: bool = false) {
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, item.alternate);
+    var types = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
+    if types == TYPE_UNKNOWN && expressions[input].kind == ExpressionKind.Call {
+        let callee = ungroup(expressions, expressions[input].left);
+        let prior = prior_variable_initializer(checker, source, expressions, owner, callee, expressions[callee].token.start, false);
+        if prior >= 0 && expressions[prior].kind == ExpressionKind.Arrow && !expressions[prior].async_function {
+            types = simple_arrow_result(checker, source, expressions[prior]);
+        }
+    }
+    if types == TYPE_UNKNOWN || (types & ~(TYPE_STRING | TYPE_NUMBER)) != 0 { return; }
+    var resolved = resolved_binding_key(checker, source, owner, item);
+    if resolved.kind == TokenKind.End {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+        if first + 1 == last {
+            let token = checker.type_members[first].token;
+            if token.kind == TokenKind.String || token.kind == TokenKind.Number { resolved = token; }
+        }
+    }
+    let key = if resolved.kind != TokenKind.End { object_member_name(source, resolved) }
+              else { computed_context_name(checker, source, expressions, owner, input) };
+    let annotated = annotation.start < annotation.end;
+    let offset = expression_start(expressions, item.alternate);
+    if key.len > 0 {
+        if !annotated && value >= 0 && expressions[value].kind == ExpressionKind.Object &&
+           binding_source_property(checker, source, owner, value, key) < 0 && !object_prototype_property(key) {
+            var display = Diagnostics {};
+            if !append_binding_source(checker, source, owner, value, frozen, display) { return; }
+            seek_diagnostic(checker, source, offset);
+            report_missing_property(checker.diagnostics, path, checker.position, key, display.text);
+            checker.failed = true;
+        }
+        return;
+    }
+    if annotated {
+        let head .= checker.type_members[annotation.start];
+        if head.kind != TypeSyntaxKind.Object || head.end != annotation.end || head.base_end != head.end { return; }
+    } else if value < 0 || expressions[value].kind != ExpressionKind.Object { return; }
+    for kind in [TYPE_NUMBER, TYPE_STRING] {
+        if (types & kind) == 0 { continue; }
+        if annotated && select_object_index(checker, source, checker.declarations, checker.type_members,
+                                             kind, false, "", annotation.start + 1, annotation.end) >= 0 { continue; }
+        var display = Diagnostics {};
+        if annotated {
+            if !append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display) { return; }
+        } else if !append_binding_source(checker, source, owner, value, frozen, display) { return; }
+        seek_diagnostic(checker, source, offset);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2537: Type '");
+        checker.diagnostics.text.append(display.text);
+        checker.diagnostics.text.append("' has no matching index signature for type '");
+        append_type(checker.diagnostics, kind);
+        checker.diagnostics.text.append("'.\n");
+        checker.failed = true;
+    }
 }
 
 recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -320,7 +434,12 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
         next = item.right;
         if item.left < 0 || spells(source, item.token, "...") { continue; }
         let key = binding_key_token(expressions, item);
-        if key.kind == TokenKind.End { continue; }
+        if key.kind == TokenKind.End {
+            if !fresh || expressions[item.left].kind != ExpressionKind.BindingDefault {
+                check_computed_binding(checker, source, path, owner, item, Span { start: 0, end: 0 }, input, frozen);
+            }
+            continue;
+        }
         if value.kind == ExpressionKind.Leaf {
             let primitive = if spells(source, value.token, "undefined") &&
                 condition_truthiness(checker, source, expressions, owner, input) == 0 { TYPE_UNDEFINED }
@@ -329,12 +448,12 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
             continue;
         }
         let name = object_member_name(source, key);
-        let field = object_literal_property(source, expressions, value.left, name);
+        let field = binding_source_property(checker, source, owner, input, name);
         let binding .= expressions[item.left];
         if field < 0 {
             if (fresh && binding.kind == ExpressionKind.BindingDefault) || object_prototype_property(name) { continue; }
             var display = Diagnostics {};
-            if !append_binding_source(checker, source, input, frozen, display) { return; }
+            if !append_binding_source(checker, source, owner, input, frozen, display) { return; }
             missing_binding_member(checker, source, path, key, display.text);
         } else if binding.kind == ExpressionKind.Object {
             check_literal_binding(checker, source, path, owner, item.left, ungroup(expressions, field), fresh, frozen, excess, remaining - 1);
@@ -348,8 +467,8 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
         next = item.right;
         if item.alternate >= 0 || spells(source, item.token, "...") { continue; }
         let name = object_member_name(source, item.token);
-        if binding_contains_key(source, expressions, pattern, name) { continue; }
-        if target.text.len == 0 && !append_binding_target(checker, source, pattern, target, remaining) { return; }
+        if binding_contains_key(checker, source, owner, pattern, name) { continue; }
+        if target.text.len == 0 && !append_binding_target(checker, source, owner, pattern, target, remaining) { return; }
         seek_diagnostic(checker, source, item.token.start);
         report_excess_property(checker.diagnostics, path, checker.position, name, target.text, "");
         checker.failed = true;

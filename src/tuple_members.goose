@@ -231,6 +231,14 @@ recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: c
                            else { Span { start: 0, end: 0 } };
                 let value = if item >= 0 { expressions[item].left } else { -1 };
                 check_tuple_pattern(checker, source, path, owner, member.left, value, span, true, exact || frozen >= 0);
+            } else if member.left >= 0 && expressions[member.left].kind == ExpressionKind.Object {
+                if annotated {
+                    let span = indexed_element_annotation(checker, source, annotation.start, annotation.end, position);
+                    check_object_binding_properties(checker, source, path, checker.declarations, expressions, owner, member.left, span);
+                } else if item >= 0 && expressions[item].left >= 0 {
+                    let value = ungroup(expressions, expressions[item].left);
+                    check_literal_binding(checker, source, path, owner, member.left, value, true, frozen >= 0, true, 16);
+                }
             }
             part = member.right;
             if item >= 0 { item = expressions[item].right; }

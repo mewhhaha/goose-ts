@@ -144,6 +144,22 @@ const call = String(1) as const;
 const unknownName = missing.prop as const;
 """
     ),
+    "computed_binding_index_signatures": strict_project(
+        """\
+let key = "name";
+const getKey = () => "name";
+const { [key]: first } = { name: 1 };
+const [{ [getKey()]: second }] = [{ name: 2 }];
+const { [key]: fallback = 1 } = {};
+function read({ [key]: value }: { name: number }) {}
+function accepted({ [key]: value }: { [k: string]: number }) {}
+function numeric({ [key]: value }: { [k: number]: number }) {}
+const { a, b, missing } = { ...{ ...{ a: 1 }, b: 2 } };
+const { [key]: computed } = { ...{ a: "yes" } };
+let assigned = 0;
+({ [key]: assigned } = { name: 3 });
+"""
+    ),
     "empty_binding_checks": strict_project(
         """\
 declare const v: void;

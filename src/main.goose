@@ -27794,6 +27794,19 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
     var exact_width = !checker.typescript;
     while property < fields.end {
         let member .= checker.type_members[property];
+        if member.kind == TypeSyntaxKind.IndexSignature && member.arguments == 1 && member.base_end < member.end {
+            display.text.append(if member.readonly_property { " readonly [" } else { " [" });
+            append_token(source, member.token, display.text);
+            display.text.append(": ");
+            let key = Span { start: property + 1, end: member.base_end };
+            let result = Span { start: member.base_end, end: member.end };
+            if !append_jsx_prop_annotation(checker, source, declarations, key, false, display, depth - 1) { return false; }
+            display.text.append("]: ");
+            if !append_jsx_prop_annotation(checker, source, declarations, result, false, display, depth - 1) { return false; }
+            display.text.push(';');
+            property = member.end;
+            continue;
+        }
         if member.kind != TypeSyntaxKind.ObjectProperty { return false; }
         display.text.push(' ');
         if member.readonly_property { display.text.append("readonly "); }
@@ -31657,6 +31670,20 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
         check_object_binding_properties(checker, source, path, declarations, expressions, owner, object.left, annotation);
         return;
     }
+    if object.kind == ExpressionKind.Array {
+        var element = object.left;
+        var position = 0;
+        while element >= 0 {
+            let member .= expressions[element];
+            if member.left >= 0 && expressions[member.left].kind == ExpressionKind.Object {
+                let context = indexed_element_annotation(checker, source, annotation.start, annotation.end, position);
+                check_object_binding_properties(checker, source, path, declarations, expressions, owner, member.left, context);
+            }
+            position += 1;
+            element = member.right;
+        }
+        return;
+    }
     if object.kind != ExpressionKind.Object { return; }
     if object.left < 0 {
         let types = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
@@ -31670,7 +31697,10 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
         next = item.right;
         if item.left < 0 || spells(source, item.token, "...") { continue; }
         let token = binding_key_token(expressions, item);
-        if token.kind == TokenKind.End { continue; }
+        if token.kind == TokenKind.End {
+            check_computed_binding(checker, source, path, owner, item, annotation, -1);
+            continue;
+        }
         check_binding_member(checker, source, path, annotation, token);
         var binding = item.left;
         if expressions[binding].kind == ExpressionKind.BindingDefault { binding = expressions[binding].left; }
@@ -33549,6 +33579,9 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
             let member .= expressions[next];
             if member.alternate >= 0 {
                 check_expression(checker, source, path, declarations, expressions, owner, member.alternate, true);
+                if target.kind == ExpressionKind.Object && binding_key_token(expressions, member).kind == TokenKind.End {
+                    check_computed_binding(checker, source, path, owner, member, annotation, initializer);
+                }
             }
             let projected, following = assignment_member_source(source, expressions, target.kind, member, literal, element);
             element = following;
