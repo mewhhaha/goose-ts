@@ -1638,6 +1638,45 @@ fn inherited_result_difference(checker: Checker&, source: const u8[:], signature
 fn inherited_signature_difference(checker: Checker&, source: const u8[:], supplied: TypeSyntax, expected: TypeSyntax,
                                   detail: Diagnostics&, supplied_scope: SignatureScope = SignatureScope {},
                                   expected_scope: SignatureScope = SignatureScope {}) -> bool {
+    let members = checker.type_members;
+    if expected.base_end >= expected.end || members[expected.base_end].kind != TypeSyntaxKind.Object {
+        return inherited_signature_pair(checker, source, supplied, expected, detail, supplied_scope, expected_scope, "");
+    }
+    // A single implementation must satisfy every target overload. Parameter
+    // errors display the whole target, even when only one signature fails.
+    let first = expected.base_end + 1;
+    var index = first;
+    var overloads = Diagnostics {};
+    while index < expected.end {
+        let item .= members[index];
+        if item.kind != TypeSyntaxKind.Function && item.kind != TypeSyntaxKind.GenericFunction { return false; }
+        let target, construct, abstract = assignment_signature(checker, source, Span { start: index, end: item.end });
+        if abstract || target.returns.start >= target.returns.end { return false; }
+        if index != first || item.end != expected.end {
+            if index == first { overloads.text.append("{ "); }
+            if construct { overloads.text.append("new "); }
+            let _, count = append_simple_signature(checker, source, target, overloads, true, true, expected_scope);
+            if count < 0 { return false; }
+            overloads.text.append("; ");
+            if item.end == expected.end { overloads.text.push('}'); }
+        }
+        index = item.end;
+    }
+    index = first;
+    while index < expected.end {
+        var target = expected;
+        target.base_end = index;
+        target.end = members[index].end;
+        if inherited_signature_pair(checker, source, supplied, target, detail, supplied_scope, expected_scope,
+                                    overloads.text) { return true; }
+        index = target.end;
+    }
+    return false;
+}
+
+fn inherited_signature_pair(checker: Checker&, source: const u8[:], supplied: TypeSyntax, expected: TypeSyntax,
+                            detail: Diagnostics&, supplied_scope: SignatureScope,
+                            expected_scope: SignatureScope, overloads: const u8[:]) -> bool {
     let signature, creates, abstract_input = assignment_signature(checker, source, Span { start: supplied.base_end, end: supplied.end });
     let target, construct, abstract_target = assignment_signature(checker, source, Span { start: expected.base_end, end: expected.end });
     if creates != construct || abstract_input || abstract_target { return false; }
@@ -1659,7 +1698,8 @@ fn inherited_signature_difference(checker: Checker&, source: const u8[:], suppli
         detail.text.append("' are incompatible.\n    Type '");
         detail.text.append(left.text);
         detail.text.append("' is not assignable to type '");
-        detail.text.append(right.text);
+        if overloads.len > 0 { detail.text.append(overloads); }
+        else { detail.text.append(right.text); }
         detail.text.append("'.\n");
     } else {
         if !inherited_result_difference(checker, source, signature, target, supplied_scope, expected_scope, explanation) { return false; }
@@ -1730,6 +1770,7 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
               (checker.type_members[left.syntax.start].kind == TypeSyntaxKind.Function ||
                checker.type_members[left.syntax.start].kind == TypeSyntaxKind.GenericFunction) &&
               (checker.type_members[right.syntax.start].kind == TypeSyntaxKind.Function ||
+               checker.type_members[right.syntax.start].kind == TypeSyntaxKind.Object ||
                checker.type_members[right.syntax.start].kind == TypeSyntaxKind.GenericFunction) {
         var bindings: TypeViewBinding[>..] = [];
         for index in left.bindings.start..left.bindings.end { bindings.push(comparison.bindings[index]); }
@@ -1925,7 +1966,8 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
     if key.len == 0 && !previous.overloaded && !supplied.optional && !expected.optional &&
        supplied.base_end < supplied.end && expected.base_end < expected.end &&
        (members[supplied.base_end].kind == TypeSyntaxKind.Function || members[supplied.base_end].kind == TypeSyntaxKind.GenericFunction) &&
-       (members[expected.base_end].kind == TypeSyntaxKind.Function || members[expected.base_end].kind == TypeSyntaxKind.GenericFunction) {
+       (members[expected.base_end].kind == TypeSyntaxKind.Function || members[expected.base_end].kind == TypeSyntaxKind.GenericFunction ||
+        members[expected.base_end].kind == TypeSyntaxKind.Object) {
         if !inherited_signature_difference(checker, source, supplied, expected, detail) { return false; }
     }
     var nested = -1;

@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inherited_overload_contracts": strict_project(
+        """\
+interface Calls { f: { (x: "a"): string; (x: string): number; }; }
+interface WrongResult extends Calls { f: (x: string) => string }
+interface WrongInput extends Calls { f: (x: number) => string }
+interface Constructors { make: { new (s: "a"): number; new (s: string): number }; }
+interface Broad extends Constructors { make: new (s: string) => number }
+interface TooNarrow extends Constructors { make: new (s: "a") => number }
+interface BadConstructor extends Constructors { make: new (s: string) => boolean }
+"""
+    ),
     "inherited_signature_variables": strict_project(
         """\
 interface Parent<A> { f: (x?: A) => A }
