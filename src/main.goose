@@ -17,6 +17,7 @@ import tuple_members;
 import class_contracts;
 import unused;
 import reachability;
+import function_conditions;
 import callable_results;
 import carrier_readers;
 import container_arguments;
@@ -1955,6 +1956,9 @@ root struct Checker {
     namespace_members: NamespaceMember[>..] = [],
     resolved_export_values: ModuleExport[>..] = [],
     binary_chain: i64[>..<] = [],
+    function_tests: FunctionTest[>..<] = [],
+    function_test_root: i64 = -1,
+    function_test_floor: i64 = 0,
     value_stack: i64[>..<] = [],
     index_search_stack: i64[>..] = [],
     index_search_depth: i64 = 0,
@@ -13549,8 +13553,10 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 write_flow(checker, slot, fact);
             }
         }
+        // A module constant can have flow facts and still carry its declared type predicate.
+        let callee_slot = flow_slot(checker, source, function, expressions, callee_index);
         if callee.kind != ExpressionKind.Leaf || callee.token.kind != TokenKind.Identifier ||
-           flow_slot(checker, source, function, expressions, callee_index) >= 0 {
+           (callee_slot >= 0 && (!is_module_flow_slot(checker, callee_slot) || mutable_module_slot(checker, callee_slot))) {
             if callee.kind == ExpressionKind.Property &&
                (checker.imports.count > 0 || checker.has_imported_predicates || checker.has_projected_predicates) {
                 let owner = if checker.arrow_scopes.len > 0 { checker.arrow_scopes[checker.arrow_scopes.len - 1].owner }
@@ -18995,6 +19001,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     while callee.kind == ExpressionKind.Group || callee.kind == ExpressionKind.NonNullAssertion {
         callee_index = callee.left;
         callee .= expressions[callee_index];
+    }
+    if report && checker.function_tests.len > 0 {
+        record_tested_reference(checker, source, expressions, owner, callee_index);
+    }
+    if report && checker.strict_null_checks && !call.construct && callee.kind == ExpressionKind.Leaf &&
+       nullish_only_object(checker, source, owner, callee_index, true) {
+        seek_diagnostic(checker, source, callee.token.start);
+        report_not_callable(checker.diagnostics, path, checker.position, TYPE_NEVER);
+        checker.failed = true;
     }
     if report && checker.track_reads {
         if callee.kind == ExpressionKind.Leaf {
@@ -27344,6 +27359,10 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
                               contextual_types: const ContextualTypeArguments& = EMPTY_CONTEXTUAL_TYPE_ARGUMENTS,
                               object_member: bool = false, array_elements: bool = false) -> u8 {
     let expression .= expressions[index];
+    if report && checker.function_tests.len > 0 && checker.function_test_root != index &&
+       (expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Property) {
+        record_tested_reference(checker, source, expressions, owner, index);
+    }
     if expression.kind == ExpressionKind.Leaf {
         return check_leaf_expression(checker, source, path, declarations, expressions, owner, index, report);
     }
@@ -27414,10 +27433,11 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
 
 recursive fn check_logical_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                       declarations: const Declaration[:], expressions: const Expression[:],
-                                      owner: i64, expression: const Expression&, operator: LogicalOperator,
+                                      owner: i64, index: i64, operator: LogicalOperator,
                                       report: bool, context: Span, array_context: const ArrayCallbackContext&,
                                       imported_context: Span, imported_object: Span,
                                       contextual_types: const ContextualTypeArguments&) -> u8 {
+    let expression .= expressions[index];
     let token = expression.token;
     if report {
         if operator == LogicalOperator.Coalesce {
@@ -27432,6 +27452,12 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
         check_logical_mix(checker, source, path, expressions, expression.left, token, operator, true);
     }
     let fallback = operator == LogicalOperator.Coalesce || operator == LogicalOperator.Or;
+    let tests = checker.function_tests.len;
+    let root = checker.function_test_root;
+    let floor = checker.function_test_floor;
+    let tested = report && checker.strict_null_checks && root == index;
+    let test_left = tested || (report && checker.strict_null_checks && !fallback);
+    if test_left { checker.function_test_root = ungroup(expressions, expression.left); }
     let left = if fallback {
         check_expression(checker, source, path, declarations, expressions, owner, expression.left, report,
                          context, array_context, imported_context, imported_object, contextual_types)
@@ -27460,8 +27486,21 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
             }
         }
     }
+    if test_left {
+        test_function_reference(checker, source, expressions, owner, expression.left);
+        let rhs = ungroup(expressions, expression.right);
+        checker.function_test_root = if tested || expressions[rhs].kind == ExpressionKind.Leaf { rhs } else { -1 };
+        // The fallback of || or ?? runs when the left operand was not truthy.
+        if fallback { checker.function_test_floor = checker.function_tests.len; }
+    }
     let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report,
                                  right_context, array_context, imported_context, imported_object, contextual_types);
+    if test_left {
+        checker.function_test_root = root;
+        checker.function_test_floor = floor;
+        if tested { test_function_reference(checker, source, expressions, owner, expression.right); }
+        else { finish_function_tests(checker, source, path, expressions, tests); }
+    }
     return logical_result(source, expressions, expression.left, operator, left, right);
 }
 
@@ -27954,7 +27993,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     let operator = if expression.kind == ExpressionKind.Binary { logical_operator(source, token) }
                    else { LogicalOperator.None };
     if operator != LogicalOperator.None {
-        return check_logical_expression(checker, source, path, declarations, expressions, owner, expression, operator,
+        return check_logical_expression(checker, source, path, declarations, expressions, owner, index, operator,
                                         report, context, array_context, imported_context, imported_object, contextual_types);
     }
     let asserted_context = if report && (expression.kind == ExpressionKind.TypeAssertion ||
@@ -27972,6 +28011,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         return TYPE_UNKNOWN;
     }
     let previous_assertion = checker.asserted_context;
+    let previous_test = checker.function_test_root;
+    let pending_tests = checker.function_tests.len;
+    if report && checker.strict_null_checks && expression.kind == ExpressionKind.Conditional {
+        checker.function_test_root = ungroup(expressions, expression.left);
+    }
     if expression.kind == ExpressionKind.TypeAssertion { checker.asserted_context = asserted_context; }
     let left = if expression.kind == ExpressionKind.NonNullAssertion && expressions[expression.left].kind == ExpressionKind.Leaf {
         check_leaf_expression(checker, source, path, declarations, expressions, owner, expression.left, report, false, true)
@@ -27979,6 +28023,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, asserted_context)
     };
     checker.asserted_context = previous_assertion;
+    if expression.kind == ExpressionKind.Conditional {
+        checker.function_test_root = previous_test;
+        finish_function_tests(checker, source, path, expressions, pending_tests);
+    }
     if expression.kind == ExpressionKind.Group || expression.kind == ExpressionKind.ConstAssertion { return left; }
     if expression.kind == ExpressionKind.Instantiation {
         if report { check_type_names(checker, source, path, expression.type_start, expression.type_end); }
@@ -28718,9 +28766,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         return TYPE_NUMBER;
     }
     if expression.kind == ExpressionKind.Conditional {
+        let tests = checker.function_tests.len;
+        if report && checker.strict_null_checks { test_function_reference(checker, source, expressions, owner, expression.left); }
         let right = check_expression(checker, source, path, declarations, expressions,
                                      owner, expression.right, report, context, array_context,
                                      imported_context, imported_object, contextual_types);
+        finish_function_tests(checker, source, path, expressions, tests);
         let alternate = check_expression(checker, source, path, declarations, expressions,
                                          owner, expression.alternate, report, context, array_context,
                                          imported_context, imported_object, contextual_types);
@@ -30388,7 +30439,7 @@ fn unchecked_record_nullish_type(checker: Checker&, source: const u8[:], declara
     return 0;
 }
 
-fn nullish_only_object(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+fn nullish_only_object(checker: Checker&, source: const u8[:], owner: i64, index: i64, callable_only: bool = false) -> bool {
     let expressions = checker.expressions;
     if expressions[index].kind != ExpressionKind.Leaf || checker.flow_facts.len == 0 { return false; }
     let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
@@ -30399,6 +30450,13 @@ fn nullish_only_object(checker: Checker&, source: const u8[:], owner: i64, index
         let flow .= checker.flow_values[fact.value];
         if flow.kind != FlowValueKind.Narrow || (flow.mask & ~(TYPE_NULLISH | TYPE_VOID)) != 0 { return false; }
     }
+    let local = local_reference(checker, index);
+    if local < 0 || !checker.locals[local].function_binding {
+        let token = expressions[index].token;
+        let parameter = arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]);
+        if required_callable(checker, source, expressions, owner, index, parameter) { return true; }
+    }
+    if callable_only { return false; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     let span = contextual_type_span(checker, source, first, last);
     let part = nonnull_union_constituent(checker, source, span);
@@ -33754,6 +33812,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
     } else if statement.kind == StatementKind.Assignment {
         if report { check_assignment(checker, source, path, declarations, expressions, owner, statement); }
     } else if loop_statement(statement.kind) || statement.kind == StatementKind.If {
+        let tests = checker.function_tests.len;
         let do_while = statement.kind == StatementKind.DoWhile;
         if report && !do_while {
             if iteration_loop(statement.kind) {
@@ -33791,8 +33850,14 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 if binding.child == binding.alternate && binding.iteration_pattern < 0 { check_operand = false; }
             }
             if check_operand {
+                let previous_test = checker.function_test_root;
+                if statement.kind == StatementKind.If && checker.strict_null_checks {
+                    let root = ungroup(expressions, statement.expression);
+                    if expressions[root].kind == ExpressionKind.Binary { checker.function_test_root = root; }
+                }
                 let operand = check_expression(checker, source, path, declarations, expressions,
                                                owner, statement.expression, true);
+                checker.function_test_root = previous_test;
                 if !iteration_loop(statement.kind) {
                     check_condition(checker, source, path, expressions, owner, statement.expression, operand);
                 }
@@ -33815,6 +33880,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             report_empty_if(checker.diagnostics, path, checker.position);
             checker.failed = true;
         }
+        if report && checker.strict_null_checks && statement.kind == StatementKind.If {
+            test_function_reference(checker, source, expressions, owner, statement.expression);
+        }
         let guards = checker.module_property_guard_count;
         let guarded = report && checker.has_generic_object_result && statement.kind == StatementKind.If;
         if guarded { push_module_property_guard(checker, source, expressions, owner, statement.expression, true); }
@@ -33827,6 +33895,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             }
         }
         let child = check_statement(checker, source, path, declarations, expressions, owner, statement.child, report);
+        finish_function_tests(checker, source, path, expressions, tests);
         if checker.for_in_array_slots.len > array_targets { checker.for_in_array_slots.pop(); }
         checker.module_property_guard_count = guards;
         include_return_types(flow, child);
@@ -56333,6 +56402,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let empty = checker.no_implicit_any && declaration.type_start == declaration.type_end &&
                             empty_array_initializer(expressions, declaration.initializer);
                 if empty || nullable || null_literal || (types & TYPE_NULLISH) != 0 || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
+                   callable_variable(checker, source, declaration) ||
                    (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) {
                     checker.values[index].const_union = true;
                     checker.module_const_unions = true;
@@ -56386,14 +56456,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                           literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN;
             let empty = checker.no_implicit_any && declaration.type_start == declaration.type_end &&
                         empty_array_initializer(expressions, declaration.initializer);
+            let callable = types == TYPE_UNKNOWN && (spells(source, declaration.keyword, "var") || spells(source, declaration.keyword, "let")) &&
+                           callable_variable(checker, source, declaration);
             let literals = boolean || types == TYPE_BOOLEAN || checker.values[index].annotation_unknown ||
                            (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
                                                     declaration.type_start, declaration.type_end));
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
-               (checker.values[index].guarded_receiver || empty || uninitialized || nullable || literals ||
+               (checker.values[index].guarded_receiver || callable || empty || uninitialized || nullable || literals ||
                 (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
-                checker.module_assignment_flow = checker.module_assignment_flow || empty || uninitialized || nullable || literals ||
+                checker.module_assignment_flow = checker.module_assignment_flow || callable || empty || uninitialized || nullable || literals ||
                                                  (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.mutable_module_types.push(if boolean { TYPE_BOOLEAN } else { types });

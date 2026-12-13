@@ -6566,6 +6566,31 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "uncalled_function_conditions": strict_project("""\
+function run(required: () => boolean, optional?: () => boolean) {
+    if (required) {}
+    if (optional) {}
+    if (required && required()) {}
+    if (required || required()) {}
+    if (required) { [1].map(required => required); }
+    if (required) { [1].map(() => required()); }
+    return required ? 1 : 0;
+}
+interface Service { check(): boolean; reset?(): void }
+declare const service: Service;
+if (service.check) {}
+if (service.reset) {}
+service.check && service.check();
+function render({ onClick, onFocus }: { onClick?: () => void; onFocus: () => void }) {
+    if (onClick) {}
+    if (onFocus) {}
+}
+let action = () => 1;
+action || action();
+function test() {}
+test && console.log(1);
+if (test) {} else { test(); }
+"""),
     "class_modifier_order": strict_project("""\
 abstract class Parent {
     value = 0;
