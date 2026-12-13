@@ -32717,10 +32717,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         annotation_error = check_entry_write(checker, source, path, owner, iteration_input, target,
                                              expression_start(expressions, statement.child));
     }
-    if operator == '=' && !projected && !for_in && code == 0 && target == TYPE_UNKNOWN &&
+    if operator == '=' && !projected && !for_in && code == 0 && !annotation_error &&
        target_expression.kind == ExpressionKind.Property && statement.expression >= 0 {
         annotation_error = check_typed_member_write(checker, source, path, owner, target_index, statement.expression,
-                                                    assigned, expression_start(expressions, statement.child));
+                                                    assigned, expression_start(expressions, statement.child), target);
     }
     if operator == '=' && !projected && !for_in && code == 0 && target_expression.kind == ExpressionKind.Leaf {
         let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, target_index);

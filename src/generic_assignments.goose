@@ -2489,17 +2489,33 @@ fn primitive_missing_class_field(checker: Checker&, source: const u8[:], base: S
 // represented by literals in the target. Boolean literals also survive
 // widening when they occur in an object or array literal.
 fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const u8[:], value: const Expression&,
-                            context: Span, actual: u8, offset: i64, optional: bool) -> bool {
+                            context: Span, actual: u8, offset: i64, optional: bool,
+                            write: i64 = -1, owner: i64 = -1) -> bool {
+    let exact = write >= 0 && optional && checker.exact_optional_property_types;
+    let variable = write >= 0 && value.token.kind == TokenKind.Identifier &&
+                   literal_type(source, value.token) == TYPE_UNKNOWN && actual != TYPE_UNDEFINED && actual != TYPE_NULL;
     if value.kind != ExpressionKind.Leaf || actual == TYPE_UNKNOWN || actual == TYPE_NEVER ||
-       (actual != TYPE_UNDEFINED && literal_type(source, value.token) != actual) ||
+       (!variable && actual != TYPE_UNDEFINED && literal_type(source, value.token) != actual) ||
        ((actual & TYPE_NULLISH) != 0 && !checker.strict_null_checks) ||
-       (optional && actual == TYPE_UNDEFINED) { return false; }
+       (optional && !exact && actual == TYPE_UNDEFINED) { return false; }
     let span = contextual_type_span(checker, source, context.start, context.end);
     let nodes = checker.type_members;
     if span.start < 0 || span.start >= span.end { return false; }
+    var annotation = Span { start: 0, end: 0 };
+    if variable {
+        if !plain_discriminant_literal(source, nodes[span.start].token) { return false; }
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, write);
+        annotation = Span { start: first, end: last };
+    }
+    var input = Diagnostics {};
+    if variable {
+        var detail = Diagnostics {};
+        if !incompatible_literal_source(checker, source, owner, write, actual, annotation, span, input, detail) ||
+           detail.text.len > 0 { return false; }
+    }
     var types = TYPE_UNKNOWN;
     var options: Token[>..<] = [];
-    var undef = optional && checker.strict_null_checks;
+    var explicit_undefined = false;
     var has_true = false;
     var has_false = false;
     for at in span.start..span.end {
@@ -2508,40 +2524,60 @@ fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const 
            part.jsdoc_prefix >= 0 || part.jsdoc_suffix != 0 { return false; }
         if spells(source, part.token, "undefined") {
             if actual == TYPE_UNDEFINED { return false; }
-            undef = true;
+            explicit_undefined = true;
             continue;
         }
         if !plain_discriminant_literal(source, part.token) { return false; }
         if discriminant_literal_equal(source, part.token, value.token) { return false; }
         let kind = literal_type(source, part.token);
+        if write >= 0 && kind == TYPE_NULL && actual == TYPE_NULL { return false; }
         if kind == TYPE_BOOLEAN {
             if spells(source, part.token, "true") { has_true = true; } else { has_false = true; }
         }
         types |= kind;
         options.push(part.token);
     }
+    if write >= 0 && (types & ~TYPE_NULLISH) == 0 { return false; }
     let alias = context.start + 1 == context.end && nodes[context.start].kind == TypeSyntaxKind.Name &&
                 span.start != context.start && span.start + 1 < span.end;
+    // Adding undefined to an optional property creates a new union. Keep the
+    // original alias if the annotation already included undefined.
+    let added = optional && !exact && checker.strict_null_checks && !explicit_undefined;
+    let undef = explicit_undefined || added;
+    let narrow = write >= 0 && (!alias || added) && (actual & TYPE_NULLISH) == 0 &&
+                 options.len == (if (types & TYPE_NULL) != 0 { 2 } else { 1 });
     var target = Diagnostics {};
-    if alias { append_token(source, nodes[context.start].token, target.text); }
+    if alias && !narrow { append_token(source, nodes[context.start].token, target.text); }
     else if has_true && has_false && types == TYPE_BOOLEAN { target.text.append("boolean"); }
     else {
         sort(options) { a, b => earlier_array_literal(source, a, b) }
         for i in options.len {
+            if narrow && literal_type(source, options[i]) == TYPE_NULL { continue; }
             if i > 0 && discriminant_literal_equal(source, options[i - 1], options[i]) { continue; }
             if target.text.len > 0 { target.text.append(" | "); }
             if !append_assignment_literal(source, options[i], target) { return false; }
         }
     }
-    if undef && !alias && (options.len != 1 || (types & TYPE_NULLISH) != 0 || (actual & TYPE_NULLISH) != 0) {
+    if undef && (!alias || (write >= 0 && added)) && !narrow &&
+       (options.len != 1 || (types & TYPE_NULLISH) != 0 || (actual & TYPE_NULLISH) != 0) {
         if target.text.len > 0 { target.text.append(" | "); }
         target.text.append("undefined");
     }
     if target.text.len == 0 { return false; }
-    var input = Diagnostics {};
-    if actual == TYPE_BOOLEAN || (types & actual) != 0 {
-        if !plain_discriminant_literal(source, value.token) || !append_assignment_literal(source, value.token, input) { return false; }
-    } else { append_type(input, actual); }
+    if exact && actual == TYPE_UNDEFINED {
+        seek_diagnostic(checker, source, offset);
+        report_exact_optional_write(checker.diagnostics, path, checker.position, actual, TYPE_UNKNOWN, "", target.text);
+        checker.failed = true;
+        return true;
+    }
+    if write >= 0 && has_true && has_false && types == TYPE_BOOLEAN && !undef && (actual & TYPE_BOOLEAN) == 0 {
+        input.text.resize(0, 0);
+        append_type(input, actual);
+    } else if !variable {
+        if (write >= 0 && actual != TYPE_UNDEFINED) || actual == TYPE_BOOLEAN || (types & actual) != 0 {
+            if !plain_discriminant_literal(source, value.token) || !append_assignment_literal(source, value.token, input) { return false; }
+        } else { append_type(input, actual); }
+    }
     report_assignment_difference(checker, source, path, offset, input.text, target.text, false);
     return true;
 }
@@ -4358,15 +4394,22 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
 // occurs on both sides. Optional bindings and properties can contribute an
 // implicit undefined even when their annotation has no union syntax.
 fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                            target: i64, value: i64, actual: u8, offset: i64) -> bool {
+                            target: i64, value: i64, actual: u8, offset: i64, expected_type: u8) -> bool {
     let expressions = checker.expressions;
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
     if first <= 0 || first >= last { return false; }
     let field .= checker.type_members[first - 1];
     if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 || field.end != last { return false; }
+    let context = Span { start: first, end: last };
+    if actual != TYPE_UNKNOWN && checker.type_members[first].kind == TypeSyntaxKind.Name {
+        let input = ungroup(expressions, value);
+        if check_contextual_literal(checker, source, path, expressions[input], context, actual, offset, field.optional, input, owner) {
+            return true;
+        }
+    }
+    if expected_type != TYPE_UNKNOWN { return false; }
     let array = assignment_array_type(checker, source, first, last);
     let exact = field.optional && checker.exact_optional_property_types;
-    let context = Span { start: first, end: last };
     let optional_nullish = field.optional && checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED);
     if !array.array && !optional_nullish {
         return actual != TYPE_UNKNOWN && check_signature_assignment(checker, source, path, owner, context, value, actual, offset);

@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "literal_property_writes": strict_project("""\
+type State = "ready" | "done";
+interface Task { state?: State; count: 1 | 2; enabled: true; result: "ok" | null }
+declare const task: Task;
+const bad = "invalid";
+task.state = bad;
+task.state = "done";
+task.state = undefined;
+task.count = 3;
+task.count = 2;
+task.enabled = false;
+task.result = "error";
+task.result = null;
+"""),
     "namespace_callback_writes": strict_project("""\
 type Actions = { run: string };
 declare let outer: Actions;
