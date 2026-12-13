@@ -13,6 +13,19 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "invalid_grouped_parameters": strict_project("""\
+var f = (a, (b, c)) => a + b + c;
+var g = ((x), y) => x + y;
+var h = (x): => {};
+"""),
+    "missing_variable_separators": strict_project("""\
+let x: a is boolean;
+function f() { let a = 1 b = 2; }
+class C { [a]: number = 0
+          [b]: number }
+"""),
+    "invalid_import_assignment": strict_project("import Foo From './foo';\n"),
+    "invalid_qualified_import_call": strict_project("import foo = module('foo');\n"),
     "empty_generic_arguments": strict_project("""\
 class Box<T> {}
 let value: Box<>;
