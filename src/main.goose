@@ -4853,9 +4853,50 @@ fn append_index_property_name(source: const u8[:], token: Token, display: Diagno
     return true;
 }
 
+fn append_literal_method(checker: Checker&, source: const u8[:], index: i64, circular: bool, display: Diagnostics&) -> bool {
+    let method .= checker.local_classes[checker.expressions[index].alternate];
+    if method.async_function || method.generator || method.accessor == 's' || method.method_body < 0 ||
+       method.generic_start < method.generic_end { return false; }
+    if method.accessor == 'g' { display.text.append("readonly "); }
+    if !append_index_property_name(source, method.name, display) { return false; }
+    if method.accessor != 'g' {
+        display.text.push('(');
+        for i in method.parameter_start..method.parameter_end {
+            let parameter .= checker.parameters[i];
+            if parameter.binding >= 0 || parameter.rest || parameter.default_value >= 0 { return false; }
+            if i > method.parameter_start { display.text.append(", "); }
+            append_token(source, parameter.name, display.text);
+            if parameter.optional { display.text.push('?'); }
+            display.text.append(": ");
+            let annotation = Span { start: parameter.type_start, end: parameter.type_end };
+            if annotation.start == annotation.end { display.text.append("any"); }
+            else if !append_generic_result_type(checker, source, annotation, display) { return false; }
+        }
+        display.text.push(')');
+    }
+    display.text.append(": ");
+    if method.type_start < method.type_end {
+        return append_generic_result_type(checker, source, Span { start: method.type_start, end: method.type_end }, display);
+    }
+    var types = TYPE_UNKNOWN;
+    if !circular {
+        let body .= checker.expressions[method.method_body];
+        if body.body >= 0 && checker.statements[body.body].child < 0 { types = TYPE_VOID; }
+        let result = sole_return_expression(checker, body);
+        if result >= 0 { types = literal_type(source, checker.expressions[result].token); }
+        if types == TYPE_UNKNOWN && method.method_body < checker.arrow_return_types.len {
+            types = checker.arrow_return_types[method.method_body].types;
+        }
+    }
+    if types == TYPE_UNKNOWN { display.text.append("any"); }
+    else { append_type(display, types); }
+    return true;
+}
+
 recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                         value: i64, frozen: bool, display: Diagnostics&, depth: i64,
-                                        owner: i64 = -1, frozen_member: const u8[:] = "") -> bool {
+                                        owner: i64 = -1, frozen_member: const u8[:] = "",
+                                        methods: bool = false, circular_method: i64 = -1) -> bool {
     if depth == 0 { return false; }
     var index = ungroup(expressions, value);
     var readonly = frozen;
@@ -4883,6 +4924,13 @@ recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], 
         let name = object_member_name(source, member.token);
         if object_literal_property(source, expressions, object.left, name) != member.left { return false; }
         display.text.push(' ');
+        if methods && expressions[member.left].kind == ExpressionKind.ObjectMethod {
+            if !append_literal_method(checker, source, member.left, member.left == circular_method, display) { return false; }
+            display.text.push(';');
+            next = member.right;
+            count += 1;
+            continue;
+        }
         if readonly { display.text.append("readonly "); }
         if !append_index_property_name(source, member.token, display) { return false; }
         display.text.append(": ");
@@ -30282,6 +30330,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
            contextual_types.declared_callback || (contextual_types.overload_context && imported_context.start >= 0)) {
             check_method_function(checker, source, path, declarations, expressions, owner, method, -1,
                                   context, imported_context, contextual_types);
+            if checker.no_implicit_this && method.accessor != 's' && !method.generator && !method.async_function {
+                check_literal_receiver(checker, source, path, owner, index, method);
+            }
         } else if report && method.method_body >= 0 {
             let body .= expressions[method.method_body];
             checker.arrow_scopes.push(ArrowScope { owner: owner, expression: method.method_body, immediately_called: false,
@@ -35528,14 +35579,148 @@ fn inferred_literal_method(checker: Checker&, owner: i64, index: i64, method: co
         if parameter.type_start == parameter.type_end && parameter.default_value < 0 { needs_context = true; break; }
     }
     if !needs_context { return true; }
-    if method.accessor == 's' || owner < 0 { return false; }
+    return method.accessor != 's' && literal_method_owner(checker, owner, index) >= 0;
+}
+
+fn literal_method_owner(checker: Checker&, owner: i64, index: i64) -> i64 {
+    if owner < 0 { return -1; }
     let declaration .= checker.declarations[owner];
     if declaration.type_start == declaration.type_end &&
-       literal_declares_method(checker.expressions, declaration.initializer, index) { return true; }
+       literal_declares_method(checker.expressions, declaration.initializer, index) { return ungroup(checker.expressions, declaration.initializer); }
     for &local in checker.locals[declaration.local_start..declaration.local_end] {
-        if local.type_start == local.type_end && literal_declares_method(checker.expressions, local.initializer, index) { return true; }
+        if local.type_start == local.type_end && literal_declares_method(checker.expressions, local.initializer, index) {
+            return ungroup(checker.expressions, local.initializer);
+        }
     }
-    return false;
+    return -1;
+}
+
+// Resolve the first member on this, including a local alias. Only a
+// non-contextual object initializer supplies its own receiver type.
+fn literal_receiver_access(checker: Checker&, source: const u8[:], input: i64) -> i64, i64 {
+    let expressions = checker.expressions;
+    var index = input;
+    var call = -1;
+    while index >= 0 {
+        index = ungroup(expressions, index);
+        let node .= expressions[index];
+        if node.kind == ExpressionKind.Call { call = index; }
+        else if node.kind == ExpressionKind.Object {
+            if node.left < 0 { break; }
+            index = expressions[node.left].alternate;
+            continue;
+        } else if node.kind == ExpressionKind.Property || node.kind == ExpressionKind.Element {
+            let receiver = ungroup(expressions, node.left);
+            if expressions[receiver].kind == ExpressionKind.Leaf {
+                if spells(source, expressions[receiver].token, "this") { return index, call; }
+                let local = local_reference(checker, receiver);
+                if local >= 0 && checker.locals[local].type_start == checker.locals[local].type_end {
+                    let init = checker.locals[local].initializer;
+                    if init >= 0 && expressions[init].kind == ExpressionKind.Leaf &&
+                       spells(source, expressions[init].token, "this") { return index, call; }
+                }
+                break;
+            }
+        } else if node.kind != ExpressionKind.Binary && node.kind != ExpressionKind.Conditional &&
+                  node.kind != ExpressionKind.Unary && node.kind != ExpressionKind.NonNullAssertion { break; }
+        index = node.left;
+    }
+    return -1, -1;
+}
+
+fn check_literal_receiver(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          index: i64, method: const Declaration&) {
+    let expressions = checker.expressions;
+    let body = expressions[method.method_body].body;
+    if body < 0 || checker.statements[body].kind != StatementKind.Block { return; }
+    if method.parameter_start < method.parameter_end && spells(source, checker.parameters[method.parameter_start].name, "this") { return; }
+    var circular = false;
+    check_receiver_statements(checker, source, path, owner, index, method, checker.statements[body].child, circular);
+}
+
+recursive fn check_receiver_statements(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                       index: i64, method: const Declaration&, first: i64, circular: bool&) {
+    let expressions = checker.expressions;
+    var statement = first;
+    while statement >= 0 {
+        let item .= checker.statements[statement];
+        statement = item.next;
+        if item.kind == StatementKind.Block || item.kind == StatementKind.If {
+            check_receiver_statements(checker, source, path, owner, index, method, item.child, circular);
+            if item.alternate >= 0 {
+                check_receiver_statements(checker, source, path, owner, index, method, item.alternate, circular);
+            }
+            continue;
+        }
+        let write = item.kind == StatementKind.Assignment;
+        if !write && item.kind != StatementKind.Return && item.kind != StatementKind.Expression { continue; }
+        let value = if write { item.child } else { item.expression };
+        let access, call = literal_receiver_access(checker, source, value);
+        if access < 0 { continue; }
+        let literal = literal_method_owner(checker, owner, index);
+        if literal < 0 || expressions[literal].object_spread { return; }
+        let indexed = expressions[access].kind == ExpressionKind.Element;
+        let key = expressions[access].right;
+        if indexed && (key < 0 || expressions[key].kind != ExpressionKind.Leaf ||
+           (expressions[key].token.kind != TokenKind.String && expressions[key].token.kind != TokenKind.Number)) { continue; }
+        let token = if indexed { expressions[key].token } else { expressions[access].token };
+        let name = object_member_name(source, token);
+        if object_prototype_property(name) { continue; }
+        let target = object_literal_property(source, expressions, expressions[literal].left, name);
+        let self_call = target == index && call >= 0 && ungroup(expressions, expressions[call].left) == access;
+        let inferred = item.kind == StatementKind.Return && method.type_start == method.type_end;
+        // TypeScript resolves a missing property against the inferred receiver.
+        // Resolving that receiver can itself request the pending return type.
+        let cycle = inferred && (self_call || (target == index && method.accessor == 'g') ||
+                    (target < 0 && (checker.typescript || indexed) && call < 0));
+        if target < 0 {
+            if indexed && !checker.no_implicit_any { continue; }
+            var display = Diagnostics {};
+            if !append_closed_index_object(checker, source, expressions, literal, false, display, 8, owner, "", true,
+                                           if cycle { index } else { -1 }) { continue; }
+            if indexed {
+                seek_diagnostic(checker, source, expression_start(expressions, access));
+                report_missing_object_index(checker.diagnostics, path, checker.position, display.text, name, name,
+                                            token.kind == TokenKind.String, "");
+            } else {
+                var selected = -1;
+                var best = (name.len * 2 / 5 + 1) * 10;
+                var field = expressions[literal].left;
+                while field >= 0 {
+                    let candidate = object_member_name(source, expressions[field].token);
+                    let distance = property_spelling_distance(name, candidate, best);
+                    if distance < best { best = distance; selected = field; }
+                    field = expressions[field].right;
+                }
+                let suggestion = if selected >= 0 { object_member_name(source, expressions[selected].token) } else { "" };
+                seek_diagnostic(checker, source, token.start);
+                report_missing_property(checker.diagnostics, path, checker.position, name, display.text, suggestion);
+            }
+            checker.failed = true;
+        } else if self_call && method.parameter_start == method.parameter_end && expressions[call].alternate > 0 {
+            seek_diagnostic(checker, source, expressions[expressions[call].right].token.start);
+            report_argument_count(checker.diagnostics, path, checker.position, 0, 0, expressions[call].alternate);
+            checker.failed = true;
+        } else if write && item.assignment_operator == '=' && access == ungroup(expressions, item.child) && item.expression >= 0 &&
+                  expressions[target].kind == ExpressionKind.Leaf && expressions[item.expression].kind == ExpressionKind.Leaf {
+            let expected = literal_type(source, expressions[target].token);
+            let actual = if undefined_guard(checker, source, checker.declarations[owner], expressions, item.expression) {
+                TYPE_UNDEFINED
+            } else { literal_type(source, expressions[item.expression].token) };
+            if !checker.strict_null_checks && (actual & TYPE_NULLISH) != 0 { continue; }
+            if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && expected != actual && (expected & TYPE_NULLISH) == 0 {
+                seek_diagnostic(checker, source, expression_start(expressions, access));
+                report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+                checker.failed = true;
+            }
+        }
+        if cycle && checker.no_implicit_any && !circular {
+            seek_diagnostic(checker, source, method.name.start);
+            report_circular_value(checker.diagnostics, path, checker.position, object_member_name(source, method.name), true);
+            checker.failed = true;
+            circular = true;
+        }
+    }
 }
 
 recursive fn check_method_function(checker: Checker&, source: const u8[:], path: const u8[:],

@@ -131,6 +131,19 @@ const holder = { unfrozen } as const;
 holder.unfrozen.x = 2;
 """
     ),
+    "inferred_object_receivers": strict_project(
+        """\
+const data = { value: 1, read() { return this.unknown; } };
+const getter = { get item() { const self = this; return self.collection.item; } };
+const annotated = { read(): string { return this.absent; } };
+const circular = { repeat() { return this.repeat(); } };
+const valid = { value: 1, read() { return this.value; } };
+const write = { value: 1, update() { this.value = 'bad'; } };
+const indexed = { read() { return this['absent']; } };
+const typo = { field: 1, read(x: number) { return this.fiel; } };
+const conditional = { read() { if (true) return this.bad; return 0; } };
+"""
+    ),
     "binding_parameter_missing_close": strict_project(
         """\
 function identity<T>(arg: T: T {
