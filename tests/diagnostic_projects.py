@@ -13,6 +13,16 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "structural_primitive_assignments": strict_project("""\
+declare function read(value: number): void;
+declare const item: { key: string };
+read(item);
+const bad: string = item;
+const run = <T extends { key: string },>(cb: (x: T) => void) => cb;
+run(x => { const bad: boolean = x; });
+const map = <T,>(cb: (x: T) => void) => (xs: T[]) => xs.forEach(cb);
+const f: (xs: { value: number }[]) => void = map(x => { const bad: boolean = x; });
+"""),
     "generic_function_type_callbacks": strict_project("""\
 declare const run: <T>(cb: (item: T) => void) => void;
 run<string>(item => { const bad: boolean = item; });

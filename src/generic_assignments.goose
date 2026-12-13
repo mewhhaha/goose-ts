@@ -2597,11 +2597,17 @@ fn narrowed_instance_name(checker: Checker&, source: const u8[:], owner: i64, in
 }
 
 fn standard_assignment_source(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> const u8[:] {
+    var unused = Span { start: 0, end: 0 };
+    return assignment_source_annotation(checker, source, owner, input, unused);
+}
+
+fn assignment_source_annotation(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span&) -> const u8[:] {
     let nodes = checker.expressions;
     var index = input;
     if !nodes[index].construct {
         let first, last, _ = expression_annotation(checker, source, checker.declarations, nodes, owner, index);
         if first < last {
+            annotation = Span { start: first, end: last };
             if first + 1 == last && spells(source, checker.type_members[first].token, "unknown") {
                 let name = narrowed_instance_name(checker, source, owner, input);
                 if standard_assignment_object(name) { return name; }
@@ -2662,6 +2668,25 @@ fn check_standard_object_target(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+fn append_structural_source(checker: Checker&, source: const u8[:], owner: i64, input: i64, span: Span, display: Diagnostics&) -> bool {
+    let expression .= checker.expressions[input];
+    if expression.kind != ExpressionKind.Leaf || expression.token.kind != TokenKind.Identifier { return false; }
+    if span.start >= span.end { return false; }
+    let nodes = checker.type_members;
+    var object = span;
+    let projection = inference_projection(checker, source, nodes, span.start, span.end);
+    let array = projection.kind == InferenceShapeKind.Array || projection.kind == InferenceShapeKind.ReadonlyArray;
+    if array { object = Span { start: projection.start, end: projection.end }; }
+    let head .= nodes[object.start];
+    if head.kind != TypeSyntaxKind.Object || head.base_end != object.end || head.keyof ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, input) { return false; }
+    if projection.kind == InferenceShapeKind.ReadonlyArray { display.text.append("readonly "); }
+    if !append_jsx_object_annotation(checker, source, checker.declarations,
+                                      Span { start: object.start + 1, end: object.end }, display, 24) { return false; }
+    if array { display.text.append("[]"); }
+    return true;
+}
+
 fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              value: i64, offset: i64, target: Span, inferred: u8, argument: bool) -> bool {
     var types = inferred;
@@ -2681,14 +2706,18 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     }
     let input = ungroup(checker.expressions, value);
     let object = declared_object_source(checker, source, owner, input);
-    let standard = standard_assignment_source(checker, source, owner, input);
+    var annotation = Span { start: 0, end: 0 };
+    let standard = assignment_source_annotation(checker, source, owner, input, annotation);
     var supplied = Diagnostics {};
     if standard.len > 0 { supplied.text.append(standard); }
     else if object { supplied.text.append("object"); }
     else if json_reviver_context(checker, source, owner, input) {
         supplied.text.append(if checker.strict_null_checks { "{ source?: string | undefined; }" } else { "{ source?: string; }" });
     }
-    else if !append_collection_source(checker, source, input, supplied) { return false; }
+    else if !append_collection_source(checker, source, input, supplied) {
+        supplied.text.clear();
+        if !append_structural_source(checker, source, owner, input, annotation, supplied) { return false; }
+    }
     var expected = Diagnostics {};
     if symbol { expected.text.append("symbol"); }
     else if types != TYPE_UNKNOWN {
