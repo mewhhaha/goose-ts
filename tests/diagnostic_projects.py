@@ -1170,6 +1170,21 @@ interface TooNarrow extends Constructors { make: new (s: "a") => number }
 interface BadConstructor extends Constructors { make: new (s: string) => boolean }
 """
     ),
+    "namespace_class_bases": strict_project(
+        """\
+declare namespace Nested.Inner {
+    export class A extends B {}
+    export class B extends Nested.Inner.A {}
+    export class Outside extends Nested.Inner.B {}
+}
+namespace Library { export class Base { value = 1; protected field = 1; } }
+class Derived extends Library.Base {}
+new Derived().value;
+new Derived().field;
+new Derived().missing;
+namespace Shadow { var Library = 1; class Child extends Library.Base {} }
+"""
+    ),
     "recursive_interface_bases": strict_project(
         """\
 interface Self<T, U = number> extends Self<T> {}

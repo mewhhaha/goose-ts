@@ -16939,7 +16939,17 @@ recursive fn local_namespace_receiver(checker: Checker&, source: const u8[:], fu
     if target.kind != ExpressionKind.Leaf || local_reference(checker, actual) >= 0 ||
        find_parameter(checker, source, function, name) >= 0 ||
        arrow_parameter(checker, source, expressions, owner, name) >= 0 { return -1; }
-    return lexical_namespace_member(checker, source, name, false, true);
+    // A value in a nearer lexical scope shadows an outer namespace.
+    // Look for both in each scope so a merged value and namespace still work.
+    var scope = function.namespace_owner;
+    while scope >= 0 {
+        let nested = scoped_namespace_member(checker, source, scope, name, false, true);
+        if nested >= 0 { return nested; }
+        if scoped_namespace_member(checker, source, scope, name, false) >= 0 { return -1; }
+        scope = checker.declarations[scope].namespace_owner;
+    }
+    let root = get(checker.namespace_declarations, name);
+    return if root != null { root } else { -1 };
 }
 
 fn store_resolved_export(checker: Checker&, member: const ModuleExport&) -> const ModuleExport& {
@@ -30203,6 +30213,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             if scoped >= 0 {
                 if report && checker.track_reads { record_declaration_read(checker, owner, scoped); }
                 return if declarations[scoped].function_declaration { TYPE_UNKNOWN }
+                       else if declarations[scoped].type_start == declarations[scoped].type_end { checker.values[scoped].inferred }
                        else { checker.values[scoped].annotation };
             }
             let space = lexical_namespace_member(checker, source, name, false, true);
@@ -58763,6 +58774,9 @@ fn record_class_heritage(program: Program&, checker: Checker&, file_id: i64, sou
                 heritage.base = checker.declaration_base + binding;
             }
             heritage.ends_chain = name == "null";
+        } else if target.kind == ExpressionKind.Property && checker.namespace_declarations.count > 0 {
+            let origin = class_value_origin(checker, source, expressions, index, declaration.initializer);
+            if origin >= 0 && program.declarations[origin].class_declaration { heritage.base = origin; }
         }
         if checker.has_effect_yieldable_error {
             heritage.yieldable_error = effect_error_base(checker, source, expressions, index, declaration.initializer);
