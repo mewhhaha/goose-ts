@@ -382,6 +382,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1035 => { message.text.append("TS1035: Only ambient modules can use quoted names.\n"); },
         1036 => { message.text.append("TS1036: Statements are not allowed in ambient contexts.\n"); },
         1038 => { message.text.append("TS1038: A 'declare' modifier cannot be used in an already ambient context.\n"); },
+        1540 => { message.text.append("TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.\n"); },
         2435 => { message.text.append("TS2435: Ambient modules cannot be nested in other modules or namespaces.\n"); },
         2668 => { message.text.append("TS2668: 'export' modifier cannot be applied to ambient modules and module augmentations since they are always visible.\n"); },
         2670 => { message.text.append("TS2670: Augmentations for the global scope should have 'declare' modifier unless they appear in already ambient context.\n"); },
@@ -546,6 +547,11 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2392 => { message.text.append("TS2392: Multiple constructor implementations are not allowed.\n"); },
         2393 => { message.text.append("TS2393: Duplicate function implementation.\n"); },
         1262 => { message.text.append("TS1262: Identifier expected. 'await' is a reserved word at the top-level of a module.\n"); },
+        2819 => {
+            message.text.append("TS2819: Namespace name cannot be '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("'.\n");
+        },
         1359 => {
             message.text.append("TS1359: Identifier expected. '");
             append_token(source, scan(source, issue.start), message.text);
@@ -852,8 +858,8 @@ fn report_decorator_placement(message: Diagnostics&, path: const u8[:], position
     append_diagnostic_position(message, path, position);
     if code == 1249 {
         message.text.append("TS1249: A decorator can only decorate a method implementation, not an overload.\n");
-    } else if code == 1433 {
-        message.text.append("TS1433: Neither decorators nor modifiers may be applied to 'this' parameters.\n");
+    } else if code == 1207 {
+        message.text.append("TS1207: Decorators cannot be applied to multiple get/set accessors of the same name.\n");
     } else if code == 8038 {
         message.text.append("TS8038: Decorators may not appear after 'export' or 'export default' if they also appear before 'export'.\n");
     } else {

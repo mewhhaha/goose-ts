@@ -5546,6 +5546,63 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "decorator_this_parameter": strict_project("""\
+declare const dec: any;
+function f( @dec this: number) {}
+class C { method(@dec value: number,   @dec this: C) {} }
+function g(public this: string) {}
+"""),
+    "decorator_missing_declaration": strict_project("""\
+declare const dec: any;
+@dec()
+await 1;
+@dec
+"""),
+    "decorator_in_enum": strict_project("""\
+declare const dec: any;
+enum E {
+    @dec A
+}
+"""),
+    "invalid_unicode_in_enum": strict_project("enum E { ¬"),
+    "namespace_reserved_segments": strict_project("""\
+declare namespace api.debugger {}
+declare namespace api.class {}
+declare namespace debugger {}
+namespace void {}
+"""),
+    "namespace_keyword_expressions": strict_project("""\
+var namespace: number;
+var n: string;
+namespace
+n
+{ }
+let module = 10;
+module in {}
+"""),
+    "decorator_namespace": strict_project("""\
+declare const dec: any;
+@dec namespace A.B {}
+@dec module C.D {}
+declare module "external" {}
+"""),
+    "decorator_accessor_pair": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"experimentalDecorators":true},"files":["main.ts"]}',
+            "main.ts": """\
+declare const dec: any;
+class A {
+    @dec get x() { return 1; }
+    @dec set x(value: number) {}
+    @dec static set y(value: number) {}
+    @dec static get y() { return 1; }
+    @dec get y() { return 1; }
+}
+""",
+        },
+    ),
     "decorator_after_modifier": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

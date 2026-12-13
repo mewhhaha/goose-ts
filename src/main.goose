@@ -31714,7 +31714,7 @@ recursive fn check_declaration_decorators(checker: Checker&, source: const u8[:]
         let allowed = legacy && declaration.class_member && !class_expression && declaration.body >= 0;
         for &parameter in checker.parameters[declaration.parameter_start..declaration.parameter_end] {
             if parameter.decorators < 0 { continue; }
-            let placement = if !allowed { 1206 } else if spells(source, parameter.name, "this") { 1433 } else { 0 };
+            let placement = if !allowed { 1206 } else { 0 };
             check_decorator_list(checker, source, path, declarations, expressions, owner, parameter.decorators,
                                  placement, 1239);
         }
@@ -32017,6 +32017,19 @@ fn setter_getter(checker: Checker&, source: const u8[:], parent: i64, setter: co
 
 fn check_abstract_class_member(checker: Checker&, source: const u8[:], path: const u8[:],
                                parent: const Declaration&, member: const Declaration&, members: const Declaration[:]) {
+    if checker.experimental_decorators && member.decorators >= 0 && member.accessor != 0 {
+        let key = accessor_name(checker, source, member);
+        for &other in members {
+            if other.name.start >= member.name.start { break; }
+            if other.decorators >= 0 && other.accessor != 0 && other.accessor != member.accessor &&
+               other.static_member == member.static_member && key.len > 0 && accessor_name(checker, source, other) == key {
+                seek_diagnostic(checker, source, checker.expressions[member.decorators].token.start);
+                report_decorator_placement(checker.diagnostics, path, checker.position, 1207);
+                checker.failed = true;
+                break;
+            }
+        }
+    }
     let abstract = member.abstract_start >= 0;
     let untyped_getter = member.ambient && member.accessor == 'g' && member.type_start == member.type_end;
     let accessor_pair = member.accessor != 0 && (abstract || parent.abstract_start >= 0 || untyped_getter);
@@ -37611,6 +37624,9 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             (parser.declaration_file || parser.global_augmentation || spells(source, parser.current, "declare") ||
             spells(source, parser.current, "export")) &&
            namespace_index < 0 && parse_ambient_jsx_namespace(parser, source, syntax) { continue; }
+        let leading = if !parser.continuing_list && spells(source, parser.current, "@") {
+            parse_decorators(parser, source)
+        } else { -1 };
         if !parser.continuing_list {
             if spells(source, parser.current, "export") || spells(source, parser.current, "declare") {
                 let modifier = parser.current;
@@ -37657,17 +37673,36 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
                     end_name = scan(source, opening.end);
                     opening = scan(source, end_name.end);
                 }
-                if end_name.kind == TokenKind.Identifier && spells(source, opening, "{") {
+                if end_name.kind == TokenKind.Identifier && spells(source, opening, "{") &&
+                   (global || (!name.line_break && !spells(source, name, "in") && !spells(source, name, "instanceof"))) {
+                    // Only the first segment is a binding. Later segments
+                    // accept any IdentifierName, including reserved words.
+                    if reserved_binding_name(source, name) {
+                        parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: 2819 });
+                        if !opening.line_break && name.start == end_name.start {
+                            if spells(source, name, "debugger") || spells(source, name, "this") ||
+                               spells(source, name, "true") || spells(source, name, "false") || spells(source, name, "null") {
+                                parser.recovered.push(ParseIssue { start: opening.start, message: "TS1005: ';' expected." });
+                            } else if spells(source, name, "function") {
+                                parser.recovered.push(ParseIssue { start: opening.start, message: "TS1003: Identifier expected." });
+                            }
+                        }
+                    }
                     let ambient = declared || parser.declaration_file || parser.global_augmentation || parser.ambient_namespace;
                     var export_segment = exported && (!parser.global_augmentation || namespace_index >= 0);
+                    let first_segment = name.start;
                     if namespace_index < 0 { syntax.is_module = syntax.is_module || export_segment; }
                     loop {
                         let index = declarations.len - first;
                         let dotted = name.start != end_name.start;
+                        if spells(source, keyword, "module") && name.start < name.end {
+                            parser.grammar.push(GrammarIssue { start: name.start, code: 1540 });
+                        }
                         declarations.push(Declaration {
                             keyword: keyword, name: name, type_start: 0, type_end: 0, alias: false,
                             exported: export_segment, export_list: false, module_import: false,
                             statement_start: start.start, starts_statement: true, ends_statement: true, initializer: -1,
+                            decorators: if name.start == first_segment { leading } else { -1 },
                             ambient: ambient, namespace_declaration: true, namespace_dotted: dotted,
                             namespace_owner: namespace_index, global_augmentation: parser.global_augmentation,
                         });
@@ -37694,11 +37729,7 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
                 syntax_error(parser, parser.current.end, "TS1010: '*/' expected.");
                 return;
             }
-            if byte != 34 && byte != 39 && parser.current.end == parser.current.start + 1 {
-                recover_syntax(parser, "TS1127: Invalid character.");
-                advance(parser, source);
-                continue;
-            }
+            if recover_invalid_character(parser, source) { continue; }
         }
         if !parser.continuing_list && (spells(source, parser.current, "public") ||
            spells(source, parser.current, "protected") || spells(source, parser.current, "private") ||
@@ -37732,7 +37763,7 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
         }
         let offset = parser.current.start;
         parser.error_start = -1;
-        let parsed, ok = parse_declaration(parser, source);
+        let parsed, ok = parse_declaration(parser, source, leading);
         if !ok {
             if parser.error_start >= 0 { return; }
             if parser.current.kind == TokenKind.Invalid && source[parser.current.start] == '/' {
