@@ -491,7 +491,21 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             }
             message.text.append("TS1029: '");
             message.text.append(source[modifier.start..modifier.end]);
-            message.text.append("' modifier must precede 'static' modifier.\n");
+            message.text.append("' modifier must precede '");
+            append_token(source, scan(source, issue.first_name), message.text);
+            message.text.append("' modifier.\n");
+        },
+        1040 => {
+            message.text.append("TS1040: '");
+            append_token(source, scan(source, issue.first_name), message.text);
+            message.text.append("' modifier cannot be used in an ambient context.\n");
+        },
+        1243 => {
+            message.text.append("TS1243: '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' modifier cannot be used with '");
+            append_token(source, scan(source, issue.first_name), message.text);
+            message.text.append("' modifier.\n");
         },
         1031 => {
             let modifier = scan(source, issue.start);

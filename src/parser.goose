@@ -981,6 +981,31 @@ fn check_parameter_order(parser: Parser&, list: ParameterListGrammar&, name: Tok
     }
 }
 
+fn modifier_order_issue(source: const u8[:], first: i64, token: Token) -> GrammarIssue {
+    let name = source[token.start..token.end];
+    let access = name == "public" || name == "protected" || name == "private";
+    var offset = first;
+    while offset < token.start {
+        let previous = scan(source, offset);
+        if previous.start >= token.start || previous.end <= offset { break; }
+        let prior = source[previous.start..previous.end];
+        offset = previous.end;
+        var code = 0;
+        if access && (prior == "public" || prior == "protected" || prior == "private") { code = 1028; }
+        else if prior == name && name != "static" { code = 1030; }
+        else if prior == "override" && name == "declare" { code = 1040; }
+        else if (prior == "declare" && name == "override") ||
+                (prior == "accessor" && name == "readonly") ||
+                (prior == "readonly" && name == "accessor") { code = 1243; }
+        else if (access && (prior == "static" || (prior == "abstract" && name != "private"))) ||
+                ((access || name == "static" || name == "abstract") && prior == "override") ||
+                ((access || name == "static" || name == "override") &&
+                 (prior == "readonly" || prior == "async" || prior == "accessor")) { code = 1029; }
+        if code != 0 { return GrammarIssue { start: token.start, code: code, first_name: previous.start }; }
+    }
+    return GrammarIssue { start: -1, code: 0 };
+}
+
 fn parameter_modifier(source: const u8[:], token: Token) -> bool {
     return spells(source, token, "public") || spells(source, token, "private") ||
            spells(source, token, "protected") || spells(source, token, "readonly") ||
@@ -5165,6 +5190,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         var property = false;
         let modifier_start = name.start;
         var override_start = -1;
+        let modifier_issues = parser.grammar.len;
         var property_modifier = false;
         while !rest && (parser.current.kind == TokenKind.Identifier ||
               spells(source, parser.current, "[") || spells(source, parser.current, "{") || spells(source, parser.current, "...")) {
@@ -5175,6 +5201,10 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             }
             property_modifier = true;
             property = constructor;
+            if constructor && name.start > modifier_start && parser.grammar.len == modifier_issues {
+                let issue = modifier_order_issue(source, modifier_start, name);
+                if issue.code != 0 { parser.grammar.push(issue); }
+            }
             if spells(source, name, "override") { override_start = modifier_start; }
             name = advance(parser, source);
         }
@@ -5612,6 +5642,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         var accessibility = -1;
         var method_modifier = -1;
         var constructor_modifier = -1;
+        var order = GrammarIssue { start: -1, code: 0 };
         let modifier_issues = parser.grammar.len;
         while (class_modifier(source, name) || spells(source, name, "accessor") || spells(source, name, "const") ||
                spells(source, name, "declare") || spells(source, name, "export")) &&
@@ -5625,17 +5656,11 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
             }
             if spells(source, name, "export") { parser.grammar.push(GrammarIssue { start: name.start, code: 1031 }); }
+            if order.code == 0 && name.start > statement_start { order = modifier_order_issue(source, statement_start, name); }
             if spells(source, name, "public") || spells(source, name, "protected") || spells(source, name, "private") {
-                if parser.grammar.len == modifier_issues && (accessibility >= 0 || static_member) {
-                    parser.grammar.push(GrammarIssue { start: name.start, code: if accessibility >= 0 { 1028 } else { 1029 } });
-                }
                 accessibility = name.start;
             }
             if spells(source, name, "readonly") || spells(source, name, "accessor") {
-                if parser.grammar.len == modifier_issues && ((readonly_member && spells(source, name, "readonly")) ||
-                   (auto_accessor && spells(source, name, "accessor"))) {
-                    parser.grammar.push(GrammarIssue { start: name.start, code: 1030 });
-                }
                 method_modifier = name.start;
             }
             if constructor_modifier < 0 && (spells(source, name, "static") || spells(source, name, "override") ||
@@ -5719,6 +5744,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         if ambient_syntax { parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.AmbientClassMember, token: name }); }
         let start = parser.type_members.len;
         let static_block = spells(source, name, "static") && spells(source, parser.current, "{");
+        if !static_block && order.code != 0 && parser.grammar.len == modifier_issues { parser.grammar.push(order); }
         var member = Declaration {
             keyword: declaration.keyword, name: name, type_start: start, type_end: start,
             alias: false, exported: false, export_list: false, module_import: false,

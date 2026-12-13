@@ -6566,6 +6566,22 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "class_modifier_order": strict_project("""\
+abstract class Parent {
+    value = 0;
+    field = 0;
+    abstract read(): void;
+    async write() {}
+}
+abstract class Child extends Parent {
+    override public value = 1;
+    override declare field: number;
+    override abstract read(): void;
+    async override write() {}
+    abstract protected update(): void;
+    constructor(readonly public x: number) { super(); }
+}
+"""),
     "class_primitive_targets": strict_project("""\
 @((target, context) => {
     const wrong: number = target;

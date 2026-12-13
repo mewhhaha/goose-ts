@@ -33216,7 +33216,7 @@ fn check_abstract_class_member(checker: Checker&, source: const u8[:], path: con
             private = private || text == "private";
             if abstract && (text == "private" || text == "static" || text == "async") {
                 incompatible = text;
-                modifier_at = max(modifier.start, member.abstract_start);
+                modifier_at = if text == "async" { modifier.start } else { max(modifier.start, member.abstract_start) };
                 break;
             }
             modifier = scan(source, modifier.end);
@@ -57012,6 +57012,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 checker.checking_member_key = false;
                 check_field_initialization(checker, source, input_path, current_class, expressions, declaration, class_members);
             } else if declaration.override_member || (checker.no_implicit_override && class_base >= 0 &&
+                      (!declaration.ambient || parent.ambient || declaration.function_declaration) &&
                       !spells(source, declaration.name, "constructor")) {
                 check_class_override(program, checker, source, input_path, parent,
                                      class_base, class_without_base, declaration.name,
