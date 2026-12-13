@@ -830,6 +830,17 @@ fn report_implicit_this(message: Diagnostics&, path: const u8[:], position: Diag
     else { message.text.append("TS2683: 'this' implicitly has type 'any' because it does not have a type annotation.\n"); }
 }
 
+fn report_unnamed_parameter(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                            name: const u8[:], ordinal: i64, rest: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS7051: Parameter has a name but no type. Did you mean 'arg");
+    format(message.text, ordinal);
+    message.text.append(": ");
+    message.text.append(name);
+    if rest { message.text.append("[]"); }
+    message.text.append("'?\n");
+}
+
 fn report_implicit_any_parameter(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                  name: const u8[:], rest: bool) {
     append_diagnostic_position(message, path, position);
@@ -975,6 +986,13 @@ fn report_augmentation_of_script(message: Diagnostics&, path: const u8[:], posit
     message.text.append("TS2306: File '");
     message.text.append(target);
     message.text.append("' is not a module.\n");
+}
+
+fn report_type_as_namespace(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2702: '");
+    message.text.append(name);
+    message.text.append("' only refers to a type, but is being used as a namespace here.\n");
 }
 
 fn report_unknown_namespace(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

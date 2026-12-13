@@ -2617,6 +2617,11 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             if member.kind != TokenKind.Identifier &&
                annotation_member_type(source, member) == TYPE_UNKNOWN { return false; }
             var qualified = false;
+            if spells(source, member, "void") && spells(source, parser.current, ".") &&
+               (context == TypeContext.Variable || context == TypeContext.Alias) {
+                recover_syntax(parser, if context == TypeContext.Variable { "TS1005: ',' expected." }
+                                       else { "TS1005: ';' expected." });
+            }
             while member.kind == TokenKind.Identifier && (spells(source, parser.current, ".") ||
                   (heritage && spells(source, parser.current, "?."))) {
                 if !parse_type_property(parser, source) { return false; }
@@ -2722,7 +2727,19 @@ fn recover_empty_parameter(parser: Parser&, source: const u8[:]) -> bool {
     return true;
 }
 
+fn check_signature_parameter_names(parser: Parser&, source: const u8[:], first: i64) {
+    var seen = HashTable<const u8[:], PropertyBinding> {};
+    var at = first;
+    while at < parser.type_members.len {
+        let parameter .= parser.type_members[at];
+        if parameter.token.kind == TokenKind.Identifier { record_parameter_name(parser, source, seen, parameter.token); }
+        at = parameter.end;
+    }
+}
+
 recursive fn parse_signature_parameters(parser: Parser&, source: const u8[:]) -> bool {
+    let first_parameter = parser.type_members.len;
+    var ordinal = 0;
     while !spells(source, parser.current, ")") {
         if recover_empty_parameter(parser, source) { continue; }
         let first = parser.current;
@@ -2780,9 +2797,13 @@ recursive fn parse_signature_parameters(parser: Parser&, source: const u8[:]) ->
             parser.type_members.push(TypeSyntax {
                 kind: TypeSyntaxKind.ImplicitAny, token: first, base_end: end, end: end,
                 arguments: if initialized || binding { 0 } else if rest { 7019 } else { 7006 },
+                // No type arguments are present here. Keep the parameter's
+                // position for the suggested name in TS7051.
+                argument_end: ordinal,
             });
         }
         parser.type_members[index].end = parser.type_members.len;
+        ordinal += 1;
         if rest {
             check_rest_parameter(parser, source, first.start, question, index + 1, parser.type_members.len);
         }
@@ -2795,6 +2816,7 @@ recursive fn parse_signature_parameters(parser: Parser&, source: const u8[:]) ->
         advance(parser, source);
     }
     if !spells(source, parser.current, ")") { return false; }
+    if ordinal > 1 { check_signature_parameter_names(parser, source, first_parameter); }
     advance(parser, source);
     return true;
 }
@@ -4845,6 +4867,18 @@ recursive fn parse_return_type(parser: Parser&, source: const u8[:], signature: 
     return parse_type_members(parser, source);
 }
 
+fn record_parameter_name(parser: Parser&, source: const u8[:], seen: HashTable<const u8[:], PropertyBinding>&, token: Token) {
+    let name = source[token.start..token.end];
+    let binding: PropertyBinding& = get_or_insert(seen, name, PropertyBinding { first: token.start });
+    let first = binding.first;
+    if first == token.start { return; }
+    if !binding.duplicate {
+        parser.grammar.push(GrammarIssue { start: first, code: 2300, first_name: first });
+        binding.duplicate = true;
+    }
+    parser.grammar.push(GrammarIssue { start: token.start, code: 2300, first_name: first });
+}
+
 fn check_parameter_names(parser: Parser&, source: const u8[:], start: i64, end: i64) {
     if start == end || (start + 1 == end && parser.parameters[start].binding < 0) { return; }
     var seen = HashTable<const u8[:], PropertyBinding> {};
@@ -4857,15 +4891,7 @@ fn check_parameter_names(parser: Parser&, source: const u8[:], start: i64, end: 
                 if local.binding_owner != token.start { continue; }
                 token = local.name;
             }
-            let name = source[token.start..token.end];
-            let binding: PropertyBinding& = get_or_insert(seen, name, PropertyBinding { first: token.start });
-            let first = binding.first;
-            if first == token.start { continue; }
-            if !binding.duplicate {
-                parser.grammar.push(GrammarIssue { start: first, code: 2300, first_name: first });
-                binding.duplicate = true;
-            }
-            parser.grammar.push(GrammarIssue { start: token.start, code: 2300, first_name: first });
+            record_parameter_name(parser, source, seen, token);
         }
     }
 }

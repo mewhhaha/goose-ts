@@ -480,6 +480,8 @@ struct ValueState {
     mapper_result_published: bool = false,
     redeclared_from: i32 = -1,
     namespace_target: i32 = -1,
+    circular_import: bool = false,
+    references_alias: bool = false,
     variable_conflicts: u8 = 0,
     forwarded_call: i64 = -2,
     types: u8 = TYPE_UNKNOWN,
@@ -15351,7 +15353,9 @@ fn enum_qualified_type(checker: Checker&, source: const u8[:], members: const Ty
     if property == first + 1 {
         let name = source[root.start..root.end];
         let local = get(checker.aliases, name);
-        if local != null && checker.declarations[local].enum_declaration { origin = checker.declaration_base + local; }
+        let scoped = lexical_namespace_member(checker, source, name, true);
+        if scoped >= 0 && checker.declarations[scoped].enum_declaration { origin = checker.declaration_base + scoped; }
+        else if local != null && checker.declarations[local].enum_declaration { origin = checker.declaration_base + local; }
         else {
             let imported = get(checker.imports, name);
             if imported != null && imported.member.has_type { origin = imported.member.alias.origin; }
@@ -35644,6 +35648,108 @@ fn static_parameter_reference(checker: Checker&, source: const u8[:], name: cons
     return local < 0 || checker.local_type_aliases[local].type_start < class.end;
 }
 
+fn resolves_type_identifier(checker: Checker&, source: const u8[:], token: Token) -> bool {
+    let name = source[token.start..token.end];
+    if annotation_member_type(source, token) != TYPE_UNKNOWN || name == "any" || name == "unknown" ||
+       name == "symbol" || name == "object" || declared_type_parameter(checker, source, name) ||
+       contains(checker.aliases, name) || local_type_alias(checker, name, token.start) >= 0 ||
+       lexical_namespace_member(checker, source, name, true) >= 0 || standard_type(checker.libraries, name) ||
+       global_binding(checker, name).has_type { return true; }
+    let imported = get(checker.imports, name);
+    if imported != null && imported.member.has_type { return true; }
+    let _, local = local_type_declaration(checker, name, token.start);
+    return local >= 0;
+}
+
+fn check_enum_member_qualifier(checker: Checker&, source: const u8[:], path: const u8[:],
+                               root: Token, first: i64, end: i64) -> bool {
+    let members = checker.type_members;
+    if !checker.has_enum_bindings || first + 1 >= end || members[first + 1].kind != TypeSyntaxKind.QueryProperty {
+        return false;
+    }
+    let item = enum_qualified_type(checker, source, members, root, first, first + 1);
+    if item.origin < 0 { return false; }
+    let field = members[first].token;
+    let key = members[first + 1].token;
+    let name = source[field.start..field.end];
+    let property = source[key.start..key.end];
+    if !item.found {
+        seek_diagnostic(checker, source, field.start);
+        report_missing_namespace_member(checker.diagnostics, path, checker.position, source[root.start..root.end], name);
+    } else if first + 2 == end && (object_prototype_property(property) ||
+              contains_sorted_name(primitive_members(item.value.types), property)) {
+        seek_diagnostic(checker, source, root.start);
+        report_value_as_type(checker.diagnostics, path, checker.position, source[root.start..key.end]);
+    } else {
+        seek_diagnostic(checker, source, key.start);
+        report_type_as_namespace(checker.diagnostics, path, checker.position, name, property);
+    }
+    checker.failed = true;
+    return true;
+}
+
+fn check_primitive_type_index(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+    let members = checker.type_members;
+    let head .= members[index];
+    let suffix = head.base_end;
+    if head.keyof || suffix <= index || suffix + 2 > head.end || members[suffix].kind != TypeSyntaxKind.IndexSuffix ||
+       members[suffix].end != suffix + 2 { return; }
+    let key = members[suffix + 1].token;
+    if key.kind != TokenKind.String { return; }
+    let property = object_member_name(source, key);
+    var node = index;
+    var types = TYPE_UNKNOWN;
+    var label = source[..0];
+    for _ in 12 {
+        let part .= members[node];
+        if part.kind == TypeSyntaxKind.Qualified {
+            let member = enum_qualified_type(checker, source, members, part.token, node + 1, part.base_end);
+            if !member.found { return; }
+            types = member.value.types;
+            break;
+        }
+        if part.kind != TypeSyntaxKind.Name || part.token.kind != TokenKind.Identifier { return; }
+        let name = source[part.token.start..part.token.end];
+        types = primitive_type(source, part.token);
+        if types != TYPE_UNKNOWN { break; }
+        if declared_type_parameter(checker, source, name) { return; }
+        var alias = lexical_namespace_member(checker, source, name, true);
+        if alias < 0 {
+            let local = get(checker.aliases, name);
+            if local != null { alias = local; }
+        }
+        if alias < 0 {
+            if name == "String" { types = TYPE_STRING; }
+            if name == "Number" { types = TYPE_NUMBER; }
+            if name == "Boolean" { types = TYPE_BOOLEAN; }
+            if name == "BigInt" { types = TYPE_BIGINT; }
+            break;
+        }
+        let declaration .= checker.declarations[alias];
+        if declaration.enum_declaration {
+            let definition = get(checker.enum_definitions, checker.declaration_base + alias);
+            if definition == null { return; }
+            types = definition.types;
+            if definition.members.end - definition.members.start > 1 { label = name; }
+            break;
+        }
+        if declaration.interface_type || declaration.class_declaration || declaration.type_start >= declaration.type_end { return; }
+        node = declaration.type_start;
+        if members[node].base_end != declaration.type_end || members[node].keyof { return; }
+    }
+    if types == TYPE_UNKNOWN || types == TYPE_NEVER || types == TYPE_VOID { return; }
+    if (types & TYPE_NULLISH) == 0 && object_prototype_property(property) { return; }
+    if (types & TYPE_NUMBER) != 0 && (contains_sorted_name(NUMBER_MEMBERS, property) || global_binding(checker, "Number").has_type) { return; }
+    if (types & TYPE_STRING) != 0 && (contains_sorted_name(STRING_MEMBERS, property) || tuple_index_position(source, key) >= 0 ||
+       global_binding(checker, "String").has_type) { return; }
+    let display = if label.len > 0 { label } else if types == TYPE_NUMBER { "Number" }
+                  else if types == TYPE_STRING { "String" } else if types == TYPE_BOOLEAN { "Boolean" }
+                  else if types == TYPE_BIGINT { "BigInt" } else { primitive_name(types) };
+    seek_diagnostic(checker, source, key.start);
+    report_missing_property(checker.diagnostics, path, checker.position, property, display);
+    checker.failed = true;
+}
+
 fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                     start: i64, end: i64) {
     let members = checker.type_members[start..end];
@@ -35652,6 +35758,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
     for index in members.len {
         while mapped_keys.len > 0 && mapped_keys[mapped_keys.len - 1].end <= index { mapped_keys.pop(); }
         let syntax .= members[index];
+        if (syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Qualified) && syntax.base_end < syntax.end {
+            check_primitive_type_index(checker, source, path, start + index);
+        }
         if syntax.kind == TypeSyntaxKind.Tuple {
             check_tuple_members(checker, source, path, start + index, syntax.base_end);
         }
@@ -35674,7 +35783,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         if syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.TypeParameter ||
            syntax.kind == TypeSyntaxKind.SignatureParameter || syntax.kind == TypeSyntaxKind.Query ||
            syntax.kind == TypeSyntaxKind.Generic || syntax.kind == TypeSyntaxKind.Qualified {
-            check_strict_identifier(checker, source, path, checker.type_owner, syntax.token);
+            check_strict_identifier(checker, source, path, checker.type_owner, syntax.token,
+                                    syntax.kind == TypeSyntaxKind.SignatureParameter);
         }
         if syntax.implicit_return && checker.no_implicit_any {
             let token = syntax.token;
@@ -35691,8 +35801,13 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 seek_diagnostic(checker, source, token.start);
                 if syntax.arguments == 7006 || syntax.arguments == 7019 {
                     let parameter = checker.type_members[start + index - 1].token;
-                    report_implicit_any_parameter(checker.diagnostics, path, checker.position,
-                                                  source[parameter.start..parameter.end], syntax.arguments == 7019);
+                    let name = source[parameter.start..parameter.end];
+                    if resolves_type_identifier(checker, source, parameter) || inferred_type_in(source, name, index, inferred) {
+                        report_unnamed_parameter(checker.diagnostics, path, checker.position, name,
+                                                 syntax.argument_end, syntax.arguments == 7019);
+                    } else {
+                        report_implicit_any_parameter(checker.diagnostics, path, checker.position, name, syntax.arguments == 7019);
+                    }
                 } else {
                     report_implicit_any_member(checker.diagnostics, path, checker.position,
                                                source[token.start..token.end], syntax.arguments);
@@ -35862,6 +35977,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 }
                 continue;
             }
+            if check_enum_member_qualifier(checker, source, path, root, start + index + 1, syntax.base_end) { continue; }
             let name = source[root.start..root.end];
             let space = lexical_namespace_member(checker, source, name, false, true);
             if space >= 0 {
@@ -36134,6 +36250,69 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
     }
 }
 
+fn type_has_instance_member(checker: Checker&, source: const u8[:], name: const u8[:], key: const u8[:]) -> bool {
+    let parameter = find_type_parameter(checker.type_members, source, name, checker.generic_start, checker.generic_end);
+    var span = Span { start: 0, end: 0 };
+    if parameter >= 0 {
+        span = Span { start: parameter + 1, end: checker.type_members[parameter].base_end };
+    } else {
+        var index = lexical_namespace_member(checker, source, name, true);
+        if index < 0 {
+            let alias = get(checker.aliases, name);
+            if alias != null { index = alias; }
+        }
+        if index < 0 {
+            if name == "String" { return contains_sorted_name(STRING_MEMBERS, key); }
+            if name == "Number" { return contains_sorted_name(NUMBER_MEMBERS, key); }
+            let library = standard_member_names(name);
+            return library.len > 0 && contains_sorted_name(library, key);
+        }
+        let declaration .= checker.declarations[index];
+        if declaration.class_declaration {
+            let view = DeclaredType { file: checker.file_id, owner: checker.declaration_base + index };
+            return declared_class_member(checker, view, key, -1).present;
+        }
+        if declaration.enum_declaration || declaration.type_start >= declaration.type_end { return false; }
+        span = Span { start: declaration.type_start, end: declaration.type_end };
+        if declaration.interface_type {
+            let first, last = property_annotation_named(checker, source, checker.declarations, key, 0, 0, span);
+            return first < last;
+        }
+        let head .= checker.type_members[span.start];
+        if head.kind == TypeSyntaxKind.Query && head.base_end == span.start + 1 {
+            let target = source[head.token.start..head.token.end];
+            let member = lexical_namespace_member(checker, source, target, true);
+            if member >= 0 && checker.declarations[member].enum_declaration {
+                let definition = get(checker.enum_definitions, checker.declaration_base + member);
+                return definition != null &&
+                       find_enum_member(checker.enum_values, checker.published_sources, definition.members, key) >= 0;
+            }
+        }
+    }
+    let first, last = property_annotation_named(checker, source, checker.declarations, key, span.start, span.end);
+    return first < last;
+}
+
+fn check_namespace_root(checker: Checker&, source: const u8[:], path: const u8[:], root: Token,
+                        first: i64, end: i64, explicit_global: bool = false) {
+    let name = source[root.start..root.end];
+    let key = if first < end { checker.type_members[first].token } else { root };
+    let property = source[key.start..key.end];
+    let primitive = contains_sorted_name("any boolean never number string unknown", name);
+    let known = resolves_type_identifier(checker, source, root);
+    seek_diagnostic(checker, source, if explicit_global && first < end { key.start } else { root.start });
+    if primitive {
+        report_invalid_import_value(checker.diagnostics, path, checker.position, name, false, false);
+    } else if !known || contains_sorted_name("bigint object symbol undefined void", name) {
+        report_unknown_namespace(checker.diagnostics, path, checker.position, name);
+    } else if first < end && (explicit_global || type_has_instance_member(checker, source, name, property)) {
+        report_type_as_namespace(checker.diagnostics, path, checker.position, name, property);
+    } else {
+        report_type_as_namespace(checker.diagnostics, path, checker.position, name);
+    }
+    checker.failed = true;
+}
+
 fn check_global_namespace_type(checker: Checker&, source: const u8[:], path: const u8[:],
                                 qualifier: Token, start: i64, end: i64, local: bool = false) -> bool {
     let members = checker.type_members;
@@ -36145,6 +36324,9 @@ fn check_global_namespace_type(checker: Checker&, source: const u8[:], path: con
         let name = source[key.start..key.end];
         let binding = global_binding(checker, name);
         let nested = first + 1 < end && members[first + 1].kind == TypeSyntaxKind.QueryProperty;
+        if nested && !checker.is_module && contains(checker.namespace_declarations, name) {
+            if local_qualified_member(checker, source, members, key, first + 1, end, true) >= 0 { return true; }
+        }
         if !nested {
             if binding.has_type || standard_type(checker.libraries, name) { return true; }
             if binding.has_value || standard_value(checker.libraries, name) {
@@ -36169,8 +36351,7 @@ fn check_global_namespace_type(checker: Checker&, source: const u8[:], path: con
     }
     if next < 0 {
         if local { return false; }
-        seek_diagnostic(checker, source, root.start);
-        report_unknown_namespace(checker.diagnostics, path, checker.position, source[root.start..root.end]);
+        check_namespace_root(checker, source, path, root, first, end, explicit_global);
     } else {
         let token = members[next].token;
         var display: u8[>..] = [];
@@ -36234,6 +36415,24 @@ fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: cons
     while last < end && members[last].kind == TypeSyntaxKind.QueryProperty { last += 1; }
     if last == first || local_qualified_member(checker, source, members, root, first, last, true) >= 0 { return; }
     if check_global_namespace_type(checker, source, path, root, first, last, true) { return; }
+    var parent = lexical_namespace_member(checker, source, source[root.start..root.end], false, true);
+    for index in first + 1..last {
+        if parent < 0 { break; }
+        let name = members[index - 1].token;
+        let text = source[name.start..name.end];
+        let scope = scoped_namespace_member(checker, source, parent, text, false, true, true);
+        if scope >= 0 { parent = scope; continue; }
+        let prefix = scoped_namespace_member(checker, source, parent, text, true, false, true);
+        if prefix < 0 { last = index; break; }
+        if !checker.declarations[prefix].enum_declaration {
+            let property = members[index].token;
+            seek_diagnostic(checker, source, property.start);
+            report_type_as_namespace(checker.diagnostics, path, checker.position, text, source[property.start..property.end]);
+            checker.failed = true;
+            return;
+        }
+        break;
+    }
     let token = members[last - 1].token;
     var display: u8[>..] = [];
     append_token(source, root, display);
@@ -38284,7 +38483,7 @@ fn append_interface_syntax(members: TypeSyntax[>..]&, first: i64, end: i64) {
         var member = members[index];
         if member.base_end > 0 { member.base_end += shift; }
         if member.end > 0 { member.end += shift; }
-        if member.argument_end > 0 { member.argument_end += shift; }
+        if member.argument_end > 0 && member.kind != TypeSyntaxKind.ImplicitAny { member.argument_end += shift; }
         if member.string_index >= 0 { member.string_index += shift; }
         if member.number_index >= 0 { member.number_index += shift; }
         if member.conditional_start >= 0 { member.conditional_start += shift; }
@@ -52353,6 +52552,40 @@ fn qualified_import_member(checker: Checker&, source: const u8[:], declaration: 
     return result, true;
 }
 
+// Each qualified import depends on the alias at the root of its path. Mark
+// only aliases on a cycle, excluding any leading chain that depends on it.
+fn mark_import_cycles(checker: Checker&, source: const u8[:]) {
+    var names = HashTable<ScopedMemberName, i64> {};
+    var aliases: i64[>..<] = [];
+    for &item, index in checker.declarations {
+        if !item.qualified_import { continue; }
+        let key = ScopedMemberName { owner: item.namespace_owner, name: source[item.name.start..item.name.end] };
+        insert(names, key, aliases.len);
+        aliases.push(index);
+    }
+    var state: i64[>..<] = [];
+    state.resize(aliases.len, -1);
+    var path: i64[>..<] = [];
+    for first in aliases.len {
+        var at = first;
+        while state[at] == -1 {
+            state[at] = path.len;
+            path.push(at);
+            let item .= checker.declarations[aliases[at]];
+            let root = checker.type_members[item.type_start].token;
+            let next = get(names, ScopedMemberName { owner: item.namespace_owner, name: source[root.start..root.end] });
+            if next == null { at = -1; break; }
+            checker.values[aliases[at]].references_alias = true;
+            at = next;
+        }
+        if at >= 0 && state[at] >= 0 {
+            for step in state[at]..path.len { checker.values[aliases[path[step]]].circular_import = true; }
+        }
+        for step in path { state[step] = -2; }
+        path.resize(0);
+    }
+}
+
 fn bind_qualified_imports(program: Program&, checker: Checker&, source: const u8[:],
                           qualified: const i64[:]) {
     var progress = true;
@@ -52430,13 +52663,24 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
         checker.failed = true;
     }
     if checker.type_owner >= 0 && checker.values[checker.type_owner].namespace_target >= 0 { return; }
+    if checker.type_owner >= 0 && checker.values[checker.type_owner].circular_import {
+        seek_diagnostic(checker, source, declaration.statement_start);
+        report_circular_module_alias(checker.diagnostics, path, checker.position,
+                                     source[declaration.name.start..declaration.name.end]);
+        checker.failed = true;
+        return;
+    }
     if declaration.namespace_owner < 0 && binding != null && !binding.unresolved { return; }
     if imported == null && lexical_namespace_member(checker, source, name, false, true) < 0 {
-        seek_diagnostic(checker, source, root.start);
-        if declaration.type_start + 1 < declaration.type_end {
-            report_unknown_namespace(checker.diagnostics, path, checker.position, name);
-        } else { report_unknown_name(checker.diagnostics, path, checker.position, name); }
-        checker.failed = true;
+        if checker.type_owner >= 0 && checker.values[checker.type_owner].references_alias { return; }
+        let alias = get(checker.aliases, name);
+        if alias != null && checker.declarations[alias].enum_declaration {
+            if declaration.type_start + 1 == declaration.type_end { return; }
+            let enum_member = enum_qualified_type(checker, source, checker.type_members, root,
+                                                  declaration.type_start + 1, declaration.type_end);
+            if enum_member.found { return; }
+        }
+        check_namespace_root(checker, source, path, root, declaration.type_start + 1, declaration.type_end);
     } else if declaration.type_start + 1 < declaration.type_end && (imported == null || !imported.unresolved) {
         var scope: u8[>..] = [];
         let dependency = if imported == null { -1 } else { imported.member.namespace_file };
@@ -54655,6 +54899,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
 
     checker.type_bindings_complete = !parsed.has_global_augmentation && default_exports == 0;
     if checker.namespace_declarations.count > 0 { bind_local_namespace_aliases(checker, source); }
+    if qualified_imports.len > 0 || checker.namespace_declarations.count > 0 {
+        mark_import_cycles(checker, source);
+    }
     if qualified_imports.len > 0 { bind_qualified_imports(program, checker, source, qualified_imports); }
     // Ambient module bodies temporarily bind extra imports while checking their types.
     if parsed.is_module && !parsed.has_module_augmentation && checker.imports.count > 0 {
@@ -55490,6 +55737,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 for specifier in export_specifiers[declaration.export_start..declaration.export_end] {
                     let local = specifier.public_name;
                     let name = source[local.start..local.end];
+                    if !declaration.reexport { check_strict_identifier(checker, source, input_path, index, local); }
                     if checker.is_module && !declaration.reexport && name == "await" {
                         grammar_error_at(checker, source, input_path, local.start, 1262);
                     }

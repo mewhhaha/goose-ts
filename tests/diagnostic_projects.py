@@ -4564,6 +4564,51 @@ class Parameter { early = this.value; constructor(public value: number) {} }
 """,
         },
     ),
+    "missing_signature_parameter_types": strict_project("""\
+interface Options { enabled: boolean }
+type Read = (string, key: number, Options) => boolean;
+type Write<T> = (first: T, T, ...number) => void;
+type Duplicates = (x: string, x: number) => void;
+type Unknown = (notAType) => string;
+function ordinary(string) { return string; }
+"""),
+    "invalid_type_qualifiers": strict_project("""\
+interface Shape { size: number }
+type Wrong = Shape.size;
+type Missing = Shape.nonexistent;
+type Valid = Shape["size"];
+type Generic<T extends { id: string }> = T.id;
+namespace Outer { export namespace Inner { export interface Data {} } }
+type Nested = Outer.Inner.Data.property;
+type Unknown = Outer.Missing.Data;
+namespace Inner {
+    enum Color { Red, Blue }
+    type Good = Color.Red;
+    type Bad = Color["Red"];
+    type Value = (typeof Color)["Red"];
+    type Method = Color.Red.toString;
+}
+type MissingIndex = number["foo"];
+type GoodIndex = string["length"];
+"""),
+    "circular_namespace_imports": strict_project("""\
+namespace Outer {
+    import A = B;
+    import B = C;
+    import C = A;
+    import Tail = A;
+}
+namespace Independent {
+    export namespace B { export interface Entry {} }
+    import A = B;
+    type Valid = A.Entry;
+}
+"""),
+    "reserved_import_bindings": strict_project("""\
+import * as package from "./absent";
+import { foo as private } from "./missing";
+import public from "./other";
+"""),
     "strict_writes_and_bindings": strict_project("""\
 eval = 1;
 ++eval;
