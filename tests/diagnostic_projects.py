@@ -5043,6 +5043,36 @@ const bad: string = choose(second);
 const built = new Build(second);
 const val: number = built.value;
 """),
+    "overload_array_argument_errors": strict_project("""\
+class Reader {
+    read(inputs: number[]): number;
+    read(inputs: string[]): string;
+    read(inputs: any): any { return 0; }
+    write(name: string, ...values: number[]) {}
+}
+var reader = new Reader();
+const text: string = reader.read(["ok"]);
+const wrong: number = reader.read(["bad"]);
+reader.read([1, "mixed", 2]);
+reader.write(1, "bad");
+reader.write(2, missing);
+"""),
+    "class_and_object_method_access": strict_project("""\
+class Lookup {
+    read(x: number): number;
+    read(x: string): string;
+    read(x: any): any { return x; }
+}
+var lookup = new Lookup();
+const a: string = lookup["read"](1);
+const b: number = lookup.read("no");
+const c: number = lookup["read"](2);
+lookup.read(false);
+lookup["read"]();
+let obj = { read(x: string): string { return x; } };
+obj["read"](1);
+const d: number = obj.read("text");
+"""),
     "local_class_method_calls": strict_project("""\
 class Base {
     static create(size: number) {}
