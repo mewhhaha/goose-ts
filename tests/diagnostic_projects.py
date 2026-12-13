@@ -4564,6 +4564,41 @@ class Parameter { early = this.value; constructor(public value: number) {} }
 """,
         },
     ),
+    "strict_writes_and_bindings": strict_project("""\
+eval = 1;
+++eval;
+(eval) += 2;
+const fn = function arguments() {};
+const obj = { set value(eval: number) {} };
+try {} catch (eval) {}
+try {} catch ({message: arguments}: any) {}
+try {} catch (err) { let err = 1; }
+delete missing;
+delete (missing);
+delete true;
+function test(value: number) {
+    delete value;
+    arguments = 1;
+    arguments = [true];
+    arguments = {};
+    arguments++;
+    arguments += 2;
+}
+function shadow(arguments: number) { arguments++; }
+"""),
+    "local_class_heritage_and_function_names": strict_project("""\
+function example() {
+    var public = 10;
+    var package = "";
+    function package() {}
+    const derived = class package extends public {};
+    const base = 2;
+    class Nested extends base {}
+    class Unresolved extends Missing {}
+    function twice() {}
+    function twice() {}
+}
+"""),
     "strict_identifiers": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

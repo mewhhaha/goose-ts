@@ -450,6 +450,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             message.text.append(if issue.code == 1070 { "' modifier cannot appear on a type member.\n" }
                                 else { "' modifier cannot appear on a parameter.\n" });
         },
+        1102 => { message.text.append("TS1102: 'delete' cannot be called on an identifier in strict mode.\n"); },
         1098 => { message.text.append("TS1098: Type parameter list cannot be empty.\n"); },
         1099 => { message.text.append("TS1099: Type argument list cannot be empty.\n"); },
         1141 => { message.text.append("TS1141: String literal expected.\n"); },
@@ -1605,6 +1606,12 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     else if code == 2393 { message.text.append(": Duplicate function implementation.\n"); return; }
     else if code == 2434 { message.text.append(": A namespace declaration cannot be located prior to a class or function with which it is merged.\n"); return; }
     else if code == 2451 { message.text.append(": Cannot redeclare block-scoped variable '"); }
+    else if code == 2492 {
+        message.text.append(": Cannot redeclare identifier '");
+        message.text.append(name);
+        message.text.append("' in catch clause.\n");
+        return;
+    }
     else if code == 2567 { message.text.append(": Enum declarations can only merge with namespace or other enum declarations.\n"); return; }
     else if code == 2813 { message.text.append(": Class declaration cannot implement overload list for '"); }
     else if code == 2814 { message.text.append(": Function with bodies can only merge with classes that are ambient.\n"); return; }
