@@ -1174,6 +1174,46 @@ function mutable(x: Dynamic | Two): number {
     switch (x.kind) { case "one": return 1; case "two": return 2; }
 }
 """),
+    "ambient_imported_overload_records": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts","io.d.ts","records.d.ts"]}',
+            "records.d.ts": """\
+declare module "records" {
+    export interface Options { all?: boolean }
+    export interface One extends Options { all?: false | undefined }
+    export interface Many extends Options { all: true }
+    export interface Row { name: string; id: number }
+    export class Entry<T = string> { readonly key: T }
+}
+""",
+            "io.d.ts": """\
+declare module "io" {
+    import { One, Many, Options, Row as Item, Entry } from "records";
+    export function read(path: string, options?: One): Promise<Item>;
+    export function read(path: string, options: Many): Promise<Item[]>;
+    export function read(path: string, options: Options): Promise<Item | Item[]>;
+    export function list(path: string): Promise<Entry[]>;
+    export function list(path: string, binary: true): Promise<Entry<number>[]>;
+}
+""",
+            "main.ts": """\
+import * as io from "io";
+async function check(path: string) {
+    const single = await io.read(path);
+    const bad: number = single.name;
+    const ok: number = (await io.read(path, { all: false })).id;
+    (await io.read(path, { all: true })).map(row => {
+        const bad: number = row.name;
+        const wrong: string = row.id;
+    });
+    (await io.list(path)).map(entry => { const bad: number = entry.key; });
+    (await io.list(path, true)).map(entry => { const bad: string = entry.key; });
+}
+""",
+        },
+    ),
     "awaited_ambient_overload_arrays": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

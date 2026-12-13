@@ -628,6 +628,11 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
     let nodes = declared_type_members(checker, view.file);
     let source = declared_type_source(checker, view.file);
     let root .= nodes[view.syntax.start];
+    if !view.nominal && root.base_end == view.syntax.end &&
+       (root.kind == TypeSyntaxKind.Name || root.kind == TypeSyntaxKind.Generic) {
+        let info = get(checker.ambient_name_types, checker.parsed_files[view.file].members.start + view.syntax.start);
+        if info != null && info.definition >= 0 { return ambient_record_property(checker, view, info.definition, name); }
+    }
     if !view.nominal && root.kind == TypeSyntaxKind.Generic && spells(source, root.token, "Readonly") {
         let operand = declared_wrapper_argument(checker, view, "Readonly");
         if operand.file >= 0 { return declared_member(checker, operand, name, arity, remaining - 1, key); }
@@ -994,9 +999,24 @@ fn declared_wrapper_argument(checker: Checker&, view: DeclaredType, wrapper: con
     return declared_type_slice(view, view.syntax.start + 1, view.syntax.end);
 }
 
-fn imported_declared_value(checker: Checker&, source: const u8[:], owner: i64, expression: i64, called: bool) -> DeclaredType {
+fn imported_declared_value(checker: Checker&, source: const u8[:], owner: i64, expression: i64, called: bool,
+                           call: i64 = -1) -> DeclaredType {
     let imported .= imported_value_member(checker, source, checker.declarations, checker.expressions, owner, expression);
     if !imported.has_value { return DeclaredType {}; }
+    if call >= 0 && imported.ambient_overloads.start >= 0 {
+        let selected = matching_ambient_overload(checker, source, checker.expressions, checker.expressions[call], imported.ambient_overloads);
+        if selected >= 0 {
+            let signature .= checker.call_overloads[selected];
+            if signature.ambient_factory >= 0 && signature.generic_count == 0 {
+                let origin = signature.ambient_members.start + signature.ambient_factory;
+                let node .= checker.all_type_members[origin];
+                if contains(checker.ambient_name_types, signature.ambient_members.start + node.base_end + 1) {
+                    return DeclaredType { file: declaration_source_index(checker, origin, true),
+                                          syntax: Span { start: node.base_end, end: node.end } };
+                }
+            }
+        }
+    }
     var origin = imported.value_origin;
     if called && imported.call_declaration >= 0 {
         let range = get(checker.call_overload_ranges, origin);
@@ -1801,7 +1821,7 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         let returned = declared_factory_result(checker, owner, origin, node);
         if returned.file >= 0 { return returned; }
     }
-    let imported = imported_declared_value(checker, source, owner, callee_index, true);
+    let imported = imported_declared_value(checker, source, owner, callee_index, true, index);
     if imported.file >= 0 { return imported; }
     // A callable variable owns a signature inside its annotation, unlike a
     // function declaration whose annotation already denotes its result.

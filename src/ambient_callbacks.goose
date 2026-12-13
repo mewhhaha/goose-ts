@@ -128,6 +128,62 @@ fn ambient_listener_type(checker: Checker&, input: DeclaredType) -> DeclaredType
     return declared_type_slice(bound, item.base_end, item.end);
 }
 
+fn awaited_record_property(checker: Checker&, source: const u8[:], owner: i64, access: const Expression&) -> DeclaredMember {
+    let expressions = checker.expressions;
+    var at = ungroup(expressions, access.left);
+    if expressions[at].kind == ExpressionKind.Leaf {
+        at = prior_const_initializer(checker, source, expressions, owner, at, expressions[at].token.start);
+        if at < 0 { return DeclaredMember {}; }
+        at = ungroup(expressions, at);
+    }
+    if expressions[at].kind != ExpressionKind.Unary || !spells(source, expressions[at].token, "await") {
+        return DeclaredMember {};
+    }
+    let view = declared_value_type(checker, source, owner, at, 8);
+    if view.file < 0 || view.syntax.start >= view.syntax.end ||
+       !contains(checker.ambient_name_types, checker.parsed_files[view.file].members.start + view.syntax.start) {
+        return DeclaredMember {};
+    }
+    return declared_member(checker, view, object_member_name(source, access.token), -1, 8);
+}
+
+fn ambient_record_property(checker: Checker&, view: DeclaredType, origin: i64, name: const u8[:]) -> DeclaredMember {
+    let file = declaration_source_index(checker, origin, true);
+    if file < 0 { return DeclaredMember {}; }
+    let members = declared_type_members(checker, file);
+    let source = declared_type_source(checker, file);
+    let start = origin - checker.parsed_files[file].members.start;
+    let record .= members[start];
+    var at = start + 1;
+    for _ in record.arguments { at = members[at].end; }
+    let generics = Span { start: start + 1, end: at };
+    while at < record.end {
+        let item .= members[at];
+        at = max(at + 1, item.end);
+        let field = item.kind == TypeSyntaxKind.AmbientClassMember && !item.ambient_static && item.base_end < 0;
+        if !field && item.kind != TypeSyntaxKind.ObjectProperty { continue; }
+        if object_member_name(source, item.token) != name { continue; }
+        let annotation = Span { start: if field { item.argument_end } else { item.base_end }, end: item.end };
+        if annotation.start < 0 || annotation.start >= annotation.end { break; }
+        var result = DeclaredType { file: file, syntax: annotation };
+        let ordinal = type_parameter_index(source, members, generics, annotation);
+        if ordinal >= 0 {
+            let site = declared_type_members(checker, view.file);
+            if ordinal < site[view.syntax.start].arguments {
+                var arg = view.syntax.start + 1;
+                for _ in ordinal { arg = site[arg].argument_end; }
+                result = declared_type_slice(view, arg, site[arg].argument_end);
+            } else {
+                var param = generics.start;
+                for _ in ordinal { param = members[param].end; }
+                result.syntax = Span { start: members[param].base_end, end: members[param].end };
+            }
+        }
+        return DeclaredMember { annotation: result, present: true, optional: item.optional };
+    }
+    return DeclaredMember {};
+}
+
 fn ambient_instance_property(checker: Checker&, view: DeclaredType, name: const u8[:]) -> DeclaredMember {
     let argument = declared_wrapper_argument(checker, view, "InstanceType");
     let constructor = resolve_declared_type(checker, argument);
