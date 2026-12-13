@@ -29,8 +29,22 @@ import id = Values.id;
 class Box { constructor(public key: string, private readonly data: number) {} }
 const invalid = <number>1, literal = <const>2;
 const allowed = 1 as number;
+type Invalid = { m(readonly x: number): void };
+const invalidArrow = (public n: number) => n;
 """,
         },
+    ),
+    "namespace_enum_imports": strict_project(
+        """\
+namespace Status {
+    export enum State { Ready }
+    import Local = State.Ready;
+    namespace Nested { import Parent = State; }
+    import Missing = State.Unknown;
+}
+import Ready = Status.State.Ready;
+import Invalid = Status.State.Ready.Missing;
+"""
     ),
     "inherited_callback_parameters": strict_project(
         """\
@@ -128,6 +142,18 @@ const bad = props.x as const, variable = <const>value;
 const conditional = (true ? "a" : "b") as const;
 const call = String(1) as const;
 const unknownName = missing.prop as const;
+"""
+    ),
+    "enum_constant_bindings": strict_project(
+        """\
+const startValue = 15 % 4;
+const alias = startValue;
+const typed: number = 1;
+const text = "prefix";
+const enum Scores { First = alias, Next, Bad = typed, Label = `${text}-${1 + 2}` }
+enum Private { #hidden = 1, #hidden = 3 }
+const Shadow = 1;
+enum Forward { First = Shadow, Shadow = 3 }
 """
     ),
     "enum_constant_conditions": strict_project(

@@ -1671,6 +1671,7 @@ fn report_enum_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     else if code == 1066 { message.text.append("TS1066: In ambient enum declarations member initializer must be constant expression.\n"); }
     else if code == 2432 { message.text.append("TS2432: In an enum with multiple declarations, only one declaration can omit an initializer for its first enum element.\n"); }
     else if code == 2452 { message.text.append("TS2452: An enum member cannot have a numeric name.\n"); }
+    else if code == 18024 { message.text.append("TS18024: An enum member cannot be named with a private identifier.\n"); }
     else if code == 2474 { message.text.append("TS2474: const enum member initializers must be constant expressions.\n"); }
     else if code == 2475 { message.text.append("TS2475: 'const' enums can only be used in property or index access expressions or the right hand side of an import declaration or export assignment or type query.\n"); }
     else if code == 2476 { message.text.append("TS2476: A const enum member can only be accessed using a string literal.\n"); }
@@ -1681,6 +1682,7 @@ fn report_enum_error(message: Diagnostics&, path: const u8[:], position: Diagnos
         message.text.append("TS18033: Type '");
         append_type(message, types);
         message.text.append("' is not assignable to type 'number' as required for computed enum member values.\n");
+        append_union_mismatch(message, types, TYPE_NUMBER);
     }
 }
 

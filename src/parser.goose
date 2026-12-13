@@ -1052,6 +1052,8 @@ fn non_constructor_parameter(parser: Parser&, source: const u8[:], first: Token)
         name = advance(parser, source);
     }
     if name.start != first.start && parameter_modifier(source, first) {
+        // Signatures and arrows do not retain parameter property metadata.
+        parser.grammar.push(GrammarIssue { start: first.start, code: 1294 });
         parser.grammar.push(GrammarIssue { start: first.start, code: 2369 });
     }
     return name;

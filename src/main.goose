@@ -1595,6 +1595,7 @@ root struct Checker {
     call_pipeline_depth: i64 = 0,
     enum_definitions: HashTable<i64, EnumDefinition>&,
     enum_sites: HashTable<i64, EnumConstant>&,
+    enum_constants: HashTable<i64, EnumConstant>&,
     enum_values: const EnumMemberValue[:],
     enum_text: const u8[:],
     has_enum_bindings: bool = false,
@@ -15737,7 +15738,7 @@ fn find_enum_member(values: const EnumMemberValue[:], source: const u8[:], membe
 
 recursive fn evaluate_enum_initializer(program: Program&, checker: Checker&, source: const u8[:],
                                        owner: i64, origin: i64, index: i64, previous: Span,
-                                       depth: i64 = 32) -> EnumConstant {
+                                       member: i64, depth: i64 = 32) -> EnumConstant {
     if depth == 0 { return EnumConstant {}; }
     let expressions = checker.expressions;
     let root = ungroup(expressions, index);
@@ -15757,11 +15758,57 @@ recursive fn evaluate_enum_initializer(program: Program&, checker: Checker&, sou
             let name = source[token.start..token.end];
             let index = find_enum_member(program.enum_values, program.sources, previous, name);
             if index >= 0 { return program.enum_values[index].value; }
+            // Self and forward references hide outer constants even before
+            // they have a value in the published member table.
+            var later = member;
+            while later >= 0 {
+                if object_member_name(source, expressions[later].token) == name { return EnumConstant {}; }
+                later = expressions[later].right;
+            }
             if (name == "NaN" || name == "Infinity") && owner >= 0 &&
                unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner, root, name) {
                 return numeric_enum_constant(if name == "NaN" { NAN } else { INF });
             }
+            let initializer = prior_const_initializer(checker, source, expressions, owner, root, token.start);
+            if initializer >= 0 && initializer < root {
+                // Evaluate the constant in its original scope, outside the enum.
+                let cached = get(checker.enum_constants, initializer);
+                if cached != null { return cached; }
+                let value = evaluate_enum_initializer(program, checker, source, owner, -1, initializer,
+                                                      Span { start: 0, end: 0 }, -1, depth - 1);
+                insert(checker.enum_constants, initializer, value);
+                return value;
+            }
         }
+    } else if expression.kind == ExpressionKind.Template {
+        // Evaluate substitutions before assembling the cooked string. A nested
+        // substitution may itself append to the enum string table.
+        var part = root;
+        while part >= 0 && expressions[part].left >= 0 {
+            let substitution = expressions[part].left;
+            let value = evaluate_enum_initializer(program, checker, source, owner, origin, substitution,
+                                                  previous, member, depth - 1);
+            if !value.known { return EnumConstant {}; }
+            insert(checker.enum_constants, substitution, value);
+            part = expressions[part].right;
+        }
+        var text: u8[>..] = [];
+        part = root;
+        while part >= 0 {
+            let chunk .= expressions[part];
+            let end = chunk.token.end - (if chunk.left >= 0 { 2 } else { 1 });
+            if !append_escaped_export_name(source[chunk.token.start + 1..end], text) { return EnumConstant {}; }
+            if chunk.left >= 0 {
+                let value = get(checker.enum_constants, chunk.left);
+                if value == null { return EnumConstant {}; }
+                if value.types == TYPE_STRING { text.append(program.enum_text[value.text.start..value.text.end]); }
+                else { emit_enum_number(value.number, text); }
+            }
+            part = chunk.right;
+        }
+        let start = program.enum_text.len;
+        program.enum_text.append(text);
+        return EnumConstant { types: TYPE_STRING, text: Span { start: start, end: program.enum_text.len }, known: true };
     } else if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         let key = member_key(expressions, root);
         if key.kind == TokenKind.End { return EnumConstant {}; }
@@ -15772,15 +15819,15 @@ recursive fn evaluate_enum_initializer(program: Program&, checker: Checker&, sou
         let index = find_enum_member(program.enum_values, program.sources, members, object_member_name(source, key));
         if index >= 0 { return program.enum_values[index].value; }
     } else if expression.kind == ExpressionKind.Unary {
-        let operand = evaluate_enum_initializer(program, checker, source, owner, origin, expression.left, previous, depth - 1);
+        let operand = evaluate_enum_initializer(program, checker, source, owner, origin, expression.left, previous, member, depth - 1);
         if operand.known && operand.types == TYPE_NUMBER {
             if spells(source, token, "+") { return operand; }
             if spells(source, token, "-") { return numeric_enum_constant(-operand.number); }
             if spells(source, token, "~") { return numeric_enum_constant((~enum_int32(operand.number)) as f64); }
         }
     } else if expression.kind == ExpressionKind.Binary {
-        let left = evaluate_enum_initializer(program, checker, source, owner, origin, expression.left, previous, depth - 1);
-        let right = evaluate_enum_initializer(program, checker, source, owner, origin, expression.right, previous, depth - 1);
+        let left = evaluate_enum_initializer(program, checker, source, owner, origin, expression.left, previous, member, depth - 1);
+        let right = evaluate_enum_initializer(program, checker, source, owner, origin, expression.right, previous, member, depth - 1);
         if left.known && right.known {
             if left.types == TYPE_NUMBER && right.types == TYPE_NUMBER {
                 return enum_binary_number(source[token.start..token.end], left.number, right.number);
@@ -15811,7 +15858,7 @@ fn publish_enum(program: Program&, checker: Checker&, source: const u8[:], sourc
         let initializer = item.left;
         let single = Span { start: start, end: program.enum_values.len };
         var constant = if initializer >= 0 {
-            evaluate_enum_initializer(program, checker, source, owner, origin, initializer, single)
+            evaluate_enum_initializer(program, checker, source, owner, origin, initializer, single, member)
         } else if (!declaration.ambient || declaration.const_enum) && previous.known && previous.types == TYPE_NUMBER {
             numeric_enum_constant(previous.number + 1.0)
         } else { EnumConstant {} };
@@ -41545,7 +41592,11 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
             if !global { break; }
             part = checker.alias_states[part].enum_next;
         }
-        if duplicate {
+        if token.kind == TokenKind.Identifier && source[token.start] == '#' {
+            seek_diagnostic(checker, source, token.start);
+            report_enum_error(checker.diagnostics, path, checker.position, 18024);
+            checker.failed = true;
+        } else if duplicate {
             seek_diagnostic(checker, source, token.start);
             report_name_error(checker.diagnostics, path, checker.position, name, 2300);
             checker.failed = true;
@@ -57162,15 +57213,41 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
         return;
     }
     if declaration.namespace_owner < 0 && binding != null && !binding.unresolved { return; }
-    if imported == null && lexical_namespace_member(checker, source, name, false, true) < 0 {
-        if checker.type_owner >= 0 && checker.values[checker.type_owner].references_alias { return; }
-        let alias = get(checker.aliases, name);
-        if alias != null && checker.declarations[alias].enum_declaration {
-            if declaration.type_start + 1 == declaration.type_end { return; }
-            let enum_member = enum_qualified_type(checker, source, checker.type_members, root,
-                                                  declaration.type_start + 1, declaration.type_end);
-            if enum_member.found { return; }
+    let space_root = lexical_namespace_member(checker, source, name, false, true);
+    if checker.has_enum_bindings {
+        let first = declaration.type_start + 1;
+        if first == declaration.type_end {
+            let scoped = lexical_namespace_member(checker, source, name, true);
+            let alias = get(checker.aliases, name);
+            if (scoped >= 0 && checker.declarations[scoped].enum_declaration) ||
+               (scoped < 0 && alias != null && checker.declarations[alias].enum_declaration) { return; }
         }
+        for index in first..declaration.type_end {
+            let entry = enum_qualified_type(checker, source, checker.type_members, root, first, index + 1);
+            if entry.origin < 0 { continue; }
+            let token = checker.type_members[index].token;
+            let member = source[token.start..token.end];
+            if entry.found {
+                if index + 1 == declaration.type_end { return; }
+                let property = checker.type_members[index + 1].token;
+                seek_diagnostic(checker, source, property.start);
+                report_type_as_namespace(checker.diagnostics, path, checker.position, member,
+                                         source[property.start..property.end]);
+            } else if index == first && space_root < 0 && imported == null {
+                var scope: u8[>..] = [];
+                let local = entry.origin - checker.declaration_base;
+                if local >= 0 && local < checker.declarations.len {
+                    append_namespace_path(checker, source, local, scope);
+                } else { scope.append(name); }
+                seek_diagnostic(checker, source, token.start);
+                report_missing_namespace_member(checker.diagnostics, path, checker.position, scope, member);
+            } else { continue; } // A merged namespace can contribute other exports.
+            checker.failed = true;
+            return;
+        }
+    }
+    if imported == null && space_root < 0 {
+        if checker.type_owner >= 0 && checker.values[checker.type_owner].references_alias { return; }
         if declaration.exported && !declaration.ambient && !declaration.type_only_reference &&
            !contains(checker.symbols, name) && !resolves_type_identifier(checker, source, root) {
             seek_diagnostic(checker, source, root.start);
@@ -58998,6 +59075,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var diagnostics = Diagnostics { track_entries: true };
     var checker_dynamic_namespaces = HashTable<i64, DynamicNamespace> {};
     var checker_enum_sites = HashTable<i64, EnumConstant> {};
+    var checker_enum_constants = HashTable<i64, EnumConstant> {};
     var checker_missing_runtime_modules = HashTable<i64, bool> {};
     var checker_import_types = HashTable<i64, ImportTypeBinding> {};
     var checker_local_alias_names = HashTable<const u8[:], i64> {};
@@ -59076,6 +59154,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         unstable_exports: program.unstable_exports, stability_names: program.stability_names[..], unstable_severity: unstable,
         effect_generators: effect_generators,
         enum_definitions: program.enum_definitions, enum_sites: checker_enum_sites,
+        enum_constants: checker_enum_constants,
         enum_values: program.enum_values[..],
         enum_text: program.enum_text[..],
         has_enum_bindings: parsed.has_enums, local_enum_base: program.declarations.len + parsed.local_classes.start,
@@ -60273,6 +60352,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     if parsed.check_diagnostics {
         for issue in program.grammar[parsed.grammar.start..parsed.grammar.end] {
             if issue.strict_null_only && !checker.strict_null_checks { continue; }
+            if issue.code == 1294 && (!program.erasable_syntax_only || checker.javascript || declaration_file) { continue; }
             if issue.checked_expression >= 0 && declarations.len > 0 {
                 var owner = 0;
                 while owner + 1 < declarations.len && declarations[owner + 1].statement_start <= issue.start { owner += 1; }
