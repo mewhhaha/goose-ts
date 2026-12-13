@@ -4142,9 +4142,16 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             if signatures < 0 { signatures = initializer; }
             else { parser.expressions[tail].binding = initializer; }
             tail = initializer;
-            let next = parser.current;
-            if !spells(source, next, "function") &&
-               !(spells(source, next, "async") && scan_spells(source, next.end, "function")) { return -1; }
+            var next = parser.current;
+            if spells(source, next, "async") { next = scan(source, next.end); }
+            var candidate = scan(source, next.end);
+            if spells(source, candidate, "*") { candidate = scan(source, candidate.end); }
+            if !spells(source, next, "function") || !spells(source, candidate, source[name.start..name.end]) {
+                // Keep the complete signature list on a bodyless binding.
+                // Leave the following declaration for the enclosing block.
+                initializer = add_expression(parser, function);
+                break;
+            }
             initializer = parse_expression(parser, source, PRECEDENCE_FUNCTION_DECLARATION);
             if initializer < 0 { return -1; }
             function = parser.expressions[initializer];
@@ -4152,7 +4159,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                !spells(source, parser.expressions[function.alternate].token, source[name.start..name.end]) { return -1; }
         }
         parser.expressions[initializer].binding = signatures;
-        if ambient {
+        if ambient && function.body >= 0 {
             parser.grammar.push(GrammarIssue { start: parser.statements[function.body].token.start, code: 1183 });
         }
         let binding = parser.locals.len;

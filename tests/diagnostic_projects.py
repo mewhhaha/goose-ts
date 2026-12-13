@@ -6566,6 +6566,26 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "block_function_signatures": strict_project("""\
+{
+    function foo(arg);
+    function bar() {}
+    const after: string = 42;
+}
+{
+    function read(x: number): string;
+    read();
+}
+{
+    function parse(): void;
+    function parse(text: string) {}
+}
+{
+    function print(value: string): void;
+    function print(value: number): void;
+    function print(value: string | number) {}
+}
+"""),
     "assigned_member_signature": strict_project("""\
 declare class Reader {
     count(value: string): number;

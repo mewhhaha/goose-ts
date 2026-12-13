@@ -33060,12 +33060,7 @@ fn check_overload_implementation(checker: Checker&, source: const u8[:], path: c
                 return;
             }
             if named && !next.overload_signature {
-                seek_diagnostic(checker, source, next.name.start);
-                append_diagnostic_position(checker.diagnostics, path, checker.position);
-                checker.diagnostics.text.append("TS2389: Function implementation name must be '");
-                checker.diagnostics.text.append(source[method.name.start..method.name.end]);
-                checker.diagnostics.text.append("'.\n");
-                checker.failed = true;
+                report_implementation_name(checker, source, path, next.name, method.name);
                 return;
             }
         }
@@ -33789,6 +33784,93 @@ fn check_catch_binding(checker: Checker&, source: const u8[:], path: const u8[:]
     checker.failed = true;
 }
 
+fn report_implementation_name(checker: Checker&, source: const u8[:], path: const u8[:], actual: Token, expected: Token) {
+    seek_diagnostic(checker, source, actual.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2389: Function implementation name must be '");
+    append_token(source, expected, checker.diagnostics.text);
+    checker.diagnostics.text.append("'.\n");
+    checker.failed = true;
+}
+
+fn block_overload_compatible(checker: Checker&, source: const u8[:], signature: const Expression&,
+                             body: const Expression&, minimum: i64) -> bool {
+    let expressions = checker.expressions;
+    let shape = arrow_call_signature(checker, source, checker.declarations, expressions, signature);
+    if shape.known && !shape.rest && shape.count < minimum { return false; }
+    var left = runtime_arrow_parameters(source, expressions, signature.right);
+    var right = runtime_arrow_parameters(source, expressions, body.right);
+    while left >= 0 && right >= 0 {
+        let x .= expressions[left];
+        let y .= expressions[right];
+        if x.rest || y.rest { break; }
+        let a = Span { start: x.left, end: x.alternate };
+        let b = Span { start: y.left, end: y.alternate };
+        let input = resolve_annotation(checker, source, checker.declarations, checker.type_members, a.start, a.end);
+        let target = resolve_annotation(checker, source, checker.declarations, checker.type_members, b.start, b.end);
+        if !signature_accepts(checker, source, a, b, input, target) &&
+           (checker.strict_function_types || !signature_accepts(checker, source, b, a, target, input)) { return false; }
+        left = x.right;
+        right = y.right;
+    }
+    if signature.type_start == signature.type_end || body.generator || body.async_function { return true; }
+    let a = Span { start: signature.type_start, end: signature.type_end };
+    let b = Span { start: body.type_start, end: body.type_end };
+    let expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, a.start, a.end);
+    let actual = if b.start == b.end { simple_arrow_result(checker, source, body) }
+                 else { resolve_annotation(checker, source, checker.declarations, checker.type_members, b.start, b.end) };
+    return expected == TYPE_VOID || signature_accepts(checker, source, a, b, expected, actual) ||
+           signature_accepts(checker, source, b, a, actual, expected);
+}
+
+fn check_block_signatures(checker: Checker&, source: const u8[:], path: const u8[:], statement: const Statement&) {
+    let expressions = checker.expressions;
+    let implementation .= expressions[statement.expression];
+    if implementation.body < 0 {
+        let name = expressions[implementation.alternate].token;
+        let next = statement.next;
+        if next >= 0 && checker.statements[next].kind == StatementKind.Function &&
+           expressions[checker.statements[next].expression].body >= 0 && expressions[checker.statements[next].expression].binding < 0 {
+            let following .= expressions[checker.statements[next].expression];
+            report_implementation_name(checker, source, path, expressions[following.alternate].token, name);
+        } else {
+            seek_diagnostic(checker, source, name.start);
+            report_missing_overload_implementation(checker.diagnostics, path, checker.position);
+            checker.failed = true;
+        }
+    }
+    let required = arrow_call_signature(checker, source, checker.declarations, expressions, implementation).minimum;
+    var compare = implementation.body >= 0;
+    var at = implementation.binding;
+    while at >= 0 {
+        let signature .= expressions[at];
+        at = signature.binding;
+        if compare && !block_overload_compatible(checker, source, signature, implementation, required) {
+            seek_diagnostic(checker, source, expressions[signature.alternate].token.start);
+            report_incompatible_overload(checker.diagnostics, path, checker.position);
+            checker.failed = true;
+            compare = false;
+        }
+        if !checker.no_implicit_any { continue; }
+        if signature.type_start == signature.type_end {
+            let name = expressions[signature.alternate].token;
+            seek_diagnostic(checker, source, name.start);
+            report_implicit_any_return(checker.diagnostics, path, checker.position, source[name.start..name.end]);
+            checker.failed = true;
+        }
+        var parameter = signature.right;
+        while parameter >= 0 {
+            let item .= expressions[parameter];
+            if item.binding < 0 && item.left == item.alternate && item.default_value < 0 {
+                seek_diagnostic(checker, source, item.token.start);
+                report_implicit_any_parameter(checker.diagnostics, path, checker.position, source[item.token.start..item.token.end], item.rest);
+                checker.failed = true;
+            }
+            parameter = item.right;
+        }
+    }
+}
+
 recursive fn check_statement(checker: Checker&, source: const u8[:], path: const u8[:],
                              declarations: const Declaration[:], expressions: const Expression[:],
                              owner: i64, index: i64, report: bool) -> ReturnFlow {
@@ -34036,6 +34118,10 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         }
     } else if statement.kind == StatementKind.Local || statement.kind == StatementKind.Function {
         if report {
+            if statement.kind == StatementKind.Function && expressions[statement.expression].binding >= 0 {
+                check_block_signatures(checker, source, path, statement);
+                if expressions[statement.expression].body < 0 { return flow; }
+            }
             if statement.resource == ResourceKind.Async {
                 report_resource_context(checker, source, path, statement.token, statement.iteration_await);
             }
@@ -38122,7 +38208,9 @@ recursive fn emit_statement(source: const u8[:], body: BodySyntax, index: i64, i
         output.append(": ");
         emit_statement(source, body, statement.child, indent, force_multiline, output);
     } else if statement.kind == StatementKind.Function {
-        emit_expression(source, body, statement.expression, indent, output);
+        if body.expressions[statement.expression].body >= 0 {
+            emit_expression(source, body, statement.expression, indent, output);
+        }
     } else if statement.kind == StatementKind.Class {
         emit_local_class(source, body, statement.expression, indent, output);
     } else if statement.kind == StatementKind.Enum {
