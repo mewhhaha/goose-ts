@@ -3929,6 +3929,40 @@ function render(values = ["a"], rows = [{ id: 1 }], untyped: any = [1]) {
 }
 const arrow = (values = [1]) => values.map(value => { const wrong: string = value; });
 """),
+    "static_private_inheritance": strict_project("""\
+class Parent {
+    static #value = 1;
+    #instance = 0;
+    read(other: Child, ctor: typeof Child) {
+        other.#instance;
+        Parent.#value;
+        ctor.#value;
+    }
+}
+class Child extends Parent {
+    static read() { Child.#value; }
+}
+"""),
+    "class_constructor_query_properties": strict_project("""\
+class Base { item = 0; static label = "ok"; }
+class Derived extends Base { static count = 0; }
+type Constructor = typeof Derived;
+declare const k: Constructor;
+k.label;
+k.count;
+k.item;
+k.lable;
+const bad: number = k.label;
+const alias = Derived;
+alias.item;
+function check(value: typeof Base | undefined) {
+    value?.label;
+    value?.item;
+}
+function shadow(Base: { item: string }, value: typeof Base) {
+    value.item;
+}
+"""),
     "class_static_field_predicates": strict_project("""\
 class Failure {
     detail!: string;

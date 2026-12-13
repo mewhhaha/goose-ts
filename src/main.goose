@@ -21160,6 +21160,10 @@ fn class_receiver_shape(checker: Checker&, source: const u8[:], expressions: con
         }
         var annotation = Span { start: 0, end: 0 };
         origin, arguments = class_instance_origin(checker, source, expressions, owner, target, annotation, false, infer_field);
+        if origin < 0 && annotation.start < annotation.end {
+            origin = queried_class_origin(checker, source, expressions, owner, annotation, false);
+            static = origin >= 0;
+        }
         if origin >= 0 { break; }
         target = prior_const_initializer(checker, source, expressions, owner, target, expressions[target].token.start);
         if target < 0 { return IteratorClass {}; }
@@ -22766,6 +22770,24 @@ fn check_own_this_property(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
+// A value annotated with typeof C is the constructor side of C. Resolve
+// the query in the value namespace, including aliases of the annotation.
+fn queried_class_origin(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                        owner: i64, annotation: Span, optional: bool) -> i64 {
+    var span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if optional && span.end > span.start + 1 { span = nonnull_union_constituent(checker, source, span); }
+    if span.end != span.start + 1 { return -1; }
+    let query .= checker.type_members[span.start];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.intersection || query.base_end != span.end { return -1; }
+    let name = source[query.token.start..query.token.end];
+    if visible_local(checker, name) >= 0 || arrow_parameter(checker, source, expressions, owner, name) >= 0 ||
+       find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return -1; }
+    let symbol = get(checker.symbols, name);
+    if symbol != null { return if checker.declarations[symbol].class_declaration { checker.declaration_base + symbol } else { -1 }; }
+    let imported = get(checker.imports, name);
+    return if imported != null { imported.member.value_origin } else { -1 };
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     if !checker.has_class_binding && checker.local_receiver.class < 0 { return; }
@@ -22804,6 +22826,16 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
             origin, arguments = class_instance_origin(checker, source, expressions, owner, receiver_index, annotation,
                                                       access.optional);
             static = false;
+            if origin < 0 && annotation.start < annotation.end {
+                origin = queried_class_origin(checker, source, expressions, owner, annotation, access.optional);
+                static = origin >= 0;
+            } else if origin < 0 && receiver.kind == ExpressionKind.Leaf {
+                let prior = prior_const_initializer(checker, source, expressions, owner, receiver_index, receiver.token.start);
+                if prior >= 0 && expressions[prior].kind == ExpressionKind.Leaf {
+                    origin = class_value_origin(checker, source, expressions, owner, prior);
+                    static = origin >= 0;
+                }
+            }
         }
     }
     if origin < 0 || origin >= checker.all_declarations.len ||
@@ -52569,6 +52601,8 @@ fn collect_class_members(checker: Checker&, origin: i64, retain_previous: bool =
         for index in base + 1..base + 1 + declaration.class_member_count {
             let member = checker.all_declarations[index];
             if member.static_block { continue; }
+            // A static private name belongs only to the declaring constructor.
+            if base != origin && member.static_member && source[member.name.start] == '#' { continue; }
             if member.computed_key >= 0 {
                 all_keys_known = false;
                 continue;
