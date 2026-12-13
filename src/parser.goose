@@ -1694,9 +1694,21 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             kind: ExpressionKind.NewTarget, token: first, invalid_new_target_scope: !parser.new_target_allowed,
         });
     } else if constructing {
-        left = parse_expression(parser, source, PRECEDENCE_CONSTRUCTOR_TARGET);
-        if left < 0 { return -1; }
-        constructor_end = parser.previous_end;
+        if !parser.jsx_allowed && spells(source, parser.current, "<") {
+            // A type assertion cannot be the bare operand of new. Recover
+            // new <T>() as an argument list with a missing constructor.
+            recover_syntax(parser, "TS1109: Expression expected.");
+            var probe = Parser { current: parser.current, list_keyword: parser.current };
+            if parse_call_type_arguments(probe, source, true, true) > 0 &&
+               (spells(source, probe.current, "(") || type_arguments_followed_by_expression_end(source, probe.current)) {
+                left = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
+            }
+        }
+        if left < 0 {
+            left = parse_expression(parser, source, PRECEDENCE_CONSTRUCTOR_TARGET);
+            if left < 0 { return -1; }
+            constructor_end = parser.previous_end;
+        }
     } else if parenthesized_arrow || bare_arrow || function_expression {
         let previous_top_level_await = parser.top_level_await;
         let previous_static_block = parser.class_static_block;

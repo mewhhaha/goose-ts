@@ -6566,6 +6566,35 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "missing_constructor_before_type_arguments": strict_project("""\
+class Box<T> {}
+new Box<number>();
+new (<any>Box)();
+new <Box<number>>Box;
+new <number>();
+"""),
+    "function_value_assignment_targets": strict_project("""\
+function work() {}
+const items: ArrayLike<number> = work;
+const list: string[] = work;
+const record: Record<string, unknown> = work;
+const allowed: Record<string, any> = work;
+const structural: { length: number } = work;
+const weak: { id?: string } = work;
+declare let callback: () => void;
+const tuple: [string] = callback;
+declare function consume(items: ArrayLike<number>): void;
+consume(work);
+interface Dog { barkable: true }
+declare function getDog(): Dog;
+const dog: Dog = getDog;
+const uncalled: number = () => 1;
+const union: string | number = () => 1;
+const rest: [...number[]] = work;
+const identity: number[] = x => x;
+let numberValue: number;
+numberValue = work;
+"""),
     "missing_library_methods": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

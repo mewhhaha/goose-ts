@@ -745,7 +745,13 @@ fn assignment_signature(checker: Checker&, source: const u8[:], annotation: Span
     return callable_annotation(checker, source, span.start, span.end), false, false;
 }
 
-fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, value: i64, display: Diagnostics&) -> bool {
+struct FunctionResultDisplay {
+    start: i64 = -1,
+    primitive: u8 = TYPE_UNKNOWN,
+}
+
+fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, value: i64, display: Diagnostics&,
+                         returned_type: FunctionResultDisplay? = null) -> bool {
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     let arrow .= expressions[index];
@@ -765,6 +771,7 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
             next = item.right;
         }
         display.text.append(") => ");
+        if returned_type { returned_type.start = display.text.len; }
         if arrow.type_start < arrow.type_end {
             return append_signature_atom(checker, source, Span { start: arrow.type_start, end: arrow.type_end }, display);
         }
@@ -783,6 +790,19 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
                 let body .= expressions[ungroup(expressions, returned)];
                 if body.kind == ExpressionKind.Leaf { result = literal_type(source, body.token); }
                 if body.kind == ExpressionKind.Template { result = TYPE_STRING; }
+                if returned_type && result == TYPE_UNKNOWN && body.kind == ExpressionKind.Leaf &&
+                   body.token.kind == TokenKind.Identifier {
+                    var formal = arrow.right;
+                    while formal >= 0 {
+                        let parameter .= expressions[formal];
+                        if spells(source, parameter.token, source[body.token.start..body.token.end]) {
+                            if parameter.left == parameter.alternate { display.text.append("any"); return true; }
+                            return append_signature_atom(checker, source,
+                                Span { start: parameter.left, end: parameter.alternate }, display);
+                        }
+                        formal = parameter.right;
+                    }
+                }
             }
         }
     } else {
@@ -800,12 +820,16 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
             if !append_signature_atom(checker, source, Span { start: item.type_start, end: item.type_end }, display) { return false; }
         }
         display.text.append(") => ");
+        if returned_type { returned_type.start = display.text.len; }
         if fn_decl.type_start < fn_decl.type_end {
-            return append_signature_atom(checker, source, Span { start: fn_decl.type_start, end: fn_decl.type_end }, display);
+            let span = Span { start: fn_decl.type_start, end: fn_decl.type_end };
+            if append_signature_atom(checker, source, span, display) { return true; }
+            return append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display);
         }
         result = checker.values[target].inferred;
     }
     if result == TYPE_UNKNOWN { return false; }
+    if returned_type { returned_type.primitive = result; }
     append_type(display, result);
     return true;
 }
@@ -913,12 +937,162 @@ fn check_function_assertion(checker: Checker&, source: const u8[:], path: const 
     checker.failed = true;
 }
 
+struct FunctionTarget {
+    weak: bool = false,
+    index_type: u8 = TYPE_UNKNOWN,
+    primitives: u8 = TYPE_UNKNOWN,
+}
+
+// A plain call signature cannot satisfy a primitive, an array or a record
+// requiring members absent from Function. Exclude callable intersections.
+fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64, target: Span,
+                             display: Diagnostics&, info: FunctionTarget&) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[target.start];
+    if head.end < target.end {
+        for i in target.start..target.end {
+            let part .= nodes[i];
+            let kind = primitive_type(source, part.token);
+            if kind == TYPE_UNKNOWN || part.kind != TypeSyntaxKind.Name || part.end != i + 1 ||
+               part.intersection || part.keyof { return false; }
+            info.primitives |= kind;
+        }
+        append_type(display, info.primitives);
+        return true;
+    }
+    if head.end != target.end || head.keyof { return false; }
+    if head.kind == TypeSyntaxKind.Tuple && head.base_end == target.end {
+        if target.start + 1 < target.end && nodes[target.start + 1].rest && nodes[target.start + 1].end == target.end {
+            let rest = assignment_array_type(checker, source, target.start + 2, target.end);
+            if !rest.array { return false; }
+            append_assignment_array(checker, source, display, rest);
+            return true;
+        }
+        return append_tuple_diagnostic(checker, source, target, display);
+    }
+    let array = assignment_array_type(checker, source, target.start, target.end);
+    if array.array {
+        append_assignment_array(checker, source, display, array);
+        return true;
+    }
+    if signature_atom(checker, target) && primitive_type(source, head.token) != TYPE_UNKNOWN {
+        append_token(source, head.token, display.text);
+        return true;
+    }
+    if head.kind == TypeSyntaxKind.Generic && head.base_end == target.end && head.arguments == 2 &&
+       spells(source, head.token, "Record") && unshadowed_standard_type(checker, source, head.token) {
+        if target.end != target.start + 3 { return false; }
+        let key = primitive_type(source, nodes[target.start + 1].token);
+        if key != TYPE_NUMBER && key != TYPE_STRING { return false; }
+        if key == TYPE_STRING && spells(source, nodes[target.start + 2].token, "any") { return false; }
+        info.index_type = key;
+        display.text.append("Record");
+        return append_jsx_type_arguments(checker, source, checker.declarations, target.start + 1, target.end, display, 8);
+    }
+    if head.kind == TypeSyntaxKind.Generic && head.base_end == target.end && head.arguments == 1 {
+        let name = source[head.token.start..head.token.end];
+        if !contains_sorted_name("ArrayLike Iterable Promise PromiseLike ReadonlySet Set", name) ||
+           !unshadowed_standard_type(checker, source, head.token) { return false; }
+        if name == "ArrayLike" { info.index_type = TYPE_NUMBER; }
+        display.text.append(name);
+        return append_jsx_type_arguments(checker, source, checker.declarations, target.start + 1, target.end, display, 8);
+    }
+    if head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Object { return false; }
+    let record = annotated_record(checker, source, owner, target.start, target.end);
+    var at = record.fields.start;
+    var required = false;
+    var weak = at < record.fields.end;
+    while at < record.fields.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at + 1 { return false; }
+        let key = object_member_name(source, field.token);
+        let shared = function_object_property(key) || object_prototype_property(key);
+        if shared || !field.optional { weak = false; }
+        if !field.optional && !shared { required = true; }
+        at = field.end;
+    }
+    info.weak = weak;
+    return (required || weak) && append_assignment_record(checker, source, record, display);
+}
+
+fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            target: Span, input: i64, offset: i64, argument: bool) -> bool {
+    if input < 0 || owner < 0 { return false; }
+    let expressions = checker.expressions;
+    let value = ungroup(expressions, input);
+    let node .= expressions[value];
+    var arrow = value;
+    var annotation = Span { start: 0, end: 0 };
+    var signature = CallableAnnotation {};
+    if node.kind != ExpressionKind.Arrow {
+        if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return false; }
+        let function = result_function_target(checker, source, expressions, owner, value);
+        if function < 0 {
+            let first, last, init = expression_annotation(checker, source, checker.declarations, expressions, owner, value);
+            if first < last {
+                annotation = Span { start: first, end: last };
+                let found, constructor, _ = assignment_signature(checker, source, annotation);
+                if constructor || found.returns.start >= found.returns.end { return false; }
+                signature = found;
+            } else {
+                let assigned = if init >= 0 { init } else {
+                    prior_variable_initializer(checker, source, expressions, owner, value, node.token.start, false)
+                };
+                if assigned < 0 { return false; }
+                arrow = ungroup(expressions, assigned);
+                if expressions[arrow].kind != ExpressionKind.Arrow { return false; }
+            }
+        }
+    }
+    var expected = Diagnostics {};
+    var info = FunctionTarget {};
+    if !append_noncallable_target(checker, source, owner, target, expected, info) { return false; }
+    var actual = Diagnostics {};
+    var returned = FunctionResultDisplay {};
+    if annotation.start < annotation.end {
+        if signature_atom(checker, annotation) { append_token(source, checker.type_members[annotation.start].token, actual.text); }
+        else {
+            let _, count = append_simple_signature(checker, source, signature, actual);
+            if count < 0 { return false; }
+        }
+    } else if !append_function_value(checker, source, owner, arrow, actual, returned) { return false; }
+    if info.weak {
+        seek_diagnostic(checker, source, offset);
+        let message = checker.diagnostics;
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS2559: Type '");
+        message.text.append(actual.text);
+        message.text.append("' has no properties in common with type '");
+        message.text.append(expected.text);
+        message.text.append("'.\n");
+        checker.failed = true;
+        return true;
+    }
+    let call_result = if info.primitives != TYPE_UNKNOWN && returned.primitive != TYPE_UNKNOWN {
+                          assignable(returned.primitive, info.primitives, checker.strict_null_checks)
+                      } else if returned.start >= 0 { actual.text[returned.start..] == expected.text }
+                      else { signature_atom(checker, signature.returns) &&
+                             spells(source, checker.type_members[signature.returns.start].token, expected.text) };
+    let position = if call_result { expression_start(expressions, input) } else { offset };
+    report_assignment_difference(checker, source, path, position, actual.text, expected.text, argument);
+    if info.index_type != TYPE_UNKNOWN {
+        checker.diagnostics.text.append("  Index signature for type '");
+        append_type(checker.diagnostics, info.index_type);
+        checker.diagnostics.text.append("' is missing in type '");
+        checker.diagnostics.text.append(actual.text);
+        checker.diagnostics.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
     if target.start >= target.end { return false; }
     let expected, construct, abstract_target = assignment_signature(checker, source, target);
-    if expected.returns.start >= expected.returns.end { return false; }
+    if expected.returns.start >= expected.returns.end {
+        return actual == TYPE_UNKNOWN && check_noncallable_target(checker, source, path, owner, target, value, offset, argument);
+    }
     var signature = CallableAnnotation {};
     var constructor = false;
     var abstract_source = false;

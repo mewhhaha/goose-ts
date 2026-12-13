@@ -25371,6 +25371,7 @@ recursive fn append_jsx_prop_annotation(checker: Checker&, source: const u8[:], 
         }
     } else if syntax.kind == TypeSyntaxKind.Function {
         if include_undefined { display.text.push('('); }
+        if spells(source, syntax.token, "new") { display.text.append("new "); }
         display.text.push('(');
         var parameter = first + 1;
         while parameter < last && checker.type_members[parameter].kind == TypeSyntaxKind.SignatureParameter {
@@ -31216,8 +31217,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                                                      assigned, target_expression.token.start) ||
                 check_array_assignment(checker, source, path, owner, context, statement.expression,
                                                        assigned, target_expression.token.start) ||
-                (target == TYPE_UNKNOWN && check_signature_assignment(checker, source, path, owner, context,
-                                                                     statement.expression, assigned, target_expression.token.start));
+                check_signature_assignment(checker, source, path, owner, context,
+                                           statement.expression, assigned, target_expression.token.start);
         } else if slot < 0 || slot >= checker.parameters.len || !checker.parameters[slot].optional {
             annotation_error = check_annotated_assignment(checker, source, path, owner, start, end,
                                                          statement.expression, assigned, target_expression.token.start);
@@ -46353,7 +46354,6 @@ fn append_constructor_annotation(checker: Checker&, source: const u8[:], declara
     }
     if signature.generic_count > 0 { return false; }
     if signature.abstract { display.text.append("abstract "); }
-    display.text.append("new ");
     return append_jsx_prop_annotation(checker, source, declarations,
                                       Span { start: signature.marker, end: signature.returned.end },
                                       false, display, 12);
