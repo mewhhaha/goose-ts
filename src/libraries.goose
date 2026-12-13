@@ -98,7 +98,7 @@ fn library_option(name: const u8[:]) -> i64 {
        name == "es2018.asynciterable" || name == "es2018.asyncgenerator" {
         return LIB_ITERABLE | LIB_SYMBOL;
     }
-    if name == "es2015.symbol" { return LIB_SYMBOL; }
+    if name == "es2015.symbol" || name == "es2015.symbol.wellknown" { return LIB_SYMBOL; }
     if name == "es2015.proxy" { return LIB_PROXY; }
     if name == "es2015.reflect" { return LIB_REFLECT; }
     if name == "es2016.intl" { return LIB_INTL_2016; }

@@ -725,6 +725,16 @@ fn report_unknown_binding(message: Diagnostics&, path: const u8[:], position: Di
     message.text.append("' is of type 'unknown'.\n");
 }
 
+fn missing_name_library(name: const u8[:]) -> const u8[:] {
+    if name == "Map" || name == "Set" || name == "WeakMap" || name == "WeakSet" ||
+       name == "Reflect" || name == "Iterator" || name == "AsyncIterator" { return "es2015"; }
+    if name == "Atomics" || name == "SharedArrayBuffer" { return "es2017"; }
+    if name == "AsyncIterable" || name == "AsyncIterableIterator" || name == "AsyncGenerator" ||
+       name == "AsyncGeneratorFunction" { return "es2018"; }
+    if name == "BigInt" || name == "BigInt64Array" || name == "BigUint64Array" { return "es2020"; }
+    return "";
+}
+
 fn report_unknown_name(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:],
                        suggestion: const u8[:] = "", shorthand: bool = false) {
     if name == "document" || name == "console" {
@@ -738,9 +748,14 @@ fn report_unknown_name(message: Diagnostics&, path: const u8[:], position: Diagn
         report_missing_node_types(message, path, position, name);
         return;
     }
-    if name == "Reflect" {
+    let library = missing_name_library(name);
+    if library.len > 0 {
         append_diagnostic_position(message, path, position);
-        message.text.append("TS2583: Cannot find name 'Reflect'. Do you need to change your target library? Try changing the 'lib' compiler option to 'es2015' or later.\n");
+        message.text.append("TS2583: Cannot find name '");
+        message.text.append(name);
+        message.text.append("'. Do you need to change your target library? Try changing the 'lib' compiler option to '");
+        message.text.append(library);
+        message.text.append("' or later.\n");
         return;
     }
     append_diagnostic_position(message, path, position);

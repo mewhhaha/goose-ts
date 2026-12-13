@@ -93,6 +93,7 @@ struct ProjectOptions {
     strict: i64 = -1,
     strict_null_checks: i64 = -1,
     strict_function_types: i64 = -1,
+    strict_bind_call_apply: i64 = -1,
     strict_property_initialization: i64 = -1,
     unknown_catch: i64 = -1,
     exact_optional_property_types: i64 = -1,
@@ -132,6 +133,7 @@ root struct ProjectConfig {
     module_value: i64 = -1,
     resolution_value: i64 = -1,
     iteration_key: i64 = -1,
+    library_key: i64 = -1,
     null_checks_key: i64 = -1,
     initialization_key: i64 = -1,
     exact_optional_key: i64 = -1,
@@ -166,6 +168,9 @@ fn dependency_offset(dependency: i64, key: i64) -> i64 {
 fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
     let options .= config.options;
     var errors: OptionDiagnostic[>..] = [];
+    if options.no_lib == 1 && options.libraries >= 0 {
+        errors.push(OptionDiagnostic { offset: config.library_key, code: 5053, option: "lib" });
+    }
     if options.decorator_metadata == 1 && options.experimental_decorators != 1 {
         errors.push(OptionDiagnostic { offset: dependency_offset(config.decorators_key, config.metadata_key),
                                        code: 5052, option: "emitDecoratorMetadata" });
@@ -220,6 +225,8 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
             message.text.append("' cannot be specified without specifying option '");
             message.text.append(if issue.option == "emitDecoratorMetadata" { "experimentalDecorators" } else { "strictNullChecks" });
             message.text.append("'.\n");
+        } else if issue.code == 5053 {
+            message.text.append("TS5053: Option 'lib' cannot be specified with option 'noLib'.\n");
         } else if issue.code == 5069 {
             message.text.append("TS5069: Option 'declarationMap' cannot be specified without specifying option 'declaration' or option 'composite'.\n");
         } else if issue.code == 6304 {
@@ -628,9 +635,11 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     if config.layers.len == 0 && (parents.start >= 0 || removed_target || removed_module.len > 0 ||
                                   removed_resolution.len > 0 || iteration != null ||
                                   initialization != null || exact_optional != null || metadata != null ||
-                                  declaration != null || declaration_map != null) {
+                                  declaration != null || declaration_map != null || json::member(compiler, "noLib") != null) {
         config.root_source.append(raw);
         config.compiler_key = option_offset(text, compiler, false);
+        config.library_key = dependency_offset(option_offset(text, json::member(compiler, "lib"), false),
+                                                option_offset(text, json::member(compiler, "noLib"), false));
         config.target_value = option_offset(text, target_node);
         config.module_value = option_offset(text, module_node);
         config.resolution_value = option_offset(text, resolution_node);
@@ -716,6 +725,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             strict: strict,
             strict_null_checks: read_config_bool(config, json::member(compiler, "strictNullChecks"), path),
             strict_function_types: read_config_bool(config, json::member(compiler, "strictFunctionTypes"), path),
+            strict_bind_call_apply: read_config_bool(config, json::member(compiler, "strictBindCallApply"), path),
             strict_property_initialization: read_config_bool(config, initialization, path),
             unknown_catch: read_config_bool(config, json::member(compiler, "useUnknownInCatchVariables"), path),
             exact_optional_property_types: read_config_bool(config, exact_optional, path),
@@ -791,6 +801,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.strict >= 0 { base.strict = override.strict; }
     if override.strict_null_checks >= 0 { base.strict_null_checks = override.strict_null_checks; }
     if override.strict_function_types >= 0 { base.strict_function_types = override.strict_function_types; }
+    if override.strict_bind_call_apply >= 0 { base.strict_bind_call_apply = override.strict_bind_call_apply; }
     if override.strict_property_initialization >= 0 { base.strict_property_initialization = override.strict_property_initialization; }
     if override.unknown_catch >= 0 { base.unknown_catch = override.unknown_catch; }
     if override.exact_optional_property_types >= 0 { base.exact_optional_property_types = override.exact_optional_property_types; }

@@ -13,6 +13,57 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "type_names_no_library": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"noLib":true,"strictBindCallApply":false},"files":["main.ts"]}',
+            "main.ts": 'interface Number {}\nconst value: number = "bad";\n',
+        },
+    ),
+    "type_names_conflicting_libraries": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"lib":["es5"],"noLib":true},"files":["main.ts"]}',
+            "main.ts": 'let value: Map<string, number>;\n',
+        },
+    ),
+    "type_names_well_known_symbol": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"lib":["es5","es2015.symbol.wellknown"]},"files":["main.ts"]}',
+            "main.ts": 'const value = Symbol.isConcatSpreadable;\n',
+        },
+    ),
+    "type_names_missing_library": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"lib":["es5"]},"files":["main.ts"]}',
+            "main.ts": """\
+interface Map<K, V> {}
+new Map();
+new Set();
+new Promise();
+Symbol();
+BigInt(1);
+Atomics;
+type Values = AsyncIterable<number>;
+""",
+        },
+    ),
+    "type_names_as_values": strict_project("""\
+interface Point { x: number }
+type Alias = Point;
+type Invalid = typeof Alias;
+const example = { Point, x: number, y: unknown };
+function read<T>() { return T; }
+function local() { type Inner = string; return Inner; }
+function shadow(number: number) { return number; }
+Alias = 1;
+"""),
     "parameter_default_references": strict_project("""\
 function selfReference(x = x, y: string = y) {}
 function forward(x = y, y = 1, z = y) {}

@@ -35,6 +35,7 @@ fn suggest_library_name(search: NameSuggestion&, libraries: i64, type_name: bool
     }
     if (libraries & LIB_PROMISE) != 0 { consider_name(search, "Promise"); }
     if (libraries & LIB_SYMBOL) != 0 { consider_name(search, "Symbol"); }
+    if (libraries & LIB_BIGINT) != 0 { consider_names(search, "BigInt BigInt64Array BigUint64Array"); }
     if (libraries & LIB_ES2015_CORE) != 0 && type_name { consider_names(search, ES2015_CORE_TYPE_NAMES); }
     if (libraries & LIB_DOM) != 0 {
         for bucket in DOM_TYPE_NAMES.len {
@@ -48,8 +49,32 @@ fn suggest_library_name(search: NameSuggestion&, libraries: i64, type_name: bool
     }
 }
 
+// Check the type namespace only after value lookup has failed. A variable
+// with the same name as a type is a normal value reference.
+fn type_only_name(checker: Checker&, source: const u8[:], owner: i64, name: const u8[:]) -> bool {
+    // The value expression in "class C<T> extends ..." is outside T's scope.
+    let heritage = owner >= 0 && checker.declarations[owner].class_declaration;
+    return name == "number" || name == "string" || name == "boolean" ||
+           name == "any" || name == "unknown" || name == "never" ||
+           contains(checker.aliases, name) || local_type_alias(checker, name, checker.position.offset) >= 0 ||
+           (!heritage && declared_type_parameter(checker, source, name)) || global_binding(checker, name).has_type ||
+           standard_type(checker.libraries, name);
+}
+
 fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                    name: const u8[:], type_name: bool, shorthand: bool = false) {
+    if !type_name && type_only_name(checker, source, owner, name) {
+        if name == "Promise" || name == "Symbol" || name == "Map" || name == "Set" ||
+           name == "WeakMap" || name == "WeakSet" {
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2585: '");
+            checker.diagnostics.text.append(name);
+            checker.diagnostics.text.append("' only refers to a type, but is being used as a value here. Do you need to change your target library? Try changing the 'lib' compiler option to es2015 or later.\n");
+        } else {
+            report_invalid_import_value(checker.diagnostics, path, checker.position, name, false, false);
+        }
+        return;
+    }
     var search = NameSuggestion { name: name, distance: (name.len * 2 / 5 + 1) * 10 };
     if !type_name {
         var depth = checker.arrow_scopes.len;

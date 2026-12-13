@@ -26359,9 +26359,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         }
         if report {
             seek_diagnostic(checker, source, token.start);
-            if standard_type(checker.libraries, name) {
-                report_invalid_import_value(checker.diagnostics, path, checker.position, name, false, false);
-            } else if name == "await" && (scan_spells(source, token.end, "(") ||
+            if name == "await" && (scan_spells(source, token.end, "(") ||
                       (scan_spells(source, token.end, "?.") && scan_spells(source, scan(source, token.end).end, "("))) {
                 append_diagnostic_position(checker.diagnostics, path, checker.position);
                 checker.diagnostics.text.append("TS2311: Cannot find name 'await'. Did you mean to write this in an async function?\n");
@@ -30099,7 +30097,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             report_readonly_property(checker.diagnostics, path, checker.position, code == 2542,
                                      object_member_name(source, property_key));
         } else if code == 2304 {
-            report_unknown_name(checker.diagnostics, path, checker.position, source[token.start..token.end]);
+            let name = source[token.start..token.end];
+            if !standard_value(checker.libraries, name) && type_only_name(checker, source, owner, name) {
+                unresolved_name(checker, source, path, owner, name, false);
+            } else { report_unknown_name(checker.diagnostics, path, checker.position, name); }
         } else if code == 2448 {
             report_early_reference(checker.diagnostics, path, checker.position,
                                    source[token.start..token.end], true, false);
@@ -37070,6 +37071,7 @@ root struct Program {
     libraries: i64 = LIB_MODERN | LIB_DOM,
     disposable_library: bool = false,
     no_lib: bool = false,
+    strict_bind_call_apply: bool = true,
     no_implicit_any: bool = true,
     no_implicit_this: bool = true,
     no_unchecked_indexed_access: bool = false,
@@ -38109,6 +38111,35 @@ fn collect_umd_namespace_aliases(program: Program&, file: i64, source: const u8[
             }
         }
     }
+}
+
+// With noLib the input files supply the core global types. These diagnostics
+// are part of the options phase and precede diagnostics with a file location.
+fn report_missing_global_types(program: Program&) -> bool {
+    let names: const u8[:][10] = ["Array", "Boolean", "CallableFunction", "Function", "IArguments",
+                                 "NewableFunction", "Number", "Object", "RegExp", "String"];
+    var defined: bool[10] = [false; 10];
+    for &parsed in program.parsed {
+        if parsed.is_module && !parsed.has_global_augmentation { continue; }
+        let source = program.sources[parsed.source.start..parsed.source.end];
+        for &declaration in program.declarations[parsed.declarations.start..parsed.declarations.end] {
+            if (parsed.is_module && !declaration.global_augmentation) || declaration.namespace_owner >= 0 ||
+               (!declaration.alias && !declaration.class_declaration) { continue; }
+            for i in names.len {
+                if spells(source, declaration.name, names[i]) { defined[i] = true; }
+            }
+        }
+    }
+    var missing = false;
+    for i in names.len {
+        if defined[i] || (!program.strict_bind_call_apply &&
+           (names[i] == "CallableFunction" || names[i] == "NewableFunction")) { continue; }
+        write_stdout("error TS2318: Cannot find global type '");
+        write_stdout(names[i]);
+        write_stdout("'.\n");
+        missing = true;
+    }
+    return missing;
 }
 
 fn collect_global_bindings(program: Program&) {
@@ -55712,6 +55743,11 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         else if argument == "--useDefineForClassFields" { options.define_class_fields = if flag { 1 } else { 0 }; }
         else if argument == "--strictNullChecks" { options.strict_null_checks = if flag { 1 } else { 0 }; }
         else if argument == "--strictFunctionTypes" { options.strict_function_types = if flag { 1 } else { 0 }; }
+        else if argument == "--strictBindCallApply" { options.strict_bind_call_apply = if flag { 1 } else { 0 }; }
+        else if argument == "--noLib" {
+            program.no_lib = flag;
+            if flag { program.libraries = 0; program.disposable_library = false; }
+        }
         else if argument == "--noImplicitThis" { options.no_implicit_this = if flag { 1 } else { 0 }; }
         else if argument == "--skipLibCheck" { program.skip_lib_check = flag; }
         else if argument == "--exactOptionalPropertyTypes" { program.exact_optional_property_types = flag; }
@@ -55755,6 +55791,7 @@ fn apply_strict_options(program: Program&, options: const ProjectOptions&) {
     program.no_implicit_this = if options.no_implicit_this >= 0 { options.no_implicit_this == 1 } else { strict };
     program.strict_null_checks = if options.strict_null_checks >= 0 { options.strict_null_checks == 1 } else { strict };
     program.strict_function_types = if options.strict_function_types >= 0 { options.strict_function_types == 1 } else { strict };
+    program.strict_bind_call_apply = if options.strict_bind_call_apply >= 0 { options.strict_bind_call_apply == 1 } else { strict };
     let fields = options.strict_property_initialization;
     program.unknown_catch = if options.unknown_catch >= 0 { options.unknown_catch == 1 } else { strict };
     program.strict_property_initialization = program.strict_null_checks && (if fields >= 0 { fields == 1 } else { strict });
@@ -56374,7 +56411,8 @@ fn main() {
     }
     // The reference reports only the first failing diagnostic phase. Skip
     // publication and checking when there is no output left to generate.
-    let early_errors = program.syntax_errors.len > 0 || program.option_errors.len > 0;
+    let missing_globals = program.no_lib && program.syntax_errors.len == 0 && report_missing_global_types(program);
+    let early_errors = program.syntax_errors.len > 0 || program.option_errors.len > 0 || missing_globals;
     if early_errors {
         if program.syntax_errors.len > 0 { write_stdout(program.syntax_errors); }
         else { write_stdout(program.option_errors); }
@@ -56426,7 +56464,7 @@ fn main() {
             if emit_tree && !no_emit { spans[index] = OutputSpan { start: start, end: output.len }; }
         }
     }
-    report_resource_global_types(program);
+    if !early_errors { report_resource_global_types(program); }
     if program.reports.len > 0 && !early_errors {
         let paths = program.paths[..];
         sort(program.reports) { a, b =>
