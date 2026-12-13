@@ -1553,6 +1553,7 @@ root struct Checker {
     initializer_contexts: HashTable<i64, InitializerContext>&,
     tagged_annotations: HashTable<i64, Span>&,
     local_query_properties: HashTable<i64, i64>&,
+    local_query_literals: HashTable<i64, Span>&,
     local_query_properties_ready: bool = false,
     has_projected_classes: bool = false,
     checking_member_key: bool = false,
@@ -29545,8 +29546,12 @@ fn switch_covers_undefined(source: const u8[:], cases: const Token[:], nullish: 
 
 fn switch_covers_published_literals(checker: Checker&, source: const u8[:], annotation: Span,
                                     cases: const Token[:], nullish: SwitchNullish) -> bool {
-    if checker.published_literal_types.count == 0 { return false; }
     let node .= checker.type_members[annotation.start];
+    if node.kind == TypeSyntaxKind.Query && node.end == annotation.end {
+        let span = get(checker.local_query_literals, annotation.start);
+        return span != null && switch_covers_literal_span(checker, source, span, cases, nullish);
+    }
+    if checker.published_literal_types.count == 0 { return false; }
     if (node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Qualified) ||
        node.arguments != 0 || node.keyof || node.end != annotation.end || node.base_end != annotation.end { return false; }
     let name = source[node.token.start..node.token.end];
@@ -29554,7 +29559,12 @@ fn switch_covers_published_literals(checker: Checker&, source: const u8[:], anno
     let target = type_view_declaration(checker, source, TypeView { syntax: annotation, owner: checker.type_owner });
     let origin = if target >= 0 { checker.declaration_base + target } else { imported_named_type(checker, source, annotation).origin };
     let span = get(checker.published_literal_types, origin);
-    if span == null || span.end > checker.published_property_literals.len { return false; }
+    return span != null && switch_covers_literal_span(checker, source, span, cases, nullish);
+}
+
+fn switch_covers_literal_span(checker: Checker&, source: const u8[:], span: Span,
+                              cases: const Token[:], nullish: SwitchNullish) -> bool {
+    if span.start >= span.end || span.end > checker.published_property_literals.len { return false; }
     let text = checker.published_sources;
     for token in checker.published_property_literals[span.start..span.end] {
         if spells(text, token, "boolean") {
@@ -46316,6 +46326,28 @@ recursive fn projected_class_self(program: Program&, checker: Checker&, source: 
     return CallbackParameter { properties: Span { start: first, end: program.binding_properties.len }, instance: true };
 }
 
+// A field projection preserves the literal union of a const tuple when
+// neither the callback nor the source widens its type.
+fn mapped_const_tuple(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> i64, i64 {
+    if call.construct || call.optional || call.alternate != 1 || call.type_arguments > 0 || call.spread_arguments { return -1, -1; }
+    let expressions = checker.expressions;
+    let method .= expressions[ungroup(expressions, call.left)];
+    if method.kind != ExpressionKind.Property || method.optional || !spells(source, method.token, "map") { return -1, -1; }
+    let arrow .= expressions[pipeline_argument(expressions, call, 0)];
+    if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.right < 0 { return -1, -1; }
+    let param .= expressions[arrow.right];
+    if param.binding >= 0 || param.rest || param.left < param.alternate { return -1, -1; }
+    let result = forwarded_arrow_result(checker, expressions, arrow);
+    if result < 0 { return -1, -1; }
+    let access .= expressions[ungroup(expressions, result)];
+    if access.kind != ExpressionKind.Property || access.optional { return -1, -1; }
+    let root .= expressions[ungroup(expressions, access.left)];
+    if root.kind != ExpressionKind.Leaf || !spells(source, root.token, source[param.token.start..param.token.end]) { return -1, -1; }
+    let input, _, frozen = const_literal_source(checker, source, expressions, owner, method.left);
+    if !frozen { return -1, -1; }
+    return input, ungroup(expressions, result);
+}
+
 fn projected_tuple_literals(program: Program&, checker: Checker&, source: const u8[:],
                             offset: i64, owner: i64, input: i64) -> ProjectedLiteral {
     let expressions = checker.expressions;
@@ -46327,7 +46359,11 @@ fn projected_tuple_literals(program: Program&, checker: Checker&, source: const 
         if initializer < 0 { return empty; }
         index = initializer;
     }
-    if expressions[index].kind == ExpressionKind.ConstAssertion {
+    var selection = -1;
+    if expressions[index].kind == ExpressionKind.Call {
+        index, selection = mapped_const_tuple(checker, source, owner, expressions[index]);
+        if index < 0 { return empty; }
+    } else if expressions[index].kind == ExpressionKind.ConstAssertion {
         index = ungroup(expressions, expressions[index].left);
     } else if !inline_tuple {
         // A standalone array literal generally widens before it is passed to the call.
@@ -46340,6 +46376,18 @@ fn projected_tuple_literals(program: Program&, checker: Checker&, source: const 
     var literal = empty;
     while element >= 0 {
         var token = const_tuple_literal(source, expressions, element);
+        if selection >= 0 {
+            let key = object_member_name(source, expressions[selection].token);
+            let row .= expressions[element];
+            if row.left < 0 || spells(source, row.token, "...") { return empty; }
+            let object .= expressions[ungroup(expressions, row.left)];
+            if object.kind != ExpressionKind.Object { return empty; }
+            let field = object_literal_property(source, expressions, object.left, key);
+            if field < 0 { return empty; }
+            let value .= expressions[ungroup(expressions, field)];
+            if value.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, value.token) { return empty; }
+            token = value.token;
+        }
         if token.kind == TokenKind.End { return empty; }
         token.start += offset;
         token.end += offset;
@@ -46998,10 +47046,28 @@ fn remember_local_query(checker: Checker&, start: i64, query: const CallbackPara
 fn publish_inline_query(program: Program&, checker: Checker&, source: const u8[:], offset: i64, owner: i64,
                         first: i64, end: i64, scratch: BindingProperty[>..<]&) {
     if end != first + 2 || first < 0 || checker.type_members[first].kind != TypeSyntaxKind.Query ||
-       contains(checker.local_query_properties, first) { return; }
+       contains(checker.local_query_properties, first) || contains(checker.local_query_literals, first) { return; }
     checker.type_owner = owner;
-    let query, _ = projected_type_query(program, checker, source, offset, Span { start: first, end: end }, owner, scratch);
+    let query, literal = projected_type_query(program, checker, source, offset, Span { start: first, end: end }, owner, scratch);
+    if literal.alternatives.start < literal.alternatives.end {
+        insert(checker.local_query_literals, first, literal.alternatives);
+    }
     remember_local_query(checker, first, query);
+}
+
+fn publish_declaration_queries(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
+                                index: i64, scratch: BindingProperty[>..<]&) {
+    let declaration .= checker.declarations[index];
+    publish_inline_query(program, checker, source, offset, index, declaration.type_start, declaration.type_end, scratch);
+    if declaration.function_declaration {
+        for &parameter in checker.parameters[declaration.parameter_start..declaration.parameter_end] {
+            publish_inline_query(program, checker, source, offset, index, parameter.type_start, parameter.type_end, scratch);
+        }
+    }
+    if declaration.local_start >= declaration.local_end { return; }
+    for &local in checker.locals[declaration.local_start..declaration.local_end] {
+        publish_inline_query(program, checker, source, offset, index, local.type_start, local.type_end, scratch);
+    }
 }
 
 fn publish_referenced_query_properties(program: Program&, checker: Checker&, source: const u8[:], offset: i64) {
@@ -47011,16 +47077,7 @@ fn publish_referenced_query_properties(program: Program&, checker: Checker&, sou
     let previous = checker.type_owner;
     for &declaration, index in checker.declarations {
         if !declaration.alias {
-            publish_inline_query(program, checker, source, offset, index, declaration.type_start, declaration.type_end, scratch);
-            if declaration.function_declaration {
-                for &parameter in checker.parameters[declaration.parameter_start..declaration.parameter_end] {
-                    publish_inline_query(program, checker, source, offset, index, parameter.type_start, parameter.type_end, scratch);
-                }
-            }
-            if declaration.local_start >= declaration.local_end { continue; }
-            for &local in checker.locals[declaration.local_start..declaration.local_end] {
-                publish_inline_query(program, checker, source, offset, index, local.type_start, local.type_end, scratch);
-            }
+            publish_declaration_queries(program, checker, source, offset, index, scratch);
             continue;
         }
         if declaration.interface_type || declaration.generic_count > 0 ||
@@ -47068,7 +47125,11 @@ fn publish_flow_queries(program: Program&, checker: Checker&, source: const u8[:
     var scratch: BindingProperty[>..<] = [];
     let previous = checker.type_owner;
     for &declaration, index in checker.declarations {
-        if !declaration.alias || declaration.interface_type || declaration.generic_count > 0 ||
+        if !declaration.alias {
+            if switches { publish_declaration_queries(program, checker, source, offset, index, scratch); }
+            continue;
+        }
+        if declaration.interface_type || declaration.generic_count > 0 ||
            declaration.type_end != declaration.type_start + 2 { continue; }
         checker.type_owner = index;
         let annotation = Span { start: declaration.type_start, end: declaration.type_end };
@@ -51999,6 +52060,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var tagged_annotations = HashTable<i64, Span> {};
     var extracted_values = HashTable<ScopedMemberName, CallbackParameter> {};
     var local_query_properties = HashTable<i64, i64> {};
+    var local_query_literals = HashTable<i64, Span> {};
     var derived_type_slots = HashTable<i64, i64> {};
     var checker_captured_arrow_spans = HashTable<i64, Span> {};
     var bare_last_writes = HashTable<i64, i64> {};
@@ -52076,7 +52138,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         local_class_names: checker_local_class_names,
         array_result_discriminants: checker_array_result_discriminants, initializer_contexts: initializer_contexts,
         tagged_annotations: tagged_annotations,
-        local_query_properties: local_query_properties, extracted_values: extracted_values, derived_type_slots: derived_type_slots,
+        local_query_properties: local_query_properties, local_query_literals: local_query_literals,
+        extracted_values: extracted_values, derived_type_slots: derived_type_slots,
         captured_arrow_spans: checker_captured_arrow_spans,
         bare_last_writes: bare_last_writes, reported_bare_variables: reported_bare_variables,
         scope_names: checker_scope_names,
