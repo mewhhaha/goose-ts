@@ -30424,12 +30424,13 @@ fn check_instanceof_operand(checker: Checker&, source: const u8[:], path: const 
 recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], path: const u8[:],
                                       declarations: const Declaration[:], expressions: const Expression[:],
                                       owner: i64, destination: i64, value: i64, annotation: Span,
-                                      fallback: i64 = -1, iterable: i64 = -1, pattern: i64 = -1) {
+                                      fallback: i64 = -1, iterable: i64 = -1, pattern: i64 = -1,
+                                      element_type: u8 = TYPE_UNKNOWN, exact: bool = false) {
     let target .= expressions[assignment_operand(expressions, destination)];
     if assignment_default(source, target) {
         check_expression(checker, source, path, declarations, expressions, owner, target.right, true);
         check_assignment_pattern(checker, source, path, declarations, expressions, owner, target.left,
-                                 value, annotation, target.right, iterable, pattern);
+                                 value, annotation, target.right, iterable, pattern, element_type, exact);
         return;
     }
     if assignment_pattern(target.kind) {
@@ -30438,12 +30439,46 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
            (value >= 0 && spells(source, iteration_expression(expressions, value).token, "undefined"))) {
             initializer = fallback;
         }
-        let literal = if initializer >= 0 { iteration_expression(expressions, initializer) }
+        var literal = if initializer >= 0 { iteration_expression(expressions, initializer) }
                       else { Expression { kind: ExpressionKind.Leaf, token: target.token } };
         if checker.track_reads { record_pattern_reads(checker, source, owner, target, initializer); }
         let length = if target.kind == ExpressionKind.Array && initializer >= 0 {
             check_tuple_pattern(checker, source, path, owner, assignment_operand(expressions, destination), initializer, annotation)
         } else { -1 };
+        var frozen = false;
+        if target.kind == ExpressionKind.Array && initializer >= 0 && annotation.start == annotation.end {
+            var input = initializer;
+            if literal.kind == ExpressionKind.Array && literal.left >= 0 {
+                let spread .= expressions[literal.left];
+                if spread.right < 0 && spread.left >= 0 && spells(source, spread.token, "...") { input = spread.left; }
+            }
+            let _, array = asserted_tuple(checker, source, owner, input);
+            if array >= 0 { literal = expressions[array]; frozen = true; }
+        }
+        var element_type = TYPE_UNKNOWN;
+        if target.kind == ExpressionKind.Array && initializer >= 0 && length < 0 {
+            // The element span of T[] excludes the array suffix. Resolve it
+            // through the collection shape before projecting the assignment.
+            if annotation.start < annotation.end {
+                element_type = array_annotation_shape(checker, source, declarations, annotation.start, annotation.end).types;
+            } else if literal.kind == ExpressionKind.Leaf {
+                let prior = prior_variable_initializer(checker, source, expressions, owner, ungroup(expressions, initializer),
+                                                        literal.token.start, false);
+                if prior >= 0 && expressions[prior].kind == ExpressionKind.Array {
+                    let known, types = array_callback_receiver(checker, source, declarations, expressions, owner, initializer);
+                    if known { element_type = types; }
+                }
+            } else if literal.kind == ExpressionKind.Array && literal.left >= 0 {
+                let spread .= expressions[literal.left];
+                if spread.right < 0 && spread.left >= 0 && spells(source, spread.token, "...") {
+                    let known, types = array_callback_receiver(checker, source, declarations, expressions, owner, spread.left);
+                    if known { element_type = types; }
+                }
+            }
+            if element_type != TYPE_UNKNOWN && checker.no_unchecked_indexed_access {
+                element_type = union_types(element_type, TYPE_UNDEFINED);
+            }
+        }
         var element = literal.left;
         var position = 0;
         var next = target.left;
@@ -30474,7 +30509,7 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                     ASSIGNMENT_MISSING_SOURCE
                 } else { projected };
                 check_assignment_pattern(checker, source, path, declarations, expressions, owner, member.left, item, context,
-                                         -1, iterable, pattern);
+                                         -1, iterable, pattern, if spells(source, member.token, "...") { TYPE_UNKNOWN } else { element_type }, frozen);
             }
             next = member.right;
             position += 1;
@@ -30483,6 +30518,8 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
     }
     let actual = if value == ASSIGNMENT_MISSING_SOURCE { TYPE_UNDEFINED } else if value >= 0 {
         check_expression(checker, source, path, declarations, expressions, owner, value, false)
+    } else if element_type != TYPE_UNKNOWN {
+        element_type
     } else if annotation.start < annotation.end {
         resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end)
     } else if iterable >= 0 && target.kind == ExpressionKind.Leaf {
@@ -30495,7 +30532,11 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
     } else { TYPE_UNKNOWN };
     let assigned = if fallback >= 0 { actual & ~TYPE_UNDEFINED } else { actual };
     let statement = Statement { kind: StatementKind.Assignment, token: target.token, child: destination, assignment_operator: '=' };
-    check_assignment(checker, source, path, declarations, expressions, owner, statement, true, true, assigned, default_type);
+    let literal = if value >= 0 && expressions[ungroup(expressions, value)].kind == ExpressionKind.ConstAssertion {
+        expressions[ungroup(expressions, value)].left
+    } else if exact { value } else { -1 };
+    check_assignment(checker, source, path, declarations, expressions, owner, statement, true, true, assigned, default_type,
+                     false, -1, literal, fallback);
 }
 
 fn check_arguments_write(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -30557,7 +30598,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     declarations: const Declaration[:], expressions: const Expression[:],
                     owner: i64, statement: const Statement&, report: bool = true,
                     projected: bool = false, projected_type: u8 = TYPE_UNKNOWN, default_type: u8 = TYPE_UNKNOWN,
-                    for_in: bool = false, iteration_input: i64 = -1) -> u8 {
+                    for_in: bool = false, iteration_input: i64 = -1, projected_literal: i64 = -1, fallback: i64 = -1) -> u8 {
     let operator = statement.assignment_operator;
     let update = statement.expression < 0 && !projected;
     let target_index = assignment_operand(expressions, statement.child);
@@ -30570,7 +30611,25 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             if target_expression.kind == ExpressionKind.Array {
                 check_iterator_operand(checker, source, path, expressions, owner, value, types, IterationKind.Assignment, target_index);
             }
-            let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, value);
+            var start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, value);
+            // A returned tuple keeps its slots. Combining all its element
+            // types would make a valid positional assignment fail.
+            let call .= expressions[ungroup(expressions, value)];
+            if start == end && target_expression.kind == ExpressionKind.Array && call.kind == ExpressionKind.Call &&
+               !call.construct && !call.optional {
+                let origin = result_function_target(checker, source, expressions, owner, call.left);
+                if origin >= 0 {
+                    let function .= declarations[origin];
+                    if !function.async_function && !function.generator && function.body >= 0 && function.generic_count == 0 &&
+                       function.type_start == function.type_end && checker.values[origin].first_overload < 0 {
+                        var returned = -1;
+                        single_value_return(checker, function.body, returned, true);
+                        if returned >= 0 && expressions[returned].kind == ExpressionKind.Leaf {
+                            start, end, unused = expression_annotation(checker, source, declarations, expressions, origin, returned);
+                        }
+                    }
+                }
+            }
             check_assignment_pattern(checker, source, path, declarations, expressions, owner, target_index, value,
                                      Span { start: start, end: end });
         }
@@ -30765,7 +30824,29 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             defined
         } else { target };
         let value = if update || projected { target_expression } else { expressions[ungroup(expressions, statement.expression)] };
-        if !projected && (collection.negative || collection.out_of_bounds) && operator == '=' &&
+        let literal_target = projected && (target == TYPE_UNDEFINED || target == TYPE_NULL || target == TYPE_NEVER);
+        if literal_target {
+            // Both diagnostics point at the binding. TypeScript orders equal
+            // codes by message and emits identical messages only once.
+            var input = Diagnostics {};
+            var other = Diagnostics {};
+            if mismatch {
+                if projected_literal >= 0 { append_argument_literal(checker, source, owner, projected_literal, assigned, input); }
+                if input.text.len == 0 { append_type(input, assigned); }
+            }
+            if default_mismatch {
+                if fallback >= 0 { append_argument_literal(checker, source, owner, fallback, default_type, other); }
+                if other.text.len == 0 { append_type(other, default_type); }
+            }
+            let order = compare(input.text, other.text);
+            if default_mismatch && order > 0 {
+                report_named_type_mismatch(checker.diagnostics, path, checker.position, other.text, primitive_name(target));
+            }
+            if mismatch { report_named_type_mismatch(checker.diagnostics, path, checker.position, input.text, primitive_name(target)); }
+            if default_mismatch && order < 0 {
+                report_named_type_mismatch(checker.diagnostics, path, checker.position, other.text, primitive_name(target));
+            }
+        } else if !projected && (collection.negative || collection.out_of_bounds) && operator == '=' &&
            value.kind == ExpressionKind.Leaf && literal_type(source, value.token) != TYPE_UNKNOWN {
             report_tuple_write_literal(checker.diagnostics, path, checker.position, source, value.token);
         } else if mismatch && exact_optional && (assigned & TYPE_UNDEFINED) != 0 {
@@ -30782,7 +30863,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             } else { "" };
             report_type_mismatch(checker.diagnostics, path, checker.position, assigned, displayed, false, label);
         }
-        if default_mismatch && (!mismatch || default_type != assigned) {
+        if !literal_target && default_mismatch && (!mismatch || default_type != assigned) {
             let expected = if defined != 0 && (default_type & TYPE_NULLISH) == 0 {
                 defined
             } else { target };
