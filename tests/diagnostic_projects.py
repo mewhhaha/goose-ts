@@ -1174,6 +1174,41 @@ function mutable(x: Dynamic | Two): number {
     switch (x.kind) { case "one": return 1; case "two": return 2; }
 }
 """),
+    "promised_callback_pipeline": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts","io.d.ts"]}',
+            "io.d.ts": """\
+declare module "io" {
+    export interface Row { name: string }
+    export function list(): Promise<Row[]>;
+    export function list(ids: true): Promise<number[]>;
+}
+""",
+            "api.d.ts": """\
+export interface Pipeable {
+    pipe<S, A>(this: S, stage: (self: S) => A): A;
+}
+export interface Job<A> extends Pipeable {
+    [Symbol.iterator](): Generator<never, A, unknown>;
+}
+export declare const run: <A>(fn: () => PromiseLike<A>) => Job<A>;
+export declare const transform: {
+    <A, B>(fn: (value: A) => B): (self: Job<A>) => Job<B>;
+    <A, B>(self: Job<A>, fn: (value: A) => B): Job<B>;
+};
+""",
+            "main.ts": """\
+import { list } from "io";
+import { run, transform } from "./api";
+run(() => list()).pipe(transform(rows => rows.map(row => { const bad: number = row.name; })));
+run(() => list(true)).pipe(transform(ids => ids.map(id => { const bad: string = id; })));
+run(() => Promise.resolve(["x"])).pipe(transform(xs => xs.map(x => { const bad: number = x; })));
+run(() => Promise.resolve(null as any)).pipe(transform(xs => xs.map(x => x)));
+""",
+        },
+    ),
     "ambient_imported_overload_records": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

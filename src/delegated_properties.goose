@@ -317,36 +317,62 @@ recursive fn yielded_object_properties(checker: Checker&, source: const u8[:], e
     return result;
 }
 
-fn generator_call_argument(expressions: const Expression[:], call: const Expression&) -> bool {
+fn generator_call_argument(expressions: const Expression[:], call: const Expression&, include_callbacks: bool = false) -> bool {
     var item = call.right;
     while item >= 0 {
         let argument .= expressions[ungroup(expressions, expressions[item].left)];
-        if argument.kind == ExpressionKind.Arrow && argument.generator && !argument.async_function { return true; }
+        if argument.kind == ExpressionKind.Arrow && (argument.generator || include_callbacks) && !argument.async_function { return true; }
         item = expressions[item].right;
     }
     return false;
 }
 
-recursive fn generator_call_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
+fn promised_callback_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            owner: i64, index: i64) -> CallbackParameter {
+    let empty = CallbackParameter {};
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments { return empty; }
+    let callee .= expressions[ungroup(expressions, call.left)];
+    if callee.kind == ExpressionKind.Property && call.alternate == 1 && call.type_arguments == 0 &&
+       spells(source, callee.token, "resolve") &&
+       standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Promise") {
+        let known, types = array_callback_receiver(checker, source, checker.declarations, expressions, owner, expressions[call.right].left);
+        return CallbackParameter { array: known, array_element: types };
+    }
+    let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, call.left);
+    let shape = if member.ambient_overloads.start >= 0 {
+        ambient_promised_array(checker, source, expressions, call, member.ambient_overloads)
+    } else if member.awaited_array && member.array_return { member.array_shape } else { InferenceShape {} };
+    if shape.kind == InferenceShapeKind.Unknown { return empty; }
+    let promise = declared_value_type(checker, source, owner, index, 12);
+    let array = declared_wrapper_argument(checker, promise, "Promise");
+    return CallbackParameter { declared_payload: remember_declared_type(checker, array),
+                               array: true, array_element: shape.types };
+}
+
+recursive fn delegated_callback_payload(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
                                     call: const Expression&, member: const ModuleExport&, remaining: i64) -> CallbackParameter {
     let empty = CallbackParameter {};
     let slot = call_delegation_signature(checker, source, expressions, call, member);
     if slot < 0 || slot >= checker.delegation_signatures.len { return empty; }
     let signature .= checker.delegation_signatures[slot];
-    if signature.inference != DelegationInference.GeneratorReturn || signature.array || signature.input_container.origin >= 0 ||
+    let promised = signature.inference == DelegationInference.PromiseReturn;
+    if (!promised && signature.inference != DelegationInference.GeneratorReturn) || signature.array || signature.input_container.origin >= 0 ||
        signature.output_container.origin >= 0 || signature.input < 0 || signature.input >= call.alternate { return empty; }
     let input = pipeline_argument(expressions, call, signature.input);
     let arrow .= expressions[input];
-    if arrow.kind != ExpressionKind.Arrow || !arrow.generator || arrow.async_function ||
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator == promised || arrow.async_function ||
        arrow.type_start < arrow.type_end || arrow.generic_start < arrow.generic_end { return empty; }
     for scope in checker.arrow_scopes { if scope.expression == input { return empty; } }
-    var terminal = forwarded_arrow_result(checker, expressions, arrow, true);
-    if terminal < 0 { terminal = successful_generator_return(checker, source, owner, arrow); }
+    var terminal = forwarded_arrow_result(checker, expressions, arrow, !promised);
+    if terminal < 0 && !promised { terminal = successful_generator_return(checker, source, owner, arrow); }
     if terminal < 0 { return empty; }
     let index = ungroup(expressions, terminal);
     let returned .= expressions[index];
     open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: input });
-    var result = if returned.kind == ExpressionKind.Yield && returned.delegated_yield && returned.left >= 0 {
+    var result = if promised {
+        promised_callback_payload(checker, source, expressions, owner, index)
+    } else if returned.kind == ExpressionKind.Yield && returned.delegated_yield && returned.left >= 0 {
         wrapping_operand(checker, source, expressions, owner, returned.left, remaining - 1).payload
     } else {
         declared_generator_payload(checker, source, expressions, owner, index)

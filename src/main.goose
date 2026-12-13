@@ -1034,6 +1034,7 @@ struct ImportTypeBinding {
 
 struct CallbackParameter {
     request: RequestParameter = RequestParameter.None,
+    declared_payload: i32 = -1,
     pipe_site: i32 = -1,
     map_lookup: i32 = -1,
     table_callbacks: Span = Span { start: 0, end: 0 },
@@ -1174,7 +1175,7 @@ struct CallOverload {
     method_array: i32 = -1,
 }
 
-enum DelegationInference { None, Argument, CallbackReturn, GeneratorReturn }
+enum DelegationInference { None, Argument, CallbackReturn, GeneratorReturn, PromiseReturn }
 
 struct DelegationContainer {
     origin: i64 = -1,
@@ -20123,8 +20124,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             imported_context = forwarded_callback;
         }
         contextual_types.declared_object = -1;
-        contextual_types.declared_callback = index == 0 && forwarded_callback.start >= 0 &&
-                                              contains(checker.declared_callback_parameters, forwarded_callback.start);
+        contextual_types.declared_callback = ((index == 0 && forwarded_callback.start >= 0) || index == callback.index) &&
+                                              contains(checker.declared_callback_parameters, imported_context.start);
         var arity_error = CallbackArityError {};
         let explicit_callback = explicit_function >= 0 && expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow;
         let keyed_callback = index > 0 && imported_context.start >= 0 && contextual_types.overload_context &&
@@ -22238,7 +22239,7 @@ recursive fn inferred_delegated_value(checker: Checker&, source: const u8[:], ex
         return DelegatedValue { owner: owner, array: signature.array,
             annotation: Span { start: argument, end: checker.type_members[argument].argument_end } };
     }
-    if signature.input < 0 || signature.input >= call.alternate { return empty; }
+    if signature.input < 0 || signature.input >= call.alternate || signature.inference == DelegationInference.PromiseReturn { return empty; }
     var argument = call.right;
     for preceding in signature.input { argument = expressions[argument].right; }
     let input = ungroup(expressions, expressions[argument].left);
@@ -22471,6 +22472,7 @@ fn initial_pipeline_input(checker: Checker&, receiver: i64, payload: const Callb
 
 fn pipeline_callback_context(checker: Checker&, input: const CallbackParameter&) -> Span {
     let start = checker.imported_context_types.len;
+    if input.declared_payload >= 0 { insert(checker.declared_callback_parameters, start, input.declared_payload); }
     checker.imported_context_types.push(input);
     return Span { start: start, end: start + 1 };
 }
@@ -22696,8 +22698,8 @@ recursive fn delegated_expression_result(checker: Checker&, source: const u8[:],
     }
     let member .= imported_value_member(checker, source, checker.declarations, expressions, owner,
                                        if call { target.left } else { index });
-    if call && member.has_value && target.type_arguments == 0 && generator_call_argument(expressions, target) {
-        let result = generator_call_payload(checker, source, expressions, owner, target, member, remaining);
+    if call && member.has_value && target.type_arguments == 0 && generator_call_argument(expressions, target, true) {
+        let result = delegated_callback_payload(checker, source, expressions, owner, target, member, remaining);
         if result.types != TYPE_UNKNOWN || result.array || result.properties.start < result.properties.end { return result; }
     }
     if call && target.type_arguments == 0 && (checker.pipe_wrappers.count > 0 || checker.pipeline_transform_ranges.count > 0) {
@@ -51645,6 +51647,17 @@ fn delegation_input(checker: Checker&, source: const u8[:], input: TypeView,
     if returned.generic == generic { return DelegationInference.CallbackReturn; }
     if returned.generic >= 0 || returned.syntax.start >= returned.syntax.end { return DelegationInference.None; }
     let generator .= checker.type_members[returned.syntax.start];
+    if generator.kind == TypeSyntaxKind.Generic && generator.base_end == returned.syntax.end &&
+       generator.end == returned.syntax.end && generator.arguments == 1 && !generator.keyof &&
+       (spells(source, generator.token, "Promise") || spells(source, generator.token, "PromiseLike")) {
+        let name = source[generator.token.start..generator.token.end];
+        if !standard_type(checker.libraries, name) || contains(checker.imports, name) ||
+           type_view_target(checker, source, returned.owner, name) >= 0 || global_binding(checker, name).has_type {
+            return DelegationInference.None;
+        }
+        let value = resolve_type_view(checker, source, type_argument_view(checker, returned, 0), bindings);
+        return if value.generic == generic { DelegationInference.PromiseReturn } else { DelegationInference.None };
+    }
     if generator.kind != TypeSyntaxKind.Generic || generator.base_end != returned.syntax.end ||
        generator.end != returned.syntax.end || generator.keyof || !spells(source, generator.token, "Generator") ||
        !standard_type(checker.libraries, "Generator") || contains(checker.imports, "Generator") ||
@@ -52026,7 +52039,8 @@ fn publish_generic_delegation(program: Program&, checker: Checker&, source: cons
     if unrecognized_input && (entry.input_container.origin >= 0 || entry.output_container.origin >= 0) {
         entry.input = -1;
     }
-    if entry.inference == DelegationInference.GeneratorReturn || (entry.input_container.origin >= 0 && entry.output_container.origin < 0) {
+    if entry.inference == DelegationInference.GeneratorReturn || entry.inference == DelegationInference.PromiseReturn ||
+       (entry.input_container.origin >= 0 && entry.output_container.origin < 0) {
         if entry.inference == DelegationInference.GeneratorReturn {
             let container, _ = delegation_container_parameter(checker, source, returns, bindings, payload);
             entry.generator_container = container;
