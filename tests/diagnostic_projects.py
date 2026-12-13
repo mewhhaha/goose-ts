@@ -139,9 +139,16 @@ export default interface Shape {}
 const valid = [/[[]/u, /\\u{123}/, /\u{10ffff}/gu, /\x41\u0042/];
 const flags = [/x/mmggqqa, /x/dyus, /x/vu, /x/𝘨𝘮𝘶];
 const groups = [/(?i:yes)/, /(?<test>x)\k<test>/, /(?𝘴𝘪-𝘮:test)/];
+const references = [/\2(a)(b)/, /(?:x)\1/, /\2(a)/, /(?<item>x)\k<Item>/, /\k<x>(?<x>a)/];
+const alternatives = [/(?<k>x)|(?<k>y)/, /(?<k>x)(?<k>y)/, /(?:(?<k>a))(?<k>b)/];
+const quantifiers = [/a{10,2}/, /a{002,3}/, /a{,4}/u, /a{,4}/, /a+?*/, /(?=a)+/, /(?=a)+/u, /((a*)b)+/];
+const identities = [/\c1\k\p\q\-/u, /[\c1\k\p\q\-]/u, /\c1\k\p\q\-/];
 const escapes = [/\u{110000}\u{}\u{zz}\u{0aZ}\xzz\u3g/gu, /\u{123}/];
 const classes = [/[[]/, /[[]/v];
 const sets = [/[[a-z]--[b]]/v, /[a&&b--c]/v, /[a--b-c]/v, /[a&&]/v, /[!!]/v];
+const strings = [/[^\q{foo|x}]/v, /[^\q{a|b}]/v, /[^\q{ab}&&a]/v, /[\q{a\w}]/v];
+const properties = [/\p{sc=Han}\p{Letter}\p{Emoji}/u, /\p{gc=letter}\p{Sc=X}\p{Foo}/u, /\p{ASCII}/];
+const stringProperties = [/\p{RGI_Emoji}/u, /\P{RGI_Emoji}/v, /[^\p{RGI_Emoji}&&a]/v];
 const ranges = [/[a-z-]/, /[z-a]/, /[\d-a]/, /[\s-\w]/u, /[\u0041-\x20]/, /[\1\07\9]/];
 const pairs = [/[𝘈-𝘡]/, /[𝘈-𝘡]/u, /[\uD835\uDE21-\uD835\uDE08]/u, /[\u{10401}-a]/u];
 """,
