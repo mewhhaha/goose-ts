@@ -1303,6 +1303,25 @@ fn report_untyped_type_arguments(message: Diagnostics&, path: const u8[:], posit
     message.text.append("TS2347: Untyped function calls may not accept type arguments.\n");
 }
 
+fn report_iterator_method(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                          name: const u8[:], non_callable: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if non_callable { "TS2767: The '" } else { "TS2490: The type returned by the '" });
+    message.text.append(name);
+    message.text.append(if non_callable { "' property of an iterator must be a method.\n" }
+                        else { "()' method of an iterator must have a 'value' property.\n" });
+}
+
+fn report_iterator_input(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, code: i64, types: u8) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if code == 2763 { "TS2763" } else if code == 2764 { "TS2764" } else { "TS2765" });
+    message.text.append(": Cannot iterate value because the 'next' method of its iterator expects type '");
+    append_type(message, types);
+    message.text.append("', but ");
+    message.text.append(if code == 2763 { "for-of" } else if code == 2764 { "array spread" } else { "array destructuring" });
+    message.text.append(" will always send 'undefined'.\n");
+}
+
 fn report_non_iterable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                        type_name: const u8[:], asynchronous: bool) {
     append_diagnostic_position(message, path, position);

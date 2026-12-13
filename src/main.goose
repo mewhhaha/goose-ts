@@ -21934,6 +21934,112 @@ fn class_receiver_shape(checker: Checker&, source: const u8[:], expressions: con
     return IteratorClass { origin: origin, static: static, arguments: arguments };
 }
 
+struct ClassIteratorResult {
+    types: u8 = TYPE_UNKNOWN,
+    invalid_class: i64 = -1,
+    required_input: u8 = TYPE_UNKNOWN,
+    missing_value: u8 = 0,
+    non_callable: u8 = 0,
+}
+
+fn iterator_method_return(checker: Checker&, method: const Declaration&) -> i64 {
+    if method.body < 0 || method.generator || method.async_function || method.type_start < method.type_end { return -1; }
+    let body .= checker.statements[method.body];
+    if body.kind != StatementKind.Block || body.child < 0 { return -1; }
+    let statement .= checker.statements[body.child];
+    return if statement.kind == StatementKind.Return && statement.next < 0 { statement.expression } else { -1 };
+}
+
+// A method returning this makes the instance itself the iterator. Inspect the
+// same next() result for protocol checks, loop assignments and destructuring.
+fn class_iterator_result(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                         owner: i64, input: i64) -> ClassIteratorResult {
+    let empty = ClassIteratorResult {};
+    let target .= expressions[ungroup(expressions, input)];
+    if target.kind != ExpressionKind.Call || !target.construct || (checker.libraries & LIB_ITERABLE) == 0 { return empty; }
+    let origin = class_value_origin(checker, source, expressions, owner, target.left);
+    let index = origin - checker.declaration_base;
+    if index < 0 || index >= checker.declarations.len { return empty; }
+    let class .= checker.declarations[index];
+    if !class.class_declaration || class.initializer >= 0 || class.generic_count > 0 { return empty; }
+    var iterator = -1;
+    var methods: i64[3] = [-1, -1, -1];
+    var result = empty;
+    for i in index + 1..index + 1 + class.class_member_count {
+        let method .= checker.declarations[i];
+        if method.static_member { continue; }
+        if method.computed_key >= 0 {
+            let key .= expressions[ungroup(expressions, method.computed_key)];
+            if key.kind != ExpressionKind.Property || !spells(source, key.token, "iterator") || iterator >= 0 ||
+               !unshadowed_standard_value(checker, source, method, expressions, i, key.left, "Symbol") { return empty; }
+            iterator = i;
+        } else {
+            let name = object_member_name(source, method.name);
+            let slot = if name == "next" { 0 } else if name == "return" { 1 } else if name == "throw" { 2 } else { -1 };
+            if slot < 0 { continue; }
+            if methods[slot] >= 0 { return empty; }
+            methods[slot] = i;
+        }
+    }
+    if iterator < 0 { return empty; }
+    let returned = iterator_method_return(checker, checker.declarations[iterator]);
+    if returned < 0 { return empty; }
+    let value = iteration_expression(expressions, returned);
+    if value.kind != ExpressionKind.Leaf { return empty; }
+    let invalid = ClassIteratorResult { invalid_class: origin };
+    if !spells(source, value.token, "this") {
+        return if literal_type(source, value.token) != TYPE_UNKNOWN { invalid } else { empty };
+    }
+    if methods[0] < 0 { return invalid; }
+    let next .= checker.declarations[methods[0]];
+    if checker.strict_null_checks && next.minimum_arguments > 0 && next.parameter_start < next.parameter_end {
+        let parameter .= checker.parameters[next.parameter_start];
+        if parameter.type_end == parameter.type_start + 1 && !spells(source, parameter.name, "this") {
+            let types = primitive_type(source, checker.type_members[parameter.type_start].token);
+            if (types & TYPE_UNDEFINED) == 0 { result.required_input = types; }
+        }
+    }
+    var types = TYPE_NEVER;
+    for slot in 3 {
+        if methods[slot] < 0 { continue; }
+        let method .= checker.declarations[methods[slot]];
+        let mask = (1 as u8) << slot;
+        if !method.function_declaration && method.initializer >= 0 && method.type_start == method.type_end {
+            let init = iteration_expression(expressions, method.initializer);
+            if init.kind == ExpressionKind.Leaf && (literal_type(source, init.token) != TYPE_UNKNOWN ||
+               undefined_guard(checker, source, method, expressions, ungroup(expressions, method.initializer))) {
+                if slot == 0 { return invalid; }
+                result.non_callable |= mask;
+                continue;
+            }
+        }
+        let output = iterator_method_return(checker, method);
+        if output < 0 { types = TYPE_UNKNOWN; continue; }
+        let step = iteration_expression(expressions, output);
+        if step.kind == ExpressionKind.Object {
+            let field = object_literal_property(source, expressions, step.left, "value");
+            if field >= 0 {
+                let item = iteration_expression(expressions, field);
+                types = union_types(types, if item.kind == ExpressionKind.Leaf { literal_type(source, item.token) } else { TYPE_UNKNOWN });
+                continue;
+            }
+            var cursor = step.left;
+            while cursor >= 0 {
+                let entry .= expressions[cursor];
+                if entry.alternate >= 0 || spells(source, entry.token, "...") { break; }
+                cursor = entry.right;
+            }
+            if cursor < 0 { result.missing_value |= mask; }
+        } else if step.kind == ExpressionKind.Leaf && (literal_type(source, step.token) != TYPE_UNKNOWN ||
+                   undefined_guard(checker, source, method, expressions, ungroup(expressions, output))) {
+            result.missing_value |= mask;
+        }
+        types = TYPE_UNKNOWN;
+    }
+    result.types = types;
+    return result;
+}
+
 fn iterator_class_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                        owner: i64, index: i64) -> IteratorClass {
     let shape = class_receiver_shape(checker, source, expressions, owner, index, false);
@@ -23422,7 +23528,26 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
         return;
     }
 
-    let class = if types == TYPE_UNKNOWN { iterator_class_type(checker, source, expressions, owner, index) }
+    let result = class_iterator_result(checker, source, expressions, owner, index);
+    let usage = if kind == IterationKind.ForOf || kind == IterationKind.ForAwait { 2763 }
+                else if kind == IterationKind.Spread { 2764 }
+                else if kind == IterationKind.Yield || kind == IterationKind.AsyncYield { 0 } else { 2765 };
+    if result.missing_value != 0 || result.non_callable != 0 || (usage != 0 && result.required_input != TYPE_UNKNOWN) {
+        seek_diagnostic(checker, source, if pattern >= 0 { expressions[pattern].token.start } else { expression_start(expressions, index) });
+        for slot in 3 {
+            let mask = (1 as u8) << slot;
+            if ((result.missing_value | result.non_callable) & mask) == 0 { continue; }
+            let name = if slot == 0 { "next" } else if slot == 1 { "return" } else { "throw" };
+            report_iterator_method(checker.diagnostics, path, checker.position, name, (result.non_callable & mask) != 0);
+        }
+        if usage != 0 && result.required_input != TYPE_UNKNOWN {
+            report_iterator_input(checker.diagnostics, path, checker.position, usage, result.required_input);
+        }
+        checker.failed = true;
+        return;
+    }
+    let class = if result.invalid_class >= 0 { IteratorClass { origin: result.invalid_class } }
+                else if types == TYPE_UNKNOWN { iterator_class_type(checker, source, expressions, owner, index) }
                 else { IteratorClass {} };
     let label = if types == TYPE_NEVER { "never" }
                 else if kind == IterationKind.DefaultParameter && types != TYPE_UNKNOWN { "" }
@@ -34912,6 +35037,10 @@ recursive fn literal_binding_type(checker: Checker&, source: const u8[:],
     }
     let object = iteration_expression(expressions, initializer);
     if binding.kind == ExpressionKind.Array {
+        if object.kind == ExpressionKind.Call && object.construct &&
+           tuple_binding_position(source, expressions, pattern, binding_start) >= 0 {
+            return class_iterator_result(checker, source, expressions, owner, initializer).types;
+        }
         if object.kind == ExpressionKind.Call && checker.tuple_results.len > 0 {
             let index = tuple_binding_position(source, expressions, pattern, binding_start);
             let result = tuple_imported_result(checker, source, expressions, owner, object);
@@ -35078,6 +35207,10 @@ fn iteration_binding_type(checker: Checker&, source: const u8[:], declarations: 
                           expressions: const Expression[:], owner: i64, binding: LocalDeclaration, write: bool = false) -> u8 {
     if binding.property_iteration { return if binding.binding_root < 0 { TYPE_STRING } else { TYPE_UNKNOWN }; }
     var input = ungroup(expressions, binding.iteration_source);
+    if binding.binding_root < 0 && expressions[input].kind == ExpressionKind.Call {
+        let result = class_iterator_result(checker, source, expressions, owner, input);
+        if result.types != TYPE_UNKNOWN { return result.types; }
+    }
     if binding.binding_root >= 0 && expressions[input].kind == ExpressionKind.Leaf {
         let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, input);
         if first == last {

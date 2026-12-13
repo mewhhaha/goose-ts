@@ -307,6 +307,34 @@ function guarded(input: { x?: number }) {
   let result: number = x;
 }
 """),
+    "class_iterator_protocol": strict_project("""\
+class Numbers {
+    [Symbol.iterator]() { return this; }
+    next() { return { value: 1, done: false }; }
+}
+let text: string;
+for (text of new Numbers()) {}
+for (const n of new Numbers()) { const wrong: boolean = n; const ok: number = n; }
+const [first] = new Numbers();
+const bad: string = first;
+class NoNext { [Symbol.iterator]() { return this; } }
+for (const n of new NoNext()) {}
+for (const n of new NoNext()) {}
+class Invalid {
+    [Symbol.iterator]() { return this; }
+    next() { return { done: false }; }
+    return = 0;
+    throw = false;
+}
+for (const n of new Invalid()) {}
+class NeedsInput {
+    [Symbol.iterator]() { return this; }
+    next(n: string) { return { value: 1 }; }
+}
+for (const n of new NeedsInput()) {}
+const spread = [...new NeedsInput()];
+const [value] = new NeedsInput();
+"""),
     "loop_iterator_values": strict_project("""\
 var target: string;
 for (target of [0, ""].values()) {}
