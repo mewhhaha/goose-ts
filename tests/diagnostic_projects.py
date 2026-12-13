@@ -4461,6 +4461,35 @@ alias({ strict: true, select: v => {
 """,
         },
     ),
+    "jsx_invalid_namespace_names": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve"},"files":["main.tsx"]}',
+            "main.tsx": """\
+<svg:path></svg:path>;
+<svg:path.bad></svg:path.bad>;
+const extra = <svg:path:extra />;
+const attribute = <svg:path name:={1} />;
+""",
+        },
+    ),
+    "jsx_unclosed_tags": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve"},"files":["main.tsx"]}',
+            "main.tsx": 'const view = <   Layout.Panel >Hello\n<   Card >unclosed',
+        },
+    ),
+    "jsx_recover_parent_close": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve"},"files":["main.tsx"]}',
+            "main.tsx": 'const view = <Panel><Card></Panel>;\nconst other = <Box></Wrap>;',
+        },
+    ),
+    "jsx_conflict_marker": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve"},"files":["main.tsx"]}',
+            "main.tsx": 'const view = <section>\n<<<<<<< HEAD',
+        },
+    ),
     "jsx_paired_intrinsic_order": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"strict":true,"jsx":"react-jsx"},"files":["main.tsx"]}',

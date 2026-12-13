@@ -27166,7 +27166,7 @@ recursive fn jsx_component_props(checker: Checker&, source: const u8[:], declara
     let empty = Span { start: 0, end: 0 };
     let no_remote = JsxProps {};
     if checker.jsx_intrinsic_callbacks.start < checker.jsx_intrinsic_callbacks.end {
-        let first = jsx.token.start + 1;
+        let first = jsx_name_start(source, jsx.token.start + 1);
         let tag = source[first..jsx_name_end(source, first)];
         if jsx_intrinsic_name(tag) {
             let element = imported_object_property(checker, tag, checker.jsx_intrinsic_callbacks);
@@ -27177,7 +27177,7 @@ recursive fn jsx_component_props(checker: Checker&, source: const u8[:], declara
     if root < 0 { return empty, empty, no_remote; }
     let component = expressions[root];
     let token = component.token;
-    if component.kind != ExpressionKind.Leaf || token.start != jsx.token.start + 1 { return empty, empty, no_remote; }
+    if component.kind != ExpressionKind.Leaf || token.start != jsx_name_start(source, jsx.token.start + 1) { return empty, empty, no_remote; }
     let tag_end = jsx_name_end(source, token.start);
     if token.end < tag_end {
         if source[token.end] != '.' { return empty, empty, no_remote; }
@@ -28527,7 +28527,8 @@ fn jsx_children_type(checker: Checker&, source: const u8[:], declarations: const
         if part.token.end < jsx.body { continue; }
         let first = max(jsx.body, part.token.start) + (if previous_braced { 1 } else { 0 });
         let end = min(jsx.alternate, part.token.end);
-        let has_child = part.left >= 0;
+        // A paired component also has a name reference in its closing tag.
+        let has_child = part.left >= 0 && part.token.end <= jsx.alternate;
         let child = if has_child { ungroup(expressions, part.left) } else { -1 };
         let braced = has_child && (expressions[child].kind != ExpressionKind.Jsx ||
                                  expressions[child].token.start != part.token.end);
@@ -29030,7 +29031,7 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
     }
     if (extra >= 0 || missing.count > 0) && !prop_mismatch {
         let children = jsx_children_type(checker, source, declarations, expressions, owner, jsx);
-        check_jsx_shape(checker, source, path, declarations, expressions, props, fields, remote, jsx.token.start + 1,
+        check_jsx_shape(checker, source, path, declarations, expressions, props, fields, remote, jsx_name_start(source, jsx.token.start + 1),
                         extra, missing, attributes_start, children);
     }
     checker.jsx_attribute_count = attributes_start;
@@ -29164,7 +29165,7 @@ fn check_jsx_factory(checker: Checker&, source: const u8[:], path: const u8[:], 
                            !jsx_factory_in_scope(checker, source, owner, fragment_name);
     let needs_option = fragment && checker.jsx_factory.len > 0 && checker.jsx_fragment_factory.len == 0;
     if !missing && !missing_fragment && !needs_option && !type_only { return; }
-    seek_diagnostic(checker, source, if fragment { opening } else { opening + 1 });
+    seek_diagnostic(checker, source, if fragment { opening } else { jsx_name_start(source, opening + 1) });
     if type_only {
         report_namespace_as_value(checker.diagnostics, path, checker.position, factory);
         checker.failed = true;
@@ -29191,7 +29192,7 @@ fn check_jsx_expression(checker: Checker&, source: const u8[:], path: const u8[:
     if report && token.start == checker.missing_jsx_runtime_at {
         check_jsx_runtime(checker, source, path, expression.alternate >= 0);
     }
-    let tag = token.start + 1;
+    let tag = jsx_name_start(source, token.start + 1);
     let missing_intrinsic = report && checker.missing_jsx_intrinsics &&
                             jsx_intrinsic_name(source[tag..jsx_name_end(source, tag)]);
     if missing_intrinsic { check_jsx_intrinsic(checker, source, path, token.start); }
@@ -43479,7 +43480,10 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             }
             append_diagnostic_position(message, path, position);
             message.text.append(issue.message);
-            if issue.constructor_target.len > 0 {
+            if issue.jsx_name.len > 0 {
+                message.text.append(issue.jsx_name);
+                message.text.append(if issue.jsx_unclosed { "' has no corresponding closing tag." } else { "'." });
+            } else if issue.constructor_target.len > 0 {
                 message.text.append(issue.constructor_target);
                 message.text.append("()'?");
             } else if issue.reserved_end >= 0 {
@@ -52183,7 +52187,7 @@ fn collect_intrinsic_attributes(program: Program&, file: const ParsedFile&) {
     let expressions = program.expressions[file.expressions.start..file.expressions.end];
     for &jsx in expressions {
         if jsx.kind != ExpressionKind.Jsx { continue; }
-        let start = jsx.token.start + 1;
+        let start = jsx_name_start(source, jsx.token.start + 1);
         let tag = source[start..jsx_name_end(source, start)];
         let group = if jsx_intrinsic_name(tag) { tag } else { "" };
         var part = jsx.left;
