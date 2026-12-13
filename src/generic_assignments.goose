@@ -1571,6 +1571,30 @@ fn append_mapped_element(checker: Checker&, source: const u8[:], owner: i64, ind
     return valid;
 }
 
+// A single literal return is independent of the caller's scope. Do not
+// reuse an implementation body when an overload or annotation governs it.
+fn inferred_literal_return(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> i64, bool {
+    if call.kind != ExpressionKind.Call || call.optional || call.construct || call.type_arguments != 0 { return -1, false; }
+    let expressions = checker.expressions;
+    let callee = ungroup(expressions, call.left);
+    let target = result_function_target(checker, source, expressions, owner, callee);
+    if target >= 0 {
+        let declaration .= checker.declarations[target];
+        if declaration.generator || declaration.type_start < declaration.type_end || declaration.generic_count > 0 ||
+           declaration.body < 0 || checker.values[target].first_overload >= 0 { return -1, false; }
+        return sole_block_return(checker, declaration.body), declaration.async_function;
+    }
+    var index = object_literal_callable(checker, source, owner, callee);
+    if index < 0 && expressions[callee].kind == ExpressionKind.Leaf {
+        index = prior_const_initializer(checker, source, expressions, owner, callee, call.token.start);
+    }
+    if index < 0 { return -1, false; }
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.type_start < arrow.type_end ||
+       arrow.generic_start != arrow.generic_end || arrow.binding >= 0 { return -1, false; }
+    return sole_return_expression(checker, arrow), arrow.async_function;
+}
+
 fn array_call_assignment(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> AssignmentArray {
     let expressions = checker.expressions;
     let call .= expressions[index];
@@ -1916,6 +1940,37 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
             }
         } else if node.kind == ExpressionKind.Call {
             supplied = array_call_assignment(checker, source, owner, index);
+            if !supplied.array {
+                let returned, async = inferred_literal_return(checker, source, owner, node);
+                if returned < 0 { return false; }
+                let result .= checker.expressions[ungroup(checker.expressions, returned)];
+                let frozen = result.kind == ExpressionKind.ConstAssertion;
+                let payload = if frozen { ungroup(checker.expressions, result.left) } else { ungroup(checker.expressions, returned) };
+                let literal = literal_assignment_field(checker, source, payload);
+                if literal.array && !async {
+                    supplied = AssignmentArray { types: literal.types, array: true, frozen: frozen };
+                    if frozen { tuple = payload; }
+                } else if !target.array && (target.types & (TYPE_VOID | TYPE_NEVER)) == 0 {
+                    var display = Diagnostics {};
+                    if async { display.text.append("Promise<"); }
+                    if result.kind == ExpressionKind.Object {
+                        if !append_closed_index_object(checker, source, checker.expressions, returned, false, display, 12) { return false; }
+                    } else if async && !frozen && literal.types != TYPE_UNKNOWN {
+                        append_assignment_array(checker, source, display, AssignmentArray { types: literal.types, array: literal.array });
+                    } else { return false; }
+                    if async { display.text.push('>'); }
+                    seek_diagnostic(checker, source, offset);
+                    let message = checker.diagnostics;
+                    append_diagnostic_position(message, path, checker.position);
+                    message.text.append(if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
+                    message.text.append(display.text);
+                    message.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
+                    append_assignment_array(checker, source, message, target);
+                    message.text.append("'.\n");
+                    checker.failed = true;
+                    return true;
+                }
+            }
         }
         if !supplied.array || (supplied.types == TYPE_UNKNOWN && tuple < 0 && supplied.mapped_call < 0) { return false; }
     } else if !target.array || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }

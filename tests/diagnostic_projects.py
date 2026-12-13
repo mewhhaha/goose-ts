@@ -13,6 +13,21 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "literal_returns_in_assignment_context": strict_project("""\
+function rows() { return ["a", "b"]; }
+const api = {
+    ids() { return [1, 2]; },
+    item: () => ({ label: "ok" }),
+    fetch: async () => "ready",
+};
+const names: string[] = rows();
+const ids: number[] = rows();
+const value: boolean = api.item();
+const text: string = api.fetch();
+api.ids().map(id => { const bad: boolean = id; });
+declare function take(n: number): void;
+take(api.ids());
+"""),
     "object_literal_method_arguments_and_results": strict_project("""\
 const readers = {
     text: () => "a,b",

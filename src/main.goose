@@ -11060,6 +11060,16 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
         }
         let callee .= expressions[ungroup(expressions, expression.left)];
         let name = source[callee.token.start..callee.token.end];
+        let method = object_literal_callable(checker, source, owner, ungroup(expressions, expression.left));
+        if method >= 0 && !expressions[method].async_function {
+            let returned = forwarded_arrow_result(checker, expressions, expressions[method]);
+            if returned >= 0 {
+                let result .= expressions[ungroup(expressions, returned)];
+                let literal = literal_assignment_field(checker, source,
+                    if result.kind == ExpressionKind.ConstAssertion { result.left } else { returned });
+                if literal.array { return true, literal.types; }
+            }
+        }
         if name == "exec" && (checker.libraries & LIB_ES5) != 0 &&
            builtin_instance_receiver(checker, source, declarations, expressions, owner, callee.left, "RegExp") {
             return true, TYPE_STRING;
