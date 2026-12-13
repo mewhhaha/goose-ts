@@ -1,3 +1,54 @@
+// Resolve Table[K] for a local call before checking a context-sensitive input.
+// A direct K argument takes precedence over a default, even when it is
+// nonliteral or introduces several possible keys.
+fn indexed_argument_context(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                            generics: Span, annotation: Span, parameter_start: i64, parameter_count: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if annotation.start >= annotation.end { return empty; }
+    let nodes = checker.type_members;
+    let table .= nodes[annotation.start];
+    if table.kind != TypeSyntaxKind.Name || table.keyof || table.base_end + 2 != annotation.end ||
+       nodes[table.base_end].kind != TypeSyntaxKind.IndexSuffix ||
+       type_parameter_index(source, nodes, generics, Span { start: annotation.start, end: table.base_end }) >= 0 {
+        return empty;
+    }
+    let ordinal = type_parameter_index(source, nodes, generics, Span { start: table.base_end + 1, end: annotation.end });
+    if ordinal < 0 { return empty; }
+    var key = table.token;
+    var inferred = false;
+    if call.type_arguments == 0 {
+        var next = call.right;
+        for i in parameter_count {
+            if next < 0 { break; }
+            let argument .= checker.expressions[next];
+            next = argument.right;
+            let formal .= checker.parameters[parameter_start + i];
+            let syntax = Span { start: formal.type_start, end: formal.type_end };
+            if type_parameter_index(source, nodes, generics, syntax) != ordinal { continue; }
+            let input = overload_literal_input(checker, source, owner, argument.left);
+            if input < 0 { return empty; }
+            let value .= checker.expressions[input];
+            if value.kind != ExpressionKind.Leaf ||
+               (value.token.kind != TokenKind.String && value.token.kind != TokenKind.Number) { return empty; }
+            if inferred && (value.token.kind != key.kind ||
+               object_member_name(source, value.token) != object_member_name(source, key)) { return empty; }
+            key = value.token;
+            inferred = true;
+        }
+    }
+    if !inferred {
+        let supplied, fallback = indexed_parameter_default(source, nodes, generics, ordinal as i32, call.type_arguments);
+        let syntax = if supplied >= 0 { explicit_call_type_argument(nodes, call, supplied) } else { fallback };
+        let literal = contextual_type_span(checker, source, syntax.start, syntax.end);
+        if literal.start + 1 != literal.end { return empty; }
+        key = nodes[literal.start].token;
+        if key.kind != TokenKind.String && key.kind != TokenKind.Number { return empty; }
+    }
+    let start, end = property_annotation_named(checker, source, checker.declarations, object_member_name(source, key),
+                                                annotation.start, table.base_end);
+    return Span { start: start, end: end };
+}
+
 fn indexed_parameter_element(checker: Checker&, source: const u8[:], input: TypeView, bindings: TypeViewBinding[>..<]&) -> TypeView {
     let element = array_element_annotation(checker, source, input.syntax.start, input.syntax.end);
     return resolve_type_view(checker, source, type_view_slice(input, element.start, element.end), bindings);

@@ -21356,8 +21356,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         parameter = Span { start: formal.left, end: formal.alternate };
                     }
                     let bound = call_parameter_bound(checker, source, arrow_generic, call, parameter);
+                    let indexed = if bound.start == bound.end && local_signature && local_generic && !local_overload &&
+                                     !call.construct && (kind == ExpressionKind.Arrow || kind == ExpressionKind.Object) {
+                        indexed_argument_context(checker, source, owner, call, arrow_generic, parameter, parameter_start, parameter_count)
+                    } else { Span { start: 0, end: 0 } };
                     if kind == ExpressionKind.Yield && type_parameter_index(source, checker.type_members, arrow_generic, parameter) >= 0 {
                         input_context = bound;
+                    } else if indexed.start < indexed.end {
+                        input_context = indexed;
                     } else if bound.start < bound.end {
                         input_context = bound;
                         if call.type_arguments == 0 { input_types.constraint = bound; }

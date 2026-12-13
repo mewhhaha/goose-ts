@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "indexed_generic_callback_context": strict_project("""\
+interface Events { text: (value: string) => void; count: (value: number) => void }
+declare function listen<K extends keyof Events = "text">(callback: Events[K]): void;
+listen(x => { x.toUpperCase(); x.toFixed(); });
+listen<"count">(x => { x.toFixed(); x.toUpperCase(); });
+type Options = { text: { cb: Events["text"] } } & { count: { cb: (n: number) => void } };
+declare function configure<K extends keyof Options = "text">(key: K, options: Options[K]): void;
+const key = "count";
+configure(key, { cb: n => { n.toFixed(); n.missing; } });
+declare const uncertain: keyof Options;
+configure(uncertain, { cb: x => x });
+"""),
     "union_property_callback_context": strict_project("""\
 type Validate = (text: string, position: number) => boolean;
 interface Rule {
