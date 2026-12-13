@@ -2060,7 +2060,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             parser.recovered.push(ParseIssue { start: end, message: "TS1124: Digit expected." });
             scan_next(parser, source, end);
         }
-        if spells(source, first, "super") && !spells(source, parser.current, "(") &&
+        if minimum != PRECEDENCE_CONSTRUCTOR_TARGET && spells(source, first, "super") && !spells(source, parser.current, "(") &&
            !spells(source, parser.current, "[") && !spells(source, parser.current, ".") &&
            !spells(source, parser.current, "<") {
             parser.recovered.push(ParseIssue { start: parser.current.start,

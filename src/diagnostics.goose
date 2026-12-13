@@ -409,7 +409,10 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2335 => { message.text.append("TS2335: 'super' can only be referenced in a derived class.\n"); },
         2336 => { message.text.append("TS2336: 'super' cannot be referenced in constructor arguments.\n"); },
         2337 => { message.text.append("TS2337: Super calls are not permitted outside constructors or in nested functions inside constructors.\n"); },
+        2376 => { message.text.append("TS2376: A 'super' call must be the first statement in the constructor to refer to 'super' or 'this' when a derived class contains initialized properties, parameter properties, or private identifiers.\n"); },
         2377 => { message.text.append("TS2377: Constructors for derived classes must contain a 'super' call.\n"); },
+        2401 => { message.text.append("TS2401: A 'super' call must be a root-level statement within a constructor of a derived class that contains initialized properties, parameter properties, or private identifiers.\n"); },
+        2409 => { message.text.append("TS2409: Return type of constructor signature must be assignable to the instance type of the class.\n"); },
         2331 => { message.text.append("TS2331: 'this' cannot be referenced in a module or namespace body.\n"); },
         2332 => { message.text.append("TS2332: 'this' cannot be referenced in current location.\n"); },
         1166 => { message.text.append("TS1166: A computed property name in a class property declaration must have a simple literal type or a 'unique symbol' type.\n"); },
@@ -1904,6 +1907,13 @@ fn report_decorator_factory(message: Diagnostics&, path: const u8[:], position: 
 fn report_object_not_callable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2349: This expression is not callable.\n  Type '{}' has no call signatures.\n");
+}
+
+fn report_not_constructable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, actual: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2351: This expression is not constructable.\n  Type '");
+    message.text.append(actual);
+    message.text.append("' has no construct signatures.\n");
 }
 
 fn report_function_construction(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, implicit: bool) {

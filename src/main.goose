@@ -1580,7 +1580,8 @@ root struct Checker {
     computed_key_depth: i64 = 0,
     class_key_scope: i64 = -1,
     class_key_member: i64 = -1,
-    super_call_owner: i64 = -1,
+    first_super_call: i64 = -1,
+    first_receiver_use: i64 = -1,
     has_extracted_queries: bool = false,
     extracted_values: HashTable<ScopedMemberName, CallbackParameter>&,
     derived_type_slots: HashTable<i64, i64>&,
@@ -13788,7 +13789,7 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
         if immediate { save_captured_arrow_facts(checker, callee, true); }
         // The derived receiver becomes available only after evaluating every
         // argument. Branch joins require the call on each continuing path.
-        if function.class_member && checker.this_flow_slot >= 0 && expressions[expression.left].kind == ExpressionKind.Leaf &&
+        if !expression.construct && function.class_member && checker.this_flow_slot >= 0 && expressions[expression.left].kind == ExpressionKind.Leaf &&
            spells(source, expressions[expression.left].token, "super") && is_constructor(source, function) {
             var receiver = checker.flow_facts[checker.this_flow_slot];
             receiver.assigned = true;
@@ -19015,6 +19016,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
+    if report && call.construct && callee.kind == ExpressionKind.Leaf && spells(source, token, "super") {
+        check_super_expression(checker, source, path, owner, callee_index, token, true);
+        handled_callee = true;
+    }
     if report && !call.construct && callee.kind == ExpressionKind.Leaf && spells(source, token, "super") &&
        is_constructor(source, declarations[owner]) && checker.arrow_scopes.len == 0 && call.type_arguments == 0 {
         let parent = class_this_owner(checker, source, expressions, owner);
@@ -20153,6 +20158,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         return TYPE_UNKNOWN;
     }
+    if !call.construct && callee.kind == ExpressionKind.Leaf && spells(source, token, "super") {
+        let frame = checker.local_receiver;
+        if report && frame.class >= 0 && checker.arrow_scopes.len == frame.depth + 1 &&
+           is_constructor(source, checker.local_classes[frame.member]) && checker.first_super_call < 0 {
+            checker.first_super_call = callee_index;
+        }
+        return TYPE_VOID;
+    }
     if generator || (async_function && !awaited) { return TYPE_UNKNOWN; }
     if result == TYPE_UNKNOWN && !signature_known && !handled_callee && !call.construct &&
        call.type_arguments == 0 && (checker.libraries & LIB_ES5) != 0 {
@@ -20623,15 +20636,13 @@ fn class_index_signature(checker: Checker&, source: const u8[:], origin: i64,
     return result, found, signature_index;
 }
 
-fn check_prototype_initializer(checker: Checker&, source: const u8[:], path: const u8[:], index: i64,
-                               parent: const Declaration&, members: const Declaration[:]) {
-    let field .= checker.declarations[index];
-    let actual = checker.values[index].inferred;
+fn check_primitive_instance(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                            actual: u8, parent: const Declaration&, members: const Declaration[:], returned: bool) {
     if parent.anonymous || parent.generic_count > 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER ||
        (actual & (actual - 1)) != 0 { return; }
     let nullish = (actual & TYPE_NULLISH) != 0;
     if nullish && !checker.strict_null_checks { return; }
-    var required = nullish;
+    var required = nullish || actual == TYPE_VOID;
     for &member in members {
         if member.static_member || member.computed_key >= 0 { continue; }
         if spells(source, member.name, "constructor") {
@@ -20643,9 +20654,10 @@ fn check_prototype_initializer(checker: Checker&, source: const u8[:], path: con
         }
     }
     if required {
-        seek_diagnostic(checker, source, field.name.start);
+        seek_diagnostic(checker, source, offset);
         report_named_type_mismatch(checker.diagnostics, path, checker.position, primitive_name(actual),
                                    source[parent.name.start..parent.name.end]);
+        if returned { grammar_error_at(checker, source, path, offset, 2409); }
         checker.failed = true;
     }
 }
@@ -26446,18 +26458,67 @@ fn is_constructor(source: const u8[:], member: const Declaration&) -> bool {
            member.accessor == 0 && member.computed_key < 0 && spells(source, member.name, "constructor");
 }
 
+fn check_super_placement(checker: Checker&, source: const u8[:], path: const u8[:],
+                         members: const Declaration[:], constructor: const Declaration&) {
+    let first = checker.first_super_call;
+    if first < 0 {
+        grammar_error_at(checker, source, path, constructor.name.start, 2377);
+        return;
+    }
+    // When initialization is emitted into the constructor, it needs a
+    // top-level insertion point immediately after the first super call.
+    if checker.native_class_fields { return; }
+    var initializes = false;
+    for &parameter in checker.parameters[constructor.parameter_start..constructor.parameter_end] {
+        if parameter.property { initializes = true; break; }
+    }
+    for &field in members {
+        if source[field.name.start] == '#' || (!field.static_member && !field.function_declaration && field.initializer >= 0) {
+            initializes = true;
+            break;
+        }
+    }
+    if !initializes { return; }
+    var next = checker.statements[constructor.body].child;
+    while next >= 0 {
+        let statement .= checker.statements[next];
+        if statement.kind == StatementKind.Expression {
+            let expression .= checker.expressions[ungroup(checker.expressions, statement.expression)];
+            if expression.kind == ExpressionKind.Call && expression.left == first {
+                if checker.first_receiver_use >= 0 && checker.first_receiver_use < checker.expressions[first].token.start {
+                    grammar_error_at(checker, source, path, constructor.name.start, 2376);
+                }
+                return;
+            }
+        }
+        next = statement.next;
+    }
+    grammar_error_at(checker, source, path, checker.expressions[first].token.start, 2401);
+}
+
 fn before_super(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+    let frame = checker.local_receiver;
+    if frame.class >= 0 {
+        let base = checker.local_classes[frame.class].initializer;
+        if checker.arrow_scopes.len != frame.depth + 1 || !is_constructor(source, checker.local_classes[frame.member]) ||
+           base < 0 || spells(source, checker.expressions[base].token, "null") || checker.first_super_call >= 0 { return false; }
+        if checker.first_receiver_use < 0 { checker.first_receiver_use = checker.expressions[index].token.start; }
+        return true;
+    }
     if checker.arrow_scopes.len > 0 || !is_constructor(source, checker.declarations[owner]) { return false; }
     let parent = checker.this_class;
     if parent < 0 || checker.declarations[parent].initializer < 0 ||
        spells(source, checker.expressions[checker.declarations[parent].initializer].token, "null") { return false; }
+    let start = checker.expressions[index].token.start;
+    if checker.first_receiver_use < 0 || start < checker.first_receiver_use { checker.first_receiver_use = start; }
     return checker.this_flow_slot < 0 || !checker.saved_facts[index].fact.assigned;
 }
 
-fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64, token: Token) {
+fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64, token: Token,
+                          construct: bool = false) {
     let next = scan(source, token.end);
     let generic = spells(source, next, "<");
-    let call = generic || spells(source, next, "(");
+    let call = !construct && (generic || spells(source, next, "("));
     if local_class_this(checker, source) {
         let frame = checker.local_receiver;
         if checker.class_key_scope >= 0 {
@@ -26470,6 +26531,8 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
             grammar_error_at(checker, source, path, token.start, 2337);
         } else if checker.local_classes[frame.class].initializer < 0 {
             grammar_error_at(checker, source, path, token.start, 2335);
+        } else if !call && before_super(checker, source, owner, index) {
+            grammar_error_at(checker, source, path, token.start, 17011);
         }
         return;
     }
@@ -26487,11 +26550,29 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
     } else if checker.declarations[parent].initializer < 0 {
         grammar_error_at(checker, source, path, token.start, 2335);
     } else {
-        let base = checker.expressions[checker.declarations[parent].initializer].token;
+        let heritage .= checker.expressions[checker.declarations[parent].initializer];
+        let base = heritage.token;
+        if construct && heritage.kind == ExpressionKind.Leaf && !spells(source, base, "null") {
+            var display: u8[>..] = [];
+            append_token(source, base, display);
+            var argument = heritage.type_start;
+            while argument < heritage.type_end {
+                if argument == heritage.type_start { display.push('<'); } else { display.append(", "); }
+                let syntax = checker.type_members[argument];
+                append_token(source, syntax.token, display);
+                argument = syntax.end;
+            }
+            if heritage.type_start < heritage.type_end { display.push('>'); }
+            seek_diagnostic(checker, source, token.start);
+            report_not_constructable(checker.diagnostics, path, checker.position, display);
+            checker.failed = true;
+        }
         if constructor && member.body >= 0 && token.start < checker.statements[member.body].token.start {
             grammar_error_at(checker, source, path, token.start, 2336);
         } else if call {
-            checker.super_call_owner = owner;
+            if checker.first_super_call < 0 || token.start < checker.expressions[checker.first_super_call].token.start {
+                checker.first_super_call = index;
+            }
             if spells(source, base, "null") { grammar_error_at(checker, source, path, token.start, 17005); }
             if generic { grammar_error_at(checker, source, path, next.start, 2754); }
         }
@@ -32274,7 +32355,8 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
         if binding < 0 || checker.locals[binding].class_binding {
             if binding >= 0 && !declaration.anonymous { check_class_cycle(checker, source, path, index, true, declaration.name); }
             let handled = check_named_base(checker, source, path, expressions[target], base);
-            if !handled && binding < 0 && base < 0 && expressions[target].kind == ExpressionKind.Leaf {
+            if !handled && binding < 0 && base < 0 && (expressions[target].kind == ExpressionKind.Leaf ||
+               (expressions[target].kind == ExpressionKind.Property && spells(source, expressions[expressions[target].left].token, "this"))) {
                 checker.local_class_scopes.push(index);
                 check_expression(checker, source, path, declarations, expressions, owner, target, true);
                 checker.local_class_scopes.pop();
@@ -32316,7 +32398,9 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
             if !member.function_declaration { check_type_names(checker, source, path, member.type_start, member.type_end); }
         }
         if checker.has_decorator_syntax {
+            let previous_use = checker.first_receiver_use;
             check_declaration_decorators(checker, source, path, declarations, expressions, owner, member, class_expression);
+            if !member.function_declaration { checker.first_receiver_use = previous_use; }
         }
         checker.local_receiver = LocalClassScope { class: index, member: index + 1 + offset, depth: checker.arrow_scopes.len };
         check_abstract_class_member(checker, source, path, declaration, member, members);
@@ -32331,7 +32415,17 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
         if member.static_block {
             check_static_block(checker, source, path, declarations, expressions, owner, member, index);
         } else if member.method_body >= 0 {
+            let prior_call = checker.first_super_call;
+            let prior_use = checker.first_receiver_use;
+            checker.first_super_call = -1;
+            checker.first_receiver_use = -1;
             check_method_function(checker, source, path, declarations, expressions, owner, member, index);
+            if is_constructor(source, member) && declaration.initializer >= 0 &&
+               !spells(source, expressions[declaration.initializer].token, "null") {
+                check_super_placement(checker, source, path, members, member);
+            }
+            checker.first_super_call = prior_call;
+            checker.first_receiver_use = prior_use;
         } else if member.initializer >= 0 {
             var annotation = Span { start: member.type_start, end: member.type_end };
             if member.static_member && annotation.start == annotation.end && context.start < context.end {
@@ -32844,6 +32938,12 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         let has_expression = statement.expression >= 0;
         if report {
             actual = checker.return_types[index];
+            if has_expression && !arrow && checker.this_class >= 0 && is_constructor(source, declarations[owner]) {
+                let first = checker.this_class + 1;
+                let parent .= declarations[checker.this_class];
+                check_primitive_instance(checker, source, path, statement.token.start, actual, parent,
+                                         declarations[first..first + parent.class_member_count], true);
+            }
             let expected = if generator {
                                resolve_annotation(checker, source, declarations, checker.type_members,
                                                   generator_return.start, generator_return.end)
@@ -55904,7 +56004,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             if declaration.static_member && declaration.computed_key < 0 && object_member_name(source, declaration.name) == "prototype" {
                 if declaration.initializer >= 0 && !declaration.function_declaration {
-                    check_prototype_initializer(checker, source, input_path, index, parent, class_members);
+                    check_primitive_instance(checker, source, input_path, declaration.name.start,
+                                             checker.values[index].inferred, parent, class_members, false);
                 }
                 seek_diagnostic(checker, source, declaration.name.start);
                 report_grammar_issue(checker.diagnostics, input_path, checker.position, source,
@@ -56193,13 +56294,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             } else if checker.no_implicit_returns && flow.falls_through && flow.returns_value {
                 grammar_error_at(checker, source, input_path, declaration.name.start, 7030);
             }
-            checker.super_call_owner = -1;
+            checker.first_super_call = -1;
+            checker.first_receiver_use = -1;
             check_statement(checker, source, input_path, declarations, expressions,
                             index, declaration.body, true);
             if declaration.body >= 0 && is_constructor(source, declaration) && current_class >= 0 &&
-               checker.super_call_owner != index && declarations[current_class].initializer >= 0 &&
+               declarations[current_class].initializer >= 0 &&
                !spells(source, expressions[declarations[current_class].initializer].token, "null") {
-                grammar_error_at(checker, source, input_path, declaration.name.start, 2377);
+                let first = current_class + 1;
+                check_super_placement(checker, source, input_path,
+                                      declarations[first..first + declarations[current_class].class_member_count], declaration);
             }
         } else if declaration.initializer >= 0 {
             let context = Span { start: declaration.type_start, end: declaration.type_end };

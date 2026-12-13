@@ -2966,6 +2966,33 @@ class Arguments extends Base {
     }
 }
 """),
+    "downlevel_super_placement": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": """\
+class Base { constructor(value?: unknown) {} read() {} }
+class Initialized extends Base { x = 1; constructor() { this.x = 2; super(); } }
+class Parameter extends Base { constructor(public x: number) { super.read(); super(); } }
+class Private extends Base { #key = 1; constructor(flag: boolean) { if (flag) super(); else super(); } }
+class Deferred extends Base { x = 1; constructor() { const read = () => this.x; (super(read)); } }
+class Branch extends Base { constructor(flag: boolean) { if (flag) super(); else super(); } }
+class Argument extends Base { x = 1; constructor() { super(this); } }
+const Expression = class extends Base { x = 1; constructor() { while (true) { super(); break; } } };
+class Outer extends Base { cls = Base; constructor() { class Inner extends this.cls {} super(); } }
+const Receiver = class extends Base { x = 1; constructor() { super(this); this.x++; } };
+""",
+        },
+    ),
+    "constructor_receiver_and_returns": strict_project("""\
+class Base<T, U> {}
+class Invalid extends Base<number, string> { constructor() { new super(); this; } }
+class Nested extends Object { x = 1; constructor() { class Inner { self = this; } if (true) super(); } }
+class ReturnCall extends Object { constructor() { return super(); } }
+class Empty { constructor() { return 1; } }
+class Member { read() {} constructor() { return 1; } }
+class Correct { x = 1; constructor() { return { x: 2 }; } }
+class Bare { constructor() { return; } }
+"""),
     "inherited_constructor_signatures": strict_project("""\
 class Base {
     constructor(a: number);
