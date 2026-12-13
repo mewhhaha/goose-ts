@@ -1595,6 +1595,7 @@ root struct Checker {
     local_query_properties_ready: bool = false,
     has_projected_classes: bool = false,
     checking_member_key: bool = false,
+    decorator_depth: i64 = -1,
     computed_key_depth: i64 = 0,
     class_key_scope: i64 = -1,
     class_key_member: i64 = -1,
@@ -15883,6 +15884,20 @@ fn store_resolved_export(checker: Checker&, member: const ModuleExport&) -> cons
     return checker.resolved_export_values[checker.resolved_export_values.len - 1];
 }
 
+fn merged_class_declaration(checker: Checker&, source: const u8[:], index: i64, function: bool) -> bool {
+    let declaration .= checker.declarations[index];
+    let name = source[declaration.name.start..declaration.name.end];
+    let parent = declaration.namespace_owner;
+    let end = if parent < 0 { checker.declarations.len } else { checker.declarations[parent].namespace_end };
+    for i in parent + 1..end {
+        let candidate .= checker.declarations[i];
+        if candidate.namespace_owner != parent || candidate.class_member ||
+           !(if function { candidate.function_declaration } else { candidate.interface_type }) { continue; }
+        if spells(source, candidate.name, name) { return true; }
+    }
+    return false;
+}
+
 fn local_namespace_value(checker: Checker&, source: const u8[:], index: i64) -> NamespaceMember? {
     let cached = get(checker.namespace_value_slots, index);
     if cached != null { return checker.namespace_members[cached]; }
@@ -15894,6 +15909,7 @@ fn local_namespace_value(checker: Checker&, source: const u8[:], index: i64) -> 
         value_type: if !declaration.ambient && state.annotation == TYPE_UNKNOWN { state.types } else { state.annotation },
         value_origin: checker.declaration_base + index,
         parameter_start: first, parameter_end: declaration.parameter_end,
+        construct_only: declaration.class_declaration && (!declaration.ambient || !merged_class_declaration(checker, source, index, true)),
         async_function: state.async_function, generator: state.generator,
         minimum_arguments: state.minimum_arguments, generic_count: state.generic_count,
         rest_parameter: state.rest_parameter, rest_element: state.rest_element,
@@ -16130,7 +16146,17 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
             let name = object_member_name(source, token);
             var target = scoped_namespace_member(checker, source, parent, name, false, false, true);
             if target < 0 { target = scoped_namespace_member(checker, source, parent, name, false, true, true); }
-            if target >= 0 { return local_namespace_value(checker, source, target), true; }
+            if target >= 0 {
+                if report && !indexed && checker.declarations[target].class_declaration {
+                    if function.class_member && function.static_member && !function.function_declaration &&
+                       !function.static_block && checker.arrow_scopes.len == 0 {
+                        if target > owner && !checker.declarations[target].ambient {
+                            report_early_field(checker, source, path, token, name);
+                        }
+                    } else { check_early_class_or_enum(checker, source, path, owner, target, token); }
+                }
+                return local_namespace_value(checker, source, target), true;
+            }
             // A merged namespace also exposes the static side of its class.
             // Leave those accesses to the ordinary class visibility checks.
             if checker.has_class_binding {
@@ -19069,6 +19095,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             seek_diagnostic(checker, source, callee.token.start);
             report_unknown_binding(checker.diagnostics, path, checker.position, source[callee.token.start..callee.token.end]);
             checker.failed = true;
+        } else if !call.construct && checker.has_class_binding && (callee.construct || callee.kind == ExpressionKind.Leaf) {
+            var annotation = Span { start: 0, end: 0 };
+            let origin, _ = class_instance_origin(checker, source, expressions, owner, callee_index, annotation, call.optional, true);
+            let local = origin - checker.declaration_base;
+            if local >= 0 && local < declarations.len && declarations[local].class_declaration &&
+               declarations[local].generic_count == 0 && declarations[local].initializer < 0 &&
+               !declarations[local].anonymous && !merged_class_declaration(checker, source, local, false) {
+                let name = declarations[local].name;
+                seek_diagnostic(checker, source, expression_start(expressions, call.left));
+                report_object_not_callable(checker.diagnostics, path, checker.position, source[name.start..name.end]);
+                checker.failed = true;
+            } else if !call.optional {
+                check_unknown_receiver(checker, source, path, declarations, expressions, owner, call.left, false);
+            }
         } else if !call.optional {
             check_unknown_receiver(checker, source, path, declarations, expressions, owner, call.left, false);
         }
@@ -27044,7 +27084,7 @@ fn check_early_class_or_enum(checker: Checker&, source: const u8[:], path: const
     let declaration .= checker.declarations[target];
     let current .= checker.declarations[owner];
     if declaration.ambient || declaration.const_enum || (!declaration.class_declaration && !declaration.enum_declaration) ||
-       (target == owner && !checker.checking_member_key) || current.function_declaration ||
+       (target == owner && !checker.checking_member_key && checker.decorator_depth < 0) || current.function_declaration ||
        (current.class_member && !current.static_member && !current.static_block) ||
        !runs_in_current_flow(checker, -1) || !spells(source, token, source[declaration.name.start..declaration.name.end]) { return; }
     seek_diagnostic(checker, source, token.start);
@@ -27100,7 +27140,20 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     }
     let literal = literal_type(source, token);
     if literal != TYPE_UNKNOWN { return literal; }
-    if enclosing_local_class(checker, source, token, index) >= 0 { return TYPE_UNKNOWN; }
+    let enclosing = enclosing_local_class(checker, source, token, index);
+    if enclosing >= 0 {
+        if report && (checker.class_key_scope >= 0 || checker.decorator_depth >= 0) &&
+           enclosing == checker.local_class_scopes[checker.local_class_scopes.len - 1] {
+            var depth = max(checker.class_key_scope, checker.decorator_depth);
+            while depth < checker.arrow_scopes.len && checker.arrow_scopes[depth].immediately_called { depth += 1; }
+            if depth == checker.arrow_scopes.len && arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]) < 0 {
+                seek_diagnostic(checker, source, token.start);
+                report_early_reference(checker.diagnostics, path, checker.position, source[token.start..token.end], true, false, true);
+                checker.failed = true;
+            }
+        }
+        return TYPE_UNKNOWN;
+    }
     let name = module_export_name(checker, source, token);
     if report && checker.parameter_default.owner == owner {
         check_default_reference(checker, source, path, token, name);
@@ -32691,10 +32744,13 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
             }
         }
         let previous = checker.contextual_result;
+        let previous_depth = checker.decorator_depth;
+        if !legacy { checker.decorator_depth = checker.arrow_scopes.len; }
         checker.contextual_result = ungroup(expressions, decorator.left);
         let types = check_expression(checker, source, path, declarations, expressions, owner, decorator.left, true,
                                      Span { start: 0, end: 0 }, context);
         checker.contextual_result = previous;
+        checker.decorator_depth = previous_depth;
         if types == TYPE_NUMBER || types == TYPE_STRING || types == TYPE_BOOLEAN {
             seek_diagnostic(checker, source, expression_start(expressions, decorator.left));
             report_primitive_decorator(checker.diagnostics, path, checker.position, signature, types);
@@ -33173,7 +33229,9 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
     }
     check_contract_types(checker, source, path, declaration, declaration.implements_start, declaration.type_end);
     if checker.has_decorator_syntax {
+        checker.local_class_scopes.push(index);
         check_declaration_decorators(checker, source, path, declarations, expressions, owner, declaration, class_expression);
+        checker.local_class_scopes.pop();
     }
     if declaration.initializer >= 0 {
         let base = class_value_origin(checker, source, expressions, owner, declaration.initializer);

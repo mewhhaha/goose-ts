@@ -1943,9 +1943,12 @@ fn report_decorator_factory(message: Diagnostics&, path: const u8[:], position: 
     message.text.append("()'?\n");
 }
 
-fn report_object_not_callable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
+fn report_object_not_callable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                               name: const u8[:] = "{}") {
     append_diagnostic_position(message, path, position);
-    message.text.append("TS2349: This expression is not callable.\n  Type '{}' has no call signatures.\n");
+    message.text.append("TS2349: This expression is not callable.\n  Type '");
+    message.text.append(name);
+    message.text.append("' has no call signatures.\n");
 }
 
 fn report_not_constructable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, actual: const u8[:]) {

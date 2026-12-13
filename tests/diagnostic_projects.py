@@ -6566,6 +6566,44 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "merged_class_calls": strict_project("""\
+declare namespace Api {
+    class Factory { constructor(...args: string[]); }
+    function Factory(...args: string[]): Factory;
+}
+Api.Factory("item");
+(new Api.Factory("item"))();
+class Plain {}
+const value = new Plain();
+value();
+class Callable {}
+interface Callable { (): void; }
+new Callable()();
+"""),
+    "early_decorator_and_computed_class_reads": strict_project("""\
+declare const dec: any;
+@dec(Immediate) class Immediate {}
+@dec(() => Delayed) class Delayed {}
+class Example {
+    @dec((() => Example)()) method() {}
+    @dec(() => Example) static field = 1;
+}
+function nested() { @dec(Local) class Local {} }
+const Expr = class Named { static key = 1; [Named.key]() {} };
+"""),
+    "early_namespace_class_reads": strict_project("""\
+class Derived extends Later.Base {}
+const direct = Later.Base;
+const make = () => new Later.Base();
+const early = new Later.Base();
+class Holder {
+    static value = Later.Base;
+    instance = Later.Base;
+}
+namespace Later { export class Base {} }
+Later.Base();
+new Later.Base();
+"""),
     "constructor_array_parameters": strict_project("""\
 class Numeric { constructor(value = 0) {} }
 class List { constructor(entries: number[]) {} }
