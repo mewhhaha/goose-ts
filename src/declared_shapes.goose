@@ -1771,6 +1771,16 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
            tuple_index_position(source, key) >= 0 {
             return declared_array_annotation(checker, receiver);
         }
+        if !member.present && receiver.file < 0 {
+            let callback, selected = factory_object_member(checker, source, checker.declarations, expressions, owner,
+                                                            node.left, object_member_name(source, key), key.start);
+            if selected >= 0 {
+                open_delegated_callback(checker, expressions, DelegatedValue { owner: owner, callback: callback });
+                let result = declared_value_type(checker, source, owner, selected, remaining - 1);
+                checker.arrow_scopes.pop();
+                return result;
+            }
+        }
         return member.annotation;
     }
     if node.kind == ExpressionKind.Unary && spells(source, node.token, "await") {

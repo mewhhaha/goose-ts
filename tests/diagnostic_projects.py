@@ -13,6 +13,33 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "factory_object_property_tuples": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "lib.d.ts": """\
+export interface Tracked<F extends (...args: any[]) => any> {
+    info: { calls: Array<Parameters<F>> };
+}
+type Procedure = (...args: any[]) => any;
+export declare function track<F extends Procedure = Procedure>(fn?: F): Tracked<F>;
+export declare const api: { track: typeof track; build: <T>(callback: () => T) => T };
+""",
+            "main.ts": """\
+import { api } from "./lib";
+const box = api.build(() => ({
+    typed: api.track<(name: string, id: number) => void>(),
+    inferred: api.track((count: number, label: string) => label),
+    loose: api.track()
+}));
+box.typed.info.calls.map(([name, id]) => { name.invalid; id.invalid; });
+box.inferred.info.calls.filter(row => row[0].invalid);
+box.loose.info.calls.filter(([x, y]) => x + y);
+box.typed.info.calls.map(([name, id]) => name.toUpperCase() + id.toFixed());
+""",
+        },
+    ),
     "noncallable_arrow_targets": strict_project("""\
 interface Item { size: number; state: "open"; indices: number[] }
 declare const item: Item;
