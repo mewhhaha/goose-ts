@@ -226,6 +226,31 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
     let owner = input.view.owner;
     let nodes = checker.type_members;
     let expressions = checker.expressions;
+    // An asserted initializer has the same array type as an explicit annotation.
+    // Normalize both spellings before comparing redeclarations.
+    var array = span;
+    if array.start == array.end && input.initializer >= 0 {
+        let value .= expressions[ungroup(expressions, input.initializer)];
+        if value.kind == ExpressionKind.TypeAssertion {
+            array = Span { start: value.type_start, end: value.type_end };
+        }
+    }
+    if array.start < array.end {
+        let shape = inference_projection(checker, source, nodes, array.start, array.end);
+        if (shape.kind == InferenceShapeKind.Array || shape.kind == InferenceShapeKind.ReadonlyArray) &&
+           shape.end == shape.start + 1 {
+            let atom .= nodes[shape.start];
+            let empty = atom.kind == TypeSyntaxKind.Object;
+            let element = primitive_type(source, atom.token);
+            if empty || element != TYPE_UNKNOWN || spells(source, atom.token, "any") || spells(source, atom.token, "unknown") {
+                if shape.kind == InferenceShapeKind.ReadonlyArray { display.text.append("readonly "); }
+                if empty { display.text.append("{}"); }
+                else { append_token(source, atom.token, display.text); }
+                display.text.append("[]");
+                return VariableKind.Array, element as i64;
+            }
+        }
+    }
     if input.property_source >= 0 && span.start == span.end {
         let key = variable_key_parameter(checker, source, owner, input.property_source);
         if key.len > 0 {
@@ -256,15 +281,6 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
         if definition != null && !reference.found {
             append_enum_display(checker, definition, false, display.text, reference.origin);
             return VariableKind.Enum, reference.origin;
-        }
-        if head.base_end + 1 == span.end && nodes[head.base_end].kind == TypeSyntaxKind.ArraySuffix &&
-           head.kind == TypeSyntaxKind.Name && head.base_end == span.start + 1 {
-            let element = primitive_type(source, head.token);
-            if element != TYPE_UNKNOWN {
-                append_type(display, element);
-                display.text.append("[]");
-                return VariableKind.Array, element as i64;
-            }
         }
         if head.kind == TypeSyntaxKind.Function && head.end == span.end &&
            append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) {

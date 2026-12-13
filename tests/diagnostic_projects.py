@@ -13,6 +13,28 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "tuple_class_assertions": strict_project("""\
+class X { x = 1; }
+class Y { y = 1; }
+class TextX { x = "a"; }
+class Both { x = 1; y = 1; }
+declare const source: [string, X];
+const missing = source as [string, Y];
+const mismatch = <[string, TextX]>source;
+const overlap = source as [string, Both];
+"""),
+    "redeclared_array_assertions": strict_project("""\
+declare const input: any;
+var names = input as Array<string>;
+var names: string[];
+var names = input as readonly string[];
+var items = <{}[]>input;
+var items = <number[]>input;
+function nested() {
+    var list: boolean[];
+    var list = input as any[];
+}
+"""),
     "fixed_tuple_assertion_overlap": strict_project("""\
 declare const pair: [number, string];
 declare const frozen: readonly [number, string];

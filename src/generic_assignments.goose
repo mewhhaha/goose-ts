@@ -1140,6 +1140,47 @@ fn append_tuple_length_difference(message: Diagnostics&, count: i64, required: i
     message.text.append(".\n");
 }
 
+// A missing member rules out a cast only if the reverse comparison also fails.
+fn tuple_class_difference(checker: Checker&, source: const u8[:], from: i64, to: i64, nested: bool,
+                          detail: Diagnostics&) -> bool {
+    let a, _ = class_annotation_origin(checker, source, from, from + 1);
+    let b, _ = class_annotation_origin(checker, source, to, to + 1);
+    let base = checker.declaration_base;
+    let end = base + checker.declarations.len;
+    if a < base || a >= end || b < base || b >= end { return false; }
+    let first .= checker.all_declarations[a];
+    let second .= checker.all_declarations[b];
+    if !first.class_declaration || !second.class_declaration || first.generic_count > 0 || second.generic_count > 0 { return false; }
+    let forward = compare_class_fields(checker, source, a, b);
+    if forward.count == 0 && forward.incompatible < 0 { return true; }
+    let reverse = compare_class_fields(checker, source, b, a);
+    if reverse.count == 0 && reverse.incompatible < 0 { return true; }
+    let left = source[first.name.start..first.name.end];
+    let right = source[second.name.start..second.name.end];
+    if forward.count > 0 {
+        let shown = if forward.count > 5 { 4 } else { forward.count };
+        report_missing_required_properties(detail, "", checker.position, left, right, source,
+                                           forward.missing[..shown], forward.count - shown, true);
+    } else {
+        detail.text.append("  Type '");
+        detail.text.append(left);
+        detail.text.append("' is not comparable to type '");
+        detail.text.append(right);
+        detail.text.append("'.\n");
+        if nested { detail.text.append("  "); }
+        detail.text.append("    Types of property '");
+        append_token(source, checker.all_declarations[forward.incompatible].name, detail.text);
+        detail.text.append("' are incompatible.\n");
+        if nested { detail.text.append("  "); }
+        detail.text.append("      Type '");
+        append_type(detail, forward.actual);
+        detail.text.append("' is not comparable to type '");
+        append_type(detail, forward.expected);
+        detail.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_fixed_tuple_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 index: i64, target: Span, offset: i64) {
     let expressions = checker.expressions;
@@ -1158,6 +1199,7 @@ fn check_fixed_tuple_assertion(checker: Checker&, source: const u8[:], path: con
     if count < 0 || length < 0 { return; }
     var a = span.start + 1;
     var b = target.start + 1;
+    var detail = Diagnostics {};
     var position = -1;
     var actual = TYPE_UNKNOWN;
     var expected = TYPE_UNKNOWN;
@@ -1167,8 +1209,10 @@ fn check_fixed_tuple_assertion(checker: Checker&, source: const u8[:], path: con
             if members[a].end != a + 2 || members[b].end != b + 2 { return; }
             let from = primitive_type(source, members[a + 1].token);
             let to = primitive_type(source, members[b + 1].token);
-            if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN { return; }
-            if !assignable(from, to, checker.strict_null_checks) && !assignable(to, from, checker.strict_null_checks) {
+            if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN {
+                if !tuple_class_difference(checker, source, a + 1, b + 1, count > 1, detail) { return; }
+                if detail.text.len > 0 { position = ordinal; }
+            } else if !assignable(from, to, checker.strict_null_checks) && !assignable(to, from, checker.strict_null_checks) {
                 position = ordinal;
                 actual = from;
                 expected = to;
@@ -1195,6 +1239,10 @@ fn check_fixed_tuple_assertion(checker: Checker&, source: const u8[:], path: con
     }
     report_unrelated_assertion(message, path, checker.position, actual, expected, left.text, right.text);
     if count != length { append_tuple_length_difference(message, count, length, length); }
+    else if detail.text.len > 0 {
+        append_tuple_assertion_position(message, count, position);
+        message.text.append(detail.text);
+    }
     else { append_collection_assertion_difference(message, actual, expected, count, position); }
 }
 
@@ -1359,7 +1407,7 @@ fn check_collection_assertion(checker: Checker&, source: const u8[:], path: cons
     checker.failed = true;
 }
 
-fn append_collection_assertion_difference(message: Diagnostics&, actual: u8, expected: u8, count: i64, position: i64) {
+fn append_tuple_assertion_position(message: Diagnostics&, count: i64, position: i64) {
     if position >= 0 && count > 1 {
         message.text.append("  Type at position ");
         format(message.text, position);
@@ -1367,6 +1415,10 @@ fn append_collection_assertion_difference(message: Diagnostics&, actual: u8, exp
         format(message.text, position);
         message.text.append(" in target.\n  ");
     }
+}
+
+fn append_collection_assertion_difference(message: Diagnostics&, actual: u8, expected: u8, count: i64, position: i64) {
+    append_tuple_assertion_position(message, count, position);
     message.text.append("  Type '");
     append_type(message, actual);
     message.text.append("' is not comparable to type '");
