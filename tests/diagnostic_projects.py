@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "array_call_assignment_types": strict_project("""\
+declare function consume(values: boolean[]): void;
+const copied: string[] = [1, 2].slice(0);
+const filtered = [1, 2].filter(x => x > 1);
+const invalid: string[] = filtered;
+const good: number[] = filtered;
+consume([1, 2].map(n => n * 2));
+consume(["x"].flatMap(text => [text.length]));
+consume(Array.of(1, 2));
+consume(Object.values({ a: 2, b: 3 }));
+function stringify(): number[] { return [1].map(n => n.toFixed(2)); }
+"""),
+    "array_call_literal_unions": strict_project("""\
+const items = [2, 1, 2] as const;
+const a: string[] = items.map(n => n);
+const b: number[] = items.slice();
+const c: number[] = (["b", "a"] as const).filter(() => true);
+const d: string[] = [1].map(n => n > 1 ? 1 : 0);
+"""),
     "keyword_type_argument_recovery": strict_project("""\
 type Bad = string<number>;
 let value: unknown<string>;

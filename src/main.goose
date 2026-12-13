@@ -8058,11 +8058,30 @@ recursive fn mapped_array_element_type(checker: Checker&, source: const u8[:], d
     let mapper = ungroup(expressions, expressions[argument].left);
     let arrow .= expressions[mapper];
     if arrow.kind == ExpressionKind.Leaf { return named_mapper_type(checker, source, expressions, owner, mapper, flat); }
-    if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.right < 0 { return TYPE_UNKNOWN; }
+    if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator || arrow.right < 0 { return TYPE_UNKNOWN; }
     let returned = forwarded_arrow_result(checker, expressions, arrow);
     if returned < 0 { return TYPE_UNKNOWN; }
     let field = ungroup(expressions, returned);
     let access .= expressions[field];
+    if element != TYPE_UNKNOWN && arrow.type_start == arrow.type_end &&
+       (access.kind == ExpressionKind.Binary || access.kind == ExpressionKind.Call ||
+        access.kind == ExpressionKind.Conditional || (flat && access.kind == ExpressionKind.Array)) {
+        for active in checker.array_arrow_stack { if active == mapper { return TYPE_UNKNOWN; } }
+        checker.array_arrow_stack.push(mapper);
+        checker.arrow_scopes.push(ArrowScope { owner: owner, expression: mapper, immediately_called: false,
+            first_parameter: arrow.right, self_name: arrow.alternate,
+            array_context: ArrayCallbackContext { parameters: 3, element: element } });
+        var result = TYPE_UNKNOWN;
+        if access.kind == ExpressionKind.Array {
+            let known, types = array_callback_receiver(checker, source, declarations, expressions, owner, field, limit);
+            if known { result = types; }
+        } else {
+            result = check_expression(checker, source, "", declarations, expressions, owner, field, false);
+        }
+        checker.arrow_scopes.pop();
+        checker.array_arrow_stack.pop();
+        if result != TYPE_UNKNOWN { return result; }
+    }
     if access.kind == ExpressionKind.Call && !access.construct && !access.optional && access.type_arguments == 0 {
         let target = ungroup(expressions, access.left);
         checker.arrow_scopes.push(ArrowScope { owner: owner, expression: mapper, immediately_called: false,
@@ -9750,7 +9769,23 @@ recursive fn enumeration_element(checker: Checker&, source: const u8[:], declara
                 }
             }
             let literal = expressions[ungroup(expressions, input)];
-            if literal.kind == ExpressionKind.Object && literal.left < 0 { return TYPE_UNKNOWN, true, empty; }
+            if literal.kind == ExpressionKind.Object {
+                if literal.left < 0 { return TYPE_UNKNOWN, true, empty; }
+                var member = literal.left;
+                var types = TYPE_NEVER;
+                while member >= 0 {
+                    let property .= expressions[member];
+                    if property.left < 0 || property.alternate >= 0 || spells(source, property.token, "...") ||
+                       object_literal_property(source, expressions, literal.left, object_member_name(source, property.token)) != property.left {
+                        return TYPE_UNKNOWN, false, empty;
+                    }
+                    let field = literal_assignment_field(checker, source, property.left);
+                    if field.array || field.types == TYPE_UNKNOWN { return TYPE_UNKNOWN, false, empty; }
+                    types = union_types(types, field.types);
+                    member = property.right;
+                }
+                return types, false, empty;
+            }
             let known, element = array_callback_receiver(checker, source, declarations, expressions, owner, input, limit);
             if known { return element, false, empty; }
             if string_receiver(checker, source, declarations, expressions, owner, input, limit) { return TYPE_STRING, false, empty; }
@@ -10750,6 +10785,23 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
         if name == "exec" && (checker.libraries & LIB_ES5) != 0 &&
            builtin_instance_receiver(checker, source, declarations, expressions, owner, callee.left, "RegExp") {
             return true, TYPE_STRING;
+        }
+        if name == "of" && (checker.libraries & LIB_ES2015_CORE) != 0 && !expression.spread_arguments &&
+           standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Array") {
+            if expression.type_arguments == 1 {
+                return true, resolve_annotation(checker, source, declarations, checker.type_members,
+                                                expression.type_start, expression.type_end);
+            }
+            var item = expression.right;
+            var element = TYPE_NEVER;
+            while item >= 0 {
+                let argument .= expressions[item];
+                if argument.left < 0 { return true, TYPE_UNKNOWN; }
+                let types = check_expression(checker, source, "", declarations, expressions, owner, argument.left, false);
+                element = union_types(element, types);
+                item = argument.right;
+            }
+            return true, if element == TYPE_NEVER { TYPE_UNKNOWN } else { element };
         }
         if name == "from" && expression.right >= 0 && !expression.spread_arguments &&
            (checker.libraries & LIB_ITERABLE) != 0 &&

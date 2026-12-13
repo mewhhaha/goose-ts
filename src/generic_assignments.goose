@@ -1032,6 +1032,7 @@ struct AssignmentArray {
     array: bool = false,
     frozen: bool = false,
     alias: i64 = -1,
+    literal_elements: i64 = -1,
 }
 
 fn assignment_array_type(checker: Checker&, source: const u8[:], start: i64, end: i64) -> AssignmentArray {
@@ -1168,6 +1169,95 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
+fn earlier_array_literal(source: const u8[:], a: Token, b: Token) -> bool {
+    if a.kind != b.kind { return a.kind == TokenKind.String || (a.kind == TokenKind.Number && b.kind != TokenKind.String); }
+    let left = object_member_name(source, a);
+    let right = object_member_name(source, b);
+    if a.kind == TokenKind.Number && left.len != right.len { return left.len < right.len; }
+    return compare(left, right) < 0;
+}
+
+fn append_array_literals(source: const u8[:], expressions: const Expression[:], index: i64, display: Diagnostics&) -> bool {
+    let origin .= expressions[index];
+    var tokens: Token[>..<] = [];
+    if origin.kind == ExpressionKind.Conditional {
+        for branch in [origin.right, origin.alternate] {
+            let item .= expressions[ungroup(expressions, branch)];
+            if item.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, item.token) { return false; }
+            tokens.push(item.token);
+        }
+    } else {
+        var item = origin.left;
+        while item >= 0 {
+            let token = const_tuple_literal(source, expressions, item);
+            if token.kind == TokenKind.End { return false; }
+            tokens.push(token);
+            item = expressions[item].right;
+        }
+    }
+    sort(tokens) { a, b => earlier_array_literal(source, a, b) }
+    if tokens.len == 0 { return false; }
+    let multiple = !discriminant_literal_equal(source, tokens[0], tokens[tokens.len - 1]);
+    if multiple && literal_type(source, tokens[0]) == TYPE_BOOLEAN { return false; }
+    if multiple { display.text.push('('); }
+    for token, i in tokens {
+        if i > 0 && discriminant_literal_equal(source, tokens[i - 1], token) { continue; }
+        if i > 0 { display.text.append(" | "); }
+        if !append_assignment_literal(source, token, display) {
+            display.text.clear();
+            return false;
+        }
+    }
+    if multiple { display.text.push(')'); }
+    display.text.append("[]");
+    return multiple;
+}
+
+fn array_call_assignment(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> AssignmentArray {
+    let expressions = checker.expressions;
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || call.optional { return AssignmentArray {}; }
+    let callee .= expressions[ungroup(expressions, call.left)];
+    if callee.kind == ExpressionKind.Property {
+        if callee.optional { return AssignmentArray {}; }
+        let name = source[callee.token.start..callee.token.end];
+        if !array_copy_method(name) && name != "map" && name != "flatMap" && name != "flat" &&
+           name != "filter" && name != "split" && name != "keys" && name != "values" &&
+           name != "getOwnPropertyNames" && name != "from" && name != "of" { return AssignmentArray {}; }
+    } else if call.type_arguments != 1 || !spells(source, callee.token, "Array") { return AssignmentArray {}; }
+    let known, types = array_callback_receiver(checker, source, checker.declarations, expressions, owner, index);
+    if !known || types == TYPE_NEVER { return AssignmentArray {}; }
+    var result = AssignmentArray { types: types, array: true };
+    if callee.kind != ExpressionKind.Property || call.type_arguments > 0 { return result; }
+    let name = source[callee.token.start..callee.token.end];
+    if (name == "map" || name == "filter") && call.right >= 0 {
+        let mapper .= expressions[ungroup(expressions, expressions[call.right].left)];
+        if mapper.kind != ExpressionKind.Arrow || mapper.type_start < mapper.type_end { return result; }
+        let returned = forwarded_arrow_result(checker, expressions, mapper);
+        if returned < 0 { return result; }
+        let field = ungroup(expressions, returned);
+        let item .= expressions[field];
+        if name == "filter" {
+            if item.kind != ExpressionKind.Leaf || literal_type(source, item.token) != TYPE_BOOLEAN { return result; }
+            if types == TYPE_UNKNOWN {
+                let array, element = array_callback_receiver(checker, source, checker.declarations, expressions, owner, callee.left);
+                if array { result.types = element; }
+            }
+        } else if item.kind == ExpressionKind.Conditional {
+            result.literal_elements = field;
+            return result;
+        } else {
+            if mapper.right < 0 { return result; }
+            let first .= expressions[mapper.right];
+            if item.kind != ExpressionKind.Leaf || first.binding >= 0 || first.left != first.alternate ||
+               !spells(source, item.token, source[first.token.start..first.token.end]) { return result; }
+        }
+    } else if name != "slice" && name != "toReversed" && name != "toSorted" { return result; }
+    let original, _, frozen = const_literal_source(checker, source, expressions, owner, callee.left);
+    if frozen && expressions[original].kind == ExpressionKind.Array { result.literal_elements = original; }
+    return result;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
@@ -1206,11 +1296,15 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
                         item = checker.expressions[item].right;
                     }
                     supplied = AssignmentArray { types: types, array: true, frozen: true };
+                } else if checker.expressions[array].kind == ExpressionKind.Call {
+                    supplied = array_call_assignment(checker, source, owner, array);
                 } else if initializer >= 0 {
                     let literal = literal_assignment_field(checker, source, initializer);
                     supplied = AssignmentArray { types: literal.types, array: literal.array };
                 }
             }
+        } else if node.kind == ExpressionKind.Call {
+            supplied = array_call_assignment(checker, source, owner, index);
         }
         if !supplied.array || (supplied.types == TYPE_UNKNOWN && tuple < 0) { return false; }
     } else if !target.array || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
@@ -1220,12 +1314,15 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     }
     var frozen_display = Diagnostics {};
     if tuple >= 0 && !append_frozen_tuple(source, checker.expressions, checker.expressions[tuple], frozen_display) { return false; }
+    if supplied.literal_elements >= 0 {
+        distinct_literals = append_array_literals(source, checker.expressions, supplied.literal_elements, frozen_display);
+    }
     seek_diagnostic(checker, source, offset);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
     message.text.append(if immutable { "TS4104: The type '" }
                         else if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
-    if tuple >= 0 { message.text.append(frozen_display.text); }
+    if frozen_display.text.len > 0 { message.text.append(frozen_display.text); }
     else { append_assignment_array(checker, source, message, supplied); }
     message.text.append(if immutable { "' is 'readonly' and cannot be assigned to the mutable type '" }
                         else if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
