@@ -13,6 +13,24 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "union_type_parameter_bounds": strict_project(
+        """\
+function compare<Z, A, B extends Z | A>(a: A, b: B, both: A | Z) {
+    both = b;
+    a = both;
+    a = b;
+    b = a;
+}
+function outer<Base>() {
+    function inner<T extends Base, U, V extends Base | T | U>(base: Base, pair: T | U, value: V) {
+        base = pair;
+        pair = value;
+        base = value;
+    }
+}
+function valid<P, Q extends P, R extends P, S extends Q | R>(p: P, s: S) { p = s; }
+"""
+    ),
     "contextual_generic_elements": strict_project(
         """\
 function invalid<T, U>(): [[T, U]] {

@@ -5260,8 +5260,126 @@ fn check_callback_parameter_source(checker: Checker&, source: const u8[:], path:
     return false;
 }
 
+fn parameter_union(checker: Checker&, source: const u8[:], span: Span) -> bool {
+    if span.start < 0 || span.start >= span.end { return false; }
+    for at in span.start..span.end {
+        let part .= checker.type_members[at];
+        if part.intersection || part.end != at + 1 || assignment_type_parameter(checker, source, at, at + 1) < 0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn append_parameter_union(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) {
+    var parts: i64[>..] = [];
+    for index in span.start..span.end {
+        let token = checker.type_members[index].token;
+        let name = source[token.start..token.end];
+        var at = parts.len;
+        while at > 0 {
+            let previous = checker.type_members[parts[at - 1]].token;
+            if compare(source[previous.start..previous.end], name) <= 0 { break; }
+            at -= 1;
+        }
+        if at > 0 && spells(source, checker.type_members[parts[at - 1]].token, name) { continue; }
+        parts.push(index);
+        var i = parts.len - 1;
+        while i > at { parts[i] = parts[i - 1]; i -= 1; }
+        parts[at] = index;
+    }
+    for part, ordinal in parts {
+        if ordinal > 0 { display.text.append(" | "); }
+        append_token(source, checker.type_members[part].token, display.text);
+    }
+}
+
+// Each source constituent must reach some target constituent. Follow
+// parameter bounds transitively, declining cycles or non-parameter bounds.
+recursive fn unmatched_parameter(checker: Checker&, source: const u8[:], from: Span, to: Span,
+                                 budget: i64&) -> i64, bool {
+    let members = checker.type_members;
+    var mismatch = -1;
+    for i in from.start..from.end {
+        if budget <= 0 { return -1, false; }
+        budget -= 1;
+        let parameter = assignment_type_parameter(checker, source, i, i + 1);
+        var accepted = false;
+        for j in to.start..to.end {
+            if parameter == assignment_type_parameter(checker, source, j, j + 1) { accepted = true; break; }
+        }
+        if accepted { continue; }
+        let bound = Span { start: parameter + 1, end: members[parameter].base_end };
+        if bound.start < bound.end {
+            if !parameter_union(checker, source, bound) { return -1, false; }
+            let other, known = unmatched_parameter(checker, source, bound, to, budget);
+            if !known { return -1, false; }
+            if other < 0 { continue; }
+        }
+        if mismatch < 0 { mismatch = i; }
+        else {
+            let a = members[i].token;
+            let b = members[mismatch].token;
+            if compare(source[a.start..a.end], source[b.start..b.end]) < 0 { mismatch = i; }
+        }
+    }
+    return mismatch, true;
+}
+
+fn check_parameter_union(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                         from: Span, to: Span) -> bool {
+    if !parameter_union(checker, source, to) || !parameter_union(checker, source, from) { return false; }
+    let nodes = checker.type_members;
+    let left = assignment_type_parameter(checker, source, from.start, from.start + 1);
+    let right = assignment_type_parameter(checker, source, to.start, to.start + 1);
+    let single = to.start + 1 == to.end;
+    let bound = Span { start: left + 1, end: nodes[left].base_end };
+    if single && from.start + 1 == from.end && bound.end <= bound.start + 1 && nodes[right].base_end <= right + 2 {
+        return false;
+    }
+    if single && nodes[right].base_end > right + 1 &&
+       !parameter_union(checker, source, Span { start: right + 1, end: nodes[right].base_end }) { return false; }
+    var budget = 64;
+    let miss, known = unmatched_parameter(checker, source, from, to, budget);
+    if !known || miss < 0 { return false; }
+    let expand = !single && from.start + 1 == from.end && bound.start < bound.end;
+    var nested = miss;
+    if expand {
+        let part, complete = unmatched_parameter(checker, source, bound, to, budget);
+        if !complete || part < 0 { return false; }
+        nested = part;
+    }
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    append_parameter_union(checker, source, from, actual);
+    append_parameter_union(checker, source, to, expected);
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    report_named_type_mismatch(message, path, checker.position, actual.text, expected.text);
+    if single {
+        append_parameter_mismatch(message, actual.text, expected.text, "");
+    } else {
+        if expand {
+            message.text.append("  Type '");
+            append_parameter_union(checker, source, bound, message);
+            message.text.append("' is not assignable to type '");
+            message.text.append(expected.text);
+            message.text.append("'.\n");
+        }
+        if (expand && bound.start + 1 < bound.end) || from.start + 1 < from.end {
+            message.text.append(if expand { "    Type '" } else { "  Type '" });
+            append_token(source, nodes[nested].token, message.text);
+            message.text.append("' is not assignable to type '");
+            message.text.append(expected.text);
+            message.text.append("'.\n");
+        }
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          target: i64, first: i64, index: i64, offset: i64) -> bool {
+                          target: i64, first: i64, index: i64, offset: i64, last: i64 = -1) -> bool {
     let token = checker.expressions[index].token;
     if token.kind != TokenKind.Identifier { return false; }
     if checker.saved_facts.len > 0 {
@@ -5269,6 +5387,10 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
         if fact >= 0 && checker.flow_values[fact].kind != FlowValueKind.Assignment { return false; }
     }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if last > first && (target >= 0 || first + 1 < last) &&
+       check_parameter_union(checker, source, path, offset, Span { start: start, end: end },
+                             Span { start: first, end: last }) { return true; }
+    if last > first + 1 { return false; }
     if start == end { return check_callback_parameter_source(checker, source, path, owner, target, first, index, offset); }
     if start < 0 || start + 1 != end { return false; }
     let input .= checker.type_members[start];
@@ -5336,7 +5458,7 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
 // ordinary primitive assignments and preserve the type parameter's name.
 fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, element: bool = false) -> bool {
-    if first < 0 || last != first + 1 || (value < 0 && (actual != TYPE_UNDEFINED || !checker.strict_null_checks)) || actual == TYPE_NEVER ||
+    if first < 0 || last <= first || (value < 0 && (actual != TYPE_UNDEFINED || !checker.strict_null_checks)) || actual == TYPE_NEVER ||
        (checker.generic_start == checker.generic_end && checker.arrow_scopes.len == 0) { return false; }
     let node .= checker.type_members[first];
     // A contextual element of T[] shares its syntax node with the array.
@@ -5346,8 +5468,8 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
     } else { assignment_type_parameter(checker, source, first, last) };
     let index = if value < 0 { -1 } else { ungroup(checker.expressions, value) };
     if index >= 0 && checker.expressions[index].kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN &&
-       check_parameter_source(checker, source, path, owner, parameter, first, index, offset) { return true; }
-    if parameter < 0 { return false; }
+       check_parameter_source(checker, source, path, owner, parameter, first, index, offset, last) { return true; }
+    if parameter < 0 || last != first + 1 { return false; }
     let empty = index >= 0 && checker.expressions[index].kind == ExpressionKind.Object && checker.expressions[index].left < 0;
     let constructed = index >= 0 && checker.expressions[index].kind == ExpressionKind.Call &&
                       checker.expressions[index].construct && checker.expressions[index].type_arguments == 0;
