@@ -481,6 +481,7 @@ struct ValueState {
     array_inference_started: bool = false,
     mapper_result_published: bool = false,
     redeclared_from: i32 = -1,
+    earlier_file_local: i32 = -1,
     namespace_target: i32 = -1,
     circular_import: bool = false,
     references_alias: bool = false,
@@ -817,6 +818,7 @@ enum LocalConflict { None, Block, Duplicate, Parameter, Implementation, Catch }
 
 struct LocalState {
     file_variable: bool = false,
+    merged_module: i32 = -1,
     immediate_write: i64 = -1,
     merged_variable: i32 = -1,
     next_variable: i32 = -1,
@@ -861,6 +863,7 @@ enum FlowValueKind { Assignment, Join, Narrow, Loop, MemberNarrow, MemberWrite }
 struct FlowValue {
     kind: FlowValueKind,
     left: i64,
+    iteration_binding: i32 = -1,
     excluded_literal: i32 = -1,
     included_literal: i32 = -1,
     guarded_key: i32 = -1,
@@ -11577,7 +11580,8 @@ recursive fn bind_expression(checker: Checker&, source: const u8[:], function: c
         if expression.token.kind == TokenKind.Identifier && literal_type(source, expression.token) == TYPE_UNKNOWN {
             let token = expression.token;
             let name = module_export_name(checker, source, token);
-            let local = visible_local(checker, name);
+            var local = visible_local(checker, name);
+            if local >= 0 && checker.local_states[local].merged_module >= 0 { local = -1; }
             if local < 0 || !checker.local_states[local].file_variable || find_parameter(checker, source, function, name) < 0 {
                 checker.local_refs[index] = local;
                 if local >= 0 && checker.binding_iteration_source >= 0 &&
@@ -14204,6 +14208,8 @@ recursive fn flow_type(checker: Checker&, source: const u8[:], declarations: con
             };
             let right = if node.left >= 0 {
                 check_expression(checker, source, "", declarations, expressions, owner, node.left, false)
+            } else if node.iteration_binding >= 0 {
+                infer_local(checker, source, declarations, expressions, owner, node.iteration_binding)
             } else if node.operator == '=' { node.mask }
               else { if left == TYPE_BIGINT { TYPE_BIGINT } else { TYPE_NUMBER } };
             var actual = assignment_result(node.operator, left, right);
@@ -28925,7 +28931,7 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
         check_resource_initializer(checker, source, path, declaration.initializer, state.inferred, resource);
     }
     if declaration.function_scoped {
-        if state.merged_variable >= 0 || state.merged_parameter != -1 {
+        if state.merged_variable >= 0 || state.merged_parameter != -1 || state.merged_module >= 0 {
             check_redeclared_local(checker, source, path, owner, index, name, text);
         }
         if state.shadowed_initializer {
@@ -29619,6 +29625,12 @@ recursive fn narrow_nullish_type(checker: Checker&, source: const u8[:], owner: 
     if flow.kind == FlowValueKind.Join {
         return narrow_nullish_type(checker, source, owner, flow.left, types, remaining - 1) |
                narrow_nullish_type(checker, source, owner, flow.right, types, remaining - 1);
+    }
+    if flow.iteration_binding >= 0 {
+        let target = variable_write_slot(checker, checker.expressions, flow.iteration_binding);
+        if target < 0 { return types; }
+        let assigned = flow_type(checker, source, checker.declarations, checker.expressions, owner, target, value);
+        return if assigned == TYPE_UNKNOWN { types } else { types & assigned };
     }
     if flow.kind == FlowValueKind.Assignment && logical_assignment(flow.operator) && flow.left >= 0 {
         let assigned = logical_assignment_nullish(checker, source, owner, flow.operator, flow.right, flow.left, remaining);
@@ -30867,7 +30879,14 @@ recursive fn prepare_loop(checker: Checker&, source: const u8[:], function: cons
         let head .= checker.statements[statement.for_initializer];
         for slot in head.child..head.alternate {
             if checker.locals[slot].function_scoped && checker.locals[slot].iteration_source == statement.expression {
-                write_flow(checker, slot, FlowFact { assigned: true });
+                let target = variable_write_slot(checker, expressions, slot);
+                if target < 0 { continue; }
+                var fact = FlowFact { assigned: true };
+                if target != slot {
+                    fact.value = checker.flow_values.len;
+                    checker.flow_values.push(FlowValue { kind: FlowValueKind.Assignment, left: -1, iteration_binding: slot as i32 });
+                }
+                write_flow(checker, target, fact);
             }
         }
     }
@@ -31809,11 +31828,7 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
             let binding .= checker.locals[local];
             save_expression_flow(checker, source, function, expressions, binding.initializer);
             if reachable && binding.function_scoped && binding.initializer >= 0 && !checker.local_states[local].shadowed_initializer {
-                let state .= checker.local_states[local];
-                let parameter = state.merged_parameter;
-                let slot = if parameter >= 0 { checker.locals.len + parameter }
-                           else if parameter < -1 { arrow_flow_slot(checker, expressions, -2 - parameter) }
-                           else if state.merged_variable >= 0 { state.merged_variable as i64 } else { local };
+                let slot = variable_write_slot(checker, expressions, local);
                 if slot >= 0 {
                     let value = checker.flow_values.len;
                     checker.flow_values.push(FlowValue { kind: FlowValueKind.Assignment, left: binding.initializer });
@@ -32793,7 +32808,7 @@ recursive fn check_iteration_head(checker: Checker&, source: const u8[:], path: 
         check_strict_identifier(checker, source, path, owner, local.name, true, lexical);
         check_local_await_binding(checker, source, path, owner, local.name);
         let state .= checker.local_states[index];
-        if local.function_scoped && (state.merged_variable >= 0 || state.merged_parameter != -1) {
+        if local.function_scoped && (state.merged_variable >= 0 || state.merged_parameter != -1 || state.merged_module >= 0) {
             check_redeclared_local(checker, source, path, owner, index, local.name, source[local.name.start..local.name.end]);
         }
         if state.conflict == LocalConflict.Block {
@@ -54135,7 +54150,9 @@ fn check_module_variable_redeclaration(checker: Checker&, source: const u8[:], p
         report_namespace_merge_export(checker.diagnostics, path, checker.position, name);
         checker.failed = true;
     }
-    if state.redeclared_from >= 0 {
+    if state.earlier_file_local >= 0 {
+        check_file_redeclaration(checker, source, path, index, state.earlier_file_local, index, false, token, name);
+    } else if state.redeclared_from >= 0 {
         check_redeclared_variable_type(checker, source, path, index, state.redeclared_from, token, name);
     }
     if (conflicts & VARIABLE_BLOCK_CONFLICT) != 0 { export_error(checker, source, path, token.start, name, 2451); }
@@ -54862,6 +54879,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
         }
     }
+    checker.values.resize(declarations.len, ValueState {});
     var file_variable_scope = -1;
     if locals.len > 0 || checker.result_candidates.count > 0 || checker.namespace_qualifiers.len > 0 {
         checker.local_states.resize(locals.len, LocalState {});
@@ -54875,6 +54893,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 declare_function_variables(checker, source, declaration, file_variable_scope, declaration.body);
             }
         }
+        if file_variable_scope >= 0 { merge_file_variables(checker, source); }
         for &declaration, index in declarations {
             let namespace_body = checker.namespace_qualifiers.len > 0 && !declaration.ambient && declaration.namespace_owner >= 0;
             if file_variable_scope >= 0 || declaration.local_start < declaration.local_end || checker.result_candidates.count > 0 || namespace_body {
@@ -54940,7 +54959,6 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var default_exports = 0;
     var default_interface = false;
     var default_expression = false;
-    checker.values.resize(declarations.len, ValueState {});
     checker.arrow_return_types.resize(expressions.len, ArrowReturnType {});
     checker.alias_states.resize(declarations.len, AliasState {});
     var has_module_assignment = false;
@@ -55821,7 +55839,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if parsed.check_diagnostics && declaration.interface_type {
             check_interface_heritage(checker, source, input_path, index);
         }
-        if parsed.check_diagnostics && (checker.values[index].variable_conflicts != 0 || checker.values[index].redeclared_from >= 0) {
+        if parsed.check_diagnostics && (checker.values[index].variable_conflicts != 0 || checker.values[index].redeclared_from >= 0 ||
+                                        checker.values[index].earlier_file_local >= 0) {
             check_module_variable_redeclaration(checker, source, input_path, index);
         } else if parsed.check_diagnostics && !checker.is_module && !checker.javascript && declaration.namespace_owner < 0 &&
                   !declaration.binding_leaf && !declaration.class_member && !declaration.executable_statement &&

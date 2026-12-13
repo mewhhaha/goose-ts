@@ -3889,6 +3889,24 @@ function inferred() {
 }
 function signature(f: (x: number) => string) { var f: (y: string) => string; }
 """),
+    "file_scoped_loop_redeclarations": strict_project("""\
+var key: number;
+for (var key in [1]) {
+    const wrong: string = key;
+    key.toFixed();
+}
+for (var value of [1]) {}
+var value: string;
+var count = 1;
+if (count) { var count = "two"; }
+var label: string | undefined;
+for (var label in {}) label.toUpperCase();
+for (let key in {}) key.toUpperCase();
+function scan() {
+    var item: number | undefined;
+    for (var item of [1]) item.toFixed();
+}
+"""),
     "redeclared_variable_initializers": strict_project("""\
 enum Direction { East, West }
 var object = Direction;

@@ -391,9 +391,59 @@ fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], 
     report_redeclared_variable_type(checker, source, path, token, name, left.types, right.types, before.text, after.text);
 }
 
+// Top-level statements store their var declarations in the local table.
+// Link them to ordinary file declarations before resolving identifier reads.
+fn merge_file_variables(checker: Checker&, source: const u8[:]) {
+    for &declaration, index in checker.declarations {
+        if declaration.namespace_owner >= 0 || declaration.class_member || declaration.executable_statement ||
+           !spells(source, declaration.keyword, "var") { continue; }
+        let name = module_export_name(checker, source, declaration.name);
+        var local = visible_local(checker, name);
+        if local < 0 || !checker.local_states[local].file_variable || checker.local_states[local].merged_module >= 0 { continue; }
+        if checker.locals[local].name.start < declaration.name.start {
+            checker.values[index].earlier_file_local = local as i32;
+        } else {
+            while local >= 0 {
+                checker.local_states[local].merged_module = index as i32;
+                local = checker.local_states[local].next_variable;
+            }
+        }
+    }
+}
+
+fn variable_write_slot(checker: Checker&, expressions: const Expression[:], local: i64) -> i64 {
+    let state .= checker.local_states[local];
+    if state.merged_module >= 0 {
+        let slot = checker.values[state.merged_module].module_flow_slot as i64;
+        return if slot >= 0 && mutable_module_slot(checker, slot) { slot } else { -1 };
+    }
+    let parameter = state.merged_parameter;
+    if parameter >= 0 { return checker.locals.len + parameter; }
+    if parameter < -1 { return arrow_flow_slot(checker, expressions, -2 - parameter); }
+    return if state.merged_variable >= 0 { state.merged_variable as i64 } else { local };
+}
+
+fn check_file_redeclaration(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            local: i64, module: i64, module_first: bool, token: Token, name: const u8[:]) {
+    let span, types, label = local_identity(checker, source, owner, local);
+    let declared, text = declared_variable_primitive(checker, source, module);
+    let nested = VariableIdentity { view: TypeView { syntax: span, owner: owner },
+        initializer: if checker.locals[local].binding_root < 0 { checker.locals[local].initializer } else { -1 },
+        types: types, label: label };
+    let top = VariableIdentity { view: redeclared_type_view(checker, module),
+        initializer: if checker.declarations[module].binding_leaf { -1 } else { checker.declarations[module].initializer },
+        types: declared, label: text };
+    if module_first { compare_variables(checker, source, path, token, name, top, nested); }
+    else { compare_variables(checker, source, path, token, name, nested, top); }
+}
+
 fn check_redeclared_local(checker: Checker&, source: const u8[:], path: const u8[:],
                           owner: i64, index: i64, token: Token, name: const u8[:]) {
     let state .= checker.local_states[index];
+    if state.merged_module >= 0 {
+        check_file_redeclaration(checker, source, path, owner, index, state.merged_module, true, token, name);
+        return;
+    }
     let a, before, first = local_identity(checker, source, owner, state.merged_variable, state.merged_parameter);
     let b, after, second = local_identity(checker, source, owner, index);
     let initial = if state.merged_variable >= 0 && checker.locals[state.merged_variable].binding_root < 0 {
