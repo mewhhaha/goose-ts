@@ -13,6 +13,26 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inherited_member_visibility": strict_project("""\
+class Base<T> { private value!: T; }
+class Other { private value!: number; }
+class Child extends Base<number> {}
+interface Shared extends Base<number>, Child {}
+interface Conflict extends Base<number>, Other {}
+interface Exposed<T> extends Base<T> { value: T; }
+class Family { protected key = 1; }
+interface PublicKey extends Family { key: number; }
+"""),
+    "inherited_member_identity": strict_project("""\
+interface Box<T> { value: T }
+interface StringBox extends Box<string> { value: number }
+interface Both extends Box<string>, Box<number> {}
+interface A { f(x: any): any; same(x: number): string; }
+interface B { f<T>(x: T): T; same(y: number): string; }
+interface Combined extends A {}
+interface Combined extends B {}
+interface Override extends Box<number>, Box<string> { value: never }
+"""),
     "invalid_grouped_parameters": strict_project("""\
 var f = (a, (b, c)) => a + b + c;
 var g = ((x), y) => x + y;

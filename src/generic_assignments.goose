@@ -1095,6 +1095,120 @@ fn inherited_signature_difference(checker: Checker&, source: const u8[:], suppli
     return true;
 }
 
+fn heritage_reference(checker: Checker&, owner: i64, reference: i64) -> TypeView {
+    return TypeView { syntax: Span { start: reference, end: checker.type_members[reference].end }, owner: owner };
+}
+
+fn inherited_view(checker: Checker&, source: const u8[:], owner: i64, property: InheritedProperty,
+                  comparison: IdentityComparison&) -> TypeView, u8, bool {
+    var view = TypeView { syntax: Span { start: 0, end: 0 }, owner: owner };
+    if property.branch >= 0 {
+        let reference = heritage_reference(checker, owner, property.reference);
+        view = bind_type_view(checker, reference, property.branch, comparison.bindings);
+    }
+    if property.class_field {
+        let field .= checker.declarations[property.index];
+        let visibility, _ = member_modifiers(source, field.statement_start, field.name.start);
+        view.syntax = Span { start: field.type_start, end: if field.function_declaration { field.type_start } else { field.type_end } };
+        return view, visibility, scan_spells(source, field.name.end, "?");
+    }
+    let field .= checker.type_members[property.index];
+    view.syntax = Span { start: field.base_end, end: field.end };
+    return view, 0, field.optional;
+}
+
+// Separate base branches must agree on identity, including the declaration
+// that introduced a private or protected member. An explicit override only
+// needs to be assignable to each inherited property.
+fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        name: const u8[:], previous: InheritedProperty, property: InheritedProperty) -> bool {
+    var comparison = IdentityComparison {};
+    let left, access, optional = inherited_view(checker, source, owner, previous, comparison);
+    let right, visibility, accepts_optional = inherited_view(checker, source, owner, property, comparison);
+    var from = TYPE_UNKNOWN;
+    var to = TYPE_UNKNOWN;
+    if previous.branch >= 0 {
+        let hidden = (visibility != 0 || access != 0) && (!previous.class_field || !property.class_field ||
+                      previous.index != property.index);
+        if !hidden && optional == accepts_optional && !distinct_types(checker, source, left, right, comparison, 16) {
+            let a = resolve_type_view(checker, source, left, comparison.bindings);
+            let b = resolve_type_view(checker, source, right, comparison.bindings);
+            from = ambient_primitive_type(source, checker.type_members, a.syntax.start, a.syntax.end);
+            to = ambient_primitive_type(source, checker.type_members, b.syntax.start, b.syntax.end);
+            if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN || from == to { return false; }
+        }
+    } else if visibility == 0 {
+        let a = resolve_type_view(checker, source, left, comparison.bindings);
+        let b = resolve_type_view(checker, source, right, comparison.bindings);
+        from = ambient_primitive_type(source, checker.type_members, a.syntax.start, a.syntax.end);
+        to = ambient_primitive_type(source, checker.type_members, b.syntax.start, b.syntax.end);
+        if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN || assignable(from, to, checker.strict_null_checks) { return false; }
+    }
+    let derived .= checker.declarations[owner];
+    var label = Diagnostics {};
+    append_token(source, derived.name, label.text);
+    var parameter = derived.generic_start;
+    for ordinal in derived.generic_count {
+        label.text.append(if ordinal == 0 { "<" } else { ", " });
+        append_token(source, checker.type_members[parameter].token, label.text);
+        parameter = checker.type_members[parameter].end;
+    }
+    if derived.generic_count > 0 { label.text.push('>'); }
+    var parent = Diagnostics {};
+    var other = Diagnostics {};
+    if !append_assignment_reference(checker, source, heritage_reference(checker, owner, property.reference), parent) { return false; }
+    if previous.branch >= 0 &&
+       !append_assignment_reference(checker, source, heritage_reference(checker, owner, previous.reference), other) { return false; }
+    seek_diagnostic(checker, source, derived.name.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    checker.failed = true;
+    if previous.branch >= 0 {
+        message.text.append("TS2320: Interface '");
+        message.text.append(label.text);
+        message.text.append("' cannot simultaneously extend types '");
+        message.text.append(other.text);
+        message.text.append("' and '");
+        message.text.append(parent.text);
+        message.text.append("'.\n  Named property '");
+        message.text.append(name);
+        message.text.append("' of types '");
+        message.text.append(other.text);
+        message.text.append("' and '");
+        message.text.append(parent.text);
+        message.text.append("' are not identical.\n");
+        return true;
+    }
+    message.text.append("TS2430: Interface '");
+    message.text.append(label.text);
+    message.text.append("' incorrectly extends interface '");
+    message.text.append(parent.text);
+    if visibility == 0 {
+        message.text.append("'.\n  Types of property '");
+        message.text.append(name);
+        message.text.append("' are incompatible.\n    Type '");
+        append_type(message, from);
+        message.text.append("' is not assignable to type '");
+        append_type(message, to);
+    } else {
+        message.text.append("'.\n  Property '");
+        message.text.append(name);
+        if visibility == 1 {
+            message.text.append("' is private in type '");
+            message.text.append(parent.text);
+            message.text.append("' but not in type '");
+            message.text.append(label.text);
+        } else {
+            message.text.append("' is protected but type '");
+            message.text.append(label.text);
+            message.text.append("' is not a class derived from '");
+            message.text.append(parent.text);
+        }
+    }
+    message.text.append("'.\n");
+    return true;
+}
+
 fn check_inherited_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
                             previous: InheritedProperty, index: i64, key: const u8[:]) -> bool {
     let members = checker.type_members;
@@ -1104,14 +1218,14 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
     var from = ambient_primitive_type(source, members, supplied.base_end, supplied.end);
     var to = ambient_primitive_type(source, members, expected.base_end, expected.end);
     var signature = Diagnostics {};
-    if previous.branch < 0 && key.len == 0 && !previous.overloaded && !supplied.optional && !expected.optional &&
+    if key.len == 0 && !previous.overloaded && !supplied.optional && !expected.optional &&
        supplied.base_end < supplied.end && expected.base_end < expected.end &&
        (members[supplied.base_end].kind == TypeSyntaxKind.Function || members[supplied.base_end].kind == TypeSyntaxKind.GenericFunction) &&
        (members[expected.base_end].kind == TypeSyntaxKind.Function || members[expected.base_end].kind == TypeSyntaxKind.GenericFunction) {
         if !inherited_signature_difference(checker, source, supplied, expected, signature) { return false; }
     }
     var nested = -1;
-    if key.len == 0 && previous.branch < 0 && supplied.base_end < supplied.end && expected.base_end < expected.end &&
+    if key.len == 0 && supplied.base_end < supplied.end && expected.base_end < expected.end &&
        members[supplied.base_end].kind == TypeSyntaxKind.Object && members[expected.base_end].kind == TypeSyntaxKind.Object {
         var field = expected.base_end + 1;
         while field < expected.end {
@@ -1135,32 +1249,13 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
     let optional = supplied.optional && !expected.optional;
     if optional && checker.strict_null_checks && !checker.exact_optional_property_types { from |= TYPE_UNDEFINED; }
     let compatible = assignable(from, to, checker.strict_null_checks);
-    if previous.branch >= 0 {
-        if from == to && supplied.optional == expected.optional { return false; }
-    } else if compatible && !optional && signature.text.len == 0 { return false; }
+    if compatible && !optional && signature.text.len == 0 { return false; }
     let derived = checker.declarations[owner].name;
     let parent = checker.declarations[base].name;
     seek_diagnostic(checker, source, derived.start);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
     checker.failed = true;
-    if previous.branch >= 0 {
-        let other = checker.declarations[previous.branch].name;
-        message.text.append("TS2320: Interface '");
-        append_token(source, derived, message.text);
-        message.text.append("' cannot simultaneously extend types '");
-        append_token(source, other, message.text);
-        message.text.append("' and '");
-        append_token(source, parent, message.text);
-        message.text.append("'.\n  Named property '");
-        message.text.append(name);
-        message.text.append("' of types '");
-        append_token(source, other, message.text);
-        message.text.append("' and '");
-        append_token(source, parent, message.text);
-        message.text.append("' are not identical.\n");
-        return true;
-    }
     message.text.append("TS2430: Interface '");
     append_token(source, derived, message.text);
     message.text.append("' incorrectly extends interface '");
