@@ -34461,15 +34461,13 @@ fn check_tuple_index_bounds(checker: Checker&, source: const u8[:], path: const 
     let length = fixed_tuple_length(checker.type_members, tuple);
     if length < 0 { return; }
     if position < length { return; }
-    var display: u8[>..] = [];
+    var display = Diagnostics {};
     let syntax = checker.type_members[annotation];
     if syntax.kind == TypeSyntaxKind.Name {
-        display.append(source[syntax.token.start..syntax.token.end]);
-    } else {
-        if !append_simple_tuple_type(checker, source, tuple, display) { return; }
-    }
+        append_token(source, syntax.token, display.text);
+    } else if !append_tuple_diagnostic(checker, source, tuple, display) { return; }
     seek_diagnostic(checker, source, token.start);
-    report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display, length, position);
+    report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, position);
     checker.failed = true;
 }
 

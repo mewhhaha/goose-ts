@@ -6597,6 +6597,22 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "nested_tuple_bounds": strict_project("""\
+class C {}
+class D {}
+declare const pair: [C, D];
+pair[2];
+declare const fns: [(x: number) => string, (x: number) => number];
+fns[2];
+declare const labeled: [key: string, value?: number];
+labeled[2];
+declare const row: [number | string, [string, number]];
+row[2];
+const [key, [x, y, extra]] = row;
+const [[a, b], c] = [[1]];
+const [[[d]], [[e]]] = [[[]], [[]]];
+const [[f, g]]: number[][] = [[1]];
+"""),
     "destructuring_array_element_writes": strict_project("""\
 declare const values: number[];
 let text: string, count: number, tail: number[];

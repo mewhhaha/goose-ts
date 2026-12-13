@@ -108,7 +108,7 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
                              pattern: i64, input: i64, context: Span) {
     let expressions = checker.expressions;
     if pattern >= 0 && expressions[pattern].kind == ExpressionKind.Array {
-        check_tuple_pattern(checker, source, path, owner, pattern, input, context);
+        check_tuple_pattern(checker, source, path, owner, pattern, input, context, true);
         return;
     }
     if pattern < 0 || expressions[pattern].kind != ExpressionKind.Object { return; }

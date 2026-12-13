@@ -1,5 +1,43 @@
 enum TupleSpread { Unknown, Invalid, Variadic, Array }
 
+recursive fn append_tuple_diagnostic(checker: Checker&, source: const u8[:], tuple: Span,
+                                      display: Diagnostics&, remaining: i64 = 20) -> bool {
+    if remaining <= 0 { return false; }
+    let nodes = checker.type_members;
+    if spells(source, nodes[tuple.start].token, "readonly") { display.text.append("readonly "); }
+    display.text.push('[');
+    var at = tuple.start + 1;
+    while at < tuple.end {
+        let item .= nodes[at];
+        if item.rest || item.end <= at + 1 { return false; }
+        if at > tuple.start + 1 { display.text.append(", "); }
+        let member .= nodes[at + 1];
+        let labeled = item.token.start != member.token.start && item.token.kind == TokenKind.Identifier;
+        if labeled {
+            append_token(source, item.token, display.text);
+            display.text.append(if item.optional { "?: " } else { ": " });
+        }
+        let optional = item.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
+        if !labeled && optional { display.text.push('('); }
+        let span = Span { start: at + 1, end: item.end };
+        if member.kind == TypeSyntaxKind.Tuple && member.base_end == item.end {
+            if !append_tuple_diagnostic(checker, source, span, display, remaining - 1) { return false; }
+            if optional { display.text.append(" | undefined"); }
+        } else if primitive_constraint(source, nodes, span.start, span.end) {
+            let types = resolve_annotation(checker, source, checker.declarations, nodes, span.start, span.end);
+            if types == TYPE_UNKNOWN { return false; }
+            append_type(display, if optional { union_types(types, TYPE_UNDEFINED) } else { types });
+        } else if !append_jsx_prop_annotation(checker, source, checker.declarations, span, optional, display, remaining - 1) {
+            return false;
+        }
+        if !labeled && optional { display.text.push(')'); }
+        if !labeled && item.optional { display.text.push('?'); }
+        at = item.end;
+    }
+    display.text.push(']');
+    return true;
+}
+
 // A tuple assertion on a mutable initializer still fixes the declared length.
 fn asserted_tuple(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> Span, i64 {
     let expressions = checker.expressions;
@@ -21,9 +59,10 @@ fn asserted_tuple(checker: Checker&, source: const u8[:], owner: i64, input: i64
     return Span { start: 0, end: 0 }, -1;
 }
 
-fn binding_tuple_literal(checker: Checker&, source: const u8[:], owner: i64, array: const Expression&,
-                         exact: bool, display: Diagnostics&) -> i64 {
+recursive fn binding_tuple_literal(checker: Checker&, source: const u8[:], owner: i64, array: const Expression&,
+                                   exact: bool, display: Diagnostics&, pattern: i64 = -1) -> i64 {
     let expressions = checker.expressions;
+    var part = if pattern >= 0 { expressions[pattern].left } else { -1 };
     var length = 0;
     var next = array.left;
     display.text.push('[');
@@ -38,8 +77,16 @@ fn binding_tuple_literal(checker: Checker&, source: const u8[:], owner: i64, arr
             let constant = original.kind == ExpressionKind.ConstAssertion;
             let index = ungroup(expressions, if constant { original.left } else { item.left });
             let value .= expressions[index];
-            if value.kind != ExpressionKind.Leaf { return -1; }
-            if nullish_array_alternative(checker, source, owner, index) {
+            if value.kind == ExpressionKind.Array {
+                let nested = if part >= 0 { expressions[part].left } else { -1 };
+                let destructured = nested >= 0 && expressions[nested].kind == ExpressionKind.Array;
+                if !destructured && !constant && !exact { return -1; }
+                if !destructured { display.text.append("readonly "); }
+                if binding_tuple_literal(checker, source, owner, value, exact || constant, display,
+                                         if destructured { nested } else { -1 }) < 0 { return -1; }
+            } else if value.kind != ExpressionKind.Leaf {
+                return -1;
+            } else if nullish_array_alternative(checker, source, owner, index) {
                 append_token(source, value.token, display.text);
             } else if exact || constant {
                 if !append_assignment_literal(source, value.token, display) { return -1; }
@@ -51,6 +98,7 @@ fn binding_tuple_literal(checker: Checker&, source: const u8[:], owner: i64, arr
         }
         length += 1;
         next = item.right;
+        if part >= 0 { part = expressions[part].right; }
     }
     display.text.push(']');
     return length;
@@ -76,17 +124,40 @@ fn check_frozen_tuple_index(checker: Checker&, source: const u8[:], path: const 
     checker.failed = true;
 }
 
-fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                       pattern: i64, input: i64, context: Span) -> i64 {
+recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 pattern: i64, input: i64, context: Span, binding: bool = false,
+                                 exact: bool = false) -> i64 {
     let expressions = checker.expressions;
     let root .= expressions[pattern];
-    if root.left < 0 || input < 0 { return -1; }
+    if root.left < 0 || (input < 0 && context.start >= context.end) { return -1; }
     var annotation = context;
     var frozen = -1;
     if annotation.start == annotation.end {
         let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
         if first < last { annotation = Span { start: first, end: last }; }
         else { annotation, frozen = asserted_tuple(checker, source, owner, input); }
+    }
+    // Assignment patterns already recurse in check_assignment_pattern.
+    // For declarations, project each nested binding from the same slot.
+    if binding {
+        let annotated = annotation.start < annotation.end;
+        let literal = if annotated { -1 } else if frozen >= 0 { frozen } else { ungroup(expressions, input) };
+        var item = if literal >= 0 && expressions[literal].kind == ExpressionKind.Array { expressions[literal].left } else { -1 };
+        var part = root.left;
+        var position = 0;
+        while part >= 0 {
+            let member .= expressions[part];
+            if spells(source, member.token, "...") || (item >= 0 && spells(source, expressions[item].token, "...")) { break; }
+            if member.left >= 0 && expressions[member.left].kind == ExpressionKind.Array {
+                let span = if annotated { indexed_element_annotation(checker, source, annotation.start, annotation.end, position) }
+                           else { Span { start: 0, end: 0 } };
+                let value = if item >= 0 { expressions[item].left } else { -1 };
+                check_tuple_pattern(checker, source, path, owner, member.left, value, span, true, exact || frozen >= 0);
+            }
+            part = member.right;
+            if item >= 0 { item = expressions[item].right; }
+            position += 1;
+        }
     }
     var display = Diagnostics {};
     var length = -1;
@@ -98,13 +169,13 @@ fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
         let head .= checker.type_members[annotation.start];
         if head.kind == TypeSyntaxKind.Name {
             append_token(source, head.token, display.text);
-        } else if !append_simple_tuple_type(checker, source, tuple, display.text) { return -1; }
+        } else if !append_tuple_diagnostic(checker, source, tuple, display) { return -1; }
     } else {
         let index = ungroup(expressions, input);
         let array .= expressions[if frozen >= 0 { frozen } else { index }];
         if array.kind != ExpressionKind.Array { return -1; }
         if frozen >= 0 && expressions[index].kind == ExpressionKind.Leaf { display.text.append("readonly "); }
-        length = binding_tuple_literal(checker, source, owner, array, frozen >= 0, display);
+        length = binding_tuple_literal(checker, source, owner, array, exact || frozen >= 0, display, pattern);
         if length < 0 { return -1; }
     }
     var next = root.left;
