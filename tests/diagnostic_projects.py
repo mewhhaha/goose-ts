@@ -13,6 +13,14 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "contextual_function_assertions": strict_project("""\
+const a = (v => v) as (x: number) => string;
+const b = <(x: number, y?: string) => string>((n, s) => n);
+const c = (function(n) { return n; }) as (x: number) => boolean;
+const d = ((n: number, s) => n) as (x: number) => string;
+const e = (v => v.toFixed()) as (x: number) => string;
+const f = (v => v) as (x: number) => void;
+"""),
     "object_callback_assertion_overlap": strict_project("""\
 interface Formatter { format(n: number): number; }
 const a = { format: n => n.toString() } as Formatter;

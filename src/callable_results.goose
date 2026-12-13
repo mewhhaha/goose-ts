@@ -1169,6 +1169,8 @@ fn check_function_assertion(checker: Checker&, source: const u8[:], path: const 
     let overloads = nodes[span.start].end < span.end;
     var display = Diagnostics {};
     var detail = Diagnostics {};
+    var inferred = false;
+    var context = Span { start: -1, end: -1 };
     if overloads { display.text.append("{ "); }
     var at = span.start;
     while at < span.end {
@@ -1188,11 +1190,14 @@ fn check_function_assertion(checker: Checker&, source: const u8[:], path: const 
         var parameter = -1;
         while next >= 0 {
             let item .= expressions[next];
-            if item.left + 1 != item.alternate || item.rest || item.optional || item.binding >= 0 ||
+            let implicit = item.left == item.alternate;
+            if (implicit && overloads) || (!implicit && item.left + 1 != item.alternate) ||
+               item.rest || item.optional || item.binding >= 0 ||
                item.default_value >= 0 || spells(source, item.token, "this") { return; }
+            inferred = inferred || implicit;
             if formal < signature.parameters.end {
-                let a = primitive_type(source, nodes[item.left].token);
                 let b = primitive_type(source, nodes[formal + 1].token);
+                let a = if implicit { b } else { primitive_type(source, nodes[item.left].token) };
                 if a == TYPE_UNKNOWN || b == TYPE_UNKNOWN { return; }
                 if incompatible < 0 && !assignable(a, b, checker.strict_null_checks) &&
                    !assignable(b, a, checker.strict_null_checks) {
@@ -1209,6 +1214,10 @@ fn check_function_assertion(checker: Checker&, source: const u8[:], path: const 
                       assignable(actual, result, checker.strict_null_checks);
         if incompatible < 0 && required <= count && (actual == TYPE_VOID || overlap) { return; }
         if detail.text.len > 0 { continue; }
+        if inferred && count <= maximum {
+            let view = DeclaredType { file: checker.file_id, syntax: span, owner: checker.declaration_base + owner };
+            context = contextual_declared_signature_callback(checker, view, signature);
+        }
         if count > maximum {
             detail.text.append("  Target signature provides too few arguments. Expected ");
             format(detail.text, count);
@@ -1237,7 +1246,10 @@ fn check_function_assertion(checker: Checker&, source: const u8[:], path: const 
     if detail.text.len == 0 { return; }
     if overloads { display.text.push('}'); }
     var supplied = Diagnostics {};
-    if !append_function_value(checker, source, owner, index, supplied) { return; }
+    if inferred {
+        let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: actual };
+        if !append_jsx_inferred_arrow(checker, source, checker.declarations, expressions, index, attribute, supplied, context) { return; }
+    } else if !append_function_value(checker, source, owner, index, supplied) { return; }
     if named {
         display.text.resize(0);
         append_token(source, nodes[target.start].token, display.text);
