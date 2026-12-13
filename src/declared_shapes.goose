@@ -2497,6 +2497,41 @@ fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64
     return annotation;
 }
 
+// Parameterless methods contribute no contextual parameters. For methods
+// with one required primitive parameter we can compare that parameter to
+// the callback declared on the other branch of the union.
+fn builtin_callback_parameter(checker: Checker&, part: DeclaredType, text: const u8[:], token: Token,
+                              name: const u8[:]) -> u8, bool {
+    let primitive = annotation_member_type(text, token);
+    let object = text[token.start..token.end];
+    if primitive == TYPE_UNKNOWN {
+        if !standard_assignment_object(object) || !standard_type(checker.libraries, object) ||
+           declared_type_origin(checker, part.file, part.syntax.start, object) >= 0 { return TYPE_UNKNOWN, false; }
+    } else if (primitive & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN)) == 0 { return TYPE_UNKNOWN, false; }
+    if name == "hasOwnProperty" || name == "propertyIsEnumerable" || name == "isPrototypeOf" { return TYPE_UNKNOWN, true; }
+    if primitive == TYPE_STRING || object == "String" {
+        if contains_sorted_name("at charAt charCodeAt codePointAt repeat", name) { return TYPE_NUMBER, true; }
+        if contains_sorted_name("anchor fontcolor fontsize link", name) { return TYPE_STRING, true; }
+        if contains_sorted_name("big blink bold fixed italics length small strike sub sup toLowerCase toUpperCase trim trimEnd trimLeft trimRight trimStart", name) {
+            return TYPE_UNKNOWN, false;
+        }
+        return TYPE_UNKNOWN, contains_sorted_name(STRING_MEMBERS, name);
+    }
+    if primitive == TYPE_NUMBER || object == "Number" {
+        return TYPE_UNKNOWN, name == "toString" || name == "toLocaleString" || contains_sorted_name(NUMBER_MEMBERS, name);
+    }
+    if object == "RegExp" {
+        if name == "exec" || name == "test" { return TYPE_STRING, true; }
+        return TYPE_UNKNOWN, name == "compile";
+    }
+    if object == "Date" && name.len >= 3 && name[..3] == "set" && contains_sorted_name(DATE_MEMBERS, name) {
+        if name == "setTime" || name == "setDate" || name == "setUTCDate" || name == "setMilliseconds" ||
+           name == "setUTCMilliseconds" { return TYPE_NUMBER, true; }
+        return TYPE_UNKNOWN, true;
+    }
+    return TYPE_UNKNOWN, false;
+}
+
 recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, name: const u8[:],
                                        remaining: i64 = 12) -> DeclaredType {
     if remaining <= 0 { return DeclaredType {}; }
@@ -2510,15 +2545,25 @@ recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, 
         let nodes = declared_type_members(checker, view.file);
         if nodes[view.syntax.start].end < view.syntax.end {
             var found = DeclaredType {};
+            var constraint = TYPE_UNKNOWN;
+            let union = !nodes[nodes[view.syntax.start].end].intersection;
             var index = view.syntax.start;
             while index < view.syntax.end {
                 let node .= nodes[index];
                 // An explicit any absorbs the other members of an intersection
                 // or union, so there is no signature to contextually type a callback.
                 let part = resolve_declared_type(checker, declared_type_slice(view, index, node.end));
-                if part.file >= 0 && !part.nominal && part.syntax.start + 1 == part.syntax.end &&
-                   spells(declared_type_source(checker, part.file), declared_type_members(checker, part.file)[part.syntax.start].token, "any") {
-                    return DeclaredType {};
+                if part.file >= 0 && !part.nominal && part.syntax.start + 1 == part.syntax.end {
+                    let text = declared_type_source(checker, part.file);
+                    let token = declared_type_members(checker, part.file)[part.syntax.start].token;
+                    if spells(text, token, "any") || (union && spells(text, token, "unknown")) { return DeclaredType {}; }
+                    if union {
+                        let types, competing = builtin_callback_parameter(checker, part, text, token, name);
+                        if competing {
+                            if types == TYPE_UNKNOWN || (constraint != TYPE_UNKNOWN && types != constraint) { return DeclaredType {}; }
+                            constraint = types;
+                        }
+                    }
                 }
                 let child = contextual_declared_member(checker, part, name, remaining - 1);
                 if child.file >= 0 {
@@ -2526,6 +2571,16 @@ recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, 
                     found = child;
                 }
                 index = node.end;
+            }
+            if constraint != TYPE_UNKNOWN && found.file >= 0 {
+                let callable, signature = declared_callable_type(checker, contextual_callback_member(checker, found));
+                let first = signature.parameters.start;
+                if callable.file < 0 || first + 2 != signature.parameters.end { return DeclaredType {}; }
+                let fields = declared_type_members(checker, callable.file);
+                if fields[first].optional || fields[first].rest ||
+                   primitive_type(declared_type_source(checker, callable.file), fields[first + 1].token) != constraint {
+                    return DeclaredType {};
+                }
             }
             return found;
         }
@@ -3076,6 +3131,38 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
     return CallbackArityError {};
 }
 
+// A union can contextualize an arrow when exactly one constituent has a
+// call signature. This does not make the union itself callable.
+fn contextual_callback_member(checker: Checker&, property: DeclaredType) -> DeclaredType {
+    let view = resolve_declared_type(checker, property);
+    if view.file < 0 || view.nominal || view.syntax.start >= view.syntax.end { return property; }
+    let nodes = declared_type_members(checker, view.file);
+    if nodes[view.syntax.start].end >= view.syntax.end { return property; }
+    var chosen = DeclaredType {};
+    var index = view.syntax.start;
+    while index < view.syntax.end {
+        let node .= nodes[index];
+        if node.intersection || node.kind == TypeSyntaxKind.Conditional || node.end <= index || node.end > view.syntax.end {
+            return DeclaredType {};
+        }
+        let part = resolve_declared_type(checker, declared_type_slice(view, index, node.end));
+        index = node.end;
+        if part.file < 0 || part.syntax.start >= part.syntax.end { return DeclaredType {}; }
+        if !part.nominal && part.syntax.start + 1 == part.syntax.end {
+            let text = declared_type_source(checker, part.file);
+            let token = declared_type_members(checker, part.file)[part.syntax.start].token;
+            let name = text[token.start..token.end];
+            if annotation_member_type(text, token) != TYPE_UNKNOWN ||
+               (standard_assignment_object(name) && standard_type(checker.libraries, name) &&
+                declared_type_origin(checker, part.file, part.syntax.start, name) < 0) { continue; }
+        }
+        let signature, ambiguous = declared_call_signature(checker, part, 12, -1);
+        if ambiguous || (signature.file >= 0 && chosen.file >= 0) { return DeclaredType {}; }
+        if signature.file >= 0 { chosen = signature; }
+    }
+    return chosen;
+}
+
 fn check_declared_object_child(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                child: i64, offset: i64, name: const u8[:], object: Span, report: bool, context: Span,
                                array: const ArrayCallbackContext&, callback: Span, imported_object: Span,
@@ -3092,7 +3179,7 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                        else { DeclaredType { file: checker.file_id, syntax: object, owner: checker.declaration_base + owner } };
             let property = contextual_declared_member(checker, view, name);
             if kind == ExpressionKind.Arrow {
-                let callable, signature = declared_callable_type(checker, property);
+                let callable, signature = declared_callable_type(checker, contextual_callback_member(checker, property));
                 let index = ungroup(checker.expressions, child);
                 if callable.file >= 0 {
                     let nodes = declared_type_members(checker, callable.file);

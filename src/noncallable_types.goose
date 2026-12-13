@@ -50,6 +50,7 @@ recursive fn noncallable_arguments(checker: Checker&, source: const u8[:], input
         return -1;
     }
     let name = source[token.start..token.end];
+    if head.kind == TypeSyntaxKind.Name && standard_assignment_annotation(checker, source, view.syntax).len > 0 { return 0; }
     if head.kind == TypeSyntaxKind.Generic && !contains(checker.imports, name) && standard_type(checker.libraries, name) &&
        ((head.arguments == 1 && (name == "Array" || name == "ReadonlyArray" || name == "Readonly" ||
          name == "Required" || name == "Partial")) || (head.arguments == 2 && (name == "Record" || name == "Pick" || name == "Omit"))) {

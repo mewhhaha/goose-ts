@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "union_property_callback_context": strict_project("""\
+type Validate = (text: string, position: number) => boolean;
+interface Rule {
+    validate: RegExp | string | Validate;
+    normalize?: (value: { x: string }) => void;
+}
+type Entry = string | Rule;
+const options: { field: Entry } = {
+    field: {
+        validate: (text, position) => text.length > position,
+        normalize: value => value.x
+    }
+};
+const invalid: Entry = { validate: (value, position) => value.toFixed() };
+const ambiguous: unknown | Rule = { validate: value => true };
+const same: RegExp | { test: (text: string) => boolean } = { test: s => s.toFixed() };
+const conflict: string | { charAt: (text: string) => void } = { charAt: s => s.trim() };
+const noParameters: string | { trim: (text: string) => void } = { trim: s => s.toFixed() };
+"""),
     "non_strict_nullish_destructuring": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
