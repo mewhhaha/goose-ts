@@ -2131,6 +2131,9 @@ fn report_invalid_assignment(message: Diagnostics&, path: const u8[:], position:
     message.text.append(name);
     if code == 2588 { message.text.append("' because it is a constant.\n"); }
     else if code == 2539 { message.text.append("' because it is not a variable.\n"); }
+    else if code == 2628 { message.text.append("' because it is an enum.\n"); }
+    else if code == 2629 { message.text.append("' because it is a class.\n"); }
+    else if code == 2631 { message.text.append("' because it is a namespace.\n"); }
     else if code == 2632 { message.text.append("' because it is an import.\n"); }
     else { message.text.append("' because it is a function.\n"); }
 }

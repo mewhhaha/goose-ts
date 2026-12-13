@@ -6566,6 +6566,44 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "ambient_namespace_statements": strict_project("""\
+declare namespace Outer {
+    while (unknownFlag);
+    if (enabled) { missing(); }
+    enabled();
+    function invalid() { unknownCall(); }
+    export const enabled = true;
+    export var fn = () => false;
+    namespace Inner { return 1; }
+}
+const wrong: number = "bad";
+"""),
+    "namespace_reads_and_writes": strict_project("""\
+var externalNumber: number;
+namespace Outer {
+    externalNumber;
+    var localNumber: number;
+    localNumber;
+    export namespace Inner { export var value = 1; }
+    Inner = { value: 1 };
+}
+Outer = {};
+namespace Types { export interface Shape {} }
+Types = {};
+enum Color { Red }
+Color = 1;
+class Example {}
+Example = 1;
+"""),
+    "ambient_block_signatures": strict_project("""\
+{
+    declare function f() {}
+    export function f() {}
+    declare export function f() {}
+    export declare function g(arg);
+    declare async function h() {}
+}
+"""),
     "block_function_signatures": strict_project("""\
 {
     function foo(arg);

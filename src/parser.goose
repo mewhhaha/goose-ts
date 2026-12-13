@@ -388,6 +388,7 @@ struct LocalTypeAlias {
 struct Statement {
     kind: StatementKind,
     has_function_variables: bool = false,
+    ambient_function: bool = false,
     resource: ResourceKind = ResourceKind.None,
     token: Token,
     jump_label: i64 = -1,
@@ -4041,11 +4042,17 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                 }
             }
         }
+        var declared = spells(source, token, "declare");
+        while spells(source, next, "declare") || spells(source, next, "export") {
+            declared = declared || spells(source, next, "declare");
+            next = scan(source, next.end);
+        }
+        let async_function = spells(source, next, "async") && scan_spells(source, next.end, "function");
         if spells(source, next, "var") || spells(source, next, "let") || spells(source, next, "const") ||
-           spells(source, next, "function") || spells(source, next, "class") {
+           spells(source, next, "function") || spells(source, next, "class") || async_function {
             parser.grammar.push(GrammarIssue { start: token.start, code: 1184 });
-            advance(parser, source);
-            return parse_statement(parser, source, spells(source, token, "declare"));
+            while parser.current.start < next.start { advance(parser, source); }
+            return parse_statement(parser, source, declared);
         }
     }
     if token.kind == TokenKind.Identifier && scan_spells(source, token.end, ":") {
@@ -4167,7 +4174,8 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             name: name, type_start: 0, type_end: 0, initializer: initializer, function_binding: true,
         });
         return add_statement(parser, Statement {
-            kind: StatementKind.Function, token: function.token, expression: initializer, child: binding, alternate: binding + 1,
+            kind: StatementKind.Function, ambient_function: ambient, token: function.token,
+            expression: initializer, child: binding, alternate: binding + 1,
         });
     }
     let decorators = if spells(source, token, "@") { parse_decorators(parser, source) } else { -1 };
@@ -6453,7 +6461,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     }
     // Some declaration bundles preserve a string directive from the original source.
     let ambient_string = parser.declaration_file && first.kind == TokenKind.String;
-    if starts_statement && decorators != -2 && (ambient_string || (!parser.declaration_file && !parser.ambient_namespace)) &&
+    if starts_statement && decorators != -2 && (ambient_string || !parser.declaration_file) &&
        !spells(source, first, "export") && !spells(source, first, "default") && !import_declaration &&
        !declare_modifier && !spells(source, first, "function") && !starts_async &&
        !type_alias && !spells(source, first, "interface") && !spells(source, first, "class") && !abstract_declaration && !quoted_module &&
@@ -6471,7 +6479,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             keyword: first, name: first, type_start: 0, type_end: 0, alias: false,
             exported: false, export_list: false, module_import: false,
             statement_start: statement_start, starts_statement: true, ends_statement: true,
-            initializer: -1, executable_statement: true, body: body,
+            initializer: -1, executable_statement: true, ambient: parser.ambient_namespace, body: body,
             local_start: local_start, local_end: parser.locals.len,
         };
         return statement, body >= 0;

@@ -2050,7 +2050,7 @@ fn index_scoped_members(checker: Checker&, source: const u8[:], parent: i64) {
         let child .= checker.declarations[index];
         let current = index;
         index = if child.namespace_declaration { child.namespace_end } else { index + 1 };
-        if child.class_member || child.export_list || child.module_import { continue; }
+        if child.class_member || child.export_list || child.module_import || child.executable_statement { continue; }
         let name = child.name;
         let key = ScopedMemberName { owner: parent, name: source[name.start..name.end] };
         var members .= get_or_insert(checker.scoped_members, key, ScopedMembers {});
@@ -2101,7 +2101,7 @@ recursive fn own_namespace_member(checker: Checker&, source: const u8[:], parent
                 }
             }
         }
-        if visible && !namespace_only && !child.class_member && !child.export_list && !child.module_import &&
+        if visible && !namespace_only && !child.class_member && !child.export_list && !child.module_import && !child.executable_statement &&
            (if type_member { child.alias || child.class_declaration || child.enum_declaration } else { !child.alias }) &&
            spells(source, child.name, name) { return index; }
         index += 1;
@@ -27333,7 +27333,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                 check_early_class_or_enum(checker, source, path, owner, scoped, token);
             }
             if member.function_declaration || member.class_declaration { return TYPE_UNKNOWN; }
-            if report && member.namespace_owner == namespace_owner && !declarations[owner].function_declaration &&
+            if report && (member.namespace_owner == namespace_owner ||
+               (!member.exported && spells(source, member.keyword, "let"))) && !declarations[owner].function_declaration &&
                !member.ambient && !member.binding_leaf && runs_in_current_flow(checker, -1) &&
                (spells(source, member.keyword, "var") || spells(source, member.keyword, "let") || spells(source, member.keyword, "const")) {
                 let slot = checker.values[scoped].module_flow_slot as i64;
@@ -27464,7 +27465,11 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         let assigned = module_slot >= 0 && checker.saved_facts[index].slot == module_slot &&
                        checker.saved_facts[index].fact.assigned;
         let field = declarations[owner].class_member && !declarations[owner].static_block;
-        let unassigned = !asserted && !declaration.ambient && !deferred && !assigned && (!field || checker.is_module) &&
+        // A namespace captures outer variables. Only private uninitialized
+        // let bindings of an external module require assignment across it.
+        let captured = namespace_owner >= 0 && (!checker.is_module || declaration.exported ||
+                       declaration.initializer >= 0 || !spells(source, declaration.keyword, "let"));
+        let unassigned = !captured && !asserted && !declaration.ambient && !deferred && !assigned && (!field || checker.is_module) &&
                          (before_declaration || (declaration.initializer < 0 && declaration.assignment_assertion < 0)) &&
                          !declaration.class_declaration && !declaration.binding_leaf &&
                          (checker.is_module || !spells(source, declaration.keyword, "var") ||
@@ -30208,6 +30213,10 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
     }
     let index = flow_value_binding(checker, source, declarations[owner], name);
     if index < 0 && contains(checker.imports, name) { return TYPE_UNKNOWN, 2632; }
+    if index < 0 && checker.namespace_declarations.count > 0 {
+        let space = lexical_namespace_member(checker, source, name, false, true);
+        if space >= 0 { return TYPE_UNKNOWN, if instantiated_namespace(checker, source, space) { 2631 } else { 2708 }; }
+    }
     if index < 0 && name == "undefined" { return TYPE_UNKNOWN, 2539; }
     if (index < 0 || (!checker.is_module && declarations[index].namespace_owner < 0)) &&
        standard_global_function(checker.libraries, name) {
@@ -30220,6 +30229,8 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
     if index < 0 { return TYPE_UNKNOWN, 2304; }
     let declaration = declarations[index];
     if declaration.function_declaration { return TYPE_UNKNOWN, 2630; }
+    if declaration.class_declaration { return TYPE_UNKNOWN, 2629; }
+    if declaration.enum_declaration { return TYPE_UNKNOWN, 2628; }
     if declaration.resource != ResourceKind.None || spells(source, declaration.keyword, "const") { return TYPE_UNKNOWN, 2588; }
     let annotation = checker.values[index].annotation;
     if annotation != TYPE_UNKNOWN { return annotation, 0; }
@@ -31506,6 +31517,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         } else if code == 2540 || code == 2542 {
             report_readonly_property(checker.diagnostics, path, checker.position, code == 2542,
                                      object_member_name(source, property_key));
+        } else if code == 2708 {
+            report_namespace_as_value(checker.diagnostics, path, checker.position, source[token.start..token.end]);
         } else if code == 2304 {
             let name = source[token.start..token.end];
             if !standard_value(checker.libraries, name) && type_only_name(checker, source, owner, name) {
@@ -33826,7 +33839,7 @@ fn block_overload_compatible(checker: Checker&, source: const u8[:], signature: 
 fn check_block_signatures(checker: Checker&, source: const u8[:], path: const u8[:], statement: const Statement&) {
     let expressions = checker.expressions;
     let implementation .= expressions[statement.expression];
-    if implementation.body < 0 {
+    if implementation.body < 0 && !statement.ambient_function {
         let name = expressions[implementation.alternate].token;
         let next = statement.next;
         if next >= 0 && checker.statements[next].kind == StatementKind.Function &&
@@ -33986,7 +33999,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             } else { Span { start: declarations[owner].type_start, end: declarations[owner].type_end } };
             generator_return = generator_channels(checker, source, annotation).returned;
         }
-        if report && declarations[owner].executable_statement && !arrow {
+        if report && declarations[owner].executable_statement && !declarations[owner].ambient && !arrow {
             seek_diagnostic(checker, source, statement.token.start);
             report_return_outside_function(checker.diagnostics, path, checker.position);
             checker.failed = true;
@@ -34111,6 +34124,10 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         }
     } else if statement.kind == StatementKind.Block {
         var next = statement.child;
+        if report && next >= 0 && declarations[owner].executable_statement && declarations[owner].ambient &&
+           checker.arrow_scopes.len == 0 {
+            grammar_error_at(checker, source, path, checker.statements[next].token.start, 1036);
+        }
         while next >= 0 {
             let child = check_statement(checker, source, path, declarations, expressions, owner, next, report);
             include_return_types(flow, child);
@@ -39696,6 +39713,11 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
         parser.error_start = -1;
         var declaration = parsed;
         declaration.namespace_owner = namespace_index;
+        if declaration.executable_statement && declaration.ambient && !parser.declaration_file &&
+           !contains(ambient_statements, namespace_index) {
+            parser.grammar.push(GrammarIssue { start: offset, code: 1036 });
+            insert(ambient_statements, namespace_index, true);
+        }
         if declaration.class_declaration && declaration.decorators >= 0 { declaration.local_start = decorator_locals; }
         if namespace_index >= 0 && declaration.default_export {
             let named = declaration.class_declaration || declaration.function_declaration || declaration.interface_type;
@@ -56622,6 +56644,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             checker.values[index].annotation = resolve_annotation(checker, source, declarations, type_members,
                                                                  annotation_start, end);
+            if declaration.ambient && start == end && declaration.initializer >= 0 && spells(source, declaration.keyword, "const") {
+                let value .= expressions[declaration.initializer];
+                if value.kind == ExpressionKind.Leaf {
+                    checker.values[index].annotation = literal_type(source, value.token);
+                } else if value.kind == ExpressionKind.Unary && spells(source, value.token, "-") {
+                    checker.values[index].annotation = literal_type(source, expressions[value.left].token);
+                } else if value.kind == ExpressionKind.Template && value.right < 0 {
+                    checker.values[index].annotation = TYPE_STRING;
+                }
+            }
             if !declaration.function_declaration && !declaration.alias && checker.values[index].annotation == TYPE_UNKNOWN {
                 checker.values[index].annotation_unknown = annotation_is_unknown(checker, source, Span { start: start, end: end });
             }
@@ -56986,8 +57018,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     for index in declarations.len {
         let declaration .= declarations[index];
         if declaration.class_declaration { checker.this_class = index; }
-        if !declaration.ambient && (declaration.function_declaration ||
-           (!prepare_module && (declaration.executable_statement || declaration.static_block))) {
+        if (declaration.function_declaration && declaration.body >= 0) ||
+           (declaration.executable_statement && (!prepare_module || declaration.ambient)) ||
+           (!prepare_module && !declaration.ambient && declaration.static_block) {
             checker.type_owner = index;
             prepare_statement(checker, source, declaration, expressions, declaration.body, true);
             restore_flow(checker, 0);
@@ -57787,6 +57820,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             checker.failed = true;
         }
         if !declaration.function_declaration { check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end); }
+        if declaration.ambient && declaration.function_declaration && declaration.body >= 0 {
+            check_statement(checker, source, input_path, declarations, expressions, index, declaration.body, true);
+        }
         if declaration.alias || declaration.ambient { continue; }
         if declaration.function_declaration {
             let flow = checker.values[index].flow;
