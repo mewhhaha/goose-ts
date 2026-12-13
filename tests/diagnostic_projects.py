@@ -13,6 +13,19 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "typed_array_element_and_buffer_compatibility": strict_project("""\
+let bytes = new Uint8Array(4);
+bytes = new Int8Array(4);
+const shared = new Uint8Array(new SharedArrayBuffer(4));
+bytes = shared;
+bytes = shared.slice();
+declare const generic: Uint8Array;
+const fixed: Uint8Array<ArrayBuffer> = generic;
+const wrong: Int16Array = generic;
+const ints: BigInt64Array = generic;
+new DataView(generic);
+new DataView(bytes.buffer);
+"""),
     "typed_array_buffer_and_missing_array_members": strict_project("""\
 declare const input: Uint8Array;
 declare function accept(values: number[]): void;

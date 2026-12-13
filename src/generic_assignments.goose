@@ -1620,17 +1620,151 @@ fn array_call_assignment(checker: Checker&, source: const u8[:], owner: i64, ind
     return result;
 }
 
+fn typed_array_buffer(checker: Checker&, source: const u8[:], view: TypedArraySource) -> const u8[:] {
+    if view.buffer.start < view.buffer.end { return source[view.buffer.start..view.buffer.end]; }
+    if view.allocated || (checker.libraries & LIB_SHARED_MEMORY) == 0 { return "ArrayBuffer"; }
+    return "ArrayBufferLike";
+}
+
 fn append_typed_array_type(checker: Checker&, source: const u8[:], display: Diagnostics&, view: TypedArraySource) {
     display.text.append(source[view.name.start..view.name.end]);
     display.text.push('<');
-    if view.buffer.start < view.buffer.end {
-        display.text.append(source[view.buffer.start..view.buffer.end]);
-    } else if view.allocated || (checker.libraries & LIB_SHARED_MEMORY) == 0 {
-        display.text.append("ArrayBuffer");
-    } else {
-        display.text.append("ArrayBufferLike");
-    }
+    display.text.append(typed_array_buffer(checker, source, view));
     display.text.push('>');
+}
+
+fn append_tag_difference(message: Diagnostics&, from: const u8[:], to: const u8[:], indent: i64,
+                         method: const u8[:] = "") {
+    for _ in indent { message.text.append("  "); }
+    if method.len == 0 {
+        message.text.append("Types of property '[Symbol.toStringTag]' are incompatible.\n");
+    } else {
+        message.text.append("The types returned by '");
+        message.text.append(method);
+        message.text.append("(...)[Symbol.toStringTag]' are incompatible between these types.\n");
+    }
+    for _ in indent { message.text.append("  "); }
+    message.text.append("  Type '\"");
+    message.text.append(from);
+    message.text.append("\"' is not assignable to type '\"");
+    message.text.append(to);
+    message.text.append("\"'.\n");
+}
+
+fn append_buffer_difference(checker: Checker&, supplied: const u8[:], expected: const u8[:], property: bool) {
+    let message = checker.diagnostics;
+    var depth = 1;
+    if property {
+        message.text.append("  Types of property 'buffer' are incompatible.\n");
+        depth += 1;
+    }
+    if supplied == "ArrayBufferLike" {
+        for _ in depth { message.text.append("  "); }
+        message.text.append("Type 'ArrayBufferLike' is not assignable to type '");
+        message.text.append(expected);
+        message.text.append("'.\n");
+        depth += 1;
+    }
+    let shared = expected == "SharedArrayBuffer";
+    let other = if shared { "ArrayBuffer" } else { "SharedArrayBuffer" };
+    for _ in depth { message.text.append("  "); }
+    message.text.append("Type '");
+    message.text.append(other);
+    if (checker.libraries & (if shared { LIB_GROWABLE_BUFFER } else { LIB_RESIZABLE_BUFFER })) != 0 {
+        message.text.append("' is missing the following properties from type '");
+        message.text.append(expected);
+        message.text.append(if shared { "': growable, grow\n" } else { "': resizable, resize, detached, transfer, transferToFixedLength\n" });
+    } else {
+        message.text.append("' is not assignable to type '");
+        message.text.append(expected);
+        message.text.append("'.\n");
+        append_tag_difference(message, other, expected, depth + 1);
+    }
+}
+
+fn append_array_element_difference(message: Diagnostics&, supplied: const u8[:], expected: const u8[:], bigint: bool) {
+    // The first incompatible member depends on the order of the target's library declarations.
+    if bigint {
+        message.text.append("  Types of property 'every' are incompatible.\n");
+        message.text.append("    Type '(predicate: (value: bigint, index: number, array: ");
+        message.text.append(supplied);
+        message.text.append(") => boolean, thisArg?: any) => boolean' is not assignable to type '(predicate: (value: number, index: number, array: ");
+        message.text.append(expected);
+        message.text.append(") => unknown, thisArg?: any) => boolean'.\n");
+        message.text.append("      Types of parameters 'predicate' and 'predicate' are incompatible.\n");
+        message.text.append("        Types of parameters 'value' and 'value' are incompatible.\n");
+        message.text.append("          Type 'bigint' is not assignable to type 'number'.\n");
+    } else {
+        message.text.append("  The types returned by 'entries()' are incompatible between these types.\n");
+        message.text.append("    Type 'ArrayIterator<[number, number]>' is not assignable to type 'ArrayIterator<[number, bigint]>'.\n");
+        message.text.append("      Type '[number, number]' is not assignable to type '[number, bigint]'.\n");
+        message.text.append("        Type at position 1 in source is not compatible with type at position 1 in target.\n");
+        message.text.append("          Type 'number' is not assignable to type 'bigint'.\n");
+    }
+}
+
+fn check_data_view_buffer(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, value: i64) {
+    var view = TypedArraySource {};
+    if (checker.libraries & LIB_SYMBOL) == 0 ||
+       typed_array_receiver(checker, source, checker.expressions, owner, value, view) == TYPE_UNKNOWN ||
+       view.name.start == view.name.end { return; }
+    var supplied = Diagnostics {};
+    append_typed_array_type(checker, source, supplied, view);
+    let shared = (checker.libraries & LIB_SHARED_MEMORY) != 0;
+    let target = if shared { "ArrayBufferLike & { BYTES_PER_ELEMENT?: undefined; }" }
+                 else { "ArrayBuffer & { BYTES_PER_ELEMENT?: undefined; }" };
+    report_assignment_difference(checker, source, path, expression_start(checker.expressions, value), supplied.text, target, true);
+    let message = checker.diagnostics;
+    message.text.append("  Type '");
+    message.text.append(supplied.text);
+    if shared {
+        message.text.append("' is not assignable to type 'SharedArrayBuffer & { BYTES_PER_ELEMENT?: undefined; }'.\n");
+        message.text.append("    Type '");
+        message.text.append(supplied.text);
+        if (checker.libraries & LIB_GROWABLE_BUFFER) != 0 {
+            message.text.append("' is missing the following properties from type 'SharedArrayBuffer': growable, maxByteLength, grow\n");
+            return;
+        }
+        message.text.append("' is not assignable to type 'SharedArrayBuffer'.\n");
+        append_tag_difference(message, source[view.name.start..view.name.end], "SharedArrayBuffer", 3, "slice");
+    } else {
+        message.text.append("' is not assignable to type 'ArrayBuffer'.\n");
+        append_tag_difference(message, source[view.name.start..view.name.end], "ArrayBuffer", 2);
+    }
+}
+
+fn check_typed_array_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            target: TypedArraySource, value: i64, offset: i64, argument: bool) -> bool {
+    var actual = TypedArraySource {};
+    let element = typed_array_receiver(checker, source, checker.expressions, owner, value, actual);
+    if element == TYPE_UNKNOWN || actual.name.start == actual.name.end { return false; }
+    let from = source[actual.name.start..actual.name.end];
+    let to = source[target.name.start..target.name.end];
+    let buffer = typed_array_buffer(checker, source, actual);
+    let wanted = typed_array_buffer(checker, source, target);
+    if (wanted != "ArrayBuffer" && wanted != "SharedArrayBuffer" && wanted != "ArrayBufferLike") ||
+       (buffer != "ArrayBuffer" && buffer != "SharedArrayBuffer" && buffer != "ArrayBufferLike") { return false; }
+    let incompatible = wanted != buffer && wanted != "ArrayBufferLike";
+    if !incompatible && (from == to || (checker.libraries & LIB_SYMBOL) == 0) { return false; }
+    var supplied = Diagnostics {};
+    var expected = Diagnostics {};
+    append_typed_array_type(checker, source, supplied, actual);
+    append_typed_array_type(checker, source, expected, target);
+    // ts-rust includes the byte encoding methods in ES2026. TS 7 loads them in ESNext.
+    if to == "Uint8Array" && from != to && ((checker.libraries & LIB_UINT8_ENCODING) != 0 ||
+       (!checker.typescript && (checker.libraries & LIB_JSON_CONTEXT) != 0)) {
+        return missing_library_members(checker, source, path, offset, supplied.text, expected.text,
+                                       "toBase64 setFromBase64 toHex setFromHex");
+    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
+    if incompatible {
+        append_buffer_difference(checker, buffer, wanted, from != to);
+    } else if element != typed_array_element(to) {
+        append_array_element_difference(checker.diagnostics, supplied.text, expected.text, element == TYPE_BIGINT);
+    } else {
+        append_tag_difference(checker.diagnostics, from, to, 1, if wanted == "ArrayBuffer" { "" } else { "filter" });
+    }
+    return true;
 }
 
 fn check_typed_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -1645,6 +1779,12 @@ fn check_typed_array_assignment(checker: Checker&, source: const u8[:], path: co
     // In addition to the readonly members, typed arrays lack five mutating methods.
     let names = if target.frozen { "concat [Symbol.unscopables] flatMap flat toSpliced" }
                 else { "pop push concat shift splice unshift [Symbol.unscopables] flatMap flat toSpliced" };
+    return missing_library_members(checker, source, path, offset, supplied.text, expected.text, names);
+}
+
+fn missing_library_members(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                           supplied: const u8[:], expected: const u8[:], names: const u8[:],
+                           nested: bool = false) -> bool {
     var missing: Span[5] = default<Span[5]>();
     var count = 0;
     var start = 0;
@@ -1660,9 +1800,9 @@ fn check_typed_array_assignment(checker: Checker&, source: const u8[:], path: co
         start = end + 1;
     }
     let shown = if count > missing.len { 4 } else { count };
-    seek_diagnostic(checker, source, offset);
-    report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, expected.text,
-                                       names, missing[..shown], count - shown);
+    if !nested { seek_diagnostic(checker, source, offset); }
+    report_missing_required_properties(checker.diagnostics, path, checker.position, supplied, expected,
+                                       names, missing[..shown], count - shown, nested);
     checker.failed = true;
     return true;
 }
@@ -1672,6 +1812,10 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
     let target = assignment_array_type(checker, source, context.start, context.end);
     if target.types == TYPE_UNKNOWN {
+        var view = TypedArraySource {};
+        if actual == TYPE_UNKNOWN && typed_array_descriptor(checker, source, context, view) {
+            return check_typed_array_target(checker, source, path, owner, view, value, offset, argument);
+        }
         return actual == TYPE_UNKNOWN && check_class_assignment(checker, source, path, owner, context, value, offset, argument);
     }
     var supplied = AssignmentArray { types: actual };

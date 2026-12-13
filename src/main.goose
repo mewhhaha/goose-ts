@@ -3259,6 +3259,51 @@ struct TypedArraySource {
     allocated: bool = false,
 }
 
+fn typed_array_descriptor(checker: Checker&, source: const u8[:], span: Span,
+                          result: TypedArraySource&) -> bool {
+    if span.start >= span.end { return false; }
+    let head .= checker.type_members[span.start];
+    if head.end != span.end || head.base_end != head.end || head.keyof || head.intersection ||
+       (head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic) ||
+       typed_array_element(source[head.token.start..head.token.end]) == TYPE_UNKNOWN ||
+       !unshadowed_standard_type(checker, source, head.token) { return false; }
+    if !result.allocated && head.arguments > 0 {
+        if head.arguments != 1 || span.end != span.start + 2 { return false; }
+        let buffer .= checker.type_members[span.start + 1];
+        if buffer.kind != TypeSyntaxKind.Name || buffer.base_end != buffer.end { return false; }
+        result.buffer = Span { start: buffer.token.start, end: buffer.token.end };
+    }
+    result.name = Span { start: head.token.start, end: head.token.end };
+    return true;
+}
+
+fn typed_array_buffer_argument(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                               owner: i64, input: i64) -> Span {
+    var index = ungroup(expressions, input);
+    loop {
+        let value .= expressions[index];
+        if value.construct {
+            let callee = ungroup(expressions, value.left);
+            let token = expressions[callee].token;
+            if spells(source, token, "SharedArrayBuffer") &&
+               standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee, "SharedArrayBuffer") {
+                return Span { start: token.start, end: token.end };
+            }
+            break;
+        }
+        let first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if first < last {
+            let token = checker.type_members[first].token;
+            if first + 1 == last && (spells(source, token, "SharedArrayBuffer") || spells(source, token, "ArrayBufferLike")) &&
+               unshadowed_standard_type(checker, source, token) { return Span { start: token.start, end: token.end }; }
+            break;
+        }
+        if initial < 0 || expression_start(expressions, initial) >= value.token.start { break; }
+        index = ungroup(expressions, initial);
+    }
+    return Span { start: 0, end: 0 };
+}
+
 fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                         owner: i64, receiver: i64, result: TypedArraySource? = null) -> u8 {
     var index = ungroup(expressions, receiver);
@@ -3269,16 +3314,7 @@ fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: con
             let element = typed_array_annotation(checker, source, Span { start: first, end: last });
             if result && element != TYPE_UNKNOWN {
                 let span = contextual_type_span(checker, source, first, last);
-                let head .= checker.type_members[span.start];
-                if head.end == span.end && typed_array_element(source[head.token.start..head.token.end]) == element &&
-                   (result.allocated || head.arguments == 0 || (span.end == span.start + 2 &&
-                    checker.type_members[span.start + 1].kind == TypeSyntaxKind.Name)) {
-                    result.name = Span { start: head.token.start, end: head.token.end };
-                    if !result.allocated && head.arguments == 1 {
-                        let token = checker.type_members[span.start + 1].token;
-                        result.buffer = Span { start: token.start, end: token.end };
-                    }
-                }
+                typed_array_descriptor(checker, source, span, result);
             }
             return element;
         }
@@ -3287,8 +3323,11 @@ fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: con
             continue;
         }
         if value.kind == ExpressionKind.Leaf {
-            if initializer >= 0 && expression_start(expressions, initializer) < value.token.start {
-                index = ungroup(expressions, initializer);
+            let initial = if initializer >= 0 { initializer } else {
+                prior_variable_initializer(checker, source, expressions, owner, index, value.token.start, false)
+            };
+            if initial >= 0 && expression_start(expressions, initial) < value.token.start {
+                index = ungroup(expressions, initial);
                 continue;
             }
             let parameter = arrow_parameter(checker, source, expressions, owner, source[value.token.start..value.token.end]);
@@ -3321,7 +3360,10 @@ fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: con
             if result && element != TYPE_UNKNOWN {
                 let token = expressions[constructor].token;
                 result.name = Span { start: token.start, end: token.end };
-                result.allocated = true;
+                if !result.allocated && value.construct && value.right >= 0 && !value.spread_arguments {
+                    result.buffer = typed_array_buffer_argument(checker, source, expressions, owner, expressions[value.right].left);
+                }
+                result.allocated = result.buffer.start == result.buffer.end;
             }
             return element;
         }
@@ -18242,6 +18284,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                           standard_value(checker.libraries, name) {
                     handled_callee = true;
                     builtin_map = name == "Map";
+                } else if report && imported == null && call.construct && name == "DataView" &&
+                          call.right >= 0 && call.alternate <= 3 && !call.spread_arguments && call.type_arguments == 0 &&
+                          standard_value(checker.libraries, name) && !global_binding(checker, name).has_value {
+                    check_data_view_buffer(checker, source, path, owner, expressions[call.right].left);
                 } else if imported == null && call.construct && name == "Promise" &&
                           standard_value(checker.libraries, name) && !global_binding(checker, name).has_value {
                     handled_callee = true;
@@ -28975,6 +29021,14 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             let standard = standard_assignment_source(checker, source, owner, target_index);
             annotation_error = check_standard_object_target(checker, source, path, owner, standard, statement.expression,
                                                             assigned, target_expression.token.start, false);
+            if !annotation_error && assigned == TYPE_UNKNOWN && standard.len == 0 {
+                var view = TypedArraySource {};
+                if typed_array_receiver(checker, source, expressions, owner, target_index, view) != TYPE_UNKNOWN &&
+                   view.name.start < view.name.end {
+                    annotation_error = check_typed_array_target(checker, source, path, owner, view, statement.expression,
+                                                               target_expression.token.start, false);
+                }
+            }
         } else if assigned == TYPE_UNKNOWN && start == end && target != TYPE_UNKNOWN && statement.expression >= 0 {
             annotation_error = check_nonprimitive_source(checker, source, path, owner, statement.expression,
                 target_expression.token.start, Span { start: start, end: end }, target, false);

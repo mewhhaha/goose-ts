@@ -47,6 +47,9 @@ let LIB_MAP_GROUP_BY: i64 = 1 << 42;
 let LIB_JSON_CONTEXT: i64 = 1 << 43;
 let LIB_ITERATOR_HELPERS: i64 = 1 << 44;
 let LIB_ARRAY_INCLUDES: i64 = 1 << 45;
+let LIB_RESIZABLE_BUFFER: i64 = 1 << 46;
+let LIB_GROWABLE_BUFFER: i64 = 1 << 47;
+let LIB_UINT8_ENCODING: i64 = 1 << 48;
 let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
 let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
@@ -61,9 +64,10 @@ let LIB_ES2020: i64 = LIB_ES2019 | LIB_BIGINT | LIB_PROMISE_SETTLED | LIB_INTL_2
 let LIB_ES2021: i64 = LIB_ES2020 | LIB_AGGREGATE_ERROR | LIB_INTL_2021 | LIB_WEAK_REFS | LIB_STRING_REPLACE_ALL;
 let LIB_ES2022: i64 = LIB_ES2021 | LIB_ERROR_OPTIONS | LIB_ARRAY_AT | LIB_INTL_2022 | LIB_REGEXP_INDICES | LIB_STRING_AT;
 let LIB_MODERN: i64 = LIB_ES2022 | LIB_ARRAY_COPY | LIB_INTL_2023;
-let LIB_ES2024: i64 = LIB_MODERN | LIB_PROMISE_RESOLVERS | LIB_STRING_WELL_FORMED | LIB_OBJECT_GROUP_BY | LIB_MAP_GROUP_BY;
+let LIB_ES2024: i64 = LIB_MODERN | LIB_PROMISE_RESOLVERS | LIB_STRING_WELL_FORMED | LIB_OBJECT_GROUP_BY | LIB_MAP_GROUP_BY |
+                      LIB_RESIZABLE_BUFFER | LIB_GROWABLE_BUFFER;
 let LIB_ES2025: i64 = LIB_ES2024 | LIB_INTL_2025 | LIB_FLOAT16 | LIB_ITERATOR_HELPERS;
-let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT;
+let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT | LIB_UINT8_ENCODING;
 
 fn library_for_target(year: i64) -> i64 {
     if year == 9999 { return LIB_ESNEXT; }
@@ -112,8 +116,9 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2020.bigint" { return LIB_BIGINT | LIB_INTL_2020 | LIB_INTL_2018; }
     if name == "es2020.promise" { return LIB_PROMISE_SETTLED; }
     if name == "es2017.object" { return LIB_OBJECT_ENUMERATION; }
-    if name == "es2017.sharedmemory" || name == "es2020.sharedmemory" ||
-       name == "es2024.sharedmemory" || name == "esnext.sharedmemory" { return LIB_SHARED_MEMORY; }
+    if name == "es2017.sharedmemory" || name == "es2020.sharedmemory" { return LIB_SHARED_MEMORY; }
+    if name == "es2024.sharedmemory" || name == "esnext.sharedmemory" { return LIB_SHARED_MEMORY | LIB_GROWABLE_BUFFER; }
+    if name == "es2024.arraybuffer" { return LIB_RESIZABLE_BUFFER; }
     if name == "es2025.float16" { return LIB_FLOAT16; }
     if name == "es2025.iterator" { return LIB_ITERATOR_HELPERS | LIB_ITERABLE; }
     if name == "es2019.array" { return LIB_ARRAY_FLAT; }
@@ -133,6 +138,7 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2024.object" { return LIB_OBJECT_GROUP_BY; }
     if name == "es2024.collection" { return LIB_MAP_GROUP_BY; }
     if name == "es2026.json" { return LIB_JSON_CONTEXT; }
+    if name == "esnext.uint8array" || name == "es2026.uint8array" { return LIB_UINT8_ENCODING; }
     if name == "esnext" { return LIB_ESNEXT; }
     if name == "es6" { return LIB_ES2015; }
     if name == "es5" { return LIB_ES5; }
