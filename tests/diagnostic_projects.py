@@ -6566,6 +6566,20 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "generic_library_to_primitive": strict_project("""\
+const set: number = new Set(["a", "b"]);
+const map: string = new Map([["one", 1]]);
+const weak: string = new WeakSet<object>();
+const typed: number = new Map<string, boolean>();
+const direct: number = Promise.resolve(1);
+const nested: string = Promise.resolve(Promise.resolve({ id: 1 }));
+declare function take(value: number): void;
+take(Promise.reject("failed"));
+async function contextual(): Promise<number> { return new Promise(resolve => resolve(1)); }
+async function unwrapped(): Promise<number> { return Promise.resolve(1); }
+function synchronous(p: Promise<string>): string { return p; }
+function shadowed(Set: any) { const ok: number = new Set(); }
+"""),
     "annotated_arrow_results": strict_project("""\
 const record = (): number => ({ cost: 1 });
 const list = (): number => { return ["test"]; };

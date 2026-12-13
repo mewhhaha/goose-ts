@@ -28078,7 +28078,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 checker.local_classes[body.alternate].name.start
             } else { expression_start(expressions, returned) };
             let annotation_error = report && result.start < result.end &&
-                check_annotated_assignment(checker, source, path, owner, result.start, result.end, returned, actual, offset);
+                check_annotated_assignment(checker, source, path, owner, result.start, result.end,
+                    returned_assignment_input(checker, source, owner, returned, expression.async_function), actual, offset);
             if !annotation_error && actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, offset);
                 report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
@@ -33894,9 +33895,11 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 else { checker.values[owner].flow.returns_value };
                 if required { grammar_error_at(checker, source, path, statement.token.start, 7030); }
             }
-            let annotation_error = (!generator || checked == TYPE_NULL || checked == TYPE_UNDEFINED) &&
+            let async_return = if arrow { checker.arrow_scopes[checker.arrow_scopes.len - 1].async_function } else { declarations[owner].async_function };
+            let annotation_error = result.start < result.end && (!generator || checked == TYPE_NULL || checked == TYPE_UNDEFINED) &&
                 check_annotated_assignment(checker, source, path, owner,
-                result.start, result.end, statement.expression, checked, statement.token.start);
+                result.start, result.end, returned_assignment_input(checker, source, owner, statement.expression, async_return),
+                checked, statement.token.start);
             if !annotation_error && expected != TYPE_UNKNOWN && checked != TYPE_UNKNOWN && !assignable(checked, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, statement.token.start);
                 report_type_mismatch(checker.diagnostics, path, checker.position, checked, expected);

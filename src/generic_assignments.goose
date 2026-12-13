@@ -2704,6 +2704,172 @@ fn append_structural_source(checker: Checker&, source: const u8[:], owner: i64, 
     return true;
 }
 
+fn append_map_entry_types(checker: Checker&, source: const u8[:], input: i64, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    let array .= expressions[ungroup(expressions, input)];
+    if array.kind != ExpressionKind.Array { return false; }
+    var entry = array.left;
+    if entry < 0 { display.text.append("unknown, unknown"); return true; }
+    var keys = TYPE_UNKNOWN;
+    var values = TYPE_UNKNOWN;
+    while entry >= 0 {
+        let member .= expressions[entry];
+        if member.left < 0 || spells(source, member.token, "...") { return false; }
+        let pair .= expressions[ungroup(expressions, member.left)];
+        if pair.kind != ExpressionKind.Array || pair.left < 0 { return false; }
+        let key .= expressions[pair.left];
+        if key.left < 0 || key.right < 0 || spells(source, key.token, "...") { return false; }
+        let value .= expressions[key.right];
+        if value.left < 0 || value.right >= 0 || spells(source, value.token, "...") { return false; }
+        let a = literal_assignment_field(checker, source, key.left);
+        let b = literal_assignment_field(checker, source, value.left);
+        if a.array || b.array || a.types == TYPE_UNKNOWN || b.types == TYPE_UNKNOWN { return false; }
+        keys |= a.types;
+        values |= b.types;
+        entry = member.right;
+    }
+    append_type(display, keys);
+    display.text.append(", ");
+    append_type(display, values);
+    return true;
+}
+
+fn resolved_promise_input(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64 {
+    let expressions = checker.expressions;
+    var index = input;
+    while index >= 0 {
+        let node .= expressions[ungroup(expressions, index)];
+        if node.kind != ExpressionKind.Call || node.construct || node.spread_arguments || node.type_arguments != 0 ||
+           node.alternate != 1 || node.right < 0 { break; }
+        let callee .= expressions[ungroup(expressions, node.left)];
+        if callee.kind != ExpressionKind.Property || !spells(source, callee.token, "resolve") ||
+           !standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Promise") { break; }
+        index = expressions[node.right].left;
+    }
+    return index;
+}
+
+fn returned_assignment_input(checker: Checker&, source: const u8[:], owner: i64, input: i64, async_function: bool) -> i64 {
+    if !async_function || input < 0 { return input; }
+    let value = resolved_promise_input(checker, source, owner, input);
+    if value < 0 { return -1; }
+    let promise, _ = promise_callback_receiver(checker, source, checker.declarations, checker.expressions, owner, value);
+    return if promise { -1 } else { value };
+}
+
+fn library_instance_input(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span) -> i64, u8 {
+    if annotation.start < annotation.end { return -1, TYPE_UNKNOWN; }
+    let expressions = checker.expressions;
+    var index = input;
+    if expressions[index].kind == ExpressionKind.Leaf {
+        index = prior_const_initializer(checker, source, expressions, owner, index, expressions[index].token.start);
+        if index < 0 { return -1, TYPE_UNKNOWN; }
+    }
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || call.spread_arguments { return -1, TYPE_UNKNOWN; }
+    if call.type_arguments == 0 {
+        let callee .= expressions[ungroup(expressions, call.left)];
+        if !call.construct && callee.kind == ExpressionKind.Property &&
+           (spells(source, callee.token, "resolve") || spells(source, callee.token, "reject")) {
+            let _, types = promise_callback_receiver(checker, source, checker.declarations, expressions, owner, index);
+            return index, types;
+        }
+        if call.construct && spells(source, callee.token, "Set") {
+            let _, types = inferred_set_element(checker, source, expressions, owner, index, source.len, false);
+            return index, types;
+        }
+    }
+    return index, TYPE_UNKNOWN;
+}
+
+fn resolved_argument_name(checker: Checker&, source: const u8[:], owner: i64, index: i64, types: u8) -> const u8[:] {
+    let expressions = checker.expressions;
+    if index < 0 || expressions[index].construct || types != TYPE_UNKNOWN { return ""; }
+    let resolved = resolved_promise_input(checker, source, owner, index);
+    if resolved < 0 || resolved == index { return ""; }
+    let arg = ungroup(expressions, resolved);
+    if expressions[arg].construct { return standard_assignment_source(checker, source, owner, arg); }
+    let token = expressions[arg].token;
+    if expressions[arg].kind != ExpressionKind.Leaf || token.kind != TokenKind.Identifier { return ""; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, arg);
+    if start < end {
+        if !signature_atom(checker, Span { start: start, end: end }) { return ""; }
+        let name = checker.type_members[start].token;
+        return source[name.start..name.end];
+    }
+    let key = source[token.start..token.end];
+    if local_reference(checker, arg) >= 0 || contains(checker.symbols, key) || contains(checker.imports, key) ||
+       standard_value(checker.libraries, key) || global_binding(checker, key).has_value ||
+       arrow_parameter(checker, source, expressions, owner, key) >= 0 ||
+       find_parameter(checker, source, checker.declarations[owner], key) >= 0 { return ""; }
+    return "any";
+}
+
+fn append_library_instance(checker: Checker&, source: const u8[:], owner: i64, index: i64, annotation: Span,
+                           types: u8, resolved_name: const u8[:], display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    if annotation.start < annotation.end {
+        let head .= checker.type_members[annotation.start];
+        if head.kind != TypeSyntaxKind.Generic || head.end != annotation.end || head.base_end != head.end || head.keyof { return false; }
+        let name = source[head.token.start..head.token.end];
+        if (name != "Map" && name != "Set" && name != "WeakMap" && name != "WeakSet" && name != "Promise") ||
+           !standard_type(checker.libraries, name) || contains(checker.imports, name) || contains(checker.aliases, name) ||
+           local_type_alias(checker, name, head.token.start) >= 0 { return false; }
+        return append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display);
+    }
+    if index < 0 { return false; }
+    let call .= expressions[index];
+    let callee .= expressions[ungroup(expressions, call.left)];
+    let method = source[callee.token.start..callee.token.end];
+    let name = if call.construct { method } else { "Promise" };
+    if call.construct {
+        if (name != "Map" && name != "Set" && name != "WeakMap" && name != "WeakSet" && name != "Promise") ||
+           !standard_static_receiver(checker, source, checker.declarations, expressions, owner, call.left, name) { return false; }
+    } else if callee.kind != ExpressionKind.Property || (method != "resolve" && method != "reject") ||
+              !standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Promise") { return false; }
+    display.text.append(name);
+    display.text.push('<');
+    if call.type_arguments > 0 {
+        if call.type_arguments != (if name == "Map" || name == "WeakMap" { 2 } else { 1 }) { return false; }
+        for ordinal in call.type_arguments {
+            if ordinal != 0 { display.text.append(", "); }
+            let arg = explicit_call_type_argument(checker.type_members, call, ordinal);
+            if !append_signature_atom(checker, source, arg, display) &&
+               !append_jsx_prop_annotation(checker, source, checker.declarations, arg, false, display) { return false; }
+        }
+    } else if !call.construct {
+        let resolved = resolved_promise_input(checker, source, owner, index);
+        let arg = if resolved >= 0 && resolved != index { ungroup(expressions, resolved) } else { -1 };
+        if arg >= 0 && method == "resolve" && expressions[arg].kind == ExpressionKind.ConstAssertion {
+            if !append_assignment_literal(source, expressions[expressions[arg].left].token, display) { return false; }
+        } else if types != TYPE_UNKNOWN { append_type(display, types); }
+        else if arg < 0 { return false; }
+        else if resolved_name.len > 0 { display.text.append(resolved_name); }
+        else if !append_collection_source(checker, source, arg, display) { return false; }
+    } else if name == "Promise" { display.text.append("unknown"); }
+    else if call.right < 0 {
+        if name == "Map" { display.text.append("any, any"); }
+        else if name == "WeakMap" { display.text.append("WeakKey, any"); }
+        else if name == "WeakSet" { display.text.append("WeakKey"); }
+        else { display.text.append("unknown"); }
+    } else {
+        if expressions[call.right].left < 0 { return false; }
+        let arg .= expressions[ungroup(expressions, expressions[call.right].left)];
+        let empty = arg.kind == ExpressionKind.Array && arg.left < 0;
+        let absent = arg.kind == ExpressionKind.Leaf && (literal_type(source, arg.token) & TYPE_NULLISH) != 0;
+        if name == "Set" || name == "WeakSet" {
+            if empty { display.text.append(if checker.strict_null_checks { "never" } else { "any" }); }
+            else if absent { display.text.append(if name == "Set" { "unknown" } else { "WeakKey" }); }
+            else if types != TYPE_UNKNOWN { append_type(display, types); }
+            else { return false; }
+        } else if name == "WeakMap" && (empty || absent) { display.text.append("WeakKey, any"); }
+        else if name == "Map" && absent { display.text.append("unknown, unknown"); }
+        else if name != "Map" || !append_map_entry_types(checker, source, expressions[call.right].left, display) { return false; }
+    }
+    display.text.push('>');
+    return true;
+}
+
 fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              value: i64, offset: i64, target: Span, inferred: u8, argument: bool) -> bool {
     var types = inferred;
@@ -2726,6 +2892,8 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     var annotation = Span { start: 0, end: 0 };
     let standard = assignment_source_annotation(checker, source, owner, input, annotation);
     let expression .= checker.expressions[input];
+    let instance, element = library_instance_input(checker, source, owner, input, annotation);
+    let resolved_name = resolved_argument_name(checker, source, owner, instance, element);
     var supplied = Diagnostics {};
     if standard.len > 0 { supplied.text.append(standard); }
     else if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.RegExp {
@@ -2740,7 +2908,10 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     }
     else if !append_collection_source(checker, source, input, supplied) {
         supplied.text.clear();
-        if !append_structural_source(checker, source, owner, input, annotation, supplied) { return false; }
+        if !append_structural_source(checker, source, owner, input, annotation, supplied) {
+            supplied.text.clear();
+            if !append_library_instance(checker, source, owner, instance, annotation, element, resolved_name, supplied) { return false; }
+        }
     }
     var expected = Diagnostics {};
     if symbol { expected.text.append("symbol"); }
