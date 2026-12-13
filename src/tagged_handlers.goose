@@ -329,6 +329,48 @@ fn apply_tagged_handlers(checker: Checker&, source: const u8[:], expressions: co
     }
 }
 
+fn stage_union_arm(checker: Checker&, first: i32, container: DelegationContainer, count: i64) -> DeclaredType {
+    var next = first;
+    var selected = DeclaredType {};
+    while next >= 0 && next < checker.container_argument_rules.len {
+        let rule .= checker.container_argument_rules[next];
+        next = rule.previous;
+        if !rule.curried || rule.container != container || count < rule.minimum ||
+           (rule.maximum >= 0 && count > rule.maximum) { continue; }
+        if selected.file >= 0 || rule.added_owner < 0 { return DeclaredType {}; }
+        let file = declaration_source_index(checker, rule.added_owner);
+        selected = DeclaredType { file: file, owner: rule.added_owner, syntax: rule.added_arm };
+    }
+    return selected;
+}
+
+fn apply_added_handler(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                       call: const Expression&, signature: TaggedHandler, added: DeclaredType) {
+    if added.file < 0 || call.construct || call.optional || call.spread_arguments || call.type_arguments != 0 ||
+       call.alternate < signature.minimum || call.alternate > signature.maximum { return; }
+    let tag = checker.published_sources[signature.discriminator.start..signature.discriminator.end];
+    let key = declared_member(checker, added, tag, -1, 12);
+    if key.optional || key.annotation.file < 0 { return; }
+    let literal = resolve_declared_type(checker, key.annotation);
+    if literal.file < 0 || literal.syntax.end != literal.syntax.start + 1 { return; }
+    let token = declared_type_members(checker, literal.file)[literal.syntax.start].token;
+    if token.kind != TokenKind.String { return; }
+    let name = object_member_name(declared_type_source(checker, literal.file), token);
+    let cases = pipeline_argument(expressions, call, 0);
+    if cases < 0 || expressions[cases].kind != ExpressionKind.Object { return; }
+    let handler = object_literal_property(source, expressions, expressions[cases].left, name);
+    if handler < 0 { return; }
+    let arrow = ungroup(expressions, handler);
+    if expressions[arrow].kind != ExpressionKind.Arrow { return; }
+    // Two arms sharing a tag cannot be narrowed to just the new one.
+    if contains(checker.tagged_handler_inputs, arrow) {
+        remove(checker.tagged_handler_inputs, arrow);
+        return;
+    }
+    let context = remember_declared_type(checker, added);
+    insert(checker.tagged_handler_inputs, arrow, ArrayCallbackContext { parameters: 1, declared_element: context });
+}
+
 fn prepare_tagged_stage(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
                         call: const Expression&, receiver: i64) {
     var arg = call.right;
@@ -344,6 +386,8 @@ fn prepare_tagged_stage(checker: Checker&, source: const u8[:], expressions: con
                 let mask = get(checker.pipe_arities, signature.container.origin);
                 if mask == null || (mask & ((1 as i64) << call.alternate)) == 0 { return; }
                 var preceding = call.right;
+                var added = DeclaredType {};
+                var forwarded = true;
                 while preceding != arg {
                     let index = ungroup(expressions, expressions[preceding].left);
                     let step .= expressions[index];
@@ -354,10 +398,18 @@ fn prepare_tagged_stage(checker: Checker&, source: const u8[:], expressions: con
                         input: ContainerArgumentSource { container: signature.container, position: -2 }, known: true };
                     let result = infer_container_call(checker, source, expressions, owner, index, fn_value.container_rule,
                         signature.container, marker, true, bare, checker.container_argument_rules, 8);
-                    if result != marker { return; }
+                    if result != marker {
+                        let arm = if bare { DeclaredType {} } else {
+                            stage_union_arm(checker, fn_value.container_rule, signature.container, step.alternate)
+                        };
+                        if arm.file < 0 { forwarded = false; }
+                        else if added.file >= 0 { return; }
+                        added = arm;
+                    }
                     preceding = expressions[preceding].right;
                 }
-                apply_tagged_handlers(checker, source, expressions, owner, stage, signature, receiver, 0);
+                if forwarded { apply_tagged_handlers(checker, source, expressions, owner, stage, signature, receiver, 0); }
+                apply_added_handler(checker, source, expressions, stage, signature, added);
                 return;
             }
         }

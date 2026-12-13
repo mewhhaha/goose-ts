@@ -13,6 +13,38 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "tagged_handlers_after_union_stage": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"types":[],"strict":true,"target":"es2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Pipeable {
+    pipe<S, A, B>(this: S, first: (self: S) => A, second: (a: A) => B): B;
+}
+export interface Job<out A, out E> extends Pipeable {
+    [Symbol.iterator](): Generator<never, A, unknown>;
+    readonly error: E;
+}
+export declare const recover: {
+    <E, Cases extends { [K in Extract<E, { kind: string }>["kind"]]?: (error: Extract<E, { kind: K }>) => number }>(cases: Cases): <A>(job: Job<A, E>) => Job<A, never>;
+};
+export interface Timeout { readonly kind: "expired"; readonly elapsed: number; }
+export declare const limit: {
+    (ms: number): <A, E>(self: Job<A, E>) => Job<A, E | Timeout>;
+    <A, E>(self: Job<A, E>, ms: number): Job<A, E | Timeout>;
+};
+export declare function load(): Job<true, {kind: "missing"; path: string}>;
+""",
+            "main.ts": """\
+import { load, limit, recover } from "./api";
+load().pipe(limit(20), recover({
+    missing: e => { const wrong: number = e.path; return 0; },
+    expired: e => { const wrong: string = e.elapsed; return 0; }
+}));
+""",
+        },
+    ),
     "array_insertions": strict_project("""\
 const numbers: number[] = [];
 numbers.push(1, "bad", false);

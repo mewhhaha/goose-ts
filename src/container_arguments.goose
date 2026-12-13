@@ -24,6 +24,8 @@ struct ContainerArgumentRule {
     curried: bool = false,
     unknown: bool = false,
     self_origin: i64 = -1,
+    added_arm: Span = Span { start: 0, end: 0 },
+    added_owner: i64 = -1,
 }
 
 fn publish_container_arguments(program: Program&, checker: Checker&, source: const u8[:], owner: i64, member: ModuleExport&) {
@@ -306,6 +308,29 @@ fn publish_container_signature(program: Program&, checker: Checker&, source: con
         if signature_atom(checker, arg.syntax) && spells(source, head.token, "never") {
             if !validate_first { record_container_rule(program, member, rule); }
             continue;
+        }
+        // A stage may preserve its input and introduce a concrete union arm.
+        // Keep the declaration's syntax for tagged handlers. A projection
+        // expecting a single forwarded argument cannot represent that union.
+        if curried && !validate_first && rule.self_origin == carrier && head.end == arg.syntax.start + 1 &&
+           head.end < arg.syntax.end && type_parameter_index(source, nodes, nested.generics,
+               Span { start: arg.syntax.start, end: head.end }) >= 0 {
+            let other .= nodes[head.end];
+            let added = Span { start: head.end, end: arg.syntax.end };
+            if other.end == added.end && !other.intersection && !other.keyof &&
+               (other.kind == TypeSyntaxKind.Qualified || other.kind == TypeSyntaxKind.Name) &&
+               type_parameter_index(source, nodes, outer.generics, added) < 0 &&
+               type_parameter_index(source, nodes, nested.generics, added) < 0 {
+                let input = generic_argument_source(checker, source, owner, nested, head.token, false, true);
+                if input.container == container && input.position == -2 {
+                    rule.first_input = input;
+                    rule.added_owner = checker.declaration_base + owner;
+                    rule.added_arm = added;
+                    rule.unknown = true;
+                    record_container_rule(program, member, rule);
+                    continue;
+                }
+            }
         }
         if is_value || arg.syntax.end - arg.syntax.start > 2 { continue; }
         var ok = true;
