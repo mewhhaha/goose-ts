@@ -22351,7 +22351,17 @@ fn check_own_this_property(checker: Checker&, source: const u8[:], path: const u
             if member.static_member && name == key { static_match = true; }
             continue;
         }
-        if key == name { return; }
+        if key == name {
+            if !field.function_declaration && checker.class_key_scope == checker.arrow_scopes.len &&
+               !scan_spells(source, member.name.end, "?") {
+                let later = member.name.start > token.start;
+                let uninitialized = !member.function_declaration && member.initializer < 0 && member.assignment_assertion < 0;
+                if uninitialized || (later && (!static || !member.function_declaration || member.accessor != 0)) {
+                    report_early_field(checker, source, path, token, name);
+                }
+            }
+            return;
+        }
         let distance = property_spelling_distance(name, key, best);
         if distance < best { best = distance; selected = member.name; }
     }
@@ -23169,6 +23179,10 @@ fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: con
     }
     let parameter = assignment_type_parameter(checker, source, first, last);
     if parameter >= 0 && checker.type_members[parameter].base_end == parameter + 1 { return true; }
+    return invalid_key_annotation(checker, source, first, last);
+}
+
+fn invalid_key_annotation(checker: Checker&, source: const u8[:], first: i64, last: i64) -> bool {
     var at = first;
     while at < last {
         let part .= checker.type_members[at];
@@ -23177,8 +23191,28 @@ fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: con
            part.kind == TypeSyntaxKind.Function || (part.base_end < part.end && part.base_end > at &&
            checker.type_members[part.base_end].kind == TypeSyntaxKind.ArraySuffix) { return true; }
         if part.kind == TypeSyntaxKind.Name && (spells(source, part.token, "unknown") ||
-           spells(source, part.token, "object") || spells(source, part.token, "boolean")) { return true; }
+           spells(source, part.token, "object") || spells(source, part.token, "boolean") ||
+           (checker.strict_null_checks && (spells(source, part.token, "undefined") || spells(source, part.token, "null")))) {
+            return true;
+        }
         at = part.end;
+    }
+    return false;
+}
+
+fn invalid_this_key(checker: Checker&, source: const u8[:], property: Token, static: bool,
+                    members: const Declaration[:]) -> bool {
+    for &member in members {
+        if member.static_member != static || member.static_block || member.computed_key >= 0 ||
+           object_member_name(source, member.name) != source[property.start..property.end] { continue; }
+        if member.function_declaration && member.accessor == 0 { return true; }
+        if checker.strict_null_checks && scan_spells(source, member.name.end, "?") { return true; }
+        if member.type_start < member.type_end {
+            return invalid_key_annotation(checker, source, member.type_start, member.type_end);
+        }
+        if member.initializer < 0 { return false; }
+        let value .= checker.expressions[ungroup(checker.expressions, member.initializer)];
+        return value.kind == ExpressionKind.Leaf && literal_type(source, value.token) == TYPE_BOOLEAN;
     }
     return false;
 }
@@ -23193,11 +23227,19 @@ fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:],
     checker.computed_key_depth -= 1;
     checker.class_key_scope = enclosing;
     let operand .= expressions[ungroup(expressions, key)];
-    let receiver = class_key && operand.kind == ExpressionKind.Leaf && spells(source, operand.token, "this");
-    if report && field && operand.kind == ExpressionKind.Property {
+    var receiver = class_key && operand.kind == ExpressionKind.Leaf && spells(source, operand.token, "this");
+    if report && class_key && operand.kind == ExpressionKind.Property {
         let base .= expressions[ungroup(expressions, operand.left)];
         if base.kind == ExpressionKind.Leaf && spells(source, base.token, "this") {
-            grammar_error_at(checker, source, path, token.start, 1166);
+            if field { grammar_error_at(checker, source, path, token.start, 1166); }
+            let frame = checker.local_receiver;
+            if frame.class >= 0 && frame.member >= 0 {
+                receiver = invalid_this_key(checker, source, operand.token, checker.local_classes[frame.member].static_member,
+                                            local_class_members(checker, frame.class));
+            } else if checker.class_key_member >= 0 {
+                receiver = invalid_this_key(checker, source, operand.token, declarations[checker.class_key_member].static_member,
+                                            declarations[owner + 1..owner + 1 + declarations[owner].class_member_count]);
+            }
         }
     }
     if report && (receiver || invalid_computed_key(checker, source, expressions, owner, key, types)) {
@@ -28156,7 +28198,7 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
     let enum_error = check_enum_initializer_type(checker, source, path, expressions, owner, name,
         Span { start: declaration.type_start, end: declaration.type_end }, declaration.initializer, state.annotation);
     let annotation_error = !enum_error && check_annotated_assignment(checker, source, path, owner, declaration.type_start,
-        declaration.type_end, declaration.initializer, state.inferred, name.start);
+        declaration.type_end, declaration.initializer, state.inferred, name.start, !declaration.mutable);
     if !enum_error && !annotation_error && state.annotation != TYPE_UNKNOWN && state.inferred != TYPE_UNKNOWN &&
        !assignable(state.inferred, state.annotation, checker.strict_null_checks) {
         seek_diagnostic(checker, source, name.start);
@@ -31145,6 +31187,17 @@ fn report_early_field(checker: Checker&, source: const u8[:], path: const u8[:],
 
 fn check_field_initialization(checker: Checker&, source: const u8[:], path: const u8[:],
                               expressions: const Expression[:], field: const Declaration&, members: const Declaration[:]) {
+    if field.assignment_assertion >= 0 {
+        if field.initializer < 0 && field.type_start < field.type_end &&
+           (field.static_member || field.ambient || field.abstract_start >= 0) {
+            seek_diagnostic(checker, source, field.assignment_assertion);
+            report_assignment_assertion(checker.diagnostics, path, checker.position, 1255);
+            checker.failed = true;
+        } else {
+            check_assignment_assertion(checker, source, path, field.name, field.assignment_assertion,
+                                       field.initializer, field.type_start < field.type_end, false);
+        }
+    }
     if field.function_declaration || field.static_block || field.initializer >= 0 ||
        field.computed_key >= 0 || field.name.kind != TokenKind.Identifier { return; }
     let name = object_member_name(source, field.name);
@@ -31172,7 +31225,8 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
         return;
     }
     if !checker.strict_property_initialization || field.static_member || field.ambient ||
-       field.abstract_start >= 0 || field.assignment_assertion >= 0 { return; }
+       field.abstract_start >= 0 || field.assignment_assertion >= 0 ||
+       checker.type_members[field.type_start].invalid_unique { return; }
     let suffix = scan(source, field.name.end);
     if spells(source, suffix, "?") { return; }
     let annotation = contextual_type_span(checker, source, field.type_start, field.type_end);
@@ -54057,7 +54111,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             continue;
         }
         let members = type_members[declaration.type_start..declaration.type_end];
-        if declaration.assignment_assertion >= 0 &&
+        if !declaration.class_member && declaration.assignment_assertion >= 0 &&
            (declaration.resource == ResourceKind.None || declaration.initializer >= 0) {
             check_assignment_assertion(checker, source, input_path, declaration.name, declaration.assignment_assertion,
                                        declaration.initializer, members.len > 0,
@@ -54363,7 +54417,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 Span { start: declaration.type_start, end: declaration.type_end }, declaration.initializer, annotation);
         let annotation_error = !declaration.function_declaration && !enum_error &&
             check_annotated_assignment(checker, source, input_path, index, declaration.type_start, declaration.type_end,
-                                       declaration.initializer, actual, declaration.name.start);
+                                       declaration.initializer, actual, declaration.name.start, spells(source, declaration.keyword, "const"));
         if !enum_error && !annotation_error && !declaration.function_declaration && annotation != TYPE_UNKNOWN &&
            actual != TYPE_UNKNOWN && !assignable(actual, annotation, checker.strict_null_checks) {
             seek_diagnostic(checker, source, declaration.name.start);

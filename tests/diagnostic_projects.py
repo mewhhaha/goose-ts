@@ -13,6 +13,44 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "symbol_assignment_identity": strict_project("""\
+const key = Symbol("key");
+const copied: string = key;
+const registered: string = Symbol.for("name");
+const wrong: unique symbol = 42;
+const valid: unique symbol = Symbol();
+const different: unique symbol = valid;
+let widened: string = Symbol();
+function make(): string { return Symbol(); }
+function shadow(Symbol: () => string) { const text: string = Symbol(); }
+"""),
+    "computed_key_initialization": strict_project("""\
+class Unset { x: string; [this.x] = 1; }
+class Later { [this.x] = 1; x = 1; }
+class Flag { static x = true; static [this.x] = 1; }
+class Optional { x?: string; [this.x] = 1; }
+class Static { static x!: string; static [this.x] = 1; }
+class Method { [this.x]() {} x = 1; }
+declare class Ambient { value!: number; }
+function local() { class Inner { x: unique symbol; [this.x] = 1; } }
+"""),
+    "unique_symbol_declarations": strict_project("""\
+declare const invalid: unique number;
+declare const ok: unique symbol;
+declare let mutable: unique symbol;
+declare var another: (unique symbol);
+type Alias = unique symbol;
+interface Keys { readonly ok: unique symbol; wrong: unique symbol; }
+type Other = { readonly ok: unique symbol; wrong: unique symbol };
+declare class Fields {
+  static readonly ok: unique symbol;
+  readonly instance: unique symbol;
+  static mutable: unique symbol;
+  static readonly union: unique symbol | undefined;
+}
+declare function invalid(value: unique symbol): unique symbol;
+function local() { let key: unique symbol = Symbol(); }
+"""),
     "class_and_enum_declaration_order": strict_project("""\
 new Later();
 class Child extends Later {}

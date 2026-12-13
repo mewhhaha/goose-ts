@@ -205,6 +205,8 @@ struct TypeSyntax {
     // An omitted annotation stores the diagnostic required by noImplicitAny.
     arguments: i64 = 0,
     keyof: bool = false,
+    unique_symbol: bool = false,
+    invalid_unique: bool = false,
     optional: bool = false,
     initialized: bool = false,
     ambient_exported: bool = false,
@@ -2231,6 +2233,29 @@ recursive fn recover_keyword_arguments(parser: Parser&, source: const u8[:], con
     return true;
 }
 
+// A unique symbol can be the entire declared type (including parentheses).
+// Nested occurrences in unions, type arguments and signatures keep TS1335.
+recursive fn parse_declared_type(parser: Parser&, source: const u8[:], name: Token, unique_error: i64,
+                                 context: TypeContext = TypeContext.Other) -> bool {
+    let before = parser.grammar.len;
+    var first = parser.type_members.len;
+    if !parse_type_members(parser, source, true, context) { return false; }
+    if parser.grammar.len != before + 1 || parser.grammar[before].code != 1335 { return true; }
+    let end = parser.type_members.len;
+    while first < end && parser.type_members[first].kind == TypeSyntaxKind.Group &&
+          parser.type_members[first].base_end == end && !parser.type_members[first].keyof { first += 1; }
+    if first + 1 != end || parser.type_members[first].keyof ||
+       !spells(source, parser.type_members[first].token, "symbol") { return true; }
+    if unique_error == 0 {
+        parser.type_members[first].unique_symbol = true;
+        parser.grammar.resize(before, GrammarIssue { start: 0, code: 0 });
+    } else {
+        parser.grammar[before].code = unique_error;
+        if unique_error != 1333 { parser.grammar[before].start = name.start; }
+    }
+    return true;
+}
+
 recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_conditional: bool = true,
                                context: TypeContext = TypeContext.Other) -> bool {
     if spells(source, parser.current, "|") || spells(source, parser.current, "&") {
@@ -2246,7 +2271,18 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
         }
         let keyof = spells(source, member, "keyof");
         if keyof { member = advance(parser, source); }
-        if spells(source, member, "unique") && spells(source, parser.current, "symbol") {
+        let unique = spells(source, member, "unique");
+        var valid_symbol = false;
+        if unique {
+            if parser.current.kind != TokenKind.Identifier && !spells(source, parser.current, "(") {
+                syntax_error(parser, parser.current.start, "TS1110: Type expected.");
+                return false;
+            }
+            let next = scan(source, parser.current.end);
+            valid_symbol = spells(source, parser.current, "symbol") && !spells(source, next, ".") &&
+                           (next.line_break || !spells(source, next, "["));
+            if valid_symbol { parser.grammar.push(GrammarIssue { start: member.start, code: 1335 }); }
+            else { parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1005, first_name: member.start }); }
             member = advance(parser, source);
         }
         if spells(source, member, "-") {
@@ -2265,6 +2301,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
         let index = parser.type_members.len;
         parser.type_members.push(TypeSyntax {
             kind: TypeSyntaxKind.Name, token: member, keyof: keyof, intersection: intersection,
+            invalid_unique: unique && !valid_symbol,
             readonly_start: if readonly_array { readonly_start } else { -1 },
             abstract_constructor: abstract_constructor,
         });
@@ -2993,7 +3030,9 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             advance(parser, source);
             if method >= 0 || call_signature {
                 if !parse_return_type(parser, source, if method >= 0 { method } else { index }) { return false; }
-            } else if !parse_type_members(parser, source) { return false; }
+            } else if kind == TypeSyntaxKind.IndexSignature || getter {
+                if !parse_type_members(parser, source) { return false; }
+            } else if !parse_declared_type(parser, source, property, if readonly_modifier { 0 } else { 1330 }) { return false; }
         } else if !setter && kind != TypeSyntaxKind.IndexSignature {
             if getter { return false; }
             let diagnostic = if method >= 0 { 7010 } else if construct_signature { 7013 }
@@ -3345,7 +3384,8 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     }
     if spells(source, parser.current, ":") {
         advance(parser, source);
-        if !parse_type_members(parser, source, true, TypeContext.Variable) { return binding, false; }
+        let unique_error = if spells(source, keyword, "const") { 0 } else { 1332 };
+        if !parse_declared_type(parser, source, name, unique_error, TypeContext.Variable) { return binding, false; }
         binding.type_end = parser.type_members.len;
     }
     if spells(source, parser.current, "=") {
@@ -4071,7 +4111,7 @@ fn parse_simple_statement(parser: Parser&, source: const u8[:], allow_local: boo
                 if spells(source, parser.current, ":") {
                     advance(parser, source);
                     let type_start = parser.type_members.len;
-                    if !parse_type_members(parser, source) { return -1; }
+                    if !parse_declared_type(parser, source, name, 1333) { return -1; }
                     parser.expressions[pattern].type_start = type_start;
                     parser.expressions[pattern].type_end = parser.type_members.len;
                 }
@@ -4985,7 +5025,8 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 }
                 if spells(source, parser.current, ":") {
                     advance(parser, source);
-                    if !parse_type_members(parser, source) { return false; }
+                    let unique_error = if static_member && readonly_member { 0 } else { 1331 };
+                    if !parse_declared_type(parser, source, name, unique_error) { return false; }
                     member.type_end = parser.type_members.len;
                 }
                 if spells(source, parser.current, "=") {
@@ -5932,7 +5973,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
         declaration.binding_pattern = pattern;
         if spells(source, parser.current, ":") {
             advance(parser, source);
-            if !parse_type_members(parser, source) { return declaration, false; }
+            if !parse_declared_type(parser, source, name, 1333) { return declaration, false; }
             declaration.type_end = parser.type_members.len;
         }
         if !declaration.ambient && !spells(source, parser.current, "=") {

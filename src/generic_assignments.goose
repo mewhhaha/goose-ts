@@ -2680,9 +2680,97 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+fn symbol_factory(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> bool {
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, value)];
+    if call.kind != ExpressionKind.Call { return false; }
+    var base = ungroup(expressions, call.left);
+    let callee .= expressions[base];
+    if callee.kind == ExpressionKind.Property && spells(source, callee.token, "for") { base = callee.left; }
+    return standard_static_receiver(checker, source, checker.declarations, expressions, owner, base, "Symbol");
+}
+
+enum SymbolSource { None, Widened, Unique, WellKnown, Fresh }
+
+// A direct Symbol() or Symbol.for() initializer creates an identity for a
+// constant. A copy retains its source identity when checking the assignment.
+fn symbol_source(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> SymbolSource {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let expression .= expressions[index];
+    let token = expression.token;
+    var identity = false;
+    if expression.kind == ExpressionKind.Call {
+        if !symbol_factory(checker, source, owner, index) { return SymbolSource.None; }
+        return SymbolSource.Fresh;
+    } else if expression.kind == ExpressionKind.Property {
+        if !standard_static_receiver(checker, source, checker.declarations, expressions, owner, expression.left, "Symbol") {
+            return SymbolSource.None;
+        }
+        let key = source[token.start..token.end];
+        if key != "iterator" && key != "asyncIterator" && key != "hasInstance" && key != "isConcatSpreadable" &&
+           key != "match" && key != "matchAll" && key != "replace" && key != "search" && key != "species" &&
+           key != "split" && key != "toPrimitive" && key != "toStringTag" && key != "unscopables" &&
+           key != "dispose" && key != "asyncDispose" { return SymbolSource.None; }
+        return SymbolSource.WellKnown;
+    } else if expression.kind == ExpressionKind.TypeAssertion ||
+              (expression.kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier) {
+        let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if start < end {
+            if end != start + 1 || !spells(source, checker.type_members[start].token, "symbol") { return SymbolSource.None; }
+            identity = checker.type_members[start].unique_symbol;
+        } else {
+            if initializer < 0 || !symbol_factory(checker, source, owner, initializer) { return SymbolSource.None; }
+            identity = prior_const_initializer(checker, source, expressions, owner, index, token.start) >= 0;
+        }
+    } else { return SymbolSource.None; }
+    return if identity { SymbolSource.Unique } else { SymbolSource.Widened };
+}
+
+fn check_symbol_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           first: i64, value: i64, actual: u8, offset: i64, constant: bool) -> bool {
+    let target .= checker.type_members[first];
+    if target.kind != TypeSyntaxKind.Name || target.keyof || target.invalid_unique { return false; }
+    let symbol = spells(source, target.token, "symbol");
+    if !symbol && (actual != TYPE_UNKNOWN || primitive_type(source, target.token) == TYPE_UNKNOWN) { return false; }
+    let index = ungroup(checker.expressions, value);
+    let kind = if actual == TYPE_UNKNOWN { symbol_source(checker, source, owner, index) } else { SymbolSource.None };
+    let unique_source = kind == SymbolSource.WellKnown || kind == SymbolSource.Unique || (kind == SymbolSource.Fresh && constant);
+    var supplied = Diagnostics {};
+    var expected = Diagnostics {};
+    let expression .= checker.expressions[index];
+    if symbol && actual != TYPE_UNKNOWN {
+        if actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & ~TYPE_NULLISH) == 0) { return false; }
+        if !target.unique_symbol || expression.kind != ExpressionKind.Leaf ||
+           !append_assignment_literal(source, expression.token, supplied) { append_type(supplied, actual); }
+    } else {
+        if kind == SymbolSource.None || (symbol && (!target.unique_symbol || kind == SymbolSource.Fresh)) { return false; }
+        if unique_source {
+            if !symbol && (primitive_type(source, target.token) & (TYPE_NULLISH | TYPE_NEVER)) != 0 {
+                supplied.text.append("unique symbol");
+            } else {
+                supplied.text.append("typeof ");
+                if kind == SymbolSource.WellKnown { supplied.text.append("Symbol."); }
+                append_token(source, if kind == SymbolSource.Fresh { scan(source, offset) } else { expression.token }, supplied.text);
+            }
+        } else { supplied.text.append("symbol"); }
+    }
+    if target.unique_symbol && unique_source {
+        expected.text.append("typeof ");
+        append_token(source, scan(source, offset), expected.text);
+    } else if target.unique_symbol { expected.text.append("unique symbol"); }
+    else { append_token(source, target.token, expected.text); }
+    seek_diagnostic(checker, source, offset);
+    report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, expected.text);
+    checker.failed = true;
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                              first: i64, last: i64, value: i64, actual: u8, offset: i64) -> bool {
+                              first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if value >= 0 && first + 1 == last && check_symbol_assignment(checker, source, path, owner, first,
+                                                                   value, actual, offset, constant) { return true; }
     if check_literal_target(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_array_assignment(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_signature_assignment(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }

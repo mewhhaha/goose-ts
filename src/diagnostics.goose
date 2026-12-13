@@ -350,7 +350,10 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
     }
     append_diagnostic_position(message, path, position);
     match issue.code {
-        1005 => { message.text.append("TS1005: '{' expected.\n"); },
+        1005 => {
+            if issue.first_name >= 0 { message.text.append("TS1005: 'symbol' expected.\n"); }
+            else { message.text.append("TS1005: '{' expected.\n"); }
+        },
         1009 => { message.text.append("TS1009: Trailing comma not allowed.\n"); },
         1035 => { message.text.append("TS1035: Only ambient modules can use quoted names.\n"); },
         1036 => { message.text.append("TS1036: Statements are not allowed in ambient contexts.\n"); },
@@ -360,6 +363,11 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2670 => { message.text.append("TS2670: Augmentations for the global scope should have 'declare' modifier unless they appear in already ambient context.\n"); },
         1120 => { message.text.append("TS1120: An export assignment cannot have modifiers.\n"); },
         1211 => { message.text.append("TS1211: A class declaration without the 'default' modifier must have a name.\n"); },
+        1330 => { message.text.append("TS1330: A property of an interface or type literal whose type is a 'unique symbol' type must be 'readonly'.\n"); },
+        1331 => { message.text.append("TS1331: A property of a class whose type is a 'unique symbol' type must be both 'static' and 'readonly'.\n"); },
+        1332 => { message.text.append("TS1332: A variable whose type is a 'unique symbol' type must be 'const'.\n"); },
+        1333 => { message.text.append("TS1333: 'unique symbol' types may not be used on a variable declaration with a binding name.\n"); },
+        1335 => { message.text.append("TS1335: 'unique symbol' types are not allowed here.\n"); },
         17012 => {
             message.text.append("TS17012: '");
             append_token(source, scan(source, issue.start), message.text);
@@ -1006,6 +1014,9 @@ fn report_uninitialized_field(message: Diagnostics&, path: const u8[:], position
 fn report_assignment_assertion(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, code: i64) {
     append_diagnostic_position(message, path, position);
     if code == 1155 { message.text.append("TS1155: 'const' declarations must be initialized.\n"); }
+    else if code == 1255 {
+        message.text.append("TS1255: A definite assignment assertion '!' is not permitted in this context.\n");
+    }
     else if code == 1263 {
         message.text.append("TS1263: Declarations with initializers cannot also have definite assignment assertions.\n");
     } else {
