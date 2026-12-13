@@ -5,6 +5,42 @@ let NUMBER_MEMBERS = "toExponential toFixed toPrecision";
 let ARRAY_MEMBERS = "at concat copyWithin entries every fill filter find findIndex findLast findLastIndex flat flatMap forEach includes indexOf join keys lastIndexOf length map pop push reduce reduceRight reverse shift slice some sort splice toReversed toSorted toSpliced unshift values with";
 let DATE_MEMBERS = "getDate getDay getFullYear getHours getMilliseconds getMinutes getMonth getSeconds getTime getTimezoneOffset getUTCDate getUTCDay getUTCFullYear getUTCHours getUTCMilliseconds getUTCMinutes getUTCMonth getUTCSeconds setDate setFullYear setHours setMilliseconds setMinutes setMonth setSeconds setTime setUTCDate setUTCFullYear setUTCHours setUTCMilliseconds setUTCMinutes setUTCMonth setUTCSeconds toDateString toISOString toJSON toLocaleDateString toLocaleTimeString toTimeString toUTCString";
 
+fn check_symbol_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
+    let name = source[token.start..token.end];
+    if name == "for" || name == "keyFor" || function_object_property(name) || object_prototype_property(name) { return; }
+    var library = "";
+    if contains_sorted_name(WELL_KNOWN_SYMBOLS, name) {
+        if name == "matchAll" && (checker.libraries & LIB_SYMBOL_MATCH_ALL) == 0 { library = "es2020"; }
+        else if (name == "dispose" || name == "asyncDispose") && !checker.disposable_library { library = "esnext"; }
+        else if name == "metadata" && (checker.libraries & LIB_SYMBOL_METADATA) == 0 { library = "esnext"; }
+        else if name != "asyncIterator" || (checker.libraries & (LIB_ASYNC_ITERABLE | LIB_DOM | LIB_WORKER)) != 0 { return; }
+    }
+    let head = get(checker.interface_heads, "SymbolConstructor");
+    if head != null {
+        var at: i64 = head;
+        while at >= 0 {
+            let shape = declaration_type_shape(checker.type_members, checker.declarations[at]);
+            let first, last = own_property_annotation(checker, source, name, shape.start, shape.end);
+            if first > 0 { return; }
+            at = if checker.previous_interfaces.len > 0 { checker.previous_interfaces[at] } else { -1 };
+        }
+    } else if global_binding(checker, "SymbolConstructor").has_type { return; }
+    seek_diagnostic(checker, source, token.start);
+    if library.len > 0 {
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2550: Property '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("' does not exist on type 'SymbolConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to '");
+        checker.diagnostics.text.append(library);
+        checker.diagnostics.text.append("' or later.\n");
+    } else {
+        var suggestion = primitive_suggestion(name, WELL_KNOWN_SYMBOLS);
+        if suggestion == name || suggestion.len == 0 { suggestion = primitive_suggestion(name, "for keyFor prototype"); }
+        report_missing_property(checker.diagnostics, path, checker.position, name, "SymbolConstructor", suggestion);
+    }
+    checker.failed = true;
+}
+
 fn standard_member_names(name: const u8[:]) -> const u8[:] {
     if name == "Array" || name == "ReadonlyArray" { return ARRAY_MEMBERS; }
     if name == "Promise" { return "catch finally then"; }

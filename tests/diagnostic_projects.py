@@ -822,6 +822,21 @@ class MissingMethod { run(): void; constructor() {} }
 function first(): void;
 function second() {}
 """),
+    "symbol_constructor_properties": strict_project("""\
+Symbol.iteratr;
+Symbol.metadata;
+Symbol.asyncDispose;
+class WithKey { [Symbol.bad]: number; }
+interface Keys { [Symbol.keyFor]: string; [Symbol.iterator](): void; }
+type Other = { [Symbol.prototype]: number; [Symbol.noSuchKey]: boolean };
+function shadow(Symbol: { bad: string }) { return Symbol.bad; }
+"""),
+    "augment_symbol_constructor": strict_project("""\
+interface SymbolConstructor { readonly extra: unique symbol; }
+interface Keys { [Symbol.extra]: string; }
+Symbol.extra;
+Symbol.bad;
+"""),
     "unique_symbol_declarations": strict_project("""\
 declare const invalid: unique number;
 declare const ok: unique symbol;

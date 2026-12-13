@@ -51,6 +51,9 @@ let LIB_RESIZABLE_BUFFER: i64 = 1 << 46;
 let LIB_GROWABLE_BUFFER: i64 = 1 << 47;
 let LIB_UINT8_ENCODING: i64 = 1 << 48;
 let LIB_ES2026_BUNDLE: i64 = 1 << 49;
+let LIB_ASYNC_ITERABLE: i64 = 1 << 50;
+let LIB_SYMBOL_METADATA: i64 = 1 << 51;
+let LIB_SYMBOL_MATCH_ALL: i64 = 1 << 52;
 let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
 let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
@@ -59,16 +62,16 @@ let LIB_ES2015: i64 = LIB_ES5 | LIB_COLLECTIONS | LIB_PROMISE | LIB_ITERABLE |
                       LIB_REFLECT | LIB_PROXY | LIB_SYMBOL | LIB_ES2015_CORE;
 let LIB_ES2016: i64 = LIB_ES2015 | LIB_INTL_2016 | LIB_ARRAY_INCLUDES;
 let LIB_ES2017: i64 = LIB_ES2016 | LIB_OBJECT_ENUMERATION | LIB_INTL_2017 | LIB_SHARED_MEMORY | LIB_STRING_PAD;
-let LIB_ES2018: i64 = LIB_ES2017 | LIB_INTL_2018 | LIB_REGEXP_GROUPS;
+let LIB_ES2018: i64 = LIB_ES2017 | LIB_INTL_2018 | LIB_REGEXP_GROUPS | LIB_ASYNC_ITERABLE;
 let LIB_ES2019: i64 = LIB_ES2018 | LIB_ARRAY_FLAT | LIB_INTL_2019 | LIB_STRING_TRIM;
-let LIB_ES2020: i64 = LIB_ES2019 | LIB_BIGINT | LIB_PROMISE_SETTLED | LIB_INTL_2020 | LIB_STRING_MATCH_ALL;
+let LIB_ES2020: i64 = LIB_ES2019 | LIB_BIGINT | LIB_PROMISE_SETTLED | LIB_INTL_2020 | LIB_STRING_MATCH_ALL | LIB_SYMBOL_MATCH_ALL;
 let LIB_ES2021: i64 = LIB_ES2020 | LIB_AGGREGATE_ERROR | LIB_INTL_2021 | LIB_WEAK_REFS | LIB_STRING_REPLACE_ALL;
 let LIB_ES2022: i64 = LIB_ES2021 | LIB_ERROR_OPTIONS | LIB_ARRAY_AT | LIB_INTL_2022 | LIB_REGEXP_INDICES | LIB_STRING_AT;
 let LIB_MODERN: i64 = LIB_ES2022 | LIB_ARRAY_COPY | LIB_INTL_2023;
 let LIB_ES2024: i64 = LIB_MODERN | LIB_PROMISE_RESOLVERS | LIB_STRING_WELL_FORMED | LIB_OBJECT_GROUP_BY | LIB_MAP_GROUP_BY |
                       LIB_RESIZABLE_BUFFER | LIB_GROWABLE_BUFFER;
 let LIB_ES2025: i64 = LIB_ES2024 | LIB_INTL_2025 | LIB_FLOAT16 | LIB_ITERATOR_HELPERS;
-let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT | LIB_UINT8_ENCODING;
+let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT | LIB_UINT8_ENCODING | LIB_SYMBOL_METADATA;
 
 fn library_for_target(year: i64) -> i64 {
     if year == 9999 { return LIB_ESNEXT; }
@@ -94,10 +97,12 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2015.core" { return LIB_ES2015_CORE; }
     if name == "es2015.collection" { return LIB_COLLECTIONS; }
     if name == "es2015.promise" { return LIB_PROMISE; }
-    if name == "es2015.iterable" || name == "es2015.generator" ||
-       name == "es2018.asynciterable" || name == "es2018.asyncgenerator" {
-        return LIB_ITERABLE | LIB_SYMBOL;
+    if name == "es2015.iterable" || name == "es2015.generator" { return LIB_ITERABLE | LIB_SYMBOL; }
+    if name == "es2018.asynciterable" || name == "es2018.asyncgenerator" {
+        return LIB_ITERABLE | LIB_SYMBOL | LIB_ASYNC_ITERABLE;
     }
+    if name == "es2020.symbol.wellknown" { return LIB_SYMBOL_MATCH_ALL | LIB_SYMBOL; }
+    if name == "esnext.decorators" { return LIB_SYMBOL_METADATA | LIB_SYMBOL; }
     if name == "es2015.symbol" || name == "es2015.symbol.wellknown" { return LIB_SYMBOL; }
     if name == "es2015.proxy" { return LIB_PROXY; }
     if name == "es2015.reflect" { return LIB_REFLECT; }

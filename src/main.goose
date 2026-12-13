@@ -27077,6 +27077,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             return TYPE_UNKNOWN;
         }
+        if report && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "Symbol") &&
+           standard_static_receiver(checker, source, declarations, expressions, owner, expression.left, "Symbol") {
+            check_symbol_member(checker, source, path, token);
+        }
         if import_meta_expression(source, expressions, expression.left) {
             let dom = (checker.libraries & LIB_DOM) != 0;
             if dom && spells(source, token, "url") { return TYPE_STRING; }
@@ -35628,6 +35632,24 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         if syntax.kind == TypeSyntaxKind.ComputedProperty {
             let token = syntax.token;
             if token.kind != TokenKind.Identifier { continue; }
+            if spells(source, token, "Symbol") && standard_value(checker.libraries, "Symbol") &&
+               !contains(checker.symbols, "Symbol") && !contains(checker.imports, "Symbol") &&
+               !global_binding(checker, "Symbol").has_value && !lexical_value_in_type(checker, source, token, "Symbol") {
+                let next = scan(source, token.end);
+                var invalid = spells(source, next, "]");
+                if spells(source, next, ".") {
+                    let property = scan(source, next.end);
+                    check_symbol_member(checker, source, path, property);
+                    let key = source[property.start..property.end];
+                    invalid = scan_spells(source, property.end, "]") && (key == "keyFor" || key == "for" ||
+                              object_prototype_property(key) || (function_object_property(key) && key != "name" && key != "length"));
+                }
+                if invalid {
+                    seek_diagnostic(checker, source, token.start - syntax.arguments);
+                    report_computed_property_key(checker.diagnostics, path, checker.position);
+                    checker.failed = true;
+                }
+            }
             if syntax.argument_end > 0 && (exact_optional_key(checker, source, syntax) ||
                (spells(source, token, "Symbol") && scan_spells(source, token.end, ".") &&
                 standard_value(checker.libraries, "Symbol") && !contains(checker.symbols, "Symbol") &&

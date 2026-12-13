@@ -2831,6 +2831,8 @@ fn symbol_factory(checker: Checker&, source: const u8[:], owner: i64, value: i64
     return standard_static_receiver(checker, source, checker.declarations, expressions, owner, base, "Symbol");
 }
 
+let WELL_KNOWN_SYMBOLS = "asyncDispose asyncIterator dispose hasInstance isConcatSpreadable iterator match matchAll metadata replace search species split toPrimitive toStringTag unscopables";
+
 enum SymbolSource { None, Widened, Unique, WellKnown, Fresh }
 
 // A direct Symbol() or Symbol.for() initializer creates an identity for a
@@ -2854,10 +2856,7 @@ fn symbol_source(checker: Checker&, source: const u8[:], owner: i64, value: i64)
             return SymbolSource.None;
         }
         let key = source[token.start..token.end];
-        if key != "iterator" && key != "asyncIterator" && key != "hasInstance" && key != "isConcatSpreadable" &&
-           key != "match" && key != "matchAll" && key != "replace" && key != "search" && key != "species" &&
-           key != "split" && key != "toPrimitive" && key != "toStringTag" && key != "unscopables" &&
-           key != "dispose" && key != "asyncDispose" { return SymbolSource.None; }
+        if !contains_sorted_name(WELL_KNOWN_SYMBOLS, key) { return SymbolSource.None; }
         return SymbolSource.WellKnown;
     } else if expression.kind == ExpressionKind.TypeAssertion ||
               (expression.kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier) {
