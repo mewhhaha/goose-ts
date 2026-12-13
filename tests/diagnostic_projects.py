@@ -13,6 +13,23 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "qualified_generic_reference_arity": strict_project(
+        """\
+namespace Models {
+    export class Box<T> { value!: T }
+    export interface Pair<T = number, U = T> { left: T; right: U }
+}
+class Derived extends Models.Box {}
+class Valid extends Models.Box<string> {}
+interface TooMany extends Models.Pair<number, string, number> {}
+function read<T extends Models.Box>() {
+    let x: Models.Box;
+    return x;
+}
+const broken = null as Models.Box;
+const pair = null as Models.Pair<string>;
+"""
+    ),
     "nested_index_value_constraints": strict_project(
         """\
 interface Numbers { [key: number]: number }

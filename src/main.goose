@@ -28817,6 +28817,7 @@ recursive fn requires_assignment(checker: Checker&, source: const u8[:], start: 
     if !checker.strict_null_checks { return false; }
     if types != TYPE_UNKNOWN { return (types & (TYPE_UNDEFINED | TYPE_VOID)) == 0; }
     if start >= end || remaining == 0 { return false; }
+    if invalid_local_type_arity(checker, source, start, end) { return false; }
     let span = contextual_type_span(checker, source, start, end);
     if span.start >= span.end || annotation_absorbs_nullish(checker, source, span) ||
        (annotation_nullish_type(checker, source, span.start, span.end) & TYPE_UNDEFINED) != 0 { return false; }
@@ -30227,6 +30228,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                           expression.type_start, expression.type_end);
         if report {
             check_type_names(checker, source, path, expression.type_start, expression.type_end);
+            if invalid_local_type_arity(checker, source, expression.type_start, expression.type_end) { return TYPE_UNKNOWN; }
             let offset = if spells(source, token, "as") { expression_start(expressions, expression.left) } else { token.start };
             let operand .= expressions[ungroup(expressions, expression.left)];
             let parameter = assignment_type_parameter(checker, source, expression.type_start, expression.type_end);
@@ -30251,7 +30253,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 if object || (literal && append_assignment_literal(source, head.token, display)) ||
                    (expected != TYPE_UNKNOWN && expected != TYPE_NEVER && !assignable(left, expected)) ||
                    (expected == TYPE_UNKNOWN && structural_target(checker, source, asserted_context) &&
-                    append_jsx_prop_annotation(checker, source, declarations, asserted_context, false, display)) {
+                    (append_assertion_target(checker, source, owner, asserted_context, display) ||
+                     append_jsx_prop_annotation(checker, source, declarations, asserted_context, false, display))) {
                     seek_diagnostic(checker, source, offset);
                     report_unrelated_assertion(checker.diagnostics, path, checker.position, left, expected, "", display.text);
                     checker.failed = true;
@@ -39864,7 +39867,15 @@ fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: cons
     let members = checker.type_members;
     var last = first;
     while last < end && members[last].kind == TypeSyntaxKind.QueryProperty { last += 1; }
-    if last == first || local_qualified_member(checker, source, members, root, first, last, true) >= 0 { return; }
+    if last == first { return; }
+    let local = local_qualified_member(checker, source, members, root, first, last, true);
+    if local >= 0 {
+        var usage = members[first - 1];
+        usage.kind = TypeSyntaxKind.Generic;
+        usage.token = members[last - 1].token;
+        check_alias_arguments(checker, source, path, checker.declarations[local], usage, members, last, local, root.start);
+        return;
+    }
     if check_global_namespace_type(checker, source, path, root, first, last, true) { return; }
     var parent = lexical_namespace_member(checker, source, source[root.start..root.end], false, true);
     for index in first + 1..last {
@@ -39898,21 +39909,18 @@ fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: cons
 
 fn check_alias_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
                          alias: Declaration, usage: TypeSyntax, members: const TypeSyntax[:],
-                         first_argument: i64, index: i64 = -1) {
+                         first_argument: i64, index: i64 = -1, offset: i64 = -1) {
     if index >= 0 && checker.alias_states[index].parameter_source >= 0 {
         let part .= checker.declarations[checker.alias_states[index].parameter_source];
         check_type_arguments(checker, source, path, part.generic_start, part.generic_end, true,
-                             usage, members, first_argument, checker.alias_states[index].merged_required);
+                             usage, members, first_argument, checker.alias_states[index].merged_required, offset);
         return;
     }
     check_type_arguments(checker, source, path, alias.generic_start, alias.generic_end,
-                         alias.class_declaration || alias.interface_type, usage, members, first_argument);
+                         alias.class_declaration || alias.interface_type, usage, members, first_argument, -1, offset);
 }
 
-fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
-                        start: i64, end: i64, named_parameters: bool, usage: TypeSyntax,
-                        members: const TypeSyntax[:], first_argument: i64, merged_required: i64 = -1) {
-    let count = if usage.kind == TypeSyntaxKind.Generic { usage.arguments } else { 0 };
+fn type_argument_limits(checker: Checker&, start: i64, end: i64, merged_required: i64) -> i64, i64 {
     var maximum = 0;
     var required = 0;
     var index = start;
@@ -39923,13 +39931,41 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
         index = parameter.end;
     }
     if merged_required >= 0 { required = merged_required; }
+    return required, maximum;
+}
+
+// An invalid type reference resolves to the error type. It cannot establish
+// a definite-assignment requirement or a disjoint assertion target.
+fn invalid_local_type_arity(checker: Checker&, source: const u8[:], start: i64, end: i64) -> bool {
+    if start < 0 || start >= end { return false; }
+    let node .= checker.type_members[start];
+    if node.base_end != end || node.keyof { return false; }
+    if node.kind == TypeSyntaxKind.Name || node.kind == TypeSyntaxKind.Generic {
+        let name = source[node.token.start..node.token.end];
+        if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, node.token.start) >= 0 {
+            return false;
+        }
+    } else if node.kind != TypeSyntaxKind.Qualified { return false; }
+    let local = local_record_declaration(checker, source, Span { start: start, end: end }, checker.type_owner);
+    if local < 0 { return false; }
+    let state .= checker.alias_states[local];
+    let declaration .= checker.declarations[if state.parameter_source >= 0 { state.parameter_source } else { local }];
+    let required, maximum = type_argument_limits(checker, declaration.generic_start, declaration.generic_end, state.merged_required);
+    return node.arguments < required || node.arguments > maximum;
+}
+
+fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:],
+                        start: i64, end: i64, named_parameters: bool, usage: TypeSyntax,
+                        members: const TypeSyntax[:], first_argument: i64, merged_required: i64 = -1, location: i64 = -1) {
+    let count = if usage.kind == TypeSyntaxKind.Generic { usage.arguments } else { 0 };
+    let required, maximum = type_argument_limits(checker, start, end, merged_required);
+    var index = start;
     if count < required || count > maximum {
         let token = usage.token;
         var label: u8[>..] = [];
         append_token(source, token, label);
         if maximum > 0 && named_parameters {
             label.push('<');
-            index = start;
             while index < end {
                 if index > start { label.append(", "); }
                 let parameter .= checker.type_members[index];
@@ -39938,7 +39974,7 @@ fn check_type_arguments(checker: Checker&, source: const u8[:], path: const u8[:
             }
             label.push('>');
         }
-        seek_diagnostic(checker, source, token.start);
+        seek_diagnostic(checker, source, if location >= 0 { location } else { token.start });
         report_alias_argument_count(checker.diagnostics, path, checker.position, label, required, maximum);
         checker.failed = true;
         return;

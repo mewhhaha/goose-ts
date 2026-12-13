@@ -1477,6 +1477,32 @@ fn structural_target(checker: Checker&, source: const u8[:], span: Span) -> bool
            standard_type(checker.libraries, name));
 }
 
+fn append_assertion_target(checker: Checker&, source: const u8[:], owner: i64, syntax: Span, display: Diagnostics&) -> bool {
+    let node .= checker.type_members[syntax.start];
+    if node.base_end != syntax.end || (node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Generic &&
+                                      node.kind != TypeSyntaxKind.Qualified) { return false; }
+    let view = TypeView { syntax: syntax, owner: owner };
+    let local = type_view_declaration(checker, source, view);
+    if local < 0 { return false; }
+    let declaration .= checker.declarations[local];
+    if node.kind != TypeSyntaxKind.Qualified && node.arguments >= declaration.generic_count { return false; }
+    var bindings: TypeViewBinding[>..<] = [];
+    let bound = bind_type_view(checker, view, local, bindings);
+    let saved = display.text.len;
+    append_token(source, declaration.name, display.text);
+    for ordinal in declaration.generic_count {
+        let value = bindings[bound.bindings.start + ordinal].value;
+        let argument = if ordinal < node.arguments { value } else { resolve_type_view(checker, source, value, bindings) };
+        display.text.append(if ordinal == 0 { "<" } else { ", " });
+        if !append_assignment_reference(checker, source, argument, display) {
+            display.text.resize(saved);
+            return false;
+        }
+    }
+    if declaration.generic_count > 0 { display.text.push('>'); }
+    return true;
+}
+
 // Diagnostics for a local nominal type use the declaration's name, even
 // when the annotation qualified it through a namespace.
 recursive fn append_assignment_reference(checker: Checker&, source: const u8[:], view: TypeView,

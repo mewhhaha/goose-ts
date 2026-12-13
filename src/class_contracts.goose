@@ -666,11 +666,19 @@ fn check_contract_types(checker: Checker&, source: const u8[:], path: const u8[:
     }
 }
 
+fn report_interface_base(checker: Checker&, path: const u8[:], name: const u8[:]) {
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2689: Cannot extend an interface '");
+    checker.diagnostics.text.append(name);
+    checker.diagnostics.text.append("'. Did you mean 'implements'?\n");
+}
+
 // An extends clause parses its base as an expression. Its type arguments
 // still need the same count and constraint checks as a type reference.
 fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
                     base: const Expression&, origin: i64) -> bool {
-    if base.kind != ExpressionKind.Leaf || base.token.kind != TokenKind.Identifier { return false; }
+    if (base.kind != ExpressionKind.Leaf && base.kind != ExpressionKind.Property) ||
+       base.token.kind != TokenKind.Identifier { return false; }
     let token = base.token;
     let name = source[token.start..token.end];
     var count = 0;
@@ -682,6 +690,28 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
         index = next;
     }
     let usage = TypeSyntax { kind: TypeSyntaxKind.Generic, token: token, arguments: count, base_end: base.type_end };
+    if base.kind == ExpressionKind.Property {
+        let receiver .= checker.expressions[base.left];
+        if receiver.kind != ExpressionKind.Leaf { return false; }
+        let root = source[receiver.token.start..receiver.token.end];
+        let parent = lexical_namespace_member(checker, source, root, false, true);
+        if parent < 0 { return false; }
+        let target = scoped_namespace_member(checker, source, parent, name, true, false, true);
+        if target >= 0 && checker.declarations[target].class_declaration {
+            check_alias_arguments(checker, source, path, checker.declarations[target], usage, checker.type_members,
+                                  base.type_start, target, receiver.token.start);
+            return false;
+        }
+        if target >= 0 && checker.declarations[target].interface_type {
+            seek_diagnostic(checker, source, receiver.token.start);
+            report_interface_base(checker, path, source[receiver.token.start..token.end]);
+        } else if !instantiated_namespace(checker, source, parent) {
+            seek_diagnostic(checker, source, receiver.token.start);
+            report_namespace_as_value(checker.diagnostics, path, checker.position, root);
+        } else { return false; }
+        checker.failed = true;
+        return true;
+    }
     let scope, local = local_type_declaration(checker, name, token.start);
     if local >= 0 && checker.local_classes[local].class_declaration {
         check_alias_arguments(checker, source, path, checker.local_classes[local], usage, checker.type_members, base.type_start);
@@ -732,10 +762,7 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
     }
     seek_diagnostic(checker, source, token.start);
     if interface {
-        append_diagnostic_position(checker.diagnostics, path, checker.position);
-        checker.diagnostics.text.append("TS2689: Cannot extend an interface '");
-        checker.diagnostics.text.append(name);
-        checker.diagnostics.text.append("'. Did you mean 'implements'?\n");
+        report_interface_base(checker, path, name);
     } else {
         report_invalid_import_value(checker.diagnostics, path, checker.position, name, false, false);
     }
