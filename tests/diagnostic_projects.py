@@ -13,6 +13,14 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "mapped_collection_elements": strict_project("""\
+declare function consume(values: number[]): void;
+const labels: string[] = [1, 2].map(n => [n.toString()]);
+const rows = [1].map((n, i) => ({ n, i, label: n.toString() }));
+consume(rows);
+consume([1].flatMap(n => ({ values: [n] })));
+consume([1].flatMap(n => [n + 1]));
+"""),
     "array_call_assignment_types": strict_project("""\
 declare function consume(values: boolean[]): void;
 const copied: string[] = [1, 2].slice(0);

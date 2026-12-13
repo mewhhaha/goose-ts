@@ -1899,6 +1899,7 @@ root struct Checker {
     alias_stack: i64[>..<] = [],
     arrow_scopes: ArrowScope[>..<] = [],
     array_arrow_stack: i64[>..<] = [],
+    mapped_display: Diagnostics&,
     nested_array_views: ArrayElementProperties[>..] = [],
     promise_callable_stack: i64[>..<] = [],
     array_property_function_stack: i64[>..<] = [],
@@ -51484,6 +51485,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var result_candidates = HashTable<i64, bool> {};
     var result_inputs = HashTable<i64, ResultInput> {};
     var class_member_lists = HashTable<i64, ClassMemberList> {};
+    var mapped_display = Diagnostics {};
     var checker = Checker {
         indexed_signature_paths: program.indexed_signature_paths, indexed_signature_slots: program.indexed_signature_slots, indexed_overload_groups: program.indexed_overload_groups, indexed_overload_slots: program.indexed_overload_slots[..],
         result_factories: program.result_factories, result_union_members: program.result_union_members,
@@ -51660,6 +51662,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         declared_callback_parameters: declared_callback_parameters, parsed_files: program.parsed[..],
         file_id: file_id,
         local_type_aliases: program.local_type_aliases[parsed.local_type_aliases.start..parsed.local_type_aliases.end],
+        mapped_display: mapped_display,
         diagnostics: diagnostics,
     };
     var reference_position = DiagnosticPosition { offset: 0, line: 1, column: 1 };

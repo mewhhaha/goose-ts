@@ -1033,6 +1033,7 @@ struct AssignmentArray {
     frozen: bool = false,
     alias: i64 = -1,
     literal_elements: i64 = -1,
+    mapped_call: i64 = -1,
 }
 
 fn assignment_array_type(checker: Checker&, source: const u8[:], start: i64, end: i64) -> AssignmentArray {
@@ -1213,6 +1214,63 @@ fn append_array_literals(source: const u8[:], expressions: const Expression[:], 
     return multiple;
 }
 
+fn append_mapped_value(checker: Checker&, source: const u8[:], owner: i64, index: i64, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    let value .= expressions[ungroup(expressions, index)];
+    if value.kind == ExpressionKind.Array {
+        let known, types = array_callback_receiver(checker, source, checker.declarations, expressions, owner, index);
+        if !known || types == TYPE_UNKNOWN { return false; }
+        if types == TYPE_NEVER && !checker.strict_null_checks { display.text.append("any[]"); }
+        else { append_assignment_array(checker, source, display, AssignmentArray { types: types, array: true }); }
+        return true;
+    }
+    let types = check_expression(checker, source, "", checker.declarations, expressions, owner, index, false);
+    if types == TYPE_UNKNOWN { return false; }
+    append_type(display, types);
+    return true;
+}
+
+fn append_mapped_element(checker: Checker&, source: const u8[:], owner: i64, index: i64, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    let call .= expressions[index];
+    let callee .= expressions[ungroup(expressions, call.left)];
+    let mapper = ungroup(expressions, expressions[call.right].left);
+    for active in checker.array_arrow_stack { if active == mapper { return false; } }
+    let arrow .= expressions[mapper];
+    let result = forwarded_arrow_result(checker, expressions, arrow);
+    let literal .= expressions[ungroup(expressions, result)];
+    let known, types = array_callback_receiver(checker, source, checker.declarations, expressions, owner, callee.left);
+    if !known { return false; }
+    checker.array_arrow_stack.push(mapper);
+    checker.arrow_scopes.push(ArrowScope { owner: owner, expression: mapper, immediately_called: false,
+        first_parameter: arrow.right, self_name: arrow.alternate,
+        array_context: ArrayCallbackContext { parameters: 3, element: types } });
+    var valid = true;
+    if literal.kind == ExpressionKind.Array {
+        valid = append_mapped_value(checker, source, owner, result, display);
+    } else {
+        display.text.push('{');
+        var member = literal.left;
+        while member >= 0 {
+            let entry .= expressions[member];
+            display.text.push(' ');
+            if entry.left < 0 || entry.alternate >= 0 || !append_index_property_name(source, entry.token, display) {
+                valid = false;
+                break;
+            }
+            display.text.append(": ");
+            if !append_mapped_value(checker, source, owner, entry.left, display) { valid = false; break; }
+            display.text.push(';');
+            member = entry.right;
+        }
+        if literal.left >= 0 { display.text.push(' '); }
+        display.text.push('}');
+    }
+    checker.arrow_scopes.pop();
+    checker.array_arrow_stack.pop();
+    return valid;
+}
+
 fn array_call_assignment(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> AssignmentArray {
     let expressions = checker.expressions;
     let call .= expressions[index];
@@ -1230,9 +1288,10 @@ fn array_call_assignment(checker: Checker&, source: const u8[:], owner: i64, ind
     var result = AssignmentArray { types: types, array: true };
     if callee.kind != ExpressionKind.Property || call.type_arguments > 0 { return result; }
     let name = source[callee.token.start..callee.token.end];
-    if (name == "map" || name == "filter") && call.right >= 0 {
+    if (name == "map" || name == "flatMap" || name == "filter") && call.right >= 0 && !call.spread_arguments {
         let mapper .= expressions[ungroup(expressions, expressions[call.right].left)];
-        if mapper.kind != ExpressionKind.Arrow || mapper.type_start < mapper.type_end { return result; }
+        if mapper.kind != ExpressionKind.Arrow || mapper.type_start < mapper.type_end || mapper.async_function ||
+           mapper.generator { return result; }
         let returned = forwarded_arrow_result(checker, expressions, mapper);
         if returned < 0 { return result; }
         let field = ungroup(expressions, returned);
@@ -1243,6 +1302,9 @@ fn array_call_assignment(checker: Checker&, source: const u8[:], owner: i64, ind
                 let array, element = array_callback_receiver(checker, source, checker.declarations, expressions, owner, callee.left);
                 if array { result.types = element; }
             }
+        } else if item.kind == ExpressionKind.Object || (item.kind == ExpressionKind.Array && name == "map") {
+            result.mapped_call = index;
+            return result;
         } else if item.kind == ExpressionKind.Conditional {
             result.literal_elements = field;
             return result;
@@ -1306,13 +1368,24 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
         } else if node.kind == ExpressionKind.Call {
             supplied = array_call_assignment(checker, source, owner, index);
         }
-        if !supplied.array || (supplied.types == TYPE_UNKNOWN && tuple < 0) { return false; }
+        if !supplied.array || (supplied.types == TYPE_UNKNOWN && tuple < 0 && supplied.mapped_call < 0) { return false; }
     } else if !target.array || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
     let immutable = supplied.frozen && target.array && !target.frozen;
-    if !immutable && supplied.array == target.array && assignable(supplied.types, target.types, checker.strict_null_checks) {
+    if !immutable && supplied.mapped_call < 0 && supplied.array == target.array &&
+       assignable(supplied.types, target.types, checker.strict_null_checks) {
+        return false;
+    }
+    // Nested callback inference can re-enter assignment checking.
+    let start = checker.mapped_display.text.len;
+    if supplied.mapped_call >= 0 && !append_mapped_element(checker, source, owner, supplied.mapped_call, checker.mapped_display) {
+        checker.mapped_display.text.resize(start);
         return false;
     }
     var frozen_display = Diagnostics {};
+    if supplied.mapped_call >= 0 {
+        frozen_display.text.append(checker.mapped_display.text[start..]);
+        checker.mapped_display.text.resize(start);
+    }
     if tuple >= 0 && !append_frozen_tuple(source, checker.expressions, checker.expressions[tuple], frozen_display) { return false; }
     if supplied.literal_elements >= 0 {
         distinct_literals = append_array_literals(source, checker.expressions, supplied.literal_elements, frozen_display);
@@ -1324,13 +1397,15 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
                         else if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
     if frozen_display.text.len > 0 { message.text.append(frozen_display.text); }
     else { append_assignment_array(checker, source, message, supplied); }
+    if supplied.mapped_call >= 0 { message.text.append("[]"); }
     message.text.append(if immutable { "' is 'readonly' and cannot be assigned to the mutable type '" }
                         else if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
     append_assignment_array(checker, source, message, target);
     message.text.append("'.\n");
     if !immutable && supplied.array && target.array {
         message.text.append("  Type '");
-        append_type(message, supplied.types);
+        if supplied.mapped_call >= 0 { message.text.append(frozen_display.text); }
+        else { append_type(message, supplied.types); }
         message.text.append("' is not assignable to type '");
         append_type(message, target.types);
         message.text.append("'.\n");
