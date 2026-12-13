@@ -13,6 +13,16 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "escaped_keywords": strict_project("""\
+\\u0076ar value = 1;
+f\\u0075nction read() { \\u0072eturn \\u0074rue; }
+"""),
+    "escaped_names": strict_project("""\
+var value = 1;
+v\\u0061lue = 2;
+const obj = { \\u0076ar: 1 };
+const key = obj.\\u0076ar;
+"""),
     "recover_invalid_array_bindings": strict_project("""\
 var let: any;
 let[0] = 100;

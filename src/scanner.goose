@@ -20,6 +20,7 @@ struct Token {
     start: i64,
     end: i64,
     line_break: bool,
+    escaped: bool = false,
 }
 
 inline fn decimal_digit(byte: u8) -> bool {
@@ -104,7 +105,13 @@ fn identifier_escape_width(source: const u8[:], at: i64, continuing: bool) -> i6
 }
 
 fn identifier_tail_end(source: const u8[:], start: i64) -> i64 {
+    let end, _ = identifier_tail(source, start);
+    return end;
+}
+
+fn identifier_tail(source: const u8[:], start: i64) -> i64, bool {
     var at = start;
+    var escaped = false;
     while at < source.len {
         let byte = source[at];
         if ASCII_IDENTIFIER_PART.members[byte] { at += 1; }
@@ -112,10 +119,30 @@ fn identifier_tail_end(source: const u8[:], start: i64) -> i64 {
             let width = if byte == '\\' { identifier_escape_width(source, at, true) }
                         else { unicode_identifier_width(source, at, true) };
             if width == 0 { break; }
+            if byte == '\\' { escaped = true; }
             at += width;
         } else { break; }
     }
-    return at;
+    return at, escaped;
+}
+
+// Compare escaped identifiers to ASCII keywords without changing offsets.
+fn escaped_spelling(input: const u8[:], expected: const u8[:]) -> bool {
+    var i = 0;
+    for byte in expected {
+        if i >= input.len { return false; }
+        if input[i] == '\\' {
+            if i + 2 >= input.len || input[i + 1] != 'u' { return false; }
+            let braced = input[i + 2] == '{';
+            let value, end = escape_digits(input, i + (if braced { 3 } else { 2 }), if braced { 0 } else { 4 });
+            if value != byte { return false; }
+            i = end;
+        } else {
+            if input[i] != byte { return false; }
+            i += 1;
+        }
+    }
+    return i == input.len;
 }
 
 fn regexp_end(source: const u8[:], start: i64) -> i64 {
@@ -278,7 +305,9 @@ fn scan(source: const u8[:], offset: i64) -> Token {
     }
     if initial_width != 0 {
         token.kind = TokenKind.Identifier;
-        at = identifier_tail_end(source, start + initial_width);
+        let end, escaped = identifier_tail(source, start + initial_width);
+        at = end;
+        token.escaped = byte == '\\' || escaped;
     } else if decimal_digit(byte) || (byte == 46 && decimal_digit(byte_at(source, at))) {
         token.kind = TokenKind.Number;
         let radix = numeric_radix(source, start);

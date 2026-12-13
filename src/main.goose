@@ -28959,7 +28959,7 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
         return types, 0;
     }
     let token = expressions[target].token;
-    let name = source[token.start..token.end];
+    let name = module_export_name(checker, source, token);
     let arrow = arrow_parameter(checker, source, expressions, owner, name);
     if arrow >= 0 {
         let parameter = expressions[arrow];

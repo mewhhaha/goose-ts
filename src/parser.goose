@@ -765,7 +765,9 @@ inline fn advance(parser: Parser&, source: const u8[:]) -> Token {
 inline fn spells(source: const u8[:], token: const Token&, expected: const u8[:]) -> bool {
     let start = token.start;
     let end = token.end;
-    if end - start != expected.len { return false; }
+    if end - start != expected.len {
+        return token.escaped && end - start > expected.len && escaped_spelling(source[start..end], expected);
+    }
     if expected.len == 1 { return source[start] == expected[0]; }
     return source[start..end] == expected;
 }
@@ -1580,6 +1582,15 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
     }
     if parser.current.kind == TokenKind.Invalid { recover_literal(parser, source); }
     var first = advance(parser, source);
+    if first.escaped {
+        if spells(source, first, "var") || spells(source, first, "const") {
+            parser.recovered.push(ParseIssue { start: first.start, message: "TS1109: Expression expected." });
+        } else if literal_type(source, first) != TYPE_UNKNOWN || spells(source, first, "this") ||
+                  spells(source, first, "super") || spells(source, first, "new") || spells(source, first, "function") ||
+                  spells(source, first, "class") || unary_operator(source, first) {
+            parser.recovered.push(ParseIssue { start: first.start, message: "TS1260: Keywords cannot contain escape characters." });
+        }
+    }
     if (minimum == 1 || parser.yield_allowed) && spells(source, first, "yield") && (parser.yield_allowed ||
        (!parser.current.line_break && (parser.current.kind == TokenKind.Identifier ||
         parser.current.kind == TokenKind.String || parser.current.kind == TokenKind.Number) &&
@@ -3684,6 +3695,13 @@ fn block_namespace(source: const u8[:], token: Token) -> bool {
 recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool = false, class_body: bool = false,
                              namespace_block: bool = false) -> i64 {
     let token = parser.current;
+    if token.escaped && (spells(source, token, "if") || spells(source, token, "while") ||
+       spells(source, token, "for") || spells(source, token, "do") || spells(source, token, "return") ||
+       spells(source, token, "switch") || spells(source, token, "try") || spells(source, token, "throw") ||
+       spells(source, token, "break") || spells(source, token, "continue") || spells(source, token, "const") ||
+       spells(source, token, "var") || (spells(source, token, "let") && let_declaration_follows(source, token))) {
+        recover_syntax(parser, "TS1260: Keywords cannot contain escape characters.");
+    }
     let modifier = spells(source, token, "export") || spells(source, token, "declare");
     let keyword = if modifier { scan(source, token.end) } else { token };
     if block_namespace(source, keyword) {
@@ -5880,6 +5898,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
     }
     if starts_statement {
         parser.list_exported = spells(source, parser.current, "export");
+        if parser.list_exported && parser.current.escaped {
+            recover_syntax(parser, "TS1260: Keywords cannot contain escape characters.");
+        }
         if parser.list_exported { advance(parser, source); }
         else if spells(source, first, "default") {
             if decorators >= 0 { parser.grammar.push(GrammarIssue { start: first.start, code: 1029 }); }
@@ -5905,6 +5926,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
         parser.list_ambient = explicit_declare || parser.declaration_file || parser.global_augmentation || parser.ambient_namespace;
         parser.list_resource = resource_declaration_kind(source, parser.current);
         if parser.list_resource == ResourceKind.Async { advance(parser, source); }
+        if parser.current.escaped { recover_syntax(parser, "TS1260: Keywords cannot contain escape characters."); }
         parser.list_keyword = advance(parser, source);
     }
     if parser.list_resource != ResourceKind.None && parser.current.kind == TokenKind.Identifier {
