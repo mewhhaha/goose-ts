@@ -4220,6 +4220,23 @@ function read(v: unknown) {
 """,
         },
     ),
+    "mutable_nullable_initializers": strict_project("""\
+function read(input: { key: number } | undefined) {
+    let row = input;
+    row.key;
+    if (row) row.key;
+    row = { key: 1 };
+    row.key;
+    row = undefined;
+    row.key;
+}
+function mutate(input: { key: number } | undefined) {
+    let row = input;
+    const present = row?.key;
+    row = undefined;
+    if (present) row.key;
+}
+"""),
     "aliased_truthy_receivers": strict_project("""\
 function stable(row: { key: number } | undefined) {
     const key = row?.key;

@@ -30067,7 +30067,9 @@ recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], dec
             if local.binding_root >= 0 { return 0; }
             first = local.type_start;
             last = local.type_end;
-            if !local.mutable { initializer = local.initializer; }
+            // A let binding inherits its initializer's nullability too.
+            // Apply the saved assignments and guards at the use site below.
+            initializer = local.initializer;
         } else if parameter >= 0 && parameter < checker.parameters.len {
             let declaration .= checker.parameters[parameter];
             if declaration.binding >= 0 { return 0; }
