@@ -3036,10 +3036,13 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                     return false;
                 }
             }
-            if parameter && spells(source, following, "=>") {
+            let wrong_colon = parameter && spells(source, following, ":") &&
+                              (spells(source, first, ")") || scan_spells(source, first.end, ":"));
+            if parameter && (spells(source, following, "=>") || wrong_colon) {
                 parser.type_members[index].kind = TypeSyntaxKind.Function;
                 if !parse_signature_parameters(parser, source) { return false; }
-                if !spells(source, parser.current, "=>") { return false; }
+                if wrong_colon { recover_syntax(parser, "TS1005: '=>' expected."); }
+                else if !spells(source, parser.current, "=>") { return false; }
                 advance(parser, source);
                 if !parse_return_type(parser, source, index) { return false; }
             } else {
@@ -3620,6 +3623,7 @@ fn recover_keyof_property(parser: Parser&, source: const u8[:], ended_early: boo
 
 recursive fn parse_property_types(parser: Parser&, source: const u8[:], interface_body: bool = false) -> bool {
     let first_property = parser.type_members.len;
+    let first_issue = parser.recovered.len;
     var mapped_error = false;
     var first_name = parser.current.start;
     var ended_early = false;
@@ -3629,6 +3633,20 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
     while !spells(source, parser.current, "}") {
         var property = advance(parser, source);
         let property_start = property.start;
+        // A return statement inside a type literal ends the member list.
+        // A property named return (including a method) is still legal.
+        if spells(source, property, "return") && !parser.current.line_break &&
+           (parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.Number ||
+            parser.current.kind == TokenKind.String) {
+            parser.recovered.push(ParseIssue { start: property.start, message: "TS1131: Property or signature expected." });
+            while !spells(source, parser.current, "}") {
+                let part = advance(parser, source);
+                if part.kind == TokenKind.End || part.kind == TokenKind.Invalid { return false; }
+                if spells(source, part, "{") && signature_binding_end(parser, source, '}') < 0 { return false; }
+            }
+            ended_early = true;
+            break;
+        }
         while !parser.current.line_break && valid_method_name(source, parser.current) &&
               !spells(source, property, "readonly") && (class_modifier(source, property) ||
               spells(source, property, "accessor") || spells(source, property, "declare") || spells(source, property, "export")) {
@@ -3637,6 +3655,16 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
         }
         let invalid_modifier = property.start != property_start;
         let generic_call = spells(source, property, "<");
+        if generic_call && (spells(source, parser.current, "}") ||
+           ((spells(source, parser.current, "-") || spells(source, parser.current, "+")) &&
+             scan_spells(source, parser.current.end, "}"))) {
+            recover_syntax(parser, "TS1139: Type parameter declaration expected.");
+            if !spells(source, parser.current, "}") {
+                advance(parser, source);
+                recover_syntax(parser, "TS1109: Expression expected.");
+            }
+            break;
+        }
         let call_signature = generic_call || spells(source, property, "(");
         let construct_signature = spells(source, property, "new") &&
                                   (spells(source, parser.current, "(") || spells(source, parser.current, "<"));
@@ -3797,7 +3825,14 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             }
             if !parse_signature_parameters(parser, source) { return false; }
         }
-        let annotated = !setter && spells(source, parser.current, ":");
+        if method >= 0 && spells(source, parser.current, "?") && scan_spells(source, parser.current.end, ":") {
+            recover_syntax(parser, "TS1005: ';' expected.");
+            advance(parser, source);
+            recover_syntax(parser, "TS1131: Property or signature expected.");
+        }
+        let wrong_arrow = (method >= 0 || call_signature || construct_signature) && spells(source, parser.current, "=>");
+        if wrong_arrow { recover_syntax(parser, "TS1005: ':' expected."); }
+        let annotated = !setter && (wrong_arrow || spells(source, parser.current, ":"));
         if annotated {
             advance(parser, source);
             if method >= 0 || call_signature {
@@ -3875,6 +3910,12 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                     if signature_binding_end(parser, source, close) < 0 { return false; }
                 }
             }
+        }
+        if parser.recovered.len > first_issue &&
+           parser.recovered[parser.recovered.len - 1].message == "TS1128: Declaration or statement expected." {
+            if spells(source, parser.current, ";") { advance(parser, source); }
+            if parser.current.kind == TokenKind.End { return true; }
+            if spells(source, parser.current, "}") { ended_early = true; break; }
         }
         if spells(source, parser.current, ";") || spells(source, parser.current, ",") {
             advance(parser, source);
@@ -5897,6 +5938,26 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     check_parameter_names(parser, source, declaration.parameter_start, declaration.parameter_end);
     let close = advance(parser, source);
     declaration.type_start = parser.type_members.len;
+    let optional_after_parameters = declaration.class_member && spells(source, parser.current, "?") &&
+                                    scan_spells(source, parser.current.end, ":");
+    if optional_after_parameters {
+        recover_syntax(parser, if object_method { "TS1005: '{' expected." } else { "TS1144: '{' or ';' expected." });
+        advance(parser, source);
+        recover_syntax(parser, if object_method { "TS1136: Property assignment expected." }
+                       else { "TS1068: Unexpected token. A constructor, method, accessor, or property was expected." });
+    }
+    let arrow_body = object_method && spells(source, parser.current, "=>");
+    if arrow_body {
+        recover_syntax(parser, "TS1005: '{' expected.");
+        advance(parser, source);
+        if parser.current.kind == TokenKind.Identifier && scan_spells(source, parser.current.end, "{") {
+            recover_syntax(parser, "TS1434: Unexpected keyword or identifier.");
+            advance(parser, source);
+        } else if !spells(source, parser.current, "{") {
+            if parse_expression(parser, source, 1) < 0 { return false; }
+            if spells(source, parser.current, "}") { recover_syntax(parser, "TS1128: Declaration or statement expected."); }
+        }
+    }
     if declaration.accessor != 0 {
         check_accessor_parameters(parser, source, declaration, spells(source, parser.current, ":"),
                                   order.failed || invalid_modifier);
@@ -5904,7 +5965,11 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     if spells(source, parser.current, ":") {
         advance(parser, source);
         if constructor && !generic_constructor { parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1093 }); }
+        let literal = literal_type(source, parser.current) != TYPE_UNKNOWN;
         if !parse_return_type(parser, source) { return false; }
+        if optional_after_parameters && object_method && literal {
+            recover_syntax(parser, "TS1005: ':' expected.");
+        }
     }
     declaration.type_end = if constructor { declaration.type_start } else { parser.type_members.len };
     if declaration.accessor != 0 && invalid_modifier && !spells(source, parser.current, "{") {
@@ -5974,6 +6039,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         parser.grammar.push(GrammarIssue { start: rest_comma, code: 1013 });
     }
     declaration.body = parse_function_body(parser, source, declaration.class_member && !object_method);
+    if arrow_body && spells(source, parser.current, "}") { recover_syntax(parser, "TS1128: Declaration or statement expected."); }
     if declaration.accessor == 's' { check_setter_returns(parser, declaration.body); }
     if declaration.body >= 0 && declaration.accessor == 'g' && !declaration.ambient &&
        parser.statements[declaration.body].child < 0 {

@@ -131,6 +131,22 @@ const holder = { unfrozen } as const;
 holder.unfrozen.x = 2;
 """
     ),
+    "signature_separator_recovery": strict_project(
+        """\
+type Fn = (n: number): number;
+type Call = { (value: string) => number };
+interface Container { get()?: string; }
+class Example { get()?: string; }
+const invalid = { value()?: 1 };
+const arrow = { read(n: number) => string { return String(n); } };
+"""
+    ),
+    "unfinished_signature_recovery": strict_project(
+        """\
+type Interrupted = { a: number; <- };
+type Method = { f: () => { return 1; } };
+"""
+    ),
     "const_assertion_operands": strict_project(
         """\
 enum Color { Red }
