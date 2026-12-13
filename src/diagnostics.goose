@@ -1421,10 +1421,12 @@ fn report_circular_alias(message: Diagnostics&, path: const u8[:], position: Dia
 }
 
 fn report_early_reference(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:],
-                          block_scoped: bool, needs_assignment: bool) {
+                          block_scoped: bool, needs_assignment: bool, class: bool = false, enumeration: bool = false) {
     if block_scoped {
         append_diagnostic_position(message, path, position);
-        message.text.append("TS2448: Block-scoped variable '");
+        if class { message.text.append("TS2449: Class '"); }
+        else if enumeration { message.text.append("TS2450: Enum '"); }
+        else { message.text.append("TS2448: Block-scoped variable '"); }
         message.text.append(name);
         message.text.append("' used before its declaration.\n");
     }

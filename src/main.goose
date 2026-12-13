@@ -1566,6 +1566,7 @@ root struct Checker {
     checking_member_key: bool = false,
     computed_key_depth: i64 = 0,
     class_key_scope: i64 = -1,
+    class_key_member: i64 = -1,
     super_call_owner: i64 = -1,
     has_extracted_queries: bool = false,
     extracted_values: HashTable<ScopedMemberName, CallbackParameter>&,
@@ -11443,6 +11444,7 @@ fn local_class_members(checker: Checker&, index: i64) -> const Declaration[:] {
 
 recursive fn bind_local_class(checker: Checker&, source: const u8[:], function: const Declaration&,
                               expressions: const Expression[:], index: i64) {
+    bind_expression(checker, source, function, expressions, checker.local_classes[index].initializer);
     for &member in local_class_members(checker, index) {
         bind_expression(checker, source, function, expressions, member.computed_key);
         if member.initializer >= 0 { bind_expression(checker, source, function, expressions, member.initializer); }
@@ -18628,6 +18630,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
     }
     if constructed_class >= 0 {
+        if report && call.construct && callee.kind == ExpressionKind.Leaf {
+            check_early_class_or_enum(checker, source, path, owner, constructed_class, callee.token);
+        }
         var constructor, inherited, signatures = local_constructor(checker, source, declarations, expressions, constructed_class);
         if signatures.start >= 0 && !call.spread_arguments {
             let selected, mismatch = resolve_local_overload(checker, source, declarations, expressions, owner,
@@ -22323,11 +22328,9 @@ fn check_member_visibility(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
-fn check_local_this_property(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
-    let frame = checker.local_receiver;
-    let declaration .= checker.local_classes[frame.class];
+fn check_own_this_property(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                           declaration: const Declaration&, field: const Declaration&, members: const Declaration[:]) {
     if declaration.initializer >= 0 || declaration.class_index_start >= 0 { return; }
-    let field .= checker.local_classes[frame.member];
     let name = source[token.start..token.end];
     let static = field.static_member;
     if object_prototype_property(name) || (static && (name == "prototype" || name == "name" ||
@@ -22336,7 +22339,7 @@ fn check_local_this_property(checker: Checker&, source: const u8[:], path: const
     var best = (name.len * 2 / 5 + 1) * 10;
     var selected = token;
     var static_match = false;
-    for &member in local_class_members(checker, frame.class) {
+    for &member in members {
         if member.static_block || member.computed_key >= 0 { continue; }
         if !static && is_constructor(source, member) {
             for &parameter in checker.parameters[member.parameter_start..member.parameter_end] {
@@ -22374,10 +22377,18 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     let this_receiver = receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this");
     let super_receiver = receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "super");
     if this_receiver && local_class_this(checker, source) {
-        check_local_this_property(checker, source, path, access.token);
+        let frame = checker.local_receiver;
+        check_own_this_property(checker, source, path, access.token, checker.local_classes[frame.class],
+                                checker.local_classes[frame.member], local_class_members(checker, frame.class));
         return;
     }
-    if this_receiver || super_receiver {
+    if this_receiver && checker.class_key_member >= 0 && checker.class_key_scope >= 0 &&
+       this_function_scope(checker, source, expressions, owner) < checker.class_key_scope {
+        let class .= checker.declarations[owner];
+        check_own_this_property(checker, source, path, access.token, class, checker.declarations[checker.class_key_member],
+                                checker.declarations[owner + 1..owner + 1 + class.class_member_count]);
+        return;
+    } else if this_receiver || super_receiver {
         let parent = class_this_owner(checker, source, expressions, owner);
         if parent < 0 { return; }
         origin = checker.declaration_base + parent;
@@ -22424,6 +22435,15 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         if candidate.name != name { continue; }
         var member = candidate;
         if member.static_member == static {
+            if checker.class_key_member >= 0 && checker.class_key_scope >= 0 &&
+               member.declaration >= checker.declaration_base && heritage.file == checker.file_id &&
+               checker.arrow_scopes.len == checker.class_key_scope {
+                let field .= checker.all_declarations[member.declaration];
+                if field.name.start > access.token.start && (!field.function_declaration || field.accessor != 0) &&
+                   !field.ambient && !scan_spells(source, field.name.end, "?") {
+                    report_early_field(checker, source, path, access.token, name);
+                }
+            }
             if member.declaration >= 0 && checker.all_declarations[member.declaration].accessor != 0 {
                 let writing = checker.write_target >= 0 && expressions[checker.write_target].token.start == access.token.start;
                 let desired = if writing { 's' } else { 'g' };
@@ -23129,6 +23149,18 @@ fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: con
         spells(source, value.token, "for")) &&
        unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner,
                                  value.left, "Symbol") { return true; }
+    if value.kind == ExpressionKind.Property && checker.has_class_binding {
+        let origin = class_value_origin(checker, source, expressions, owner, value.left);
+        if origin >= 0 && origin < checker.all_declarations.len && checker.all_declarations[origin].class_declaration {
+            let name = object_member_name(source, value.token);
+            collect_class_members(checker, origin);
+            for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+                if !member.static_member || member.name != name || member.declaration < 0 { continue; }
+                let declaration .= checker.all_declarations[member.declaration];
+                return declaration.function_declaration && declaration.accessor == 0;
+            }
+        }
+    }
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return false; }
     let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     if first >= last {
@@ -25936,6 +25968,20 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
     }
 }
 
+fn check_early_class_or_enum(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, target: i64, token: Token) {
+    if target < owner || target >= checker.declarations.len { return; }
+    let declaration .= checker.declarations[target];
+    let current .= checker.declarations[owner];
+    if declaration.ambient || declaration.const_enum || (!declaration.class_declaration && !declaration.enum_declaration) ||
+       (target == owner && !checker.checking_member_key) || current.function_declaration ||
+       (current.class_member && !current.static_member && !current.static_block) ||
+       !runs_in_current_flow(checker, -1) || !spells(source, token, source[declaration.name.start..declaration.name.end]) { return; }
+    seek_diagnostic(checker, source, token.start);
+    report_early_reference(checker.diagnostics, path, checker.position, source[token.start..token.end],
+                           true, false, declaration.class_declaration, declaration.enum_declaration);
+    checker.failed = true;
+}
+
 recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                                    expressions: const Expression[:], owner: i64, index: i64, report: bool,
                                    shorthand: bool = false, asserted: bool = false) -> u8 {
@@ -26035,7 +26081,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                              requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type);
             if before || unassigned {
                 seek_diagnostic(checker, source, token.start);
-                report_early_reference(checker.diagnostics, path, checker.position, name, before, unassigned);
+                report_early_reference(checker.diagnostics, path, checker.position, name, before, unassigned, binding.class_binding);
                 checker.failed = true;
             }
         }
@@ -26058,6 +26104,9 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         if scoped >= 0 {
             let member .= declarations[scoped];
             if report && checker.track_reads && scoped != owner { insert(checker.read_bindings, member.name.start, true); }
+            if report && (member.class_declaration || member.enum_declaration) {
+                check_early_class_or_enum(checker, source, path, owner, scoped, token);
+            }
             if member.function_declaration || member.class_declaration { return TYPE_UNKNOWN; }
             if report && member.namespace_owner == namespace_owner && !declarations[owner].function_declaration &&
                !member.ambient && !member.binding_leaf && runs_in_current_flow(checker, -1) &&
@@ -26125,6 +26174,9 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     }
     let target: i64 = binding;
     if report && checker.track_reads { record_declaration_read(checker, owner, target); }
+    if report && (declarations[target].enum_declaration || declarations[target].class_declaration) {
+        check_early_class_or_enum(checker, source, path, owner, target, token);
+    }
     if declarations[target].enum_declaration {
         if report { check_enum_value_use(checker, source, path, owner, token, checker.declaration_base + target); }
         return TYPE_UNKNOWN;
@@ -26161,7 +26213,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                        (!checker.is_module && checker.checking_member_key);
         let before_declaration = !declaration.ambient && target >= owner && !deferred &&
             !(declaration.binding_leaf && earlier_binding(expressions, declaration.binding_pattern, declaration.name.start, index));
-        let block_scoped = before_declaration && !spells(source, declaration.keyword, "var");
+        let block_scoped = before_declaration && !declaration.class_declaration && !spells(source, declaration.keyword, "var");
         let assigned = module_slot >= 0 && checker.saved_facts[index].slot == module_slot &&
                        checker.saved_facts[index].fact.assigned;
         let field = declarations[owner].class_member && !declarations[owner].static_block;
@@ -26469,6 +26521,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             // An alias of the enum object is an ordinary variable read.
             if report && enum_value_origin(checker, source, expressions, owner, expression.left) < 0 {
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, true);
+            } else if report && member.origin >= checker.declaration_base {
+                let base .= expressions[ungroup(expressions, expression.left)];
+                if base.kind == ExpressionKind.Leaf {
+                    check_early_class_or_enum(checker, source, path, owner, member.origin - checker.declaration_base, base.token);
+                }
             }
             var wide = TYPE_UNKNOWN;
             if expression.kind == ExpressionKind.Element && member_key(expressions, index, true).kind == TokenKind.End {
@@ -31133,6 +31190,41 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
     checker.failed = true;
 }
 
+fn direct_class_base(checker: Checker&, current: i64, local: bool) -> i64 {
+    if current < 0 { return -1; }
+    if !local {
+        let heritage = get(checker.class_heritage, current);
+        return if heritage == null { -1 } else { heritage.base };
+    }
+    let value = checker.local_classes[current].initializer;
+    if value < 0 { return -1; }
+    let target = ungroup(checker.expressions, value);
+    if checker.expressions[target].kind != ExpressionKind.Leaf { return -1; }
+    let binding = local_reference(checker, target);
+    return if binding >= 0 && checker.locals[binding].class_binding {
+        checker.local_states[binding].type_declaration
+    } else { -1 };
+}
+
+fn check_class_cycle(checker: Checker&, source: const u8[:], path: const u8[:], origin: i64, local: bool, name: Token) {
+    // A class leading into an existing cycle is not itself a member.
+    var slow = origin;
+    var fast = origin;
+    loop {
+        slow = direct_class_base(checker, slow, local);
+        fast = direct_class_base(checker, direct_class_base(checker, fast, local), local);
+        if fast < 0 || slow < 0 { return; }
+        if fast == slow { break; }
+    }
+    if slow != origin { return; }
+    seek_diagnostic(checker, source, name.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2506: '");
+    append_token(source, name, checker.diagnostics.text);
+    checker.diagnostics.text.append("' is referenced directly or indirectly in its own base expression.\n");
+    checker.failed = true;
+}
+
 recursive fn check_local_class(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], expressions: const Expression[:],
                                owner: i64, index: i64, class_expression: bool = false,
@@ -31147,7 +31239,14 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
         let target = ungroup(expressions, declaration.initializer);
         let binding = local_reference(checker, target);
         if binding < 0 || checker.locals[binding].class_binding {
+            if binding >= 0 && !declaration.anonymous { check_class_cycle(checker, source, path, index, true, declaration.name); }
             check_named_base(checker, source, path, expressions[target], base);
+            if binding >= 0 && expressions[target].token.start < checker.locals[binding].name.start {
+                let name = expressions[target].token;
+                seek_diagnostic(checker, source, name.start);
+                report_early_reference(checker.diagnostics, path, checker.position, source[name.start..name.end], true, false, true);
+                checker.failed = true;
+            }
         }
         if declaration.abstract_start < 0 {
             check_missing_abstract_members(checker, source, path, declaration, members, base, class_expression);
@@ -53979,6 +54078,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             checker.has_class_binding = checker.has_class_binding || !declaration.anonymous;
             let heritage = get(program.class_heritage, checker.declaration_base + index);
             class_base = if heritage == null { -1 } else { heritage.base };
+            if class_base >= 0 && !declaration.anonymous {
+                check_class_cycle(checker, source, input_path, checker.declaration_base + index, false, declaration.name);
+            }
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
             check_missing_abstract_members(checker, source, input_path, declaration, members, class_base);
             if !declaration.anonymous && declaration.generic_count == 0 &&
@@ -54050,8 +54152,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             if declaration.computed_key >= 0 {
                 checker.checking_member_key = true;
+                checker.class_key_member = index;
                 check_computed_key(checker, source, input_path, declarations, expressions, current_class,
                                    declaration.name, declaration.computed_key, true, true, !declaration.function_declaration);
+                checker.class_key_member = -1;
                 checker.checking_member_key = false;
             } else if declaration.override_member || (checker.no_implicit_override && class_base >= 0 &&
                       !spells(source, declaration.name, "constructor")) {

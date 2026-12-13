@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "class_and_enum_declaration_order": strict_project("""\
+new Later();
+class Child extends Later {}
+class Reader {
+  static value = Later;
+  deferred = Later;
+}
+const first = Status.Ready;
+const read = () => Status.Ready;
+class Keyed { [LaterKey.key] = 1; }
+class LaterKey { static readonly key = "name"; }
+class OwnKey { static key = "name"; [this.key] = 1; }
+class MethodKey { static key() {} [MethodKey.key] = 1; }
+class Later {}
+enum Status { Ready }
+function nested() { new Inner(); class Inner {} }
+class CycleA extends CycleB {}
+class CycleB extends CycleA {}
+class Outside extends CycleA {}
+function indirect() { class A extends B {} class B extends A {} }
+"""),
     "deferred_nullish_receiver": strict_project("""\
 interface Item { entries: string[] }
 function capture(input: Item) {
