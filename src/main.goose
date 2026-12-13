@@ -23393,12 +23393,16 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         if candidate.name != name && !escaped_member_match(candidate.name, name) { continue; }
         var member = candidate;
         if member.static_member == static {
-            if checker.class_key_member >= 0 && checker.class_key_scope >= 0 &&
-               member.declaration >= checker.declaration_base && heritage.file == checker.file_id &&
-               checker.arrow_scopes.len == checker.class_key_scope {
+            let key = checker.class_key_member >= 0 && checker.arrow_scopes.len == checker.class_key_scope &&
+                      !checker.declarations[checker.class_key_member].function_declaration;
+            let site .= checker.declarations[owner];
+            let early_static = (site.static_member || site.static_block) && !site.function_declaration &&
+                               (receiver.kind == ExpressionKind.Leaf || receiver.construct) &&
+                               checker.arrow_scopes.len == 0 && origin > checker.declaration_base + owner;
+            if (key || early_static) && member.declaration >= checker.declaration_base && heritage.file == checker.file_id {
                 let field .= checker.all_declarations[member.declaration];
                 if field.name.start > access.token.start && (!field.function_declaration || field.accessor != 0) &&
-                   !field.ambient && !scan_spells(source, field.name.end, "?") {
+                   (early_static || !field.ambient) && !scan_spells(source, field.name.end, "?") {
                     report_early_field(checker, source, path, access.token, name);
                 }
             }
@@ -24126,6 +24130,10 @@ fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: con
         }
     }
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return false; }
+    if checker.has_class_binding {
+        let origin = class_value_origin(checker, source, expressions, owner, index);
+        if origin >= 0 && origin < checker.all_declarations.len && checker.all_declarations[origin].class_declaration { return true; }
+    }
     let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     if first >= last {
         let value_origin = if initializer >= 0 { initializer } else {
@@ -27083,6 +27091,13 @@ fn check_early_class_or_enum(checker: Checker&, source: const u8[:], path: const
     if target < owner || target >= checker.declarations.len { return; }
     let declaration .= checker.declarations[target];
     let current .= checker.declarations[owner];
+    if target != owner && checker.class_key_scope >= 0 {
+        let member = checker.class_key_member;
+        if (member >= 0 && checker.declarations[member].function_declaration) ||
+           (member < 0 && checker.local_receiver.member >= 0 && checker.local_classes[checker.local_receiver.member].function_declaration) {
+            return;
+        }
+    }
     if declaration.ambient || declaration.const_enum || (!declaration.class_declaration && !declaration.enum_declaration) ||
        (target == owner && !checker.checking_member_key && checker.decorator_depth < 0) || current.function_declaration ||
        (current.class_member && !current.static_member && !current.static_block) ||
@@ -27396,8 +27411,25 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     }
     if report {
         let declaration .= declarations[target];
-        let deferred = declarations[owner].function_declaration || !runs_in_current_flow(checker, -1) ||
+        var deferred = declarations[owner].function_declaration || !runs_in_current_flow(checker, -1) ||
                        (!checker.is_module && checker.checking_member_key);
+        let frame = checker.local_receiver;
+        if target == owner && frame.member >= 0 && frame.depth == checker.arrow_scopes.len && declaration.initializer >= 0 {
+            let init .= expressions[ungroup(expressions, declaration.initializer)];
+            if init.kind == ExpressionKind.Class && init.token.start == checker.local_classes[frame.class].keyword.start {
+                let member .= checker.local_classes[frame.member];
+                deferred = member.function_declaration;
+                // A simple computed name participates in inferring the class expression's shape.
+                if checker.class_key_scope >= 0 && checker.no_implicit_any && !checker.values[target].circular &&
+                   declaration.type_start == declaration.type_end && member.computed_key >= 0 &&
+                   simple_class_key(source, expressions, member.computed_key) {
+                    checker.values[target].circular = true;
+                    seek_diagnostic(checker, source, declaration.name.start);
+                    report_circular_value(checker.diagnostics, path, checker.position, name, false);
+                    checker.failed = true;
+                }
+            }
+        }
         let before_declaration = !declaration.ambient && target >= owner && !deferred &&
             !(declaration.binding_leaf && earlier_binding(expressions, declaration.binding_pattern, declaration.name.start, index));
         let block_scoped = before_declaration && !declaration.class_declaration && !spells(source, declaration.keyword, "var");

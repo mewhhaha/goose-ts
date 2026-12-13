@@ -6566,6 +6566,30 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "class_expression_key_inference": strict_project("""\
+const Methods = class { static key = 1; [Methods.key]() {} };
+const Fields = class { static key = 1; [Fields.key] = 0; };
+const Named = class Example { static key = 1; [Example.key]() {} };
+const Annotated: any = class { [Annotated.key]() {} };
+const Deferred = class { method() { return Deferred; } };
+const Direct = class { instance = Direct; };
+"""),
+    "method_and_field_key_timing": strict_project("""\
+class Methods {
+    [Later.key]() {}
+    [Methods.own]() {}
+    static own = "own";
+}
+class Fields {
+    [Later.key] = 1;
+    static read = Later.key;
+    static deferred = () => Later.key;
+    static { const value = Later.key; }
+    instance = Later.key;
+}
+class Invalid { [Later]() {} }
+class Later { static key = "key"; }
+"""),
     "merged_class_calls": strict_project("""\
 declare namespace Api {
     class Factory { constructor(...args: string[]); }
