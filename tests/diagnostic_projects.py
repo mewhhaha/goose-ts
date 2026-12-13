@@ -13,6 +13,28 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "switch_case_and_label_flow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"extends":"./base","compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "base.json": '{"compilerOptions":{"allowUnusedLabels":false,"noFallthroughCasesInSwitch":true}}',
+            "main.ts": """\
+declare function fail(): never;
+function run(x: number) {
+  outer: while (x > 0) {
+    unused: switch (x) {
+      case 0: fail();
+      case 1:
+      case 2: x++;
+      case 3: break outer;
+      default: return;
+    }
+  }
+}
+""",
+        },
+    ),
     "class_type_parameters_in_static_members": strict_project("""\
 class Box<T> {
   static item: T = 1;

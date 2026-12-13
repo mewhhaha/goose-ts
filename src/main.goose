@@ -14,6 +14,7 @@ import generic_assignments;
 import tuple_members;
 import class_contracts;
 import unused;
+import reachability;
 import callable_results;
 import carrier_readers;
 import container_arguments;
@@ -450,6 +451,7 @@ struct ArrayReturns {
 
 struct ControlFlow {
     falls_through: bool = true,
+    unused_label: bool = false,
     reachable_return: bool = false,
     prepared: bool = false,
     jump_error: i32 = 0,
@@ -891,6 +893,7 @@ struct LoopFrame {
 struct JumpLabel {
     name: Token,
     statement: i64,
+    used: bool = false,
 }
 
 enum DomEventKind { None, Event, Keyboard, Mouse, Pointer }
@@ -1807,6 +1810,8 @@ root struct Checker {
     no_implicit_override: bool = false,
     no_property_access_from_index_signature: bool = false,
     allow_unreachable_code: bool = false,
+    report_unused_labels: bool = false,
+    no_fallthrough_cases: bool = false,
     track_reads: bool = false,
     write_target: i64 = -1,
     read_bindings: HashTable<i64, bool>&,
@@ -30906,6 +30911,7 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
             }
             child = checker.statements[child].next;
         }
+        checker.controls[clause].falls_through = reachable && fallthrough;
         clause = branch.next;
     }
     if reachable && fallthrough { record_loop_path(checker, frame_index, false); }
@@ -30929,6 +30935,7 @@ recursive fn prepare_labeled(checker: Checker&, source: const u8[:], function: c
     let frame = if direct { -1 } else { open_exit_frame(checker, function, index, true) };
     checker.jump_labels.push(JumpLabel { name: statement.token, statement: if direct { target } else { index } });
     var control = prepare_statement(checker, source, function, expressions, statement.child, reachable);
+    control.unused_label = reachable && !checker.jump_labels[checker.jump_labels.len - 1].used;
     checker.jump_labels.pop();
     if frame >= 0 {
         if reachable && control.falls_through { record_loop_path(checker, frame, false); }
@@ -30951,6 +30958,7 @@ fn jump_frame(checker: Checker&, source: const u8[:], label_start: i64, repeat: 
             if !spells(source, named.name, name) { continue; }
             while target >= boundary && checker.loop_frames[target].statement != named.statement { target -= 1; }
             if target < boundary { return -1; }
+            checker.jump_labels[entry].used = true;
             if repeat && checker.loop_frames[target].switch_frame { return -2; }
             return target;
         }
@@ -31069,9 +31077,12 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
                              statement.assignment_operator);
     } else {
         save_expression_flow(checker, source, function, expressions, statement.expression);
-        if statement.kind == StatementKind.Expression && checker.has_assertion_signatures && reachable {
+        if statement.kind == StatementKind.Expression && reachable {
             let owner = if checker.arrow_scopes.len > 0 { checker.arrow_scopes[checker.arrow_scopes.len - 1].owner }
                         else { checker.type_owner };
+            if never_returning_call(checker, source, expressions, owner, statement.expression) {
+                control.falls_through = false;
+            }
             let target = assertion_statement(checker, source, expressions, owner, statement.expression);
             if target.predicate.assertion && !target.implicit {
                 let call .= expressions[ungroup(expressions, statement.expression)];
@@ -31877,6 +31888,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         let child = check_statement(checker, source, path, declarations, expressions, owner, statement.child, false);
         include_return_types(flow, child);
     } else if statement.kind == StatementKind.Labeled {
+        if report && checker.report_unused_labels && control.unused_label {
+            grammar_error_at(checker, source, path, statement.token.start, 7028);
+        }
         let child = check_statement(checker, source, path, declarations, expressions, owner, statement.child, report);
         include_return_types(flow, child);
     } else if statement.kind == StatementKind.Class {
@@ -32041,6 +32055,10 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         var clause = statement.child;
         while clause >= 0 {
             let branch = checker.statements[clause];
+            if report && checker.no_fallthrough_cases && branch.child >= 0 && branch.next >= 0 &&
+               checker.controls[clause].falls_through {
+                grammar_error_at(checker, source, path, branch.token.start, 7029);
+            }
             if report && branch.expression >= 0 {
                 let actual = check_expression(checker, source, path, declarations, expressions, owner, branch.expression, true);
                 check_switch_case(checker, source, path, owner, statement.expression, branch.expression, target, actual);
@@ -36761,6 +36779,8 @@ root struct Program {
     no_implicit_override: bool = false,
     no_property_access_from_index_signature: bool = false,
     allow_unreachable_code: bool = false,
+    report_unused_labels: bool = false,
+    no_fallthrough_cases: bool = false,
     no_unused_locals: bool = false,
     no_unused_parameters: bool = false,
     force_modules: bool = false,
@@ -53177,6 +53197,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         no_implicit_override: program.no_implicit_override,
         no_property_access_from_index_signature: program.no_property_access_from_index_signature,
         allow_unreachable_code: program.allow_unreachable_code,
+        report_unused_labels: program.report_unused_labels,
+        no_fallthrough_cases: program.no_fallthrough_cases,
         track_reads: track_reads, read_bindings: read_bindings,
         commonjs_source: has_suffix(input_path, ".cts"),
         class_member_lists: class_member_lists,
@@ -55363,6 +55385,8 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         else if argument == "--exactOptionalPropertyTypes" { program.exact_optional_property_types = flag; }
         else if argument == "--noUncheckedIndexedAccess" { program.no_unchecked_indexed_access = flag; }
         else if argument == "--allowUnreachableCode" { program.allow_unreachable_code = flag; }
+        else if argument == "--allowUnusedLabels" { options.allow_unused_labels = if flag { 1 } else { 0 }; }
+        else if argument == "--noFallthroughCasesInSwitch" { options.no_fallthrough_cases = if flag { 1 } else { 0 }; }
         else if argument == "--noUnusedLocals" { options.no_unused_locals = if flag { 1 } else { 0 }; }
         else if argument == "--noUnusedParameters" { options.no_unused_parameters = if flag { 1 } else { 0 }; }
         else if argument == "--experimentalDecorators" { options.experimental_decorators = if flag { 1 } else { 0 }; }
@@ -55388,6 +55412,8 @@ fn apply_strict_options(program: Program&, options: const ProjectOptions&) {
                                   else { program.target_year < 0 || program.target_year >= 2022 };
     program.no_unused_locals = options.no_unused_locals == 1;
     program.no_unused_parameters = options.no_unused_parameters == 1;
+    program.report_unused_labels = options.allow_unused_labels == 0;
+    program.no_fallthrough_cases = options.no_fallthrough_cases == 1;
     let strict = options.strict != 0;
     program.no_implicit_any = if options.no_implicit_any >= 0 { options.no_implicit_any == 1 } else { strict };
     program.no_implicit_this = if options.no_implicit_this >= 0 { options.no_implicit_this == 1 } else { strict };

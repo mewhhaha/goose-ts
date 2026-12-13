@@ -101,6 +101,8 @@ struct ProjectOptions {
     no_implicit_any: i64 = -1,
     no_implicit_this: i64 = -1,
     allow_unreachable_code: i64 = -1,
+    allow_unused_labels: i64 = -1,
+    no_fallthrough_cases: i64 = -1,
     no_unused_locals: i64 = -1,
     no_unused_parameters: i64 = -1,
     no_unchecked_indexed_access: i64 = -1,
@@ -720,6 +722,8 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             no_implicit_any: no_implicit_any,
             no_implicit_this: read_config_bool(config, json::member(compiler, "noImplicitThis"), path),
             allow_unreachable_code: read_config_bool(config, json::member(compiler, "allowUnreachableCode"), path),
+            allow_unused_labels: read_config_bool(config, json::member(compiler, "allowUnusedLabels"), path),
+            no_fallthrough_cases: read_config_bool(config, json::member(compiler, "noFallthroughCasesInSwitch"), path),
             no_unused_locals: read_config_bool(config, json::member(compiler, "noUnusedLocals"), path),
             no_unused_parameters: read_config_bool(config, json::member(compiler, "noUnusedParameters"), path),
             no_unchecked_indexed_access: no_unchecked_indexed_access,
@@ -795,6 +799,8 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.no_implicit_any >= 0 { base.no_implicit_any = override.no_implicit_any; }
     if override.no_implicit_this >= 0 { base.no_implicit_this = override.no_implicit_this; }
     if override.allow_unreachable_code >= 0 { base.allow_unreachable_code = override.allow_unreachable_code; }
+    if override.allow_unused_labels >= 0 { base.allow_unused_labels = override.allow_unused_labels; }
+    if override.no_fallthrough_cases >= 0 { base.no_fallthrough_cases = override.no_fallthrough_cases; }
     if override.no_unused_locals >= 0 { base.no_unused_locals = override.no_unused_locals; }
     if override.no_unused_parameters >= 0 { base.no_unused_parameters = override.no_unused_parameters; }
     if override.no_implicit_override >= 0 { base.no_implicit_override = override.no_implicit_override; }
