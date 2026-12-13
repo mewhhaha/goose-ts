@@ -34,7 +34,8 @@ fn assignment_origin(checker: Checker&, source: const u8[:], owner: i64, value: 
         if binding.type_start < binding.type_end || binding.initializer < 0 { return target; }
         current = binding.initializer;
         let kind = expressions[ungroup(expressions, current)].kind;
-        if kind == ExpressionKind.Object || kind == ExpressionKind.Arrow { return target; }
+        if kind == ExpressionKind.Object || kind == ExpressionKind.Arrow ||
+           (kind == ExpressionKind.Call && expressions[ungroup(expressions, current)].construct) { return target; }
         scope = target;
     }
     return -1;
@@ -669,14 +670,123 @@ fn check_inferred_function_target(checker: Checker&, source: const u8[:], path: 
     return true;
 }
 
+// Infer a class instance from constructor parameter properties. Resolve the
+// constructor in the initializer's namespace even if the instance was copied.
+fn check_inferred_instance_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  target: i64, call: const Expression&, value: i64, offset: i64) -> bool {
+    if call.spread_arguments || call.type_arguments > 0 || call.alternate == 0 { return false; }
+    let previous = checker.type_owner;
+    checker.type_owner = target;
+    let origin = class_value_origin(checker, source, checker.expressions, target, call.left);
+    checker.type_owner = previous;
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len { return false; }
+    let class .= checker.declarations[local];
+    if class.class_member_count != 1 || class.initializer >= 0 || class.generic_count != call.alternate ||
+       class.generic_end - class.generic_start != class.generic_count { return false; }
+    let ctor, known = class_constructor_signature(checker, source, local);
+    if !known || ctor.rest || ctor.minimum != call.alternate || ctor.parameters.end - ctor.parameters.start != call.alternate { return false; }
+    let from = assignment_origin(checker, source, owner, value);
+    if from < 0 || from == target { return false; }
+    let record = assignment_record(checker, source, from);
+    if record.site < 0 { return false; }
+    var fields = record.fields;
+    if record.interface_index >= 0 { fields = declaration_type_shape(checker.type_members, checker.declarations[record.interface_index]); }
+    var at = fields.start;
+    while at < fields.end {
+        if checker.type_members[at].kind != TypeSyntaxKind.ObjectProperty { return false; }
+        at = checker.type_members[at].end;
+    }
+    var supplied = Diagnostics {};
+    if !append_assignment_record(checker, source, record, supplied) { return false; }
+    var expected = Diagnostics {};
+    append_token(source, class.name, expected.text);
+    expected.text.push('<');
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var mismatch = -1;
+    var visibility: u8 = 0;
+    var actual = AssignmentField {};
+    var wanted = AssignmentField {};
+    var nullable = false;
+    var argument = call.right;
+    for position in call.alternate {
+        let param .= checker.parameters[ctor.parameters.start + position];
+        if param.property_start < 0 || param.binding >= 0 || param.type_start + 1 != param.type_end ||
+           type_parameter_index(source, checker.type_members, Span { start: class.generic_start, end: class.generic_end },
+                                Span { start: param.type_start, end: param.type_end }) != position { return false; }
+        let field = literal_assignment_field(checker, source, checker.expressions[argument].left);
+        argument = checker.expressions[argument].right;
+        if field.types == TYPE_UNKNOWN || (field.types & TYPE_NULLISH) != 0 { return false; }
+        if position > 0 { expected.text.append(", "); }
+        append_assignment_field(expected, field);
+        let name = source[param.name.start..param.name.end];
+        let start, end = own_property_annotation(checker, source, name, fields.start, fields.end);
+        if start >= end {
+            if count < missing.len { missing[count] = Span { start: param.name.start, end: param.name.end }; }
+            count += 1;
+            continue;
+        }
+        if mismatch >= 0 { continue; }
+        let access, _ = member_modifiers(source, param.property_start, param.name.start);
+        let item = assignment_field(checker, source, record, start - 1);
+        let optional = checker.type_members[start - 1].optional;
+        if access == 0 {
+            if item.types == TYPE_UNKNOWN || (optional && (!checker.strict_null_checks || checker.exact_optional_property_types)) { return false; }
+            if !optional && field.array == item.array && assignable(item.types, field.types, checker.strict_null_checks) { continue; }
+        }
+        mismatch = ctor.parameters.start + position;
+        visibility = access;
+        actual = item;
+        wanted = field;
+        nullable = optional;
+    }
+    expected.text.push('>');
+    if count == 0 && mismatch < 0 { return false; }
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    if count > 0 {
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(message, path, checker.position, supplied.text, expected.text, source, missing[..shown], count - shown);
+    } else {
+        report_named_type_mismatch(message, path, checker.position, supplied.text, expected.text);
+        let name = checker.parameters[mismatch].name;
+        if visibility == 0 {
+            append_record_field_difference(message, source[name.start..name.end], actual, wanted, nullable);
+        } else {
+            message.text.append("  Property '");
+            append_token(source, name, message.text);
+            if visibility == 1 {
+                message.text.append("' is private in type '");
+                message.text.append(expected.text);
+                message.text.append("' but not in type '");
+                message.text.append(supplied.text);
+            } else {
+                message.text.append("' is protected but type '");
+                message.text.append(supplied.text);
+                message.text.append("' is not a class derived from '");
+                append_visibility_class(checker, origin, message.text);
+            }
+            message.text.append("'.\n");
+        }
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
         let binding .= checker.declarations[target];
         let annotation = Span { start: binding.type_start, end: binding.type_end };
-        if annotation.start == annotation.end && binding.initializer >= 0 &&
-           checker.expressions[ungroup(checker.expressions, binding.initializer)].kind == ExpressionKind.Arrow {
-            return check_inferred_function_target(checker, source, path, owner, target, binding.initializer, value, offset);
+        if annotation.start == annotation.end && binding.initializer >= 0 {
+            let initial .= checker.expressions[ungroup(checker.expressions, binding.initializer)];
+            if initial.kind == ExpressionKind.Arrow {
+                return check_inferred_function_target(checker, source, path, owner, target, binding.initializer, value, offset);
+            }
+            if initial.kind == ExpressionKind.Call && initial.construct {
+                return check_inferred_instance_target(checker, source, path, owner, target, initial, value, offset);
+            }
         }
         if check_record_signature_target(checker, source, path, owner, annotation, value, offset, argument) { return true; }
     }
@@ -774,30 +884,34 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
            !append_assignment_record(checker, source, wanted, left) { return false; }
         seek_diagnostic(checker, source, offset);
         report_named_type_mismatch(checker.diagnostics, path, checker.position, right.text, left.text);
-        let message = checker.diagnostics;
-        message.text.append("  Types of property '");
-        message.text.append(key);
-        message.text.append("' are incompatible.\n    Type '");
-        append_assignment_field(message, actual);
-        if undefined_part { message.text.append(" | undefined"); }
-        message.text.append("' is not assignable to type '");
-        append_assignment_field(message, expected);
-        message.text.append("'.\n");
-        if undefined_part {
-            message.text.append("      Type 'undefined' is not assignable to type '");
-            append_assignment_field(message, expected);
-            message.text.append("'.\n");
-        } else if actual.array && expected.array {
-            message.text.append("      Type '");
-            append_type(message, actual.types);
-            message.text.append("' is not assignable to type '");
-            append_type(message, expected.types);
-            message.text.append("'.\n");
-        }
+        append_record_field_difference(checker.diagnostics, key, actual, expected, undefined_part);
         checker.failed = true;
         return true;
     }
     return false;
+}
+
+fn append_record_field_difference(message: Diagnostics&, key: const u8[:], actual: AssignmentField,
+                                  expected: AssignmentField, undefined_part: bool) {
+    message.text.append("  Types of property '");
+    message.text.append(key);
+    message.text.append("' are incompatible.\n    Type '");
+    append_assignment_field(message, actual);
+    if undefined_part { message.text.append(" | undefined"); }
+    message.text.append("' is not assignable to type '");
+    append_assignment_field(message, expected);
+    message.text.append("'.\n");
+    if undefined_part {
+        message.text.append("      Type 'undefined' is not assignable to type '");
+        append_assignment_field(message, expected);
+        message.text.append("'.\n");
+    } else if actual.array && expected.array {
+        message.text.append("      Type '");
+        append_type(message, actual.types);
+        message.text.append("' is not assignable to type '");
+        append_type(message, expected.types);
+        message.text.append("'.\n");
+    }
 }
 
 fn scalar_assertion_type(source: const u8[:], members: const TypeSyntax[:], span: Span) -> u8 {

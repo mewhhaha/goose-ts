@@ -55,6 +55,26 @@ options<null>();
 declare const run: <T extends { key: string }>(cb: (x: T) => void) => void;
 run<number>(x => { const wrong: boolean = x; });
 """),
+    "inferred_constructor_property_assignments": strict_project("""\
+namespace Models {
+    export class Pair<K, V> { constructor(public key: K, public value: V) {} }
+    export class Hidden<T> { constructor(private key: T) {} }
+    export class Base<T> { constructor(protected key: T) {} }
+    const pair = new Pair(1, "a");
+    export let current = pair;
+    export let hidden = new Hidden(0);
+    export let base = new Base(0);
+}
+interface Input<T> { key: number; value?: T; }
+declare let input: Input<string>;
+declare let complete: { key: number; value: string };
+declare let partial: { key: number };
+Models.current = complete;
+Models.current = input;
+Models.current = partial;
+Models.hidden = complete;
+Models.base = complete;
+"""),
     "record_signature_assignability": strict_project("""\
 interface Box<T> { value: T; }
 declare const box: Box<number>;
