@@ -13,6 +13,35 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "declared_pipe_reader": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "service.ts": """\
+export interface Box<A> {
+ readonly value:A;
+ pipe<B,C>(one:(a:this)=>B, two:(b:B)=>C):C;
+}
+export interface Maybe<T> { readonly item?:T }
+export declare function text(): Box<string>;
+export declare const optional:<A>(self:Box<A>)=>Box<Maybe<A>>;
+export declare const map:<A,B>(f:(a:A)=>B)=>(self:Box<A>)=>Box<B>;
+export declare const read:<A>(self:Maybe<A>)=>A|undefined;
+""",
+            "main.ts": """\
+import * as B from "./service";
+declare const m: B.Maybe<string>;
+(B.read(m) ?? "").split(",").map(s => { const n:number=s; return s; });
+B.text().pipe(B.optional, B.map(v => {
+ const pieces = (B.read(v) ?? "").split(",");
+ return pieces.map(s => { const n:number=s; return s; });
+}));
+declare const loose: B.Maybe<any>;
+(B.read(loose) ?? "").split(",").map(s => s);
+""",
+        },
+    ),
     "keyword_declaration_recovery": strict_project("""\
 interface number {}
 interface void {}

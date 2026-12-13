@@ -1257,6 +1257,7 @@ struct PipelineTransform {
 }
 
 struct PipelineInput {
+    declared: i32 = -1,
     element_annotation: Span = Span { start: 0, end: 0 },
     payload: CallbackParameter = CallbackParameter {},
     receiver: i64 = -1,
@@ -8114,6 +8115,8 @@ recursive fn string_receiver(checker: Checker&, source: const u8[:], declaration
     }
     if expression.kind != ExpressionKind.Call || expression.construct { return false; }
     if imported_call_returns_string(checker, source, declarations, expressions, owner, expression) { return true; }
+    let read = declared_reader_value(checker, source, owner, expression);
+    if read.file >= 0 && (declared_primitive_type(checker, read) & ~TYPE_NULLISH) == TYPE_STRING { return true; }
     let callee_index = ungroup(expressions, expression.left);
     let callee .= expressions[callee_index];
     let _, conversion = standard_primitive_conversion(checker, source, expressions, owner, callee_index);
@@ -17992,6 +17995,35 @@ recursive fn check_pipeline_stage(checker: Checker&, source: const u8[:], path: 
         }
     }
     let pipeline = checker.call_pipelines[slot];
+    let step = ungroup(expressions, argument.left);
+    let current .= expressions[step];
+    if pipeline.declared >= 0 || (next == call.right && argument.right >= 0 && current.kind != ExpressionKind.Call) {
+        var prior = if pipeline.declared >= 0 { checker.declared_types[pipeline.declared] }
+                    else { declared_value_type(checker, source, owner, receiver, 8) };
+        if pipeline.declared < 0 && prior.file >= 0 {
+            let origin, _ = declared_generic_reference(checker, prior);
+            let arities = get(checker.pipe_arities, origin);
+            if arities == null || (arities & ((1 as i64) << call.alternate)) == 0 { prior = DeclaredType {}; }
+        }
+        checker.call_pipelines[slot].declared = -1;
+        if prior.file >= 0 && current.kind != ExpressionKind.Call && argument.right >= 0 {
+            let stage = imported_declared_value(checker, source, owner, step, false);
+            let mapped = declared_pipe_transform(checker, stage, prior);
+            let saved = remember_declared_type(checker, mapped);
+            checker.call_pipelines[slot].declared = saved;
+        } else if prior.file >= 0 && current.kind == ExpressionKind.Call && current.alternate == 1 &&
+                  current.type_arguments == 0 && !current.construct && !current.optional && !current.spread_arguments &&
+                  current.right >= 0 && expressions[current.right].left >= 0 &&
+                  expressions[ungroup(expressions, expressions[current.right].left)].kind == ExpressionKind.Arrow {
+            let mapper = imported_declared_value(checker, source, owner, ungroup(expressions, current.left), false);
+            let context = declared_pipe_mapper(checker, mapper, prior);
+            if context.start >= 0 {
+                checker.call_pipelines[slot] = PipelineInput {};
+                return check_call(checker, source, path, declarations, expressions, owner, current, true, false,
+                                  EMPTY_PIPELINE_INPUT, Span { start: 0, end: 0 }, context), true;
+            }
+        }
+    }
     if pipeline.payload.pipe_origin < 0 { return TYPE_UNKNOWN, false; }
     let transform, stage = pipeline_stage(checker, source, expressions, owner, argument.left);
     if transform.carrier != pipeline.payload.pipe_origin {
@@ -19147,7 +19179,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         contextual_types.imported_origin = imported_origin;
         contextual_types.explicit_arguments = Span { start: call.type_start, end: call.type_end };
     }
-    let receiver = if report && (checker.pipeline_transform_ranges.count > 0 || checker.tagged_handlers.count > 0) && call.alternate > 0 {
+    let receiver = if report && call.alternate > 0 && (call.alternate >= 2 ||
+                       checker.pipeline_transform_ranges.count > 0 || checker.tagged_handlers.count > 0) {
         pipeline_method_receiver(checker, source, expressions, call)
     } else { -1 };
     if report && checker.tagged_handlers.count > 0 {
@@ -19486,7 +19519,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             imported_context = forwarded_callback;
         }
         contextual_types.declared_object = -1;
-        contextual_types.declared_callback = false;
+        contextual_types.declared_callback = index == 0 && forwarded_callback.start >= 0 &&
+                                              contains(checker.declared_callback_parameters, forwarded_callback.start);
         var arity_error = CallbackArityError {};
         let explicit_callback = explicit_function >= 0 && expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow;
         let keyed_callback = index > 0 && imported_context.start >= 0 && contextual_types.overload_context &&

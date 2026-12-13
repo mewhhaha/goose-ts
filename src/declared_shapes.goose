@@ -1114,6 +1114,50 @@ fn declared_generic_reference(checker: Checker&, view: DeclaredType) -> i64, i64
     return -1, -1;
 }
 
+// Infer one parameter from matching single-argument type constructors.
+fn declared_wrapper_payload(checker: Checker&, formal: DeclaredType, generics: Span,
+                            ordinal: i64, actual: DeclaredType) -> DeclaredType {
+    let empty = DeclaredType {};
+    let origin, first = declared_generic_reference(checker, formal);
+    if origin < 0 { return empty; }
+    let text = declared_type_source(checker, formal.file);
+    let nodes = declared_type_members(checker, formal.file);
+    if type_parameter_index(text, nodes, generics, Span { start: first, end: formal.syntax.end }) != ordinal { return empty; }
+    let other, start = declared_generic_reference(checker, actual);
+    if other != origin || start >= actual.syntax.end ||
+       declared_type_members(checker, actual.file)[start].argument_end != actual.syntax.end { return empty; }
+    return declared_type_slice(actual, start, actual.syntax.end);
+}
+
+// For <T>(box: Box<T>) => T | undefined, recover the non-null part of
+// the result from the argument, keeping each annotation in its own file.
+fn declared_reader_value(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> DeclaredType {
+    let empty = DeclaredType {};
+    if call.alternate != 1 || call.type_arguments != 0 || call.optional || call.spread_arguments || call.right < 0 { return empty; }
+    let expressions = checker.expressions;
+    let callee = ungroup(expressions, call.left);
+    var reader = imported_declared_value(checker, source, owner, callee, false);
+    if reader.file < 0 && expressions[callee].kind == ExpressionKind.Leaf {
+        reader = declared_value_type(checker, source, owner, callee, 4);
+    }
+    if reader.file < 0 || reader.syntax.start >= reader.syntax.end { return empty; }
+    let nodes = declared_type_members(checker, reader.file);
+    if nodes[reader.syntax.start].kind != TypeSyntaxKind.GenericFunction ||
+       nodes[reader.syntax.start].end != reader.syntax.end { return empty; }
+    let signature = declared_signature_annotation(checker, reader);
+    let at = signature.parameters.start;
+    if signature.generic_count != 1 || at >= signature.parameters.end || nodes[at].end != signature.parameters.end ||
+       nodes[at].rest || nodes[at].optional { return empty; }
+    let text = declared_type_source(checker, reader.file);
+    let result = nonnull_declared_type(checker, declared_type_slice(reader, signature.returns.start, signature.returns.end));
+    if result.file < 0 || type_parameter_index(text, nodes, signature.generics, result.syntax) != 0 { return empty; }
+    let input = declared_type_slice(reader, at + 1, nodes[at].end);
+    let value = expressions[call.right].left;
+    if value < 0 { return empty; }
+    let argument = declared_value_type(checker, source, owner, value, 8);
+    return declared_wrapper_payload(checker, input, signature.generics, 0, argument);
+}
+
 recursive fn infer_wrapped_result(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
                                  target: i64, remaining: i64) -> DeclaredType {
     let empty = DeclaredType {};

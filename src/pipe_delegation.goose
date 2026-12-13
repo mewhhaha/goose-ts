@@ -1,3 +1,49 @@
+// Follow a declared transformation such as Box<A> -> Box<Option<A>>.
+// Keep the outer signature's bindings when extracting the nested argument.
+fn declared_pipe_transform(checker: Checker&, stage: DeclaredType, input: DeclaredType) -> DeclaredType {
+    let empty = DeclaredType {};
+    let view, signature = declared_callable_type(checker, stage, 1);
+    if view.file < 0 || signature.generic_count != 1 { return empty; }
+    let nodes = declared_type_members(checker, view.file);
+    let at = signature.parameters.start;
+    if at >= signature.parameters.end || nodes[at].end != signature.parameters.end || nodes[at].rest || nodes[at].optional { return empty; }
+    let formal = declared_type_slice(view, at + 1, nodes[at].end);
+    let payload = declared_wrapper_payload(checker, formal, signature.generics, 0, input);
+    if payload.file < 0 { return empty; }
+    let bound = instantiate_declared_signature(checker, view, input, payload.syntax);
+    if bound.file < 0 { return empty; }
+    return declared_type_slice(bound, signature.returns.start, signature.returns.end);
+}
+
+// The curried signature (f: (a: A) => B) => (self: Box<A>) => Box<B>
+// relates the callback's first parameter to the receiver by declaration identity.
+fn declared_pipe_mapper(checker: Checker&, stage: DeclaredType, input: DeclaredType) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    let view, signature = declared_callable_type(checker, stage, 1);
+    if view.file < 0 || signature.generic_count < 1 { return empty; }
+    let nodes = declared_type_members(checker, view.file);
+    let text = declared_type_source(checker, view.file);
+    let at = signature.parameters.start;
+    if at >= signature.parameters.end || nodes[at].end != signature.parameters.end || nodes[at].rest { return empty; }
+    let cb, callback = declared_callable_type(checker, declared_type_slice(view, at + 1, nodes[at].end), 1);
+    let output, transform = declared_callable_type(checker, declared_type_slice(view, signature.returns.start, signature.returns.end), 1);
+    if cb.file != view.file || output.file != view.file || callback.generic_count != 0 || transform.generic_count != 0 { return empty; }
+    let parameter = callback.parameters.start;
+    let receiver = transform.parameters.start;
+    if parameter >= callback.parameters.end || receiver >= transform.parameters.end || nodes[parameter].rest || nodes[receiver].rest ||
+       nodes[parameter].end != callback.parameters.end || nodes[receiver].end != transform.parameters.end { return empty; }
+    let generic = type_parameter_index(text, nodes, signature.generics, Span { start: parameter + 1, end: nodes[parameter].end });
+    if generic < 0 { return empty; }
+    let formal = declared_type_slice(view, receiver + 1, nodes[receiver].end);
+    let payload = declared_wrapper_payload(checker, formal, signature.generics, generic, input);
+    let slot = remember_declared_type(checker, payload);
+    if slot < 0 { return empty; }
+    let item = CallbackParameter { types: declared_primitive_type(checker, payload) };
+    let context = pipeline_callback_context(checker, item);
+    insert(checker.declared_callback_parameters, context.start, slot);
+    return context;
+}
+
 // A curried stage preserves the input only if every generic argument returns in the same slot.
 fn record_preserved_pipe_arguments(checker: Checker&, source: const u8[:], outer: CallableAnnotation, signature: CallableAnnotation,
                                    result: TypeView, bindings: TypeViewBinding[>..<]&, carrier: i32, entry: PipelineTransform&) {
