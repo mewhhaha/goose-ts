@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "try_statement_recovery": strict_project(
+        """\
+function invalid() {
+    catch (error) {} finally {}
+    try {};
+    finally {}
+    try {} catch () {}
+}
+class MissingHandler { try {} }
+"""
+    ),
+    "class_member_block_recovery": strict_project(
+        """\
+class First { public {}; }
+class Second { private readonly { [key: string]: number }; }
+class Third { method { log(); } }
+class Fourth { @decorator {} }
+class Fifth { try { public field = read(); } catch (error) {} public method() {} }
+class Valid { static { log(); } }
+"""
+    ),
     "circular_type_queries": strict_project(
         """\
 declare const first: typeof second;

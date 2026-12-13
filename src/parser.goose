@@ -524,6 +524,9 @@ inline fn scan_next(parser: Parser&, source: const u8[:], start: i64) {
 }
 
 fn recover_syntax(parser: Parser&, message: const u8[:]) {
+    // The enclosing production may resume at the same offending token.
+    // Keep the first parse error there, as TypeScript does.
+    if parser.recovered.len > 0 && parser.recovered[parser.recovered.len - 1].start == parser.current.start { return; }
     parser.recovered.push(ParseIssue { start: parser.current.start, message: message });
 }
 
@@ -1916,6 +1919,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             else { parser.expressions[tail].right = element; }
             tail = element;
             if !spells(source, parser.current, ",") {
+                if spells(source, parser.current, ":") && scan(source, parser.current.end).kind == TokenKind.Identifier {
+                    recover_syntax(parser, "TS1005: ',' expected.");
+                    advance(parser, source);
+                    continue;
+                }
                 if parser.current.kind == TokenKind.Number || parser.current.kind == TokenKind.String ||
                    parser.current.kind == TokenKind.Identifier {
                     recover_syntax(parser, "TS1005: ',' expected.");
@@ -4333,17 +4341,28 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         });
     }
     if decorators >= 0 { return -1; }
-    if spells(source, token, "try") {
+    if spells(source, token, "try") || spells(source, token, "catch") || spells(source, token, "finally") {
         parser.has_flow = true;
-        advance(parser, source);
-        if !spells(source, parser.current, "{") { return -1; }
-        let body = parse_statement(parser, source);
-        if body < 0 { return -1; }
+        var body = -1;
+        if spells(source, token, "try") {
+            advance(parser, source);
+            if !spells(source, parser.current, "{") { return -1; }
+            body = parse_statement(parser, source);
+            if body < 0 { return -1; }
+        } else {
+            // Keep a following finally clause attached to its catch.
+            recover_syntax(parser, "TS1005: 'try' expected.");
+            body = add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+        }
         var handler = -1;
         var binding = -1;
         if spells(source, parser.current, "catch") {
             let keyword = advance(parser, source);
-            if spells(source, parser.current, "(") {
+            if spells(source, parser.current, "(") && scan_spells(source, parser.current.end, ")") {
+                advance(parser, source);
+                recover_syntax(parser, "TS1003: Identifier expected.");
+                advance(parser, source);
+            } else if spells(source, parser.current, "(") {
                 advance(parser, source);
                 let name = advance(parser, source);
                 let local = parser.locals.len;
@@ -4401,7 +4420,10 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             cleanup = parse_statement(parser, source);
             if cleanup < 0 { return -1; }
         }
-        if handler < 0 && cleanup < 0 { return -1; }
+        if handler < 0 && cleanup < 0 {
+            recover_syntax(parser, "TS1472: 'catch' or 'finally' expected.");
+            return body;
+        }
         return add_statement(parser, Statement {
             kind: StatementKind.Try, token: token, child: body, alternate: handler,
             catch_binding: binding, finally_body: cleanup,
@@ -5885,12 +5907,15 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             advance(parser, source);
             continue;
         }
-        if spells(source, parser.current, "class") || spells(source, parser.current, "enum") ||
-           spells(source, parser.current, "var") || spells(source, parser.current, "function") {
+        let declaration_keyword = spells(source, parser.current, "class") || spells(source, parser.current, "enum") ||
+                                  spells(source, parser.current, "var") || spells(source, parser.current, "function");
+        let block_keyword = spells(source, parser.current, "try") || spells(source, parser.current, "do");
+        if declaration_keyword || block_keyword {
             let next = scan(source, parser.current.end);
-            if !next.line_break && next.kind == TokenKind.Identifier {
+            if (declaration_keyword && !next.line_break && next.kind == TokenKind.Identifier) ||
+               (block_keyword && spells(source, next, "{")) {
                 recover_syntax(parser, "TS1068: Unexpected token. A constructor, method, accessor, or property was expected.");
-                // End the class here and let the enclosing scope consume the declaration.
+                // End the class here and let the enclosing scope consume the statement.
                 return true;
             }
         }
@@ -5900,6 +5925,11 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         if decorators >= 0 && spells(source, parser.current, "}") {
             parser.recovered.push(ParseIssue { start: parser.previous_end, message: "TS1146: Declaration expected." });
             break;
+        }
+        if decorators >= 0 && spells(source, parser.current, "{") {
+            parser.recovered.push(ParseIssue { start: parser.previous_end, message: "TS1146: Declaration expected." });
+            recover_syntax(parser, "TS1005: ';' expected.");
+            return true;
         }
         var name = advance(parser, source);
         let statement_start = name.start;
@@ -5959,6 +5989,26 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 if decorators == -2 { return false; }
             }
             name = advance(parser, source);
+        }
+        // A bare block after a modifier ends the class. Leave the block
+        // for the enclosing statement parser, including any nested errors.
+        if name.kind == TokenKind.Identifier && !spells(source, name, "static") && spells(source, parser.current, "{") {
+            let unexpected = "TS1068: Unexpected token. A constructor, method, accessor, or property was expected.";
+            let contextual = spells(source, name, "async") || spells(source, name, "abstract") ||
+                             spells(source, name, "declare") || spells(source, name, "export");
+            if parser.current.line_break {
+                recover_syntax(parser, unexpected);
+            } else if (contextual || reserved_binding_name(source, name) || spells(source, name, "constructor")) &&
+                      name.start == statement_start && decorators < 0 {
+                parser.recovered.push(ParseIssue { start: name.start, message: unexpected });
+            } else if class_modifier(source, name) || spells(source, name, "accessor") || contextual {
+                parser.recovered.push(ParseIssue { start: name.end, message: "TS1146: Declaration expected." });
+                recover_syntax(parser, "TS1005: ';' expected.");
+            } else {
+                parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
+                recover_syntax(parser, unexpected);
+            }
+            return true;
         }
         if const_member { parser.grammar.push(GrammarIssue { start: name.start, code: 1248 }); }
         if auto_accessor { parser.has_decorator_syntax = true; }
