@@ -462,6 +462,7 @@ struct ArrayReturns {
 struct ControlFlow {
     falls_through: bool = true,
     unused_label: bool = false,
+    duplicate_label: bool = false,
     unreachable_start: bool = false,
     reachable_return: bool = false,
     prepared: bool = false,
@@ -35593,9 +35594,19 @@ recursive fn prepare_labeled(checker: Checker&, source: const u8[:], function: c
     let direct = loop_statement(kind) || kind == StatementKind.Switch;
     let baseline = checker.flow_changes.len;
     let frame = if direct { -1 } else { open_exit_frame(checker, function, index, true) };
+    let name = source[statement.token.start..statement.token.end];
+    var duplicate = false;
+    for &active in checker.jump_labels {
+        let outer = source[active.name.start..active.name.end];
+        if outer == name || ((statement.token.escaped || active.name.escaped) && escaped_member_match(outer, name)) {
+            duplicate = true;
+            break;
+        }
+    }
     checker.jump_labels.push(JumpLabel { name: statement.token, statement: if direct { target } else { index } });
     var control = prepare_statement(checker, source, function, expressions, statement.child, reachable);
     control.unused_label = reachable && !checker.jump_labels[checker.jump_labels.len - 1].used;
+    control.duplicate_label = duplicate;
     checker.jump_labels.pop();
     if frame >= 0 {
         if reachable && control.falls_through { record_loop_path(checker, frame, false); }
@@ -37237,6 +37248,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         let child = check_statement(checker, source, path, declarations, expressions, owner, statement.child, false);
         include_return_types(flow, child);
     } else if statement.kind == StatementKind.Labeled {
+        if report && control.duplicate_label {
+            grammar_error_at(checker, source, path, statement.token.start, 1114);
+        }
         if report && checker.report_unused_labels && control.unused_label {
             grammar_error_at(checker, source, path, statement.token.start, 7028);
         }

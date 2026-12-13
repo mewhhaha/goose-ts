@@ -598,6 +598,17 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1294 => { message.text.append("TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.\n"); },
         1344 => { message.text.append("TS1344: A label is not allowed here.\n"); },
         7027 => { message.text.append("TS7027: Unreachable code detected.\n"); },
+        1114 => {
+            let token = scan(source, issue.start);
+            let name = source[token.start..token.end];
+            message.text.append("TS1114: Duplicate label '");
+            if token.escaped {
+                var decoded: u8[>..] = [];
+                if append_escaped_export_name(name, decoded) { message.text.append(decoded[..]); }
+                else { message.text.append(name); }
+            } else { message.text.append(name); }
+            message.text.append("'.\n");
+        },
         7028 => { message.text.append("TS7028: Unused label.\n"); },
         7029 => { message.text.append("TS7029: Fallthrough case in switch.\n"); },
         7030 => { message.text.append("TS7030: Not all code paths return a value.\n"); },

@@ -15202,6 +15202,26 @@ function read(flag: boolean): number {
                        'const wrong: string = Count;\n',
         },
     ),
+    "duplicate_active_statement_labels": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2015","noEmit":true,"allowUnusedLabels":false},'
+                '"files":["labels.ts"]}',
+            "labels.ts": (
+                'a: a: while (true) { break a; }\n'
+                'b: { b: { break b; } }\n'
+                'c: { function f() { c: while (true) { break c; } } break c; }\n'
+                'd: { const f = () => { d: while (true) { break d; } }; break d; }\n'
+                'e: { class C { static { e: { break e; } } } break e; }\n'
+                'f: { break f; } f: { break f; }\n'
+                'g: { \\u0067: { break g; } }\n'
+                '\\u0068: h: { break h; }\n'
+                'k: { k: while (false) {} }\n'
+            ),
+        },
+    ),
     "class_index_signature_accessibility": (
         ["-p", "tsconfig.json"],
         "dist",
