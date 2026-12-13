@@ -13,6 +13,29 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nullable_member_alias_guards": strict_project("""\
+const empty: null = null;
+function read(x: { value: string | null }, y: { field?: number }) {
+    if (x.value !== empty) { const valid: string = x.value; }
+    if (empty === x.value) { const bad: string = x.value; }
+    y.field = empty;
+}
+"""),
+    "nullable_callback_members": strict_project("""\
+type Key = string;
+const apply = <T extends { key?: Key | undefined },>(cb: (item: T) => void) => cb;
+apply(item => {
+    const bad: number = item.key;
+    if (item.key !== undefined) {
+        const valid: string = item.key;
+        const wrong: number = item.key;
+    }
+});
+function f(item: { value: string | null }) {
+    const bad: string = item.value;
+    if (item.value !== null) { const valid: string = item.value; }
+}
+"""),
     "curried_array_callback_inputs": strict_project("""\
 const make = <T,>(f: (x: T) => unknown) => (xs: T[]) => xs.map(f);
 const a: (xs: string[]) => unknown[] = make(x => x.length);

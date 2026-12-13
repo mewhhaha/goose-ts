@@ -107,7 +107,10 @@ fn append_union_mismatch(message: Diagnostics&, actual: u8, expected: u8, distin
                 message.text.append("  Type '");
                 append_type(message, member);
                 message.text.append("' is not assignable to type '");
-                if named_target.len > 0 { message.text.append(named_target); } else { append_type(message, expected); }
+                if named_target.len > 0 { message.text.append(named_target); }
+                else if (member & TYPE_NULLISH) == 0 && (expected & ~TYPE_NULLISH) != 0 {
+                    append_type(message, expected & ~TYPE_NULLISH);
+                } else { append_type(message, expected); }
                 message.text.append("'.\n");
                 break;
             }

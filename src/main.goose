@@ -12562,6 +12562,37 @@ fn undefined_guard(checker: Checker&, source: const u8[:], function: const Decla
            !contains(checker.symbols, "undefined") && !contains(checker.imports, "undefined");
 }
 
+// A variable whose only possible value is null or undefined narrows both
+// branches just like the corresponding literal, including reversed tests.
+fn singleton_nullish_guard(checker: Checker&, source: const u8[:], function: const Declaration&,
+                            expressions: const Expression[:], index: i64) -> u8 {
+    let node .= expressions[index];
+    if !checker.strict_null_checks || node.kind != ExpressionKind.Leaf ||
+       node.token.kind != TokenKind.Identifier || literal_type(source, node.token) != TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+    let name = source[node.token.start..node.token.end];
+    if local_reference(checker, index) >= 0 || checker.arrow_scopes.len > 0 { return TYPE_UNKNOWN; }
+    let parameter = find_parameter(checker, source, function, name);
+    var types = TYPE_UNKNOWN;
+    if parameter >= 0 {
+        let input .= checker.parameters[parameter];
+        if input.optional || input.rest { return TYPE_UNKNOWN; }
+        types = ambient_primitive_type(source, checker.type_members, input.type_start, input.type_end);
+    } else {
+        let symbol = flow_value_binding(checker, source, function, name);
+        if symbol < 0 { return TYPE_UNKNOWN; }
+        let binding .= checker.declarations[symbol];
+        if binding.function_declaration || binding.binding_leaf { return TYPE_UNKNOWN; }
+        types = ambient_primitive_type(source, checker.type_members, binding.type_start, binding.type_end);
+        if binding.type_start == binding.type_end && binding.initializer >= 0 && spells(source, binding.keyword, "const") {
+            let value = ungroup(expressions, binding.initializer);
+            if expressions[value].kind == ExpressionKind.Leaf && spells(source, expressions[value].token, "null") { return TYPE_NULL; }
+            if undefined_guard(checker, source, function, expressions, value) { return TYPE_UNDEFINED | TYPE_VOID; }
+        }
+    }
+    if types == TYPE_NULL { return TYPE_NULL; }
+    return if types == TYPE_UNDEFINED { TYPE_UNDEFINED | TYPE_VOID } else { TYPE_UNKNOWN };
+}
+
 fn typeof_mask(source: const u8[:], token: const Token&) -> u8 {
     if token.kind != TokenKind.String { return TYPE_UNKNOWN; }
     let name = source[token.start + 1..token.end - 1];
@@ -13407,8 +13438,12 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             var target = ungroup(expressions, expression.left);
             var compared = ungroup(expressions, expression.right);
             let left = expressions[target];
+            let right = expressions[compared];
+            let literal = right.kind == ExpressionKind.Leaf &&
+                          (literal_type(source, right.token) != TYPE_UNKNOWN || spells(source, right.token, "undefined"));
             if (left.kind == ExpressionKind.Template && left.left < 0) ||
-               (left.kind == ExpressionKind.Leaf && flow_slot(checker, source, function, expressions, target) < 0) {
+               (left.kind == ExpressionKind.Leaf && (flow_slot(checker, source, function, expressions, target) < 0 ||
+                 (!literal && singleton_nullish_guard(checker, source, function, expressions, target) != TYPE_UNKNOWN))) {
                 let swap = target;
                 target = compared;
                 compared = swap;
@@ -13449,6 +13484,8 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                       literal_type(source, other.token) == TYPE_BOOLEAN &&
                       excludes_boolean_type(checker, source, function, expressions, target, other.token) {
                 mask = TYPE_BOOLEAN;
+            } else {
+                mask = singleton_nullish_guard(checker, source, function, expressions, compared);
             }
             if mask != TYPE_UNKNOWN {
                 if (mask & TYPE_NULLISH) != 0 && operand.kind != ExpressionKind.Unary &&
@@ -27663,15 +27700,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     return member_value_after_narrowing(checker, source, expressions, owner, index, augmented);
                 }
             }
-            if first < last && !checker.type_members[first - 1].optional {
+            if first < last {
                 let types = resolve_annotation(checker, source, declarations, checker.type_members, first, last);
-                if (types & TYPE_NULLISH) == 0 {
-                    property = member_value_after_narrowing(checker, source, expressions, owner, index, types, true);
-                }
-            } else if first < last {
-                let types = ambient_primitive_type(source, checker.type_members, first, last);
                 if types != TYPE_UNKNOWN {
-                    let read = optional_member_types(checker, source, owner, index, types);
+                    let read = if checker.type_members[first - 1].optional {
+                        optional_member_types(checker, source, owner, index, types)
+                    } else { types };
                     property = member_value_after_narrowing(checker, source, expressions, owner, index, read, true);
                 }
             } else if first == last && start < end {
@@ -30094,9 +30128,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             expression_start(expressions, statement.child)
         } else { token.start };
         seek_diagnostic(checker, source, offset);
-        let without_undefined = target & ~TYPE_UNDEFINED;
-        let displayed = if without_undefined != 0 && (assigned & TYPE_UNDEFINED) == 0 {
-            without_undefined
+        let defined = target & ~TYPE_NULLISH;
+        let displayed = if defined != 0 && (assigned & TYPE_NULLISH) == 0 {
+            defined
         } else { target };
         let value = if update || projected { target_expression } else { expressions[ungroup(expressions, statement.expression)] };
         if !projected && (collection.negative || collection.out_of_bounds) && operator == '=' &&
@@ -30117,8 +30151,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             report_type_mismatch(checker.diagnostics, path, checker.position, assigned, displayed, false, label);
         }
         if default_mismatch && (!mismatch || default_type != assigned) {
-            let expected = if without_undefined != 0 && (default_type & TYPE_UNDEFINED) == 0 {
-                without_undefined
+            let expected = if defined != 0 && (default_type & TYPE_NULLISH) == 0 {
+                defined
             } else { target };
             report_type_mismatch(checker.diagnostics, path, checker.position, default_type, expected);
         }
