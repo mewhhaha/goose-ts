@@ -1852,7 +1852,7 @@ root struct Checker {
     is_module: bool = false,
     top_level_await_options: bool = true,
     import_options: bool = false,
-    libraries: i64 = LIB_MODERN | LIB_DOM,
+    libraries: i64 = LIB_MODERN | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
     no_implicit_any: bool = true,
     no_implicit_this: bool = true,
@@ -21819,9 +21819,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                            type_parameter_index(source, checker.type_members, arrow_generic, input) < call.type_arguments {
                             rejected_argument = check_parameter_assignment(checker, source, path, owner, bound.start, bound.end,
                                                                            argument.left, actual, offset, false, true);
-                        } else if bound.start + 1 == bound.end && checker.type_members[bound.start].kind == TypeSyntaxKind.Name {
+                        }
+                        if !rejected_argument && bound.start + 1 == bound.end && checker.type_members[bound.start].kind == TypeSyntaxKind.Name {
                             let target, array, _ = assignment_class(checker, source, bound);
-                            if target >= 0 && !array {
+                            let standard = standard_assignment_annotation(checker, source, bound);
+                            if standard.len > 0 {
+                                rejected_argument = check_standard_object_target(checker, source, path, owner, standard,
+                                                                                 argument.left, actual, offset, true) ||
+                                    ((actual & TYPE_NULLISH) != 0 && check_primitive_structure(checker, source, path, owner, bound,
+                                                                                               argument.left, actual, offset, true));
+                            } else if target >= 0 && !array {
                                 let value .= expressions[ungroup(expressions, argument.left)];
                                 if value.kind == ExpressionKind.Object && value.left < 0 {
                                     rejected_argument = check_empty_instance(checker, source, path, target, offset);
@@ -41408,7 +41415,7 @@ root struct Program {
     jsx_runtime: u8[>..] = [],
     top_level_await_options: bool = true,
     import_options: bool = false,
-    libraries: i64 = LIB_MODERN | LIB_DOM,
+    libraries: i64 = LIB_MODERN | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
     no_lib: bool = false,
     strict_bind_call_apply: bool = true,
@@ -60815,7 +60822,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
             if index == arguments.len { abort("expected a TypeScript target"); }
             let year = config_target_year(arguments[index]);
             program.target_year = year;
-            program.libraries = library_for_target(year) | LIB_DOM;
+            program.libraries = library_for_target(year) | LIB_DOM | LIB_SCRIPT_HOST;
             program.disposable_library = year == 9999;
             program.top_level_await_options = year >= 2022;
             index += 1;
@@ -61264,7 +61271,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
         (config.options.disposable_library < 0 && target == 9999));
     program.libraries = if program.no_lib { 0 }
                         else if config.options.libraries >= 0 { config.options.libraries }
-                        else { library_for_target(target) | LIB_DOM };
+                        else { library_for_target(target) | LIB_DOM | LIB_SCRIPT_HOST };
     return no_emit, config.options.no_emit_on_error != 1;
 }
 

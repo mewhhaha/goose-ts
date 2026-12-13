@@ -4486,12 +4486,35 @@ fn check_standard_object_target(checker: Checker&, source: const u8[:], path: co
     if expected.len == 0 || actual == TYPE_NEVER || (actual & TYPE_NULLISH) != 0 { return false; }
     let primitive = boxed_primitive(expected);
     if actual == TYPE_UNKNOWN {
-        if expected != "Boolean" && expected != "String" && expected != "Number" { return false; }
+        if expected != "Boolean" && expected != "String" && expected != "Number" &&
+           expected != "Date" && expected != "RegExp" && expected != "Error" { return false; }
         let input = ungroup(checker.expressions, value);
         let node .= checker.expressions[input];
         let supplied = if node.kind == ExpressionKind.Object && node.left < 0 { "{}" }
                        else { standard_assignment_source(checker, source, owner, input) };
         if supplied.len == 0 || supplied == expected { return false; }
+        if expected == "Error" {
+            return missing_library_members(checker, source, path, offset, supplied, expected, "name message");
+        }
+        if expected == "Date" {
+            // ES5 adds forty methods beyond Object. Later libraries add
+            // Symbol.toPrimitive, getVarDate and toTemporalInstant.
+            var total = 40;
+            for flag in [LIB_WELL_KNOWN_SYMBOLS, LIB_SCRIPT_HOST, LIB_TEMPORAL_DATE] {
+                if (checker.libraries & flag) != 0 { total += 1; }
+            }
+            return missing_library_members(checker, source, path, offset, supplied, expected,
+                                           "toDateString toTimeString toLocaleDateString toLocaleTimeString", false, total);
+        }
+        if expected == "RegExp" {
+            var total = 8;
+            if (checker.libraries & LIB_ES2015_CORE) != 0 { total += 3; }
+            if (checker.libraries & LIB_WELL_KNOWN_SYMBOLS) != 0 { total += 4; }
+            for flag in [LIB_REGEXP_GROUPS, LIB_SYMBOL_MATCH_ALL, LIB_REGEXP_INDICES, LIB_REGEXP_UNICODE_SETS] {
+                if (checker.libraries & flag) != 0 { total += 1; }
+            }
+            return missing_library_members(checker, source, path, offset, supplied, expected, "exec test source global", false, total);
+        }
         if expected != "Boolean" {
             seek_diagnostic(checker, source, offset);
             missing_wrapper_members(checker, path, supplied, expected);

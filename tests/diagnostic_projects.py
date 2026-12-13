@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "generic_standard_library_arguments": strict_project(
+        """\
+declare function accept<T>(value: T): void;
+declare function date<T extends Date>(value: T): void;
+date(new Date());
+date(1);
+accept<Date>(null);
+accept<Date>({});
+accept<RegExp>(new Date());
+accept<Error>({});
+accept<Number>(1);
+accept<Number>("bad");
+"""
+    ),
     "shared_inference_across_object_properties": strict_project(
         """\
 class Base { id = 0 }
