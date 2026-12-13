@@ -13,6 +13,13 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "tuple_assertion_targets": strict_project("""\
+const a = undefined as readonly ["a", "b", "c"];
+const b = null as [x: number, y?: string];
+const c = <[number, ...string[]]>null;
+const d = null as [[number, string], null];
+const e = undefined as [number, string] | undefined;
+"""),
     "scalar_record_assertions": strict_project("""\
 interface Pair { a: number; b: string; }
 const p = { a: 1 } as Pair;

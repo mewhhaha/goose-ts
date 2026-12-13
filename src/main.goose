@@ -26829,6 +26829,8 @@ recursive fn append_jsx_prop_annotation(checker: Checker&, source: const u8[:], 
         if !append_jsx_prop_annotation(checker, source, declarations, Span { start: parameter, end: last },
                                         false, display, depth - 1) { return false; }
         if include_undefined { display.text.push(')'); }
+    } else if syntax.kind == TypeSyntaxKind.Tuple {
+        if !append_tuple_diagnostic(checker, source, Span { start: first, end: last }, display, depth - 1) { return false; }
     } else if syntax.kind == TypeSyntaxKind.Object {
         if !append_jsx_object_annotation(checker, source, declarations, Span { start: first + 1, end: last },
                                           display, depth - 1) { return false; }

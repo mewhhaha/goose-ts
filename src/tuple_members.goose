@@ -9,8 +9,9 @@ recursive fn append_tuple_diagnostic(checker: Checker&, source: const u8[:], tup
     var at = tuple.start + 1;
     while at < tuple.end {
         let item .= nodes[at];
-        if item.rest || item.end <= at + 1 { return false; }
+        if item.end <= at + 1 { return false; }
         if at > tuple.start + 1 { display.text.append(", "); }
+        if item.rest { display.text.append("..."); }
         let member .= nodes[at + 1];
         let labeled = item.token.start != member.token.start && item.token.kind == TokenKind.Identifier;
         if labeled {
