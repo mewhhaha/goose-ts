@@ -21873,6 +21873,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         ordinal: ordinal, value: argument.left, types: actual, offset: argument.token.start,
                         preserve: returned_generic == ordinal || bound.start < bound.end,
                     });
+                } else if report && !rejected_argument && overload < 0 && !invalid_arrow_constraint {
+                    let dependency = type_parameter_index(source, checker.type_members, arrow_generic, bound);
+                    if dependency >= 0 && dependency != ordinal {
+                        rejected_argument = check_dependent_argument(checker, source, path, owner, inference_start,
+                                                                     dependency, argument.left, actual);
+                    }
                 }
             }
         }

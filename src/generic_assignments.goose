@@ -4022,6 +4022,133 @@ fn inference_literal(checker: Checker&, source: const u8[:], owner: i64, item: I
     append_argument_literal(checker, source, owner, input, item.types, display);
 }
 
+struct InferredInput {
+    primitive: u8 = TYPE_UNKNOWN,
+    instance: i64 = -1,
+    empty: bool = false,
+    returns: u8 = TYPE_UNKNOWN,
+    returned: i64 = -1,
+}
+
+fn inferred_input(checker: Checker&, source: const u8[:], owner: i64, value: i64, types: u8) -> InferredInput {
+    if types != TYPE_UNKNOWN { return InferredInput { primitive: types }; }
+    let index = ungroup(checker.expressions, value);
+    let node .= checker.expressions[index];
+    if node.kind == ExpressionKind.Object { return InferredInput { empty: node.left < 0 }; }
+    if node.kind == ExpressionKind.Arrow && node.right < 0 && node.type_start == node.type_end &&
+       !node.async_function && !node.generator && node.generic_start == node.generic_end {
+        let returned = sole_return_expression(checker, node);
+        if returned >= 0 {
+            let result = literal_assignment_field(checker, source, returned);
+            if !result.array { return InferredInput { returns: result.types, returned: returned }; }
+        } else if node.body >= 0 && checker.statements[node.body].child < 0 {
+            return InferredInput { returns: TYPE_VOID };
+        }
+    }
+    var annotation = Span { start: 0, end: 0 };
+    let origin, _ = class_instance_origin(checker, source, checker.expressions, owner, index, annotation, false, true);
+    if origin >= checker.declaration_base && origin < checker.declaration_base + checker.declarations.len &&
+       checker.all_declarations[origin].generic_count == 0 && class_display_name(checker, origin).len > 0 {
+        return InferredInput { instance: origin };
+    }
+    return InferredInput {};
+}
+
+fn append_input_return(checker: Checker&, source: const u8[:], input: InferredInput, literal: bool, display: Diagnostics&) {
+    if literal && input.returned >= 0 {
+        let node .= checker.expressions[ungroup(checker.expressions, input.returned)];
+        if node.kind == ExpressionKind.Leaf && append_assignment_literal(source, node.token, display) { return; }
+    }
+    append_type(display, input.returns);
+}
+
+fn append_inferred_input(checker: Checker&, source: const u8[:], input: InferredInput, literal: bool, display: Diagnostics&) {
+    if input.empty { display.text.append("{}"); }
+    else if input.instance >= 0 { display.text.append(class_display_name(checker, input.instance)); }
+    else if input.returns != TYPE_UNKNOWN {
+        display.text.append("() => ");
+        append_input_return(checker, source, input, literal, display);
+    } else { append_type(display, input.primitive); }
+}
+
+// For U extends T the candidate for U is checked against the inferred T.
+// It must not be added as another candidate for T, which would widen the bound.
+fn check_dependent_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            start: i64, dependency: i64, value: i64, actual: u8) -> bool {
+    var found = -1;
+    for i in start..checker.inference_arguments.len {
+        if checker.inference_arguments[i].ordinal != dependency { continue; }
+        if found >= 0 { return false; }
+        found = i;
+    }
+    if found < 0 || actual == TYPE_NEVER { return false; }
+    let item = checker.inference_arguments[found];
+    if item.rejected_by != TYPE_UNKNOWN || item.types == TYPE_NEVER ||
+       (!checker.strict_null_checks && ((item.types | actual) & TYPE_NULLISH) != 0) { return false; }
+    let target = inferred_input(checker, source, owner, item.value, item.types);
+    let input = inferred_input(checker, source, owner, value, actual);
+    let offset = expression_start(checker.expressions, value);
+    if target.empty {
+        if (actual & TYPE_NULLISH) == 0 { return false; }
+    } else if target.instance >= 0 {
+        if input.instance >= 0 {
+            return check_instance_assignment(checker, source, path, input.instance, target.instance, offset, true);
+        }
+        if input.empty { return check_empty_instance(checker, source, path, target.instance, offset); }
+        if (actual & TYPE_NULLISH) == 0 {
+            let fields = compare_instance_members(checker, source, -1, target.instance, Span { start: 0, end: 0 },
+                                                   false, ContractOverrides {});
+            var missing = false;
+            for i in 0..fields.count {
+                if i >= fields.missing.len { break; }
+                let span = fields.missing[i];
+                let key = source[span.start..span.end];
+                if !contains_sorted_name(primitive_members(actual), key) &&
+                   (input.returns == TYPE_UNKNOWN || !function_object_property(key)) { missing = true; break; }
+            }
+            if !missing { return false; }
+        }
+    } else if target.returns != TYPE_UNKNOWN {
+        if input.returns != TYPE_UNKNOWN {
+            if target.returns == TYPE_VOID || assignable(input.returns, target.returns, checker.strict_null_checks) { return false; }
+            if input.returned >= 0 {
+                let at = expression_start(checker.expressions, input.returned);
+                report_assignment_difference(checker, source, path, at, primitive_name(input.returns),
+                                             primitive_name(target.returns), false);
+                return true;
+            }
+        }
+    } else if item.types == TYPE_UNKNOWN { return false; }
+    var wanted = Diagnostics {};
+    var supplied = Diagnostics {};
+    if item.preserve && item.types != TYPE_UNKNOWN { inference_literal(checker, source, owner, item, wanted); }
+    let narrow = wanted.text.len > 0;
+    if (narrow || (item.types & TYPE_NULLISH) != 0) && actual != TYPE_UNKNOWN {
+        append_argument_literal(checker, source, owner, value, actual, supplied);
+    }
+    if actual != TYPE_UNKNOWN && assignable(actual, item.types, checker.strict_null_checks) &&
+       (!narrow || supplied.text[..] == wanted.text[..]) { return false; }
+    if !narrow { append_inferred_input(checker, source, target, input.returns == TYPE_UNKNOWN, wanted); }
+    if supplied.text.len == 0 { append_inferred_input(checker, source, input, false, supplied); }
+    if supplied.text.len == 0 || wanted.text.len == 0 { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    let message = checker.diagnostics;
+    if target.returns != TYPE_UNKNOWN && input.returns != TYPE_UNKNOWN {
+        message.text.append("  Type '");
+        append_type(message, input.returns);
+        message.text.append("' is not assignable to type '");
+        append_type(message, target.returns);
+        message.text.append("'.\n");
+    } else if target.returns != TYPE_UNKNOWN && (input.empty || input.instance >= 0) {
+        message.text.append("  Type '");
+        message.text.append(supplied.text);
+        message.text.append("' provides no match for the signature '(): ");
+        append_input_return(checker, source, target, true, message);
+        message.text.append("'.\n");
+    }
+    return true;
+}
+
 struct PrimitiveProjection {
     active: bool = false,
     field: i64 = -1,

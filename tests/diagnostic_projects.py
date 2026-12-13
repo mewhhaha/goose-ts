@@ -13,6 +13,26 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inferred_dependent_argument_constraints": strict_project(
+        """\
+class Base { x = 1 }
+class Derived extends Base { y = 2 }
+declare function pair<T, U extends T>(a: T, b: U): void;
+pair(new Base(), new Derived());
+pair(new Derived(), new Base());
+pair(new Derived(), {});
+pair({}, null);
+pair(null, {});
+pair(() => {}, () => 1);
+pair(() => 1, () => {});
+pair(() => 1, () => "bad");
+pair(1, 2);
+pair(1, "bad");
+declare function first<T, U extends T>(a: T, b: U): T;
+first(1, 1);
+first(1, 2);
+"""
+    ),
     "generic_callback_argument_bounds": strict_project(
         """\
 class Base { x = 1 }
