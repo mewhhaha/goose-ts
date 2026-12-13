@@ -4549,6 +4549,34 @@ function* test() {
 """,
         },
     ),
+    "local_generator_query_result": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+interface Box<T> { readonly output: T }
+interface List<S extends Box<unknown>> { readonly output: readonly S["output"][] }
+interface Entry<F extends Record<string, Box<unknown>>> {
+    readonly output: { readonly [K in keyof F]: F[K]["output"] };
+}
+export declare const amount: Box<number>;
+export declare function list<S extends Box<unknown>>(item: S): List<S>;
+export declare function entry<F extends Record<string, Box<unknown>>>(fields: F): Entry<F>;
+export interface Task<A> { [Symbol.iterator](): Generator<never, A, unknown> }
+export declare const task: <T>() => Task<T>;
+""",
+            "main.ts": """\
+import * as Api from "./api";
+const shape = Api.entry({ values: Api.list(Api.amount) });
+type Shape = typeof shape.output;
+function* use() {
+    const result = yield* Api.task<Shape>();
+    result.values.map(n => { const bad: string = n; });
+}
+""",
+        },
+    ),
     "generator_service_methods": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

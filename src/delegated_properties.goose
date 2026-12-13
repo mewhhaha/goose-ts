@@ -191,10 +191,21 @@ recursive fn yielded_object_properties(checker: Checker&, source: const u8[:], e
             result.properties = imported_type_reference(checker, source, view.syntax, true).properties;
         }
     }
-    if target.kind == ExpressionKind.Call && !target.construct && expressions[ungroup(expressions, target.left)].kind == ExpressionKind.Leaf {
+    if target.kind == ExpressionKind.Call && !target.construct && !target.optional && !target.spread_arguments &&
+       result.properties.start >= result.properties.end {
+        let callee = ungroup(expressions, target.left);
+        if expressions[callee].kind != ExpressionKind.Leaf {
+            if expressions[callee].kind != ExpressionKind.Property { return result; }
+            let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, callee);
+            if !member.has_value || call_delegation_signature(checker, source, expressions, target, member) < 0 { return result; }
+        }
         let inferred = inferred_delegated_value(checker, source, expressions, owner, operand, 20);
         if !inferred.array && inferred.annotation.start < inferred.annotation.end {
             result.properties = imported_type_reference(checker, source, inferred.annotation, true).properties;
+            if result.properties.start >= result.properties.end && checker.local_query_properties_ready {
+                let resolved = contextual_type_span(checker, source, inferred.annotation.start, inferred.annotation.end);
+                result.properties = imported_type_reference(checker, source, resolved, true).properties;
+            }
         }
     }
     return result;
