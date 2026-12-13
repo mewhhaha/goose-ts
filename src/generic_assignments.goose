@@ -2952,9 +2952,39 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
 // Compare the nullish constituents separately when the same structural type
 // occurs on both sides. Optional bindings and properties can contribute an
 // implicit undefined even when their annotation has no union syntax.
+fn check_array_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            target: i64, value: i64, actual: u8, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
+    if first <= 0 || first >= last { return false; }
+    let field .= checker.type_members[first - 1];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 || field.end != last { return false; }
+    let array = assignment_array_type(checker, source, first, last);
+    if !array.array { return false; }
+    let exact = field.optional && checker.exact_optional_property_types;
+    let context = Span { start: first, end: last };
+    if actual == TYPE_UNKNOWN && check_nullable_object_assignment(checker, source, path, owner, context, value,
+                                                                offset, field.optional && !exact, false, exact) { return true; }
+    if field.optional && checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
+        if !exact && actual == TYPE_UNDEFINED { return false; }
+        var expected = Diagnostics {};
+        append_assignment_array(checker, source, expected, array);
+        if !exact { expected.text.append(" | undefined"); }
+        seek_diagnostic(checker, source, offset);
+        if exact && actual == TYPE_UNDEFINED {
+            report_exact_optional_write(checker.diagnostics, path, checker.position, actual, TYPE_UNKNOWN, "", expected.text);
+        } else {
+            report_named_type_mismatch(checker.diagnostics, path, checker.position, primitive_name(actual), expected.text);
+        }
+        checker.failed = true;
+        return true;
+    }
+    return check_array_assignment(checker, source, path, owner, context, value, actual, offset);
+}
+
 fn check_nullable_object_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                     target: Span, value: i64, offset: i64, optional: bool = false,
-                                    argument: bool = false) -> bool {
+                                    argument: bool = false, exact_optional: bool = false) -> bool {
     if !checker.strict_null_checks || target.start >= target.end || value < 0 { return false; }
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
@@ -2982,13 +3012,28 @@ fn check_nullable_object_assignment(checker: Checker&, source: const u8[:], path
     if !append_jsx_prop_annotation(checker, source, checker.declarations, actual, false, supplied) ||
        !append_jsx_prop_annotation(checker, source, checker.declarations, base, false, expected) ||
        supplied.text != expected.text { return false; }
-    supplied.text.append(" | ");
+    var absent = false;
+    if node.kind == ExpressionKind.Property && start > 0 && checker.type_members[start - 1].optional {
+        let possible = optional_member_types(checker, source, owner, index, TYPE_ALL);
+        let narrowed = narrowed_member_mask(checker, source, expressions, owner, index, possible, true);
+        absent = (narrowed & ~(TYPE_NULLISH | TYPE_VOID)) == 0;
+    }
+    if absent { supplied.text.resize(0); }
+    else { supplied.text.append(" | "); }
     append_type(supplied, nullish);
     if allowed != 0 {
         expected.text.append(" | ");
         append_type(expected, allowed);
     }
-    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
+    if exact_optional && (rejected & TYPE_UNDEFINED) != 0 {
+        seek_diagnostic(checker, source, offset);
+        report_exact_optional_write(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN,
+                                    supplied.text, expected.text);
+        checker.failed = true;
+    } else {
+        report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
+    }
+    if absent { return true; }
     if argument && node.kind == ExpressionKind.Property && checker.diagnostics.track_entries {
         checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
     }

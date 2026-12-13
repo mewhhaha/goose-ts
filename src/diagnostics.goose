@@ -127,14 +127,14 @@ fn report_type_mismatch(message: Diagnostics&, path: const u8[:], position: Diag
 }
 
 fn report_exact_optional_write(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                               actual: u8, expected: u8) {
+                               actual: u8, expected: u8, input: const u8[:] = "", target: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2412: Type '");
-    append_type(message, actual);
+    if input.len > 0 { message.text.append(input); } else { append_type(message, actual); }
     message.text.append("' is not assignable to type '");
-    append_type(message, expected);
+    if target.len > 0 { message.text.append(target); } else { append_type(message, expected); }
     message.text.append("' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the type of the target.\n");
-    append_union_mismatch(message, actual, expected);
+    if input.len == 0 { append_union_mismatch(message, actual, expected, false, target); }
 }
 
 fn report_named_type_mismatch(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

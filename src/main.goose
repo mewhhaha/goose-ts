@@ -13441,6 +13441,14 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
     if truthy {
         narrow_reference(checker, source, function, expressions, root, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
         narrow_optional_chain(checker, source, function, expressions, root);
+    } else if checker.strict_null_checks && expression.kind == ExpressionKind.Property &&
+              checker.type_owner >= 0 && checker.declarations[checker.type_owner].keyword.start == function.keyword.start {
+        let receiver = declared_collection_receiver(checker, source, expressions, checker.type_owner, expression.left);
+        let first, last = property_annotation(checker, source, checker.declarations, expression.token, receiver.start, receiver.end);
+        if first > 0 && first < last && checker.type_members[first - 1].optional &&
+           assignment_array_type(checker, source, first, last).array {
+            narrow_member_reference(checker, source, function, expressions, root, TYPE_NULLISH);
+        }
     }
     if expression.kind == ExpressionKind.Leaf {
         let slot = flow_slot(checker, source, function, expressions, root);
@@ -13806,7 +13814,14 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
                    else { discriminant_flow_slot(checker, source, function, expressions, root) };
         if slot >= 0 {
             var fact = checker.flow_facts[slot];
-            let mask = if simple && right >= 0 { member_assignment_nullish_mask(source, expressions, right) } else { TYPE_NULLISH };
+            var mask = TYPE_NULLISH;
+            if right >= 0 && !projected && (simple || operator == '?' || operator == '|') {
+                let rhs = ungroup(expressions, right);
+                let assigned = if undefined_guard(checker, source, function, expressions, rhs) { TYPE_UNDEFINED }
+                               else { member_assignment_nullish_mask(source, expressions, rhs) };
+                if simple { mask = assigned; }
+                else if (assigned & TYPE_NULLISH) == 0 { mask = 0; }
+            }
             if fact.value >= 0 || mask != TYPE_NULLISH {
                 let value = checker.flow_values.len;
                 let update = right < 0 && !projected;
@@ -29097,7 +29112,7 @@ recursive fn narrow_member_nullish_type(checker: Checker&, source: const u8[:], 
                                           remaining - 1, require_guard, preserve_base);
     }
     if flow.kind == FlowValueKind.MemberWrite && member_write_affects_path(source, expressions, flow.right, path) {
-        if preserve_base && !require_guard && (flow.mask & types & ~TYPE_NULLISH) != 0 &&
+        if preserve_base && !require_guard && flow.mask != TYPE_NULLISH && (flow.mask & types) != 0 &&
            same_member_path(source, expressions, flow.right, path, true) { return types & flow.mask; }
         return if !require_guard && same_member_path(source, expressions, flow.right, path, true) {
             types & (flow.mask | (TYPE_ALL & ~TYPE_NULLISH))
@@ -29818,6 +29833,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     reads_target && !logical && code == 0 && left != TYPE_UNKNOWN { left } else { expected };
     let assigned = if logical { right } else { actual };
     var annotation_error = false;
+    if operator == '=' && !projected && !for_in && code == 0 && target == TYPE_UNKNOWN &&
+       target_expression.kind == ExpressionKind.Property && statement.expression >= 0 {
+        annotation_error = check_array_member_write(checker, source, path, owner, target_index, statement.expression,
+                                                    assigned, expression_start(expressions, statement.child));
+    }
     if operator == '=' && !projected && !for_in && code == 0 && target_expression.kind == ExpressionKind.Leaf {
         let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, target_index);
         let slot = if assigned == TYPE_UNDEFINED {

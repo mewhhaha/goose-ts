@@ -19,6 +19,13 @@ DIAGNOSTIC_PROJECTS = {
         {
             "tsconfig.json": '{"compilerOptions":{"strict":true,"exactOptionalPropertyTypes":true},"files":["main.ts"]}',
             "main.ts": """\
+function arrays(obj: { values?: string[]; required: string[] }, other: number[]) {
+  obj.values = undefined;
+  obj.required = obj.values;
+  obj.values = other;
+  if ("values" in obj) obj.values = obj.values;
+  else obj.values = obj.values;
+}
 function update(obj: { a?: string; b?: string | undefined },
                 partial: Partial<{ a: string; b: string | undefined }>) {
   obj.a = undefined;
