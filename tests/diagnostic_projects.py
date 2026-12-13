@@ -6566,6 +6566,26 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "generic_string_receivers": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "box.ts": """\
+interface Box<T> { nested: { payload: T }; take(): T }
+export declare const text: Box<string>, maybe: Box<string | null>, opaque: Box<any>;
+export declare const rows: Box<readonly { text: string }[]>;
+""",
+            "main.ts": """\
+import { text, maybe, opaque, rows } from "./box";
+text.nested.payload.split(",").map(part => part.missing);
+text.take().split(",").map(part => part.trim());
+maybe.nested.payload?.split(",").map(part => part.missing);
+rows.nested.payload[0].text.split(",").filter(part => part.length);
+opaque.nested.payload.split(",").map(part => part.missing);
+""",
+        },
+    ),
     "generic_callable_properties": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

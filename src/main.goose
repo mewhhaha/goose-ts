@@ -8240,12 +8240,15 @@ recursive fn string_receiver(checker: Checker&, source: const u8[:], declaration
         if types != TYPE_UNKNOWN {
             return (types & TYPE_STRING) != 0 && (types & ~(TYPE_STRING | TYPE_UNDEFINED | TYPE_NULL)) == 0;
         }
-        if expression.kind != ExpressionKind.Call && expression.kind != ExpressionKind.Property &&
-           expression.kind != ExpressionKind.Element { return false; }
-        let view = declared_value_type(checker, source, owner, target, 10);
-        if (!view.array && (declared_primitive_type(checker, view) & ~TYPE_NULLISH) == TYPE_STRING) { return true; }
-        if expression.kind != ExpressionKind.Call { return false; }
     }
+    // Cross-file members can have a declared type without a local syntax
+    // span. Resolve generic bindings before testing for a string receiver.
+    if expression.kind == ExpressionKind.Call || expression.kind == ExpressionKind.Property ||
+       expression.kind == ExpressionKind.Element {
+        let view = declared_value_type(checker, source, owner, target, 10);
+        if !view.array && (declared_primitive_type(checker, view) & ~TYPE_NULLISH) == TYPE_STRING { return true; }
+    }
+    if first < last && expression.kind != ExpressionKind.Call { return false; }
     if expression.kind == ExpressionKind.Leaf {
         let local = local_reference(checker, ungroup(expressions, index));
         if local >= 0 && checker.locals[local].iteration_source >= 0 &&
