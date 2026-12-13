@@ -107,8 +107,18 @@ fn report_resource_initializer_required(checker: Checker&, source: const u8[:], 
     checker.failed = true;
 }
 
+fn report_resource_pattern(checker: Checker&, source: const u8[:], path: const u8[:], pattern: i64, resource: ResourceKind) {
+    seek_diagnostic(checker, source, checker.expressions[pattern].token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS1492: '");
+    checker.diagnostics.text.append(resource_kind_text(resource));
+    checker.diagnostics.text.append("' declarations may not have binding patterns.\n");
+    checker.failed = true;
+}
+
 fn check_resource_declaration(checker: Checker&, source: const u8[:], path: const u8[:],
                               declaration: const Declaration&) {
+    if declaration.binding_leaf { return; }
     let resource = declaration.resource;
     let token = scan(source, declaration.statement_start);
     if declaration.starts_statement && (declaration.exported || spells(source, token, "declare")) {
@@ -137,7 +147,9 @@ fn check_resource_declaration(checker: Checker&, source: const u8[:], path: cons
                 if declaration.namespace_owner >= 0 { IterationAwait.Invalid } else { IterationAwait.TopLevel });
         }
     }
-    if !declaration.ambient && declaration.initializer < 0 {
+    if declaration.binding_pattern >= 0 {
+        report_resource_pattern(checker, source, path, declaration.binding_pattern, resource);
+    } else if !declaration.ambient && declaration.initializer < 0 {
         report_resource_initializer_required(checker, source, path, declaration.name, resource,
                                              declaration.type_start == declaration.type_end);
     }

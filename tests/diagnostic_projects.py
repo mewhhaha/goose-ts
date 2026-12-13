@@ -13,6 +13,31 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "resource_await_index_assignment": strict_project("""\
+async function test() { await using[a] = null; }
+"""),
+    "resource_empty_object_patterns": strict_project("""\
+function read(input: string | undefined) {
+  const {} = input;
+  const {} = {} as unknown;
+  const {} = {};
+  const { ...rest } = null;
+  const { missing, ...others } = 1;
+  const { ...ok } = { present: true };
+  const dynamic: any = 0;
+  const { ...alsoOk } = dynamic;
+}
+using {} = null;
+"""),
+    "resource_object_bindings": strict_project("""\
+export {};
+using { first } = null;
+{ await using { second } = null; }
+function test() {
+  using { a, b } = { a: 1, b: 2 };
+  await using { missing } = undefined;
+}
+"""),
     "await_in_sync_functions": strict_project("""\
 function read(p: Promise<number>) { return await p; }
 function literal() { let x: number = await "text"; }

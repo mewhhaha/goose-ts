@@ -31900,12 +31900,7 @@ recursive fn check_iteration_head(checker: Checker&, source: const u8[:], path: 
             } else { "TS1493: The left-hand side of a 'for...in' statement cannot be a 'using' declaration.\n" });
             checker.failed = true;
         } else if binding.iteration_pattern >= 0 {
-            seek_diagnostic(checker, source, expressions[binding.iteration_pattern].token.start);
-            append_diagnostic_position(checker.diagnostics, path, checker.position);
-            checker.diagnostics.text.append("TS1492: '");
-            checker.diagnostics.text.append(resource_kind_text(binding.resource));
-            checker.diagnostics.text.append("' declarations may not have binding patterns.\n");
-            checker.failed = true;
+            report_resource_pattern(checker, source, path, binding.iteration_pattern, binding.resource);
         } else if binding.resource == ResourceKind.Async {
             report_resource_context(checker, source, path, binding.token, binding.iteration_await);
         }
@@ -31974,8 +31969,7 @@ fn check_catch_binding(checker: Checker&, source: const u8[:], path: const u8[:]
             let item = expressions[member];
             if spells(source, item.token, "...") {
                 seek_diagnostic(checker, source, expressions[item.left].token.start);
-                append_diagnostic_position(checker.diagnostics, path, checker.position);
-                checker.diagnostics.text.append("TS2700: Rest types may only be created from object types.\n");
+                report_invalid_object_rest(checker.diagnostics, path, checker.position);
             } else {
                 seek_diagnostic(checker, source, item.token.start);
                 report_missing_property(checker.diagnostics, path, checker.position, object_member_name(source, item.token), "unknown");
@@ -32227,6 +32221,12 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             }
             for local in statement.child..statement.alternate {
                 if statement.kind == StatementKind.Local && checker.locals[local].binding_owner != statement.token.start { continue; }
+                if statement.resource != ResourceKind.None && checker.locals[local].binding_root >= 0 {
+                    let pattern = checker.locals[local].binding_pattern;
+                    if pattern >= 0 { report_resource_pattern(checker, source, path, pattern, statement.resource); }
+                    check_local_declaration(checker, source, path, declarations, expressions, owner, local);
+                    continue;
+                }
                 if statement.resource != ResourceKind.None && checker.locals[local].initializer < 0 {
                     let binding .= checker.locals[local];
                     report_resource_initializer_required(checker, source, path, binding.name, statement.resource,
@@ -55030,7 +55030,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
         let annotation = checker.values[index].annotation;
         let actual = checker.values[index].inferred;
-        if declaration.resource != ResourceKind.None {
+        if declaration.resource != ResourceKind.None && declaration.binding_pattern < 0 {
             check_resource_initializer(checker, source, input_path, declaration.initializer, actual, declaration.resource);
         }
         if !declaration.function_declaration {

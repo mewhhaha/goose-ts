@@ -708,6 +708,11 @@ fn report_invalid_index_type(message: Diagnostics&, path: const u8[:], position:
     message.text.append("' cannot be used as an index type.\n");
 }
 
+fn report_invalid_object_rest(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2700: Rest types may only be created from object types.\n");
+}
+
 fn report_unknown_receiver(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2571: Object is of type 'unknown'.\n");

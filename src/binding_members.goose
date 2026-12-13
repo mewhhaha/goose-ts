@@ -99,10 +99,49 @@ fn check_binding_member(checker: Checker&, source: const u8[:], path: const u8[:
     }
 }
 
+fn binding_input_is_any(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+    return start < end && untyped_annotation(checker, source, start, end, false);
+}
+
 fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              pattern: i64, input: i64, context: Span) {
     let expressions = checker.expressions;
     if pattern < 0 || expressions[pattern].kind != ExpressionKind.Object { return; }
+    // An empty binding still requires an object-coercible initializer.
+    if expressions[pattern].left < 0 && input >= 0 {
+        if binding_input_is_any(checker, source, owner, input) { return; }
+        let types = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
+        let nullish = types & TYPE_NULLISH;
+        if checker.strict_null_checks && nullish != 0 && types != TYPE_ALL {
+            seek_diagnostic(checker, source, expressions[pattern].token.start);
+            report_nullish_object(checker.diagnostics, path, checker.position, nullish);
+            checker.failed = true;
+        } else if expression_has_unknown_type(checker, source, checker.declarations, expressions, owner, input) {
+            seek_diagnostic(checker, source, expressions[pattern].token.start);
+            report_unknown_receiver(checker.diagnostics, path, checker.position);
+            checker.failed = true;
+        }
+        return;
+    }
+    var part = expressions[pattern].left;
+    while part >= 0 {
+        let item .= expressions[part];
+        part = item.right;
+        if item.left < 0 || !spells(source, item.token, "...") || input < 0 { continue; }
+        let annotated = context.start < context.end;
+        if !annotated && binding_input_is_any(checker, source, owner, input) { continue; }
+        let types = if annotated {
+            resolve_annotation(checker, source, checker.declarations, checker.type_members, context.start, context.end)
+        } else { check_expression(checker, source, "", checker.declarations, expressions, owner, input, false) };
+        if (types != TYPE_UNKNOWN && types != TYPE_ALL) ||
+           (annotated && annotation_is_unknown(checker, source, context)) ||
+           (!annotated && expression_has_unknown_type(checker, source, checker.declarations, expressions, owner, input)) {
+            seek_diagnostic(checker, source, expressions[item.left].token.start);
+            report_invalid_object_rest(checker.diagnostics, path, checker.position);
+            checker.failed = true;
+        }
+    }
     var annotation = context;
     if annotation.start == annotation.end && input >= 0 {
         if !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, input) { return; }
