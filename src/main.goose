@@ -20145,10 +20145,93 @@ fn spread_parameter_type(checker: Checker&, source: const u8[:], start: i64, siz
     return if slot < size { checker.parameter_types[start + slot] } else { TYPE_UNKNOWN };
 }
 
+// Symbol has no bit in the primitive type mask. Keep it alongside the
+// scalar constituents while inferring and checking a rest element.
+struct SpreadElement {
+    types: u8 = TYPE_UNKNOWN,
+    symbol: bool = false,
+    infer: bool = false,
+}
+
+fn spread_element_target(checker: Checker&, source: const u8[:], parameter: const Parameter&,
+                         generics: Span, call: const Expression&) -> SpreadElement {
+    let members = checker.type_members;
+    var span = array_element_annotation(checker, source, parameter.type_start, parameter.type_end);
+    if span.start >= span.end { return SpreadElement {}; }
+    let variable = type_parameter_index(source, members, generics, span);
+    if variable >= 0 {
+        if call.type_arguments == 0 {
+            return SpreadElement { infer: generics.start + 1 == generics.end };
+        }
+        if variable != 0 || call.type_arguments != 1 { return SpreadElement {}; }
+        span = Span { start: call.type_start, end: call.type_end };
+    }
+    if members[span.start].kind == TypeSyntaxKind.Group && members[span.start].base_end == span.end { span.start += 1; }
+    var result = SpreadElement {};
+    for i in span.start..span.end {
+        let part .= members[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.base_end != i + 1 { return SpreadElement {}; }
+        if spells(source, part.token, "symbol") { result.symbol = true; }
+        else {
+            let types = primitive_type(source, part.token);
+            if types == TYPE_UNKNOWN { return SpreadElement {}; }
+            result.types |= types;
+        }
+    }
+    return result;
+}
+
+fn spread_argument_element(checker: Checker&, source: const u8[:], owner: i64, input: i64, spread: bool) -> SpreadElement {
+    let expressions = checker.expressions;
+    var index = input;
+    var unpack = spread;
+    while unpack && expressions[index].kind == ExpressionKind.Array {
+        let part = expressions[index].left;
+        if part < 0 || expressions[part].right >= 0 || expressions[part].left < 0 { return SpreadElement {}; }
+        unpack = spells(source, expressions[part].token, "...");
+        index = ungroup(expressions, expressions[part].left);
+    }
+    if !unpack {
+        let value .= expressions[index];
+        if undefined_guard(checker, source, checker.declarations[owner], expressions, index) {
+            return SpreadElement { types: TYPE_UNDEFINED };
+        }
+        if value.kind == ExpressionKind.Leaf { return SpreadElement { types: literal_type(source, value.token) }; }
+        return SpreadElement { symbol: symbol_factory(checker, source, owner, index) };
+    }
+    let result = class_iterator_result(checker, source, expressions, owner, index);
+    if result.required_input != TYPE_UNKNOWN || result.non_callable != 0 || result.missing_value != 0 ||
+       (result.types & (result.types - 1)) != 0 { return SpreadElement {}; }
+    return SpreadElement { types: result.types, symbol: result.symbol };
+}
+
+fn report_spread_element(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         argument: const Expression&, item: SpreadElement, target: SpreadElement) {
+    var wanted = Diagnostics {};
+    let types = if target.symbol { target.types } else { argument_target(item.types, target.types) };
+    append_type(wanted, types & ~TYPE_NULLISH);
+    if target.symbol {
+        if wanted.text.len > 0 { wanted.text.append(" | "); }
+        wanted.text.append("symbol");
+    }
+    if (types & TYPE_NULLISH) != 0 {
+        if wanted.text.len > 0 { wanted.text.append(" | "); }
+        append_type(wanted, types & TYPE_NULLISH);
+    }
+    var actual = Diagnostics {};
+    if !item.symbol && !spells(source, argument.token, "...") && (target.symbol || types != TYPE_BOOLEAN) &&
+       (types & (TYPE_NULLISH | TYPE_BOOLEAN | TYPE_NEVER)) != 0 {
+        append_argument_literal(checker, source, owner, argument.left, item.types, actual);
+    }
+    if actual.text.len == 0 { actual.text.append(if item.symbol { "symbol" } else { primitive_name(item.types) }); }
+    report_assignment_difference(checker, source, path, argument.token.start, actual.text, wanted.text, true);
+}
+
 // Fixed tuples and contextually typed array literals contribute separate
 // arguments. An unbounded spread can only fill optional and rest positions.
 fn check_spread_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          call: const Expression&, offset: i64, start: i64, required: i64, size: i64, variadic: bool) {
+                          call: const Expression&, offset: i64, start: i64, required: i64, size: i64,
+                          variadic: bool, generics: Span) {
     let expressions = checker.expressions;
     let members = checker.type_members;
     var minimum = required;
@@ -20175,12 +20258,36 @@ fn check_spread_arguments(checker: Checker&, source: const u8[:], path: const u8
     var supplied = TYPE_UNKNOWN;
     var expected = TYPE_UNKNOWN;
     var unbounded = false;
+    var element = SpreadElement {};
+    if rest && size > 0 {
+        element = spread_element_target(checker, source, checker.parameters[start + size - 1], generics, call);
+        if element.infer && size != 1 { element = SpreadElement {}; }
+    }
+    let infer_element = element.infer;
     var next = call.right;
     while next >= 0 {
         let argument .= expressions[next];
         next = argument.right;
         var width = 1;
-        if spells(source, argument.token, "...") {
+        let spread = spells(source, argument.token, "...");
+        if rest && count >= maximum - 1 && (element.infer || element.symbol || element.types != TYPE_UNKNOWN) {
+            let item = spread_argument_element(checker, source, owner, ungroup(expressions, argument.left), spread);
+            if item.symbol || item.types != TYPE_UNKNOWN {
+                // Inference adds nullish candidates to the union without
+                // selecting them as the common non-null element type.
+                if (item.types & TYPE_NULLISH) != 0 && (infer_element || !checker.strict_null_checks) { continue; }
+                if element.infer { element = item; }
+                let incompatible = if item.symbol { !element.symbol }
+                                   else { element.types == TYPE_UNKNOWN || !assignable(item.types, element.types, checker.strict_null_checks) };
+                if incompatible && mismatch < 0 {
+                    report_spread_element(checker, source, path, owner, argument, item, element);
+                    return;
+                }
+                if spread { unbounded = true; }
+                continue;
+            }
+        }
+        if spread {
             let input = ungroup(expressions, argument.left);
             let node .= expressions[input];
             let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
@@ -21102,7 +21209,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if report && call.spread_arguments && arity_known && !invalid_arrow_types && local_signature && !local_overload {
         check_spread_arguments(checker, source, path, owner, call, if call.construct { call.token.start } else { token.start },
-                               parameter_start, minimum_arguments, parameter_count, rest_parameter);
+                               parameter_start, minimum_arguments, parameter_count, rest_parameter, local_generics);
     }
     if report && arity_known && !invalid_arrow_types && !call.spread_arguments && call.alternate < minimum_arguments {
         let offset = if call.construct { call.token.start }
@@ -22970,6 +23077,7 @@ fn class_receiver_shape(checker: Checker&, source: const u8[:], expressions: con
 
 struct ClassIteratorResult {
     types: u8 = TYPE_UNKNOWN,
+    symbol: bool = false,
     invalid_class: i64 = -1,
     required_input: u8 = TYPE_UNKNOWN,
     missing_value: u8 = 0,
@@ -23079,6 +23187,9 @@ fn class_iterator_result(checker: Checker&, source: const u8[:], expressions: co
             if field >= 0 {
                 if check_cycles { mark_iterator_cycle(checker, source, expressions, methods[slot], field, input); }
                 let item = iteration_expression(expressions, field);
+                if slot == 0 && methods[1] < 0 && methods[2] < 0 && item.kind == ExpressionKind.Call {
+                    result.symbol = symbol_factory(checker, source, methods[slot], field);
+                }
                 types = union_types(types, if item.kind == ExpressionKind.Leaf { literal_type(source, item.token) } else { TYPE_UNKNOWN });
                 continue;
             }

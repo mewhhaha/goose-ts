@@ -13,6 +13,29 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inferred_iterator_spreads": strict_project(
+        """\
+class Keys {
+    next() { return { value: Symbol(), done: false }; }
+    [Symbol.iterator]() { return this; }
+}
+class Names {
+    next() { return { value: "", done: false }; }
+    [Symbol.iterator]() { return this; }
+}
+function collect<T>(...values: T[]) {}
+class Bag<T> { constructor(...items: T[]) {} }
+function accept(...values: (number | symbol)[]) {}
+collect(...new Keys, ...new Names);
+collect(...new Names, ...new Names);
+collect(null, ...new Names, undefined);
+collect(...new Names, null, 1);
+collect<string>(...new Keys);
+new Bag(...new Names, ...[...new Keys]);
+accept(...new Keys, 1);
+accept(...new Names);
+"""
+    ),
     "apply_unchecked_arguments": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
