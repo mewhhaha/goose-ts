@@ -1812,6 +1812,12 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         }
         let view, signature = declared_callable_type(checker, field);
         if view.file >= 0 && signature.generic_count == 0 { return declared_type_slice(view, signature.returns.start, signature.returns.end); }
+        if method.present && node.type_arguments == 0 && node.alternate == 1 && node.right >= 0 && expressions[node.right].left >= 0 {
+            let callback = ungroup(expressions, expressions[node.right].left);
+            if expressions[callback].kind == ExpressionKind.Arrow {
+                return callback_method_type(checker, receiver, method_name, owner, node, 0, -1, callback);
+            }
+        }
         if view.file >= 0 && signature.generic_count == node.type_arguments {
             let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
             let bound = instantiate_declared_signature(checker, view, caller, Span { start: node.type_start, end: node.type_end });
@@ -2228,11 +2234,64 @@ fn ambient_method_argument(checker: Checker&, view: DeclaredType, name: const u8
     return DeclaredType {};
 }
 
+// For map<U>(fn: (value: T) => U): Container<U>, keep the method's U
+// separate from the receiver's T when instantiating the next receiver.
+fn infer_callback_method_result(checker: Checker&, method: DeclaredType, input: DeclaredType,
+                                caller: DeclaredType, callback: i64) -> DeclaredType {
+    let signature = declared_signature_annotation(checker, method);
+    if signature.generic_count != 1 { return DeclaredType {}; }
+    let nodes = declared_type_members(checker, method.file);
+    let text = declared_type_source(checker, method.file);
+    let formal = signature.generics.start;
+    let name = nodes[formal].token;
+    if nodes[formal].end != formal + 1 || nodes[input.syntax.start].kind != TypeSyntaxKind.Function { return DeclaredType {}; }
+    var dependent = false;
+    for &part in nodes[signature.returns.start..signature.returns.end] {
+        if part.kind == TypeSyntaxKind.Name && spells(text, part.token, text[name.start..name.end]) { dependent = true; break; }
+    }
+    if !dependent { return declared_type_slice(method, signature.returns.start, signature.returns.end); }
+    let fn_type = declared_signature_annotation(checker, input);
+    let result = fn_type.returns;
+    if result.start + 1 != result.end || nodes[result.start].kind != TypeSyntaxKind.Name ||
+       !spells(text, nodes[result.start].token, text[name.start..name.end]) { return DeclaredType {}; }
+    let expressions = checker.expressions;
+    let arrow .= expressions[callback];
+    if arrow.generator || (arrow.async_function && arrow.type_start >= arrow.type_end) { return DeclaredType {}; }
+    let source = declared_type_source(checker, caller.file);
+    let annotation = arrow_return_annotation(checker, source, expressions, arrow);
+    var actual = declared_type_slice(caller, annotation.start, annotation.end);
+    if actual.file < 0 {
+        let primitive = simple_arrow_result(checker, source, arrow);
+        if primitive != TYPE_UNKNOWN {
+            actual = DeclaredType { file: caller.file, combined: primitive };
+        } else if arrow.right >= 0 && fn_type.parameters.start < fn_type.parameters.end {
+            let returned = sole_return_expression(checker, arrow);
+            if returned < 0 { return DeclaredType {}; }
+            let body .= expressions[ungroup(expressions, returned)];
+            let first .= expressions[arrow.right];
+            let parameter .= nodes[fn_type.parameters.start];
+            if first.binding < 0 && !first.rest && first.default_value < 0 && !parameter.rest && !parameter.optional &&
+               body.kind == ExpressionKind.Leaf && spells(source, body.token, source[first.token.start..first.token.end]) {
+                actual = declared_type_slice(input, fn_type.parameters.start + 1, parameter.end);
+            }
+        }
+    }
+    if actual.file < 0 { return DeclaredType {}; }
+    var bound = method;
+    bound.signature = method.syntax.start;
+    checker.declared_type_bindings.push(DeclaredTypeBinding {
+        owner: -2 - checker.parsed_files[method.file].members.start - formal,
+        name: name, argument: actual, previous: bound.bindings,
+    });
+    bound.bindings = checker.declared_type_bindings.len - 1;
+    return declared_type_slice(bound, signature.returns.start, signature.returns.end);
+}
+
 // For an overloaded method, the first applicable signature supplies context
 // to an arrow argument. A preceding scalar overload cannot take the arrow,
 // but an any or unknown parameter can and must stop the search.
-fn overloaded_callback_argument(checker: Checker&, receiver: DeclaredType, name: const u8[:],
-                                owner: i64, call: const Expression&, position: i64, key: i64 = -1) -> DeclaredType {
+fn callback_method_type(checker: Checker&, receiver: DeclaredType, name: const u8[:],
+                        owner: i64, call: const Expression&, position: i64, key: i64 = -1, callback: i64 = -1) -> DeclaredType {
     let view = resolve_declared_type(checker, receiver);
     if view.file < 0 || view.syntax.start >= view.syntax.end { return DeclaredType {}; }
     let nodes = declared_type_members(checker, view.file);
@@ -2258,6 +2317,11 @@ fn overloaded_callback_argument(checker: Checker&, receiver: DeclaredType, name:
         let parameter .= nodes[arg.syntax.start];
         if parameter.kind == TypeSyntaxKind.Name && parameter.end == arg.syntax.end &&
            annotation_member_type(source, parameter.token) != TYPE_UNKNOWN { continue; }
+        if callback >= 0 {
+            let result = infer_callback_method_result(checker, method, arg, caller, callback);
+            if result.file >= 0 { return result; }
+            continue;
+        }
         return arg;
     }
     return DeclaredType {};
@@ -2284,14 +2348,14 @@ fn contextual_method_argument(checker: Checker&, source: const u8[:], owner: i64
                 return signature_argument(checker, member.annotation, call.alternate, position);
             }
             if arrow && member.present && member.method < 0 && !member.ambiguous_parameters {
-                return overloaded_callback_argument(checker, receiver, name, owner, call, position, key);
+                return callback_method_type(checker, receiver, name, owner, call, position, key);
             }
         }
     }
     if !member.present { member = declared_member(checker, receiver, name, call.alternate, 12); }
     if member.ambiguous_parameters { return DeclaredType {}; }
     if arrow && member.present && member.method < 0 && member.annotation.file < 0 {
-        return overloaded_callback_argument(checker, receiver, name, owner, call, position);
+        return callback_method_type(checker, receiver, name, owner, call, position);
     }
     let file = declaration_source_index(checker, member.method);
     if file < 0 { return DeclaredType {}; }

@@ -6566,6 +6566,20 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "generic_callback_method_results": strict_project("""\
+interface Chain<T> {
+    then<U>(fn: (value: T) => Chain<U>): Chain<U>;
+    then<U>(fn: (value: T) => U): Chain<U>;
+    map<U>(fn: (value: T) => U): Chain<U>;
+    tap<U>(fn: (value: T) => U): Chain<T>;
+}
+declare const chain: Chain<number>;
+chain.then(x => { return "text"; }).then(y => { const wrong: number = y; });
+chain.map(x => true).map(y => y.missing());
+chain.map(x => x).map(y => { const wrong: string = y; });
+chain.map((x): string => "text").map(y => y.length);
+chain.tap(async x => "done").map(y => { const wrong: string = y; });
+"""),
     "namespace_interface_callback": strict_project("""\
 declare namespace Services.Queue {
     export interface Source<T> {
