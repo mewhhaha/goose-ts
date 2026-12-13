@@ -197,7 +197,7 @@ fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
     message.text.append("TS2416: Property '");
-    message.text.append(object_member_name(source, name));
+    append_token(source, name, message.text);
     message.text.append("' in type '");
     append_token(source, owner, message.text);
     message.text.append("' is not assignable to the same property in base type '");
@@ -446,12 +446,14 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
-fn append_static_difference(checker: Checker&, source: const u8[:], difference: ContractDifference) {
-    let name = object_member_name(source, checker.all_declarations[difference.index].name);
+fn append_static_difference(checker: Checker&, source: const u8[:], difference: ContractDifference, name: Token) {
     let message = checker.diagnostics;
     let returned = difference.callable && difference.method;
     message.text.append(if returned { "  The types returned by '" } else { "  Types of property '" });
-    message.text.append(name);
+    let brackets = returned && (name.kind == TokenKind.String || name.kind == TokenKind.Number);
+    if brackets { message.text.push('['); }
+    append_token(source, name, message.text);
+    if brackets { message.text.push(']'); }
     message.text.append(if returned { "()' are incompatible between these types.\n" } else { "' are incompatible.\n" });
     message.text.append("    Type '");
     if difference.callable && !returned { message.text.append("() => "); }
@@ -601,6 +603,54 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
     return true;
 }
 
+fn contract_member_key(checker: Checker&, source: const u8[:], index: i64) -> const u8[:], SymbolSource {
+    let field .= checker.declarations[index];
+    if field.computed_key < 0 { return object_member_name(source, field.name), SymbolSource.None; }
+    let key = ungroup(checker.expressions, field.computed_key);
+    let symbol = symbol_source(checker, source, index, key);
+    if unique_symbol_source(symbol) { return object_member_name(source, checker.expressions[key].token), symbol; }
+    let literal, _, _ = const_literal_source(checker, source, checker.expressions, index, key);
+    let node .= checker.expressions[literal];
+    if node.kind == ExpressionKind.Template && node.left < 0 && node.right < 0 && node.token.end >= node.token.start + 2 {
+        return source[node.token.start + 1..node.token.end - 1], SymbolSource.None;
+    }
+    if node.kind == ExpressionKind.Leaf && (node.token.kind == TokenKind.String || node.token.kind == TokenKind.Number) {
+        return object_member_name(source, node.token), SymbolSource.None;
+    }
+    return "", SymbolSource.Widened;
+}
+
+fn overridden_member(checker: Checker&, source: const u8[:], index: i64, base: i64) -> i64 {
+    let field .= checker.declarations[index];
+    let name, symbol = contract_member_key(checker, source, index);
+    if symbol == SymbolSource.Widened { return -1; }
+    if checker.class_members_complete {
+        if symbol != SymbolSource.None { return -1; }
+        for &prior in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if prior.static_member == field.static_member && prior.name == name { return prior.declaration; }
+        }
+        return -1;
+    }
+    // The shared name list omits computed keys. Walk in declaration order
+    // so a computed override can shadow a plain name on an earlier base.
+    var current = base;
+    var remaining = checker.declarations.len;
+    while current >= checker.declaration_base && current < checker.declaration_base + checker.declarations.len && remaining > 0 {
+        let first = current - checker.declaration_base + 1;
+        for prior in first..first + checker.all_declarations[current].class_member_count {
+            let member .= checker.declarations[prior];
+            if member.static_block || member.static_member != field.static_member { continue; }
+            let key, kind = contract_member_key(checker, source, prior);
+            if kind == symbol && key == name { return checker.declaration_base + prior; }
+        }
+        let heritage = get(checker.class_heritage, current);
+        if heritage == null { break; }
+        current = heritage.base;
+        remaining -= 1;
+    }
+    return -1;
+}
+
 fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
     var entry = declaration.implements_start;
@@ -619,25 +669,22 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
     collect_class_members(checker, base);
     var incompatible = false;
     var difference = ContractDifference {};
+    var static_name = declaration.name;
     for index in owner + 1..owner + 1 + declaration.class_member_count {
         let field .= checker.declarations[index];
-        if field.computed_key >= 0 || field.static_block || spells(source, field.name, "constructor") { continue; }
-        let name = object_member_name(source, field.name);
-        for &prior in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
-            if prior.static_member != field.static_member || prior.name != name { continue; }
-            if prior.declaration >= checker.declaration_base && prior.declaration < checker.declaration_base + checker.declarations.len {
-                let expected, method = class_contract_type(checker, source, prior.declaration);
-                let optional = scan_spells(source, checker.all_declarations[prior.declaration].name.end, "?");
-                if field.static_member {
-                    if difference.index < 0 {
-                        difference = contract_difference(checker, source, checker.declaration_base + index, expected, method, optional);
-                    }
-                } else if check_contract_member(checker, source, path, declaration.name, checker.all_declarations[base].name,
-                                                checker.declaration_base + index, expected, method, optional) {
-                    incompatible = true;
-                }
+        if field.static_block || spells(source, field.name, "constructor") { continue; }
+        let prior = overridden_member(checker, source, index, base);
+        if prior < checker.declaration_base || prior >= checker.declaration_base + checker.declarations.len { continue; }
+        let expected, method = class_contract_type(checker, source, prior);
+        let optional = scan_spells(source, checker.all_declarations[prior].name.end, "?");
+        if field.static_member {
+            if difference.index < 0 {
+                difference = contract_difference(checker, source, checker.declaration_base + index, expected, method, optional);
+                static_name = checker.all_declarations[prior].name;
             }
-            break;
+        } else if check_contract_member(checker, source, path, declaration.name, checker.all_declarations[base].name,
+                                        checker.declaration_base + index, expected, method, optional) {
+            incompatible = true;
         }
     }
     if incompatible { return; }
@@ -667,7 +714,7 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         message.text.append("'.\n");
         append_union_mismatch(message, supplied, required, false, "", "    ");
     } else {
-        append_static_difference(checker, source, difference);
+        append_static_difference(checker, source, difference, static_name);
     }
     checker.failed = true;
 }

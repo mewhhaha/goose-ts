@@ -2373,6 +2373,28 @@ class Numeric { [key: number]: RegExp; 0!: number; }
 class Base { [key: string]: number; }
 interface Derived extends Base { key: string; }
 """),
+    "computed_override_identity": strict_project("""\
+const key = Symbol();
+class Parent {
+    ["field"] = 1;
+    [key]() { return 1; }
+    [Symbol.iterator]() { return 1; }
+    static [1] = true;
+}
+class Middle extends Parent {}
+class Child extends Middle {
+    field = "";
+    [key]() { return ""; }
+    [Symbol.iterator]() { return ""; }
+}
+class Different extends Parent {
+    "[Symbol.iterator]" = "";
+    static "1" = false;
+}
+class Named { value = 1; static nameOf() { return 1; } }
+class Computed extends Named { [`value`] = ""; }
+class Quoted extends Named { static "nameOf"() { return ""; } }
+"""),
     "class_index_signature_compatibility": strict_project("""\
 class Base { [i: string]: string; [j: number]: string; }
 class Derived extends Base { [i: number]: number; }
