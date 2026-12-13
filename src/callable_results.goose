@@ -80,6 +80,14 @@ fn append_signature_mismatch(checker: Checker&, source: const u8[:], a: Span, b:
     detail.text.append("'.\n");
 }
 
+fn append_parameter_conflict(source: const u8[:], supplied: Token, expected: Token, detail: Diagnostics&) {
+    detail.text.append("  Types of parameters '");
+    append_token(source, supplied, detail.text);
+    detail.text.append("' and '");
+    append_token(source, expected, detail.text);
+    detail.text.append("' are incompatible.\n");
+}
+
 fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, right: i64,
                              optional_left: bool, optional_right: bool, parameter: bool,
                              detail: Diagnostics&, method: bool = false,
@@ -107,11 +115,9 @@ fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, 
     }
     let indent = if parameter { "    " } else { "  " };
     if parameter {
-        detail.text.append("  Types of parameters '");
-        append_token(source, if source_name.end > 0 { source_name } else { checker.type_members[right - 1].token }, detail.text);
-        detail.text.append("' and '");
-        append_token(source, if target_name.end > 0 { target_name } else { checker.type_members[left - 1].token }, detail.text);
-        detail.text.append("' are incompatible.\n");
+        let supplied = if source_name.end > 0 { source_name } else { checker.type_members[right - 1].token };
+        let expected = if target_name.end > 0 { target_name } else { checker.type_members[left - 1].token };
+        append_parameter_conflict(source, supplied, expected, detail);
     }
     detail.text.append(indent);
     let union_left = optional_left && checker.strict_null_checks && from != TYPE_UNDEFINED;
@@ -1103,6 +1109,57 @@ fn class_constructor_signature(checker: Checker&, source: const u8[:], local: i6
                               minimum: ctor.minimum_arguments, visibility: visibility, rest: ctor.rest_parameter }, true;
 }
 
+fn constructor_value_difference(checker: Checker&, source: const u8[:], param: const Parameter&, name: Token,
+                                left: Span, right: Span, optional: bool, query: bool, detail: Diagnostics&) -> bool {
+    let from = assignment_array_type(checker, source, left.start, left.end);
+    var to = assignment_array_type(checker, source, right.start, right.end);
+    if right.start == right.end && param.default_value >= 0 && !param.rest {
+        let inferred = literal_assignment_field(checker, source, param.default_value);
+        to = AssignmentArray { types: inferred.types, array: inferred.array };
+    }
+    if from.types == TYPE_UNKNOWN || to.types == TYPE_UNKNOWN { return false; }
+    let union = optional && checker.strict_null_checks;
+    let nullable = (param.optional || param.default_value >= 0) && checker.strict_null_checks;
+    let bivariant = query || !checker.strict_function_types;
+    let missing = union && !nullable && !bivariant;
+    let frozen = from.frozen && !to.frozen;
+    if from.array == to.array && !missing &&
+       ((!frozen && assignable(from.types, to.types, checker.strict_null_checks)) ||
+        (bivariant && (!to.frozen || from.frozen) && assignable(to.types, from.types, checker.strict_null_checks))) {
+        return false;
+    }
+    append_parameter_conflict(source, param.name, name, detail);
+    if frozen && to.array && !union {
+        detail.text.append("    The type '");
+        append_assignment_array(checker, source, detail, from);
+        detail.text.append("' is 'readonly' and cannot be assigned to the mutable type '");
+        append_assignment_array(checker, source, detail, to);
+        detail.text.append("'.\n");
+        return true;
+    }
+    detail.text.append("    Type '");
+    append_assignment_array(checker, source, detail, from);
+    if union { detail.text.append(" | undefined"); }
+    detail.text.append("' is not assignable to type '");
+    append_assignment_array(checker, source, detail, to);
+    if nullable && (union || (!to.array && to.types == TYPE_BOOLEAN)) { detail.text.append(" | undefined"); }
+    detail.text.append("'.\n");
+    if union {
+        detail.text.append("      Type '");
+        if missing { detail.text.append("undefined"); } else { append_assignment_array(checker, source, detail, from); }
+        detail.text.append("' is not assignable to type '");
+        append_assignment_array(checker, source, detail, to);
+        detail.text.append("'.\n");
+    } else if from.array && to.array {
+        detail.text.append("      Type '");
+        append_type(detail, from.types);
+        detail.text.append("' is not assignable to type '");
+        append_type(detail, to.types);
+        detail.text.append("'.\n");
+    }
+    return true;
+}
+
 fn constructor_parameter_difference(checker: Checker&, source: const u8[:], supplied: ClassConstructor,
                                     target: ClassConstructor, expected: CallableAnnotation, query: bool,
                                     detail: Diagnostics&) -> bool {
@@ -1127,7 +1184,10 @@ fn constructor_parameter_difference(checker: Checker&, source: const u8[:], supp
         if !rest { at = if query { at + 1 } else { left.end }; }
         if rest { left = array_element_annotation(checker, source, left.start, left.end); }
         if param.rest { right = array_element_annotation(checker, source, right.start, right.end); }
-        if !signature_atom(checker, left) || !signature_atom(checker, right) { continue; }
+        if !signature_atom(checker, left) || !signature_atom(checker, right) {
+            if constructor_value_difference(checker, source, param, name, left, right, optional, query, detail) { return true; }
+            continue;
+        }
         if signature_atom_difference(checker, source, left.start, right.start, optional,
                                      param.optional || param.default_value >= 0, true, detail, query, param.name, name) {
             return true;
@@ -1208,7 +1268,15 @@ fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: co
             detail.text.append("' is not assignable to type '");
             append_signature_atom(checker, source, expected.returns, detail);
             detail.text.append("'.\n");
-        } else { return false; }
+        } else {
+            result = -1;
+            let list = assignment_array_type(checker, source, expected.returns.start, expected.returns.end);
+            if !list.array || checker.declarations[local].initializer >= 0 || checker.declarations[local].class_member_count != 0 { return false; }
+            let name = checker.declarations[local].name;
+            var display = Diagnostics {};
+            append_assignment_array(checker, source, display, list);
+            append_missing_array_properties(checker, detail, source[name.start..name.end], display.text, list.frozen, true);
+        }
     }
     var supplied = Diagnostics {};
     supplied.text.append("typeof ");

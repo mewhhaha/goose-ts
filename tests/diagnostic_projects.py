@@ -6566,6 +6566,17 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "constructor_array_parameters": strict_project("""\
+class Numeric { constructor(value = 0) {} }
+class List { constructor(entries: number[]) {} }
+class Empty {}
+const optional: new (x?: string) => Numeric = Numeric;
+const element: new (x: string[]) => List = List;
+const frozen: new (x: readonly number[]) => List = List;
+const valid: new (x: number[]) => List = List;
+const validDefault: new () => Numeric = Numeric;
+const wrongResult: new () => string[] = Empty;
+"""),
     "class_static_assignments": strict_project("""\
 class Base { static kind = 1; static label = ""; }
 class Inherited extends Base {}
