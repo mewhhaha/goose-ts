@@ -2129,6 +2129,12 @@ recursive fn own_namespace_member(checker: Checker&, source: const u8[:], parent
     return -1;
 }
 
+fn exported_namespace_child(declarations: const Declaration[:], child: const Declaration&) -> bool {
+    if child.namespace_owner < 0 { return false; }
+    let parent .= declarations[child.namespace_owner];
+    return child.exported || (parent.ambient && !parent.namespace_explicit_exports);
+}
+
 recursive fn same_namespace_scope(source: const u8[:], declarations: const Declaration[:], left: i64, right: i64) -> bool {
     if left == right { return true; }
     if left < 0 || right < 0 { return false; }
@@ -2136,14 +2142,14 @@ recursive fn same_namespace_scope(source: const u8[:], declarations: const Decla
     let b .= declarations[right];
     if !spells(source, b.name, source[a.name.start..a.name.end]) { return false; }
     return a.namespace_owner == b.namespace_owner ||
-           (a.exported && b.exported && same_namespace_scope(source, declarations, a.namespace_owner, b.namespace_owner));
+           (exported_namespace_child(declarations, a) && exported_namespace_child(declarations, b) &&
+            same_namespace_scope(source, declarations, a.namespace_owner, b.namespace_owner));
 }
 
 fn scoped_namespace_member(checker: Checker&, source: const u8[:], parent: i64, name: const u8[:],
                            type_member: bool, namespace_only: bool = false, exported_only: bool = false) -> i64 {
     let own = own_namespace_member(checker, source, parent, name, type_member, namespace_only, exported_only);
-    let declaration .= checker.declarations[parent];
-    if own >= 0 || declaration.ambient { return own; }
+    if own >= 0 { return own; }
     for &candidate, index in checker.declarations {
         if index != parent && candidate.namespace_declaration &&
            same_namespace_scope(source, checker.declarations, parent, index) {
@@ -16792,19 +16798,50 @@ fn check_dynamic_binding_members(checker: Checker&, source: const u8[:], path: c
     }
 }
 
+fn local_namespace_suggestion(checker: Checker&, source: const u8[:], parent: i64,
+                              name: const u8[:], values_only: bool) -> const u8[:] {
+    if parent < 0 { return ""; }
+    var search = NameSuggestion { name: name, distance: (name.len * 2 / 5 + 1) * 10 };
+    for &scope, index in checker.declarations {
+        if !scope.namespace_declaration || !same_namespace_scope(source, checker.declarations, parent, index) { continue; }
+        let explicit = !scope.ambient || scope.namespace_explicit_exports;
+        var next = index + 1;
+        while next < scope.namespace_end {
+            let current = next;
+            let child .= checker.declarations[current];
+            next = if child.namespace_declaration { child.namespace_end } else { current + 1 };
+            if child.export_list && !child.reexport {
+                for &spec in checker.namespace_specifiers[child.export_start..child.export_end] {
+                    if values_only && (spec.type_only || own_namespace_member(checker, source, index,
+                       source[spec.local.start..spec.local.end], false) < 0) { continue; }
+                    consider_name(search, module_export_name(checker, source, spec.public_name));
+                }
+                continue;
+            }
+            if (explicit && !child.exported) || child.export_list || child.class_member ||
+               child.executable_statement || (child.module_import && !child.qualified_import) { continue; }
+            if values_only && (child.alias || (child.namespace_declaration &&
+               !instantiated_namespace(checker, source, current))) { continue; }
+            consider_name(search, source[child.name.start..child.name.end]);
+        }
+    }
+    return search.best;
+}
+
 fn report_missing_namespace_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
-                                   name: const u8[:], receiver_start: i64 = -1) {
+                                   name: const u8[:], receiver_start: i64 = -1, parent: i64 = -1) {
     var display: u8[>..] = [];
     display.append("typeof ");
     display.append(name);
     let member = object_member_name(source, token);
-    if receiver_start >= 0 {
-        if !checker.no_implicit_any { return; }
+    if receiver_start >= 0 && !checker.no_implicit_any { return; }
+    let suggestion = local_namespace_suggestion(checker, source, parent, member, true);
+    if receiver_start >= 0 && suggestion.len == 0 {
         seek_diagnostic(checker, source, receiver_start);
         report_missing_object_index(checker.diagnostics, path, checker.position, display, member, member, true, "");
     } else {
         seek_diagnostic(checker, source, token.start);
-        report_missing_property(checker.diagnostics, path, checker.position, member, display);
+        report_missing_property(checker.diagnostics, path, checker.position, member, display, suggestion);
     }
     checker.failed = true;
 }
@@ -16889,9 +16926,9 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
             }
             if report {
                 let declaration .= checker.declarations[parent];
-                let start = if indexed && !declaration.ambient { expression_start(expressions, access.left) } else { -1 };
+                let start = if indexed { expression_start(expressions, access.left) } else { -1 };
                 report_missing_namespace_member(checker, source, path, token,
-                                                source[declaration.name.start..declaration.name.end], start);
+                                                source[declaration.name.start..declaration.name.end], start, parent);
             }
             return null, true;
         }
@@ -39970,6 +40007,15 @@ fn check_standard_namespace_type(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+recursive fn append_namespace_path(checker: Checker&, source: const u8[:], index: i64, display: u8[>..]&) {
+    let space .= checker.declarations[index];
+    if exported_namespace_child(checker.declarations, space) {
+        append_namespace_path(checker, source, space.namespace_owner, display);
+        display.push('.');
+    }
+    append_token(source, space.name, display);
+}
+
 fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: const u8[:],
                                root: Token, first: i64, end: i64) {
     let members = checker.type_members;
@@ -40007,26 +40053,33 @@ fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: cons
     }
     let token = members[last - 1].token;
     var display: u8[>..] = [];
-    append_token(source, root, display);
-    for index in first..last - 1 {
-        display.push('.');
-        append_token(source, members[index].token, display);
-    }
     let name = source[token.start..token.end];
-    if parent >= 0 && last == requested {
+    let suggestion = local_namespace_suggestion(checker, source, parent, name, false);
+    if parent >= 0 && last == requested && suggestion.len == 0 {
         let value = scoped_namespace_member(checker, source, parent, name, false, false, true);
         let space = scoped_namespace_member(checker, source, parent, name, false, true, true);
         if value >= 0 || (space >= 0 && instantiated_namespace(checker, source, space)) {
-            display.push('.');
-            append_token(source, token, display);
+            append_token(source, root, display);
+            for index in first..last {
+                display.push('.');
+                append_token(source, members[index].token, display);
+            }
             seek_diagnostic(checker, source, root.start);
             report_value_as_type(checker.diagnostics, path, checker.position, display);
             checker.failed = true;
             return;
         }
     }
+    if parent >= 0 { append_namespace_path(checker, source, parent, display); }
+    else {
+        append_token(source, root, display);
+        for index in first..last - 1 {
+            display.push('.');
+            append_token(source, members[index].token, display);
+        }
+    }
     seek_diagnostic(checker, source, token.start);
-    report_missing_namespace_member(checker.diagnostics, path, checker.position, display, name);
+    report_missing_namespace_member(checker.diagnostics, path, checker.position, display, name, suggestion);
     checker.failed = true;
 }
 

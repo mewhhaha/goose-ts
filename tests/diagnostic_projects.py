@@ -13,6 +13,32 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nested_ambient_namespace_merges": strict_project(
+        """\
+declare namespace Lib { namespace Net { interface Request {} } }
+declare namespace Lib { namespace Net { interface Response {} } }
+declare namespace Lib.Net { function send(req: Request): Response; }
+let request: Lib.Net.Request = {};
+let response: Lib.Net.Response = Lib.Net.send(request);
+let missing: Lib.Net.Responce;
+"""
+    ),
+    "namespace_export_spelling_suggestions": strict_project(
+        """\
+namespace Library { export interface Options {} }
+namespace Library {
+    export function test() {}
+    function tests() {}
+}
+Library.tests();
+Library["Test"]();
+Library.options;
+let opts: Library.Option;
+let fn: Library.Test;
+import Alias = Library;
+let byAlias: Alias.Optons;
+"""
+    ),
     "invalid_namespace_imports_and_dependencies": strict_project(
         """\
 declare module "ambient" {
