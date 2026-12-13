@@ -25932,6 +25932,12 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                    value.kind == ExpressionKind.ObjectMethod || value.kind == ExpressionKind.Group);
             let shorthand = expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Leaf &&
                             member.token.start == value.token.start;
+            let assertion = checker.asserted_context;
+            if expression.kind == ExpressionKind.Object && context.start == assertion.start && context.end == assertion.end &&
+               context.start < context.end && property_context.start < property_context.end &&
+               (value.kind == ExpressionKind.Arrow || value.kind == ExpressionKind.ObjectMethod) {
+                checker.asserted_context = property_context;
+            }
             let actual = if shorthand {
                 check_leaf_expression(checker, source, path, declarations, expressions, owner, member.left, report, true)
             } else if declared_object || (expression.kind == ExpressionKind.Object && contextual_types.declared_object >= 0) {
@@ -25943,6 +25949,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                  property_context, tagged_context, callback_context, object_context,
                                  contextual_types, expression.kind == ExpressionKind.Object, nested_array)
             };
+            checker.asserted_context = assertion;
             if report {
                 if spread && expression.kind == ExpressionKind.Array {
                     check_iterator_operand(checker, source, path, expressions, owner, member.left, actual, IterationKind.Spread);
@@ -27555,7 +27562,8 @@ fn append_jsx_destructured_parameter(source: const u8[:], expressions: const Exp
 fn append_jsx_inferred_arrow(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                              expressions: const Expression[:], index: i64, attribute: const JsxAttributeType&,
                              display: Diagnostics&, context: Span = Span { start: -1, end: -1 },
-                             first: Span = Span { start: 0, end: 0 }) -> bool {
+                             first: Span = Span { start: 0, end: 0 }, method: bool = false,
+                             expected_result: u8 = TYPE_UNKNOWN) -> bool {
     let arrow .= expressions[index];
     display.text.push('(');
     var next = arrow.right;
@@ -27586,13 +27594,18 @@ fn append_jsx_inferred_arrow(checker: Checker&, source: const u8[:], declaration
         slot += 1;
         next = parameter.right;
     }
-    display.text.append(") => ");
+    display.text.append(if method { "): " } else { ") => " });
     if arrow.type_start < arrow.type_end {
         return append_jsx_prop_annotation(checker, source, declarations,
                                           Span { start: arrow.type_start, end: arrow.type_end }, false, display);
     }
     if arrow.left >= 0 {
         let returned .= expressions[ungroup(expressions, arrow.left)];
+        if expected_result == TYPE_BOOLEAN && returned.kind == ExpressionKind.Leaf &&
+           literal_type(source, returned.token) == TYPE_BOOLEAN {
+            append_token(source, returned.token, display.text);
+            return true;
+        }
         if returned.kind == ExpressionKind.ConstAssertion {
             let value .= expressions[ungroup(expressions, returned.left)];
             if value.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, value.token) { return false; }
@@ -29661,6 +29674,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             if operand.kind == ExpressionKind.Array {
                 check_collection_assertion(checker, source, path, operand, asserted_context, offset);
+            } else if operand.kind == ExpressionKind.Object {
+                check_object_callback_assertion(checker, source, path, owner, operand, asserted_context, offset);
             } else if operand.kind == ExpressionKind.Arrow {
                 check_function_assertion(checker, source, path, owner, ungroup(expressions, expression.left), asserted_context, offset);
             }

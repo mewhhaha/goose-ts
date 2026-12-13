@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "object_callback_assertion_overlap": strict_project("""\
+interface Formatter { format(n: number): number; }
+const a = { format: n => n.toString() } as Formatter;
+const b = <Formatter>{ format(n) { return n.toFixed(); } };
+const c = { format: n => n } as Formatter;
+declare class Box<T> { run(input: T): T; }
+const d = { run: input => "bad" } as Box<number>;
+declare class Multi { f(x: number): number; g(a: string): boolean; x: number; }
+const e = { f(x) { return "bad"; } } as Multi;
+const f = { f: x => "bad", g: a => true, x: 1 } as Multi;
+"""),
     "class_object_literal_callbacks": strict_project("""\
 declare class Widget<T> {
     render(value: T): string;

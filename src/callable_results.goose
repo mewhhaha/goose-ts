@@ -1036,6 +1036,116 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
     return true;
 }
 
+// Compare callback returns after the object has supplied contextual parameter
+// types. A void result in either direction allows the caller to discard it.
+fn check_object_callback_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   literal: const Expression&, target: Span, offset: i64) {
+    if literal.left < 0 || target.start >= target.end { return; }
+    let expressions = checker.expressions;
+    var next = literal.left;
+    while next >= 0 {
+        let item .= expressions[next];
+        if item.left < 0 { return; }
+        let kind = expressions[ungroup(expressions, item.left)].kind;
+        if kind == ExpressionKind.Arrow || kind == ExpressionKind.ObjectMethod { break; }
+        next = item.right;
+    }
+    if next < 0 { return; }
+    let instance = resolve_declared_type(checker, DeclaredType {
+        file: checker.file_id, syntax: target, owner: checker.declaration_base + owner
+    });
+    if instance.file < 0 { return; }
+    var display = Diagnostics {};
+    var conflict = -1;
+    var actual = TYPE_UNKNOWN;
+    var expected = TYPE_UNKNOWN;
+    display.text.append("{ ");
+    var field = literal.left;
+    while field >= 0 {
+        let member .= expressions[field];
+        if member.alternate >= 0 || member.left < 0 || member.token.kind != TokenKind.Identifier { return; }
+        let name = object_member_name(source, member.token);
+        display.text.append(name);
+        let value = ungroup(expressions, member.left);
+        let node .= expressions[value];
+        let method = node.kind == ExpressionKind.ObjectMethod;
+        if !method { display.text.append(": "); }
+        if method || node.kind == ExpressionKind.Arrow {
+            let index = if method { checker.local_classes[node.alternate].method_body } else { value };
+            if index < 0 || expressions[index].generator || expressions[index].async_function { return; }
+            let result = checker.arrow_return_types[index].types;
+            if result == TYPE_UNKNOWN || result == TYPE_NEVER { return; }
+            var arity = CallbackArityError {};
+            let context = declared_member_callback(checker, instance, name, arity, 0);
+            if arity.method_end > arity.method + 1 { return; }
+            var wanted = TYPE_UNKNOWN;
+            if arity.method >= 0 {
+                let declaration .= checker.all_declarations[arity.method];
+                wanted = declared_primitive_type(checker, declared_type_slice(instance, declaration.type_start, declaration.type_end));
+            } else if arity.callable.file >= 0 {
+                let view, signature = declared_callable_type(checker, arity.callable);
+                if view.file >= 0 {
+                    wanted = declared_primitive_type(checker, declared_type_slice(view, signature.returns.start, signature.returns.end));
+                }
+            }
+            if conflict < 0 && wanted != TYPE_UNKNOWN && wanted != TYPE_VOID && result != TYPE_VOID &&
+               (wanted & result) == 0 && !assignable(result, wanted, checker.strict_null_checks) &&
+               !assignable(wanted, result, checker.strict_null_checks) {
+                conflict = field;
+                actual = result;
+                expected = wanted;
+            }
+            let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: result };
+            if !append_jsx_inferred_arrow(checker, source, checker.declarations, expressions, index, attribute,
+                                          display, context, Span { start: 0, end: 0 }, method, wanted) { return; }
+        } else {
+            if node.kind != ExpressionKind.Leaf { return; }
+            let types = literal_type(source, node.token);
+            if types == TYPE_UNKNOWN { return; }
+            append_type(display, types);
+        }
+        display.text.append("; ");
+        field = member.right;
+    }
+    if conflict < 0 { return; }
+    display.text.push('}');
+    var wanted = Diagnostics {};
+    if !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, wanted) { return; }
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    report_unrelated_assertion(message, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN, display.text, wanted.text);
+    checker.failed = true;
+    if instance.nominal && checker.all_declarations[instance.owner].class_declaration {
+        let text = declared_type_source(checker, instance.file);
+        var missing: Span[5] = default<Span[5]>();
+        var count = 0;
+        for index in instance.owner + 1..instance.owner + 1 + checker.all_declarations[instance.owner].class_member_count {
+            let member .= checker.all_declarations[index];
+            if member.static_member || member.computed_key >= 0 || member.name.kind != TokenKind.Identifier ||
+               member.accessor == 's' || member.overload_signature || spells(text, member.name, "constructor") { continue; }
+            let marker = scan(text, member.name.end);
+            if spells(text, marker, "?") { continue; }
+            if object_literal_property(source, expressions, literal.left, object_member_name(text, member.name)) < 0 {
+                if count < 5 { missing[count] = Span { start: member.name.start, end: member.name.end }; }
+                count += 1;
+            }
+        }
+        if count > 0 {
+            let shown = if count > 5 { 4 } else { count };
+            report_missing_required_properties(message, path, checker.position, display.text, wanted.text, text,
+                                               missing[..shown], count - shown, true);
+            return;
+        }
+    }
+    message.text.append("  The types returned by '");
+    append_token(source, expressions[conflict].token, message.text);
+    message.text.append("(...)' are incompatible between these types.\n    Type '");
+    append_type(message, actual);
+    message.text.append("' is not comparable to type '");
+    append_type(message, expected);
+    message.text.append("'.\n");
+}
+
 // An assertion can succeed in either direction. A single compatible overload
 // suffices in reverse, while the function must implement every overload forward.
 fn check_function_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
