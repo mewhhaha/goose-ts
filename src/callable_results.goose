@@ -491,7 +491,7 @@ fn report_declared_callback_arity(checker: Checker&, source: const u8[:], path: 
 }
 
 fn report_assigned_member_arity(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
-                                arity: CallbackArityError) {
+                                arity: CallbackArityError, context: Span) {
     if arity.method < 0 {
         let view, signature = declared_callable_type(checker, arity.callable);
         if view.file >= 0 {
@@ -499,31 +499,42 @@ fn report_assigned_member_arity(checker: Checker&, source: const u8[:], path: co
         }
         return;
     }
-    let method .= checker.all_declarations[arity.method];
     let view = arity.callable;
+    var wanted = Diagnostics {};
+    let overloaded = arity.method_end > arity.method + 1;
+    if overloaded { wanted.text.append("{ "); }
+    for method in arity.method..max(arity.method_end, arity.method + 1) {
+        if !append_assigned_method(checker, view, method, overloaded, wanted) { return; }
+        if overloaded { wanted.text.append("; "); }
+    }
+    if overloaded { wanted.text.push('}'); }
+    report_callback_count_difference(checker, source, path, index, offset, wanted.text, arity.minimum, arity.maximum, false, context);
+}
+
+fn append_assigned_method(checker: Checker&, view: DeclaredType, index: i64, overloaded: bool, wanted: Diagnostics&) -> bool {
+    let method .= checker.all_declarations[index];
     let text = declared_type_source(checker, view.file);
     let base = checker.parsed_files[view.file].parameters.start;
-    var wanted = Diagnostics {};
     wanted.text.push('(');
     for &parameter, i in checker.all_parameters[base + method.parameter_start..base + method.parameter_end] {
         if parameter.optional || parameter.rest || parameter.binding >= 0 || parameter.default_value >= 0 ||
-           spells(text, parameter.name, "this") { return; }
+           spells(text, parameter.name, "this") { return false; }
         if i > 0 { wanted.text.append(", "); }
         append_token(text, parameter.name, wanted.text);
         wanted.text.append(": ");
-        if !append_declared_atom(checker, view, Span { start: parameter.type_start, end: parameter.type_end }, wanted) { return; }
+        if !append_declared_atom(checker, view, Span { start: parameter.type_start, end: parameter.type_end }, wanted) { return false; }
     }
-    wanted.text.append(") => ");
-    if !append_declared_atom(checker, view, Span { start: method.type_start, end: method.type_end }, wanted) { return; }
-    report_callback_count_difference(checker, source, path, index, offset, wanted.text, arity.minimum, arity.maximum, false);
+    wanted.text.append(if overloaded { "): " } else { ") => " });
+    return append_declared_atom(checker, view, Span { start: method.type_start, end: method.type_end }, wanted);
 }
 
 fn report_callback_count_difference(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
-                                     wanted: const u8[:], minimum: i64, maximum: i64, argument: bool) {
+                                     wanted: const u8[:], minimum: i64, maximum: i64, argument: bool,
+                                     context: Span = Span { start: -1, end: -1 }) {
     let actual = checker.arrow_return_types[index].types;
     var supplied = Diagnostics {};
     let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: actual, result_any: actual == TYPE_UNKNOWN };
-    if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, attribute, supplied) { return; }
+    if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, attribute, supplied, context) { return; }
     report_assignment_difference(checker, source, path, offset, supplied.text, wanted, argument);
     checker.diagnostics.text.append("  Target signature provides too few arguments. Expected ");
     format(checker.diagnostics.text, minimum);

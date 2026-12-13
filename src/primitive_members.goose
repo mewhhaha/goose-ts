@@ -741,8 +741,10 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     // For composite receivers, the primitive mask can still include siblings
     // eliminated by an element or property guard.
     if missing != types {
-        if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier ||
-           find_parameter(checker, source, checker.declarations[owner], source[node.token.start..node.token.end]) < 0 ||
+        if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return; }
+        let binding = source[node.token.start..node.token.end];
+        if (find_parameter(checker, source, checker.declarations[owner], binding) < 0 &&
+            (local_reference(checker, receiver) >= 0 || arrow_parameter(checker, source, expressions, owner, binding) < 0)) ||
            !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, receiver) { return; }
     }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);

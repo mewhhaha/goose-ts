@@ -6566,6 +6566,19 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "assigned_overloaded_class_callback": strict_project("""\
+declare class Target {
+    add(dx: number, dy: string): void;
+    add(dx: string, dy: number): void;
+    visit(value: string): void;
+    visit(value: number, flag: boolean): void;
+}
+declare const target: Target;
+Target.prototype.add = (x, y) => { const bad: number = x; };
+target.add = (x, y) => x.missing();
+target.visit = (x, y) => { const bad: string = x; };
+target.visit = (x, y, z) => {};
+"""),
     "assigned_class_callback": strict_project("""\
 declare class Point {
     add(dx: number, dy: string): void;

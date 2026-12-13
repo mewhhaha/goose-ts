@@ -26187,10 +26187,11 @@ fn append_jsx_destructured_parameter(source: const u8[:], expressions: const Exp
 
 fn append_jsx_inferred_arrow(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                              expressions: const Expression[:], index: i64, attribute: const JsxAttributeType&,
-                             display: Diagnostics&) -> bool {
+                             display: Diagnostics&, context: Span = Span { start: -1, end: -1 }) -> bool {
     let arrow .= expressions[index];
     display.text.push('(');
     var next = arrow.right;
+    var slot = context.start;
     while next >= 0 {
         let parameter .= expressions[next];
         if parameter.rest || parameter.optional || parameter.default_value >= 0 { return false; }
@@ -26200,10 +26201,13 @@ fn append_jsx_inferred_arrow(checker: Checker&, source: const u8[:], declaration
         display.text.append(": ");
         let annotation = Span { start: parameter.left, end: parameter.alternate };
         if annotation.start == annotation.end {
-            if parameter.binding < 0 { display.text.append("any"); }
+            if parameter.binding < 0 && slot >= 0 && slot < context.end && checker.imported_context_types[slot].types != TYPE_UNKNOWN {
+                append_type(display, checker.imported_context_types[slot].types);
+            } else if parameter.binding < 0 { display.text.append("any"); }
             else if !append_jsx_destructured_parameter(source, expressions, parameter.binding, display, true) { return false; }
         }
         else if !append_jsx_prop_annotation(checker, source, declarations, annotation, false, display) { return false; }
+        slot += 1;
         next = parameter.right;
     }
     display.text.append(") => ");
@@ -31536,9 +31540,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         var callback = Span { start: -1, end: -1 };
         var arity = CallbackArityError {};
         if property && operator == '=' && rhs.kind == ExpressionKind.Arrow && context.start == context.end {
-            callback = assigned_member_callback(checker, source, owner, target_index, arity);
+            let supplied = arrow_call_signature(checker, source, declarations, expressions, rhs);
+            callback = assigned_member_callback(checker, source, owner, target_index, arity, if supplied.known { supplied.minimum } else { 0 });
             if callback.start >= 0 {
-                let supplied = arrow_call_signature(checker, source, declarations, expressions, rhs);
                 if supplied.known && supplied.minimum > callback.end - callback.start &&
                    (callback.start == callback.end || !checker.imported_context_types[callback.end - 1].rest) {
                     arity.minimum = supplied.minimum;
@@ -31551,7 +31555,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                          EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types);
         if arity.minimum > arity.maximum {
             report_assigned_member_arity(checker, source, path, ungroup(expressions, statement.expression),
-                                         expression_start(expressions, statement.child), arity);
+                                         expression_start(expressions, statement.child), arity, callback);
         }
     }
     return actual;

@@ -2529,7 +2529,43 @@ fn push_declared_callback_parameter(checker: Checker&, annotation: DeclaredType,
                                                             rest: rest, unknown_type: unknown });
 }
 
-fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, target: i64, expected: CallbackArityError&) -> Span {
+// Context comes from signatures that can supply all required parameters.
+// Assignment compatibility still checks the shorter signatures too.
+fn assigned_overload_context(checker: Checker&, expected: CallbackArityError&, required: i64) -> Span {
+    let view = expected.callable;
+    let text = declared_type_source(checker, view.file);
+    let offset = checker.parsed_files[view.file].parameters.start;
+    let first = checker.imported_context_types.len;
+    let empty = Span { start: -1, end: -1 };
+    for index in expected.method..expected.method_end {
+        let method .= checker.all_declarations[index];
+        let count = method.parameter_end - method.parameter_start;
+        if method.generic_count > 0 || method.rest_parameter { return empty; }
+        if count < required {
+            if expected.minimum == 0 {
+                expected.minimum = required;
+                expected.maximum = count;
+            }
+            continue;
+        }
+        for &parameter, slot in checker.all_parameters[offset + method.parameter_start..offset + method.parameter_end] {
+            if spells(text, parameter.name, "this") { return empty; }
+            let input = declared_type_slice(view, parameter.type_start, parameter.type_end);
+            var types = declared_primitive_type(checker, input);
+            if types == TYPE_UNKNOWN { return empty; }
+            if parameter.optional && checker.strict_null_checks { types |= TYPE_UNDEFINED; }
+            if first + slot >= checker.imported_context_types.len {
+                checker.imported_context_types.push(CallbackParameter { types: types });
+            } else {
+                let current .= checker.imported_context_types[first + slot];
+                current.types = union_types(current.types, types);
+            }
+        }
+    }
+    return if first < checker.imported_context_types.len { Span { start: first, end: checker.imported_context_types.len } } else { empty };
+}
+
+fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, target: i64, expected: CallbackArityError&, required: i64) -> Span {
     let empty = Span { start: -1, end: -1 };
     let expressions = checker.expressions;
     let key = member_key(expressions, target, true);
@@ -2553,7 +2589,22 @@ fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, 
             let method .= checker.all_declarations[index];
             if method.static_member || method.computed_key >= 0 || method.accessor == 'g' ||
                object_member_name(text, method.name) != name || !method.function_declaration { continue; }
-            if method.generic_count > 0 || method.overload_signature || spells(text, method.name, "constructor") { return empty; }
+            if method.generic_count > 0 || spells(text, method.name, "constructor") { return empty; }
+            if method.accessor == 0 && method.body < 0 {
+                var end = index + 1;
+                while end < view.owner + 1 + checker.all_declarations[view.owner].class_member_count {
+                    let next .= checker.all_declarations[end];
+                    if next.static_member || next.computed_key >= 0 || next.accessor != 0 || next.body >= 0 ||
+                       !next.function_declaration || object_member_name(text, next.name) != name { break; }
+                    end += 1;
+                }
+                if end > index + 1 {
+                    expected.callable = view;
+                    expected.method = index;
+                    expected.method_end = end;
+                    return assigned_overload_context(checker, expected, required);
+                }
+            }
             let first = checker.imported_context_types.len;
             for &parameter in checker.all_parameters[offset + method.parameter_start..offset + method.parameter_end] {
                 if spells(text, parameter.name, "this") { continue; }
@@ -2908,6 +2959,7 @@ struct CallbackArityError {
     minimum: i64 = 0,
     maximum: i64 = 0,
     method: i64 = -1,
+    method_end: i64 = -1,
 }
 
 fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i64, callee: i64, call: const Expression&,
