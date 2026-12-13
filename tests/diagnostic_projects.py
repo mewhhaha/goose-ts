@@ -50,6 +50,24 @@ function check(o: { foo?: string } | undefined) {
             "tsconfig.json": '{"compilerOptions":{"strict":true,"allowUnreachableCode":false},"files":["main.ts"]}',
             "main.ts": """\
 declare function stopNow(): never;
+namespace Debug { export declare function panic(): never; }
+function namespaced() { ((Debug).panic)(); return 1; }
+function required(fail: () => never) { fail?.(); return 1; }
+function optional(fail?: () => never) { fail?.(); return 1; }
+function local() { function die(): never { throw 1; } die(); return 1; }
+function grouped() { (stopNow()); return 1; }
+function sequence() { stopNow(), 1; return 1; }
+function guarded(value: string | undefined, fail: () => never) {
+  if (!value) fail();
+  value.length;
+}
+interface Services { panic(): never }
+function service(s: Readonly<Services>): number { s.panic(); }
+class Base { fail(): never { throw 0; } }
+class Child extends Base {
+  fail(): never { super.fail(); }
+  run() { this.fail(); return 1; }
+}
 function run(x: number) {
   switch (x) {
     case 1: return;
