@@ -13,6 +13,54 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "non_generic_enum_and_parameter": strict_project("""\
+enum E { A }
+type Bad<T> = T<number>;
+declare let x: E<boolean>;
+class Base {}
+namespace Nested {
+    class Base<T> {}
+    class Child extends Base<string> {}
+    let bad: Base;
+}
+"""),
+    "class_base_argument_counts": strict_project("""\
+class Base<A, B = string> {}
+class Missing extends Base {}
+class Valid extends Base<number> {}
+class Extra extends Base<string, string, string> {}
+interface Contract<T> {}
+class WrongKind extends Contract<string> {}
+class GoodKind implements Contract<string> {}
+class BadMap extends Map<string> {}
+class GoodMap extends Map<string, number> {}
+"""),
+    "generic_declaration_argument_counts": strict_project("""\
+class Pair<K, V> {}
+interface Wrapper<T, U = number> {}
+type Ref<T> = T;
+class Plain {}
+declare let a: Pair<string>;
+declare let b: Wrapper;
+declare let c: Ref;
+declare let d: Plain<string>;
+declare let valid: Pair<Wrapper<string>, Ref<number>>;
+declare let nested: Pair<Wrapper, Pair>;
+"""),
+    "standard_generic_argument_counts": strict_project("""\
+declare let a: Array;
+declare let b: Map<string>;
+declare let c: Record<string>;
+declare let d: Promise<number, string>;
+declare let e: Iterable;
+declare let f: Generator<string>;
+declare let g: ReadonlyArray<string>;
+declare let h: Set<Readonly<number>>;
+declare let i: GeneratorFunction<number>;
+declare let j: IteratorReturnResult;
+declare let k: Uint8Array<ArrayBuffer, ArrayBuffer>;
+declare let l: DataView;
+"""),
     "loose_accessor_widening": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',

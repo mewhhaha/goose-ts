@@ -465,6 +465,77 @@ fn append_static_difference(checker: Checker&, source: const u8[:], difference: 
     }
 }
 
+// An extends clause parses its base as an expression. Its type arguments
+// still need the same count and constraint checks as a type reference.
+fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
+                    base: const Expression&, origin: i64) -> bool {
+    if base.kind != ExpressionKind.Leaf || base.token.kind != TokenKind.Identifier { return false; }
+    let token = base.token;
+    let name = source[token.start..token.end];
+    var count = 0;
+    var index = base.type_start;
+    while index < base.type_end {
+        let next = checker.type_members[index].argument_end;
+        if next <= index || next > base.type_end { return false; }
+        count += 1;
+        index = next;
+    }
+    let scoped = lexical_namespace_member(checker, source, name, true);
+    let resolved = if scoped >= 0 { scoped + checker.declaration_base } else { origin };
+    if resolved >= checker.declaration_base && resolved - checker.declaration_base < checker.declarations.len &&
+       checker.all_declarations[resolved].class_declaration {
+        let declaration .= checker.all_declarations[resolved];
+        let usage = TypeSyntax { kind: TypeSyntaxKind.Generic, token: token, arguments: count, base_end: base.type_end };
+        check_alias_arguments(checker, source, path, declaration, usage, checker.type_members, base.type_start);
+        return false;
+    }
+    if origin >= 0 || contains(checker.imports, name) || contains(checker.namespace_declarations, name) { return false; }
+    let binding = get(checker.symbols, name);
+    if binding != null {
+        if !checker.declarations[binding].enum_declaration { return false; }
+        var display: u8[>..] = [];
+        display.append("typeof ");
+        display.append(name);
+        seek_diagnostic(checker, source, token.start);
+        report_invalid_class_base(checker.diagnostics, path, checker.position, display);
+        checker.failed = true;
+        return false;
+    }
+    let alias = get(checker.aliases, name);
+    var interface = false;
+    if alias != null {
+        interface = checker.declarations[alias].interface_type;
+    } else {
+        if !standard_type(checker.libraries, name) || global_binding(checker, name).has_value { return false; }
+        let minimum, maximum, parameters = standard_type_arity(name);
+        if maximum < 0 { return false; }
+        if standard_value(checker.libraries, name) {
+            // Some library constructors also provide non-generic overloads.
+            if count == 0 && (name == "Array" || name == "Map" || name == "Set" || name == "WeakMap" || name == "WeakSet") { return false; }
+            if name == "WeakMap" && count == 1 { return false; }
+            if count < minimum || count > maximum {
+                seek_diagnostic(checker, source, token.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2508: No base constructor has the specified number of type arguments.\n");
+                checker.failed = true;
+            }
+            return false;
+        }
+        interface = parameters.len > 0 || name == "GeneratorFunction" || name == "AsyncGeneratorFunction";
+    }
+    seek_diagnostic(checker, source, token.start);
+    if interface {
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2689: Cannot extend an interface '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("'. Did you mean 'implements'?\n");
+    } else {
+        report_invalid_import_value(checker.diagnostics, path, checker.position, name, false, false);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
     var entry = declaration.implements_start;

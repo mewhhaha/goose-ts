@@ -45,6 +45,7 @@ let LIB_STRING_WELL_FORMED: i64 = 1 << 40;
 let LIB_OBJECT_GROUP_BY: i64 = 1 << 41;
 let LIB_MAP_GROUP_BY: i64 = 1 << 42;
 let LIB_JSON_CONTEXT: i64 = 1 << 43;
+let LIB_ITERATOR_HELPERS: i64 = 1 << 44;
 let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
 let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
@@ -60,7 +61,7 @@ let LIB_ES2021: i64 = LIB_ES2020 | LIB_AGGREGATE_ERROR | LIB_INTL_2021 | LIB_WEA
 let LIB_ES2022: i64 = LIB_ES2021 | LIB_ERROR_OPTIONS | LIB_ARRAY_AT | LIB_INTL_2022 | LIB_REGEXP_INDICES | LIB_STRING_AT;
 let LIB_MODERN: i64 = LIB_ES2022 | LIB_ARRAY_COPY | LIB_INTL_2023;
 let LIB_ES2024: i64 = LIB_MODERN | LIB_PROMISE_RESOLVERS | LIB_STRING_WELL_FORMED | LIB_OBJECT_GROUP_BY | LIB_MAP_GROUP_BY;
-let LIB_ES2025: i64 = LIB_ES2024 | LIB_INTL_2025 | LIB_FLOAT16;
+let LIB_ES2025: i64 = LIB_ES2024 | LIB_INTL_2025 | LIB_FLOAT16 | LIB_ITERATOR_HELPERS;
 let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT;
 
 fn library_for_target(year: i64) -> i64 {
@@ -112,6 +113,7 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2017.sharedmemory" || name == "es2020.sharedmemory" ||
        name == "es2024.sharedmemory" || name == "esnext.sharedmemory" { return LIB_SHARED_MEMORY; }
     if name == "es2025.float16" { return LIB_FLOAT16; }
+    if name == "es2025.iterator" { return LIB_ITERATOR_HELPERS | LIB_ITERABLE; }
     if name == "es2019.array" { return LIB_ARRAY_FLAT; }
     if name == "es2021.promise" { return LIB_AGGREGATE_ERROR; }
     if name == "es2017.string" { return LIB_STRING_PAD; }
@@ -154,7 +156,8 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
                 name == "ArrayBufferView" ||
                 name == "ArrayLike" ||
                 name == "Awaited" { return LIB_ES5, 0; }
-            if name == "AsyncGenerator" || name == "AsyncIterable" || name == "AsyncIterator" ||
+            if name == "AsyncGenerator" || name == "AsyncGeneratorFunction" || name == "AsyncGeneratorFunctionConstructor" ||
+               name == "AsyncIterable" || name == "AsyncIterator" ||
                name == "AsyncIterableIterator" || name == "AsyncIteratorObject" { return LIB_ITERABLE, 0; }
             if name == "ArrayIterator" { return LIB_ITERABLE, 0; }
         },
@@ -183,14 +186,17 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
             if name == "FinalizationRegistryConstructor" { return LIB_WEAK_REFS, 0; }
         },
         'G' => {
-            if name == "Generator" { return LIB_ITERABLE, 0; }
+            if name == "Generator" || name == "GeneratorFunction" || name == "GeneratorFunctionConstructor" {
+                return LIB_ITERABLE, 0;
+            }
         },
         'I' => {
             if name == "Infinity" { return 0, LIB_ES5; }
             if name == "Intl" { return 0, LIB_INTL_VALUES; }
             if name == "InstanceType" { return LIB_ES5, 0; }
             if name == "Int16Array" || name == "Int32Array" || name == "Int8Array" { return LIB_ES5, LIB_ES5; }
-            if name == "Iterable" || name == "IterableIterator" || name == "Iterator" || name == "IteratorObject" {
+            if name == "Iterator" { return LIB_ITERABLE, LIB_ITERATOR_HELPERS; }
+            if name == "Iterable" || name == "IterableIterator" || name == "IteratorObject" {
                 return LIB_ITERABLE, 0;
             }
             if name == "IteratorResult" || name == "IteratorYieldResult" || name == "IteratorReturnResult" {
@@ -426,6 +432,36 @@ fn standard_type(libraries: i64, name: const u8[:]) -> bool {
            ((libraries & LIB_ES2015_CORE) != 0 && contains_sorted_name(ES2015_CORE_TYPE_NAMES, name)) ||
            ((libraries & LIB_WORKER) != 0 && dom_contains_name(name, true, true)) ||
            ((libraries & LIB_DOM) != 0 && dom_contains_name(name, true));
+}
+
+// Return the accepted argument range and the type parameters shown in
+// diagnostics. Type aliases display just their name, interfaces include
+// their formal parameters even when some have defaults.
+fn standard_type_arity(name: const u8[:]) -> i64, i64, const u8[:] {
+    if name == "Array" || name == "ReadonlyArray" || name == "Promise" || name == "Set" ||
+       contains_sorted_name("ArrayIterator ArrayLike ConcatArray FinalizationRegistry MapIterator PromiseFulfilledResult PromiseLike ProxyHandler ReadonlySet SetIterator ThisType TypedPropertyDescriptor WeakRef WeakSet", name) {
+        return 1, 1, "<T>";
+    }
+    if name == "Map" || name == "ReadonlyMap" || name == "WeakMap" { return 2, 2, "<K, V>"; }
+    if contains_sorted_name("AsyncIterable AsyncIterableIterator AsyncIterator AsyncIteratorObject Iterable IterableIterator Iterator IteratorObject", name) {
+        return 1, 3, "<T, TReturn, TNext>";
+    }
+    if name == "Generator" || name == "AsyncGenerator" { return 0, 3, "<T, TReturn, TNext>"; }
+    if name == "IteratorResult" { return 1, 2, ""; }
+    if name == "IteratorYieldResult" { return 1, 1, "<TYield>"; }
+    if name == "IteratorReturnResult" { return 1, 1, "<TReturn>"; }
+    if name == "ClassDecoratorContext" { return 0, 1, "<Class>"; }
+    if name == "ArrayBufferView" || name == "DataView" || typed_array_element(name) != TYPE_UNKNOWN {
+        return 0, 1, "<TArrayBuffer>";
+    }
+    if contains_sorted_name("Exclude Extract FlatArray Omit Pick Record", name) { return 2, 2, ""; }
+    if contains_sorted_name("Awaited Capitalize ConstructorParameters InstanceType Lowercase NoInfer NonNullable OmitThisParameter Parameters Partial PromiseSettledResult Readonly Required ReturnType ThisParameterType Uncapitalize Uppercase", name) {
+        return 1, 1, "";
+    }
+    if contains_sorted_name("ArrayBuffer ArrayBufferLike AsyncGeneratorFunction AsyncGeneratorFunctionConstructor Boolean Date Error Function GeneratorFunction GeneratorFunctionConstructor MethodDecorator Number Object PromiseConstructor PromiseConstructorLike PropertyDecorator PropertyDescriptor PropertyKey RegExp RegExpMatchArray String Symbol TemplateStringsArray WeakKey", name) {
+        return 0, 0, "";
+    }
+    return -1, -1, "";
 }
 
 fn standard_value(libraries: i64, name: const u8[:]) -> bool {

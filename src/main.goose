@@ -33476,6 +33476,11 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         }
         if declared_type_parameter(checker, source, name) {
             if checker.track_reads { record_type_parameter_read(checker, source, name); }
+            if syntax.kind == TypeSyntaxKind.Generic {
+                seek_diagnostic(checker, source, token.start);
+                report_alias_argument_count(checker.diagnostics, path, checker.position, name, 0, 0);
+                checker.failed = true;
+            }
             continue;
         }
         let local_alias = local_type_alias(checker, name, token.start);
@@ -33501,13 +33506,15 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 if checker.track_reads && scoped != checker.type_owner {
                     insert(checker.read_bindings, checker.declarations[scoped].name.start, true);
                 }
+                check_alias_arguments(checker, source, path, checker.declarations[scoped], syntax, members, index + 1);
                 continue;
             }
         }
         if alias != null {
             let declaration = checker.declarations[alias];
             if checker.track_reads && alias != checker.type_owner { insert(checker.read_bindings, declaration.name.start, true); }
-            if declaration.alias && (declaration.generic_count > 0 || syntax.kind == TypeSyntaxKind.Generic) {
+            if (declaration.alias || declaration.class_declaration || declaration.enum_declaration) &&
+               (declaration.generic_count > 0 || syntax.kind == TypeSyntaxKind.Generic) {
                 check_alias_arguments(checker, source, path, declaration, syntax, members, index + 1);
             }
             continue;
@@ -33518,8 +33525,20 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             record_unstable_use(checker, token, imported.member, true);
             continue;
         }
-        if standard_type(checker.libraries, name) || (checker.disposable_library &&
-           (name == "Disposable" || name == "AsyncDisposable" || name == "SuppressedError")) { continue; }
+        if standard_type(checker.libraries, name) {
+            let minimum, maximum, parameters = standard_type_arity(name);
+            let count = if syntax.kind == TypeSyntaxKind.Generic { syntax.arguments } else { 0 };
+            if maximum >= 0 && (count < minimum || count > maximum) {
+                var label: u8[>..] = [];
+                label.append(name);
+                label.append(parameters);
+                seek_diagnostic(checker, source, token.start);
+                report_alias_argument_count(checker.diagnostics, path, checker.position, label, minimum, maximum);
+                checker.failed = true;
+            }
+            continue;
+        }
+        if checker.disposable_library && (name == "Disposable" || name == "AsyncDisposable" || name == "SuppressedError") { continue; }
         seek_diagnostic(checker, source, token.start);
         if imported != null || contains(checker.symbols, name) ||
            signature_query_parameter(source, checker.type_members, start, start + index, name) ||
@@ -33661,11 +33680,39 @@ fn check_alias_arguments(checker: Checker&, source: const u8[:], path: const u8[
         if parameter.base_end == parameter.end { required += 1; }
         index = parameter.end;
     }
+    // A merged interface can supply defaults omitted by the class declaration.
+    if count < required && alias.class_declaration {
+        let name = source[alias.name.start..alias.name.end];
+        for &part in checker.declarations {
+            if !part.interface_type || part.namespace_owner != alias.namespace_owner ||
+               part.generic_count != maximum || !spells(source, part.name, name) { continue; }
+            var parameter = part.generic_start;
+            var offset = 0;
+            while parameter < part.generic_end && offset < required {
+                let entry = checker.type_members[parameter];
+                if entry.base_end < entry.end { required = offset; }
+                offset += 1;
+                parameter = entry.end;
+            }
+        }
+    }
     if count < required || count > maximum {
         let token = usage.token;
+        var label: u8[>..] = [];
+        append_token(source, token, label);
+        if maximum > 0 && (alias.interface_type || alias.class_declaration) {
+            label.push('<');
+            index = alias.generic_start;
+            while index < alias.generic_end {
+                if index > alias.generic_start { label.append(", "); }
+                let parameter .= checker.type_members[index];
+                append_token(source, parameter.token, label);
+                index = parameter.end;
+            }
+            label.push('>');
+        }
         seek_diagnostic(checker, source, token.start);
-        report_alias_argument_count(checker.diagnostics, path, checker.position,
-                                    source[token.start..token.end], required, maximum);
+        report_alias_argument_count(checker.diagnostics, path, checker.position, label, required, maximum);
         checker.failed = true;
         return;
     }
@@ -52716,7 +52763,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     report_invalid_class_base(checker.diagnostics, input_path, checker.position, display.text);
                     checker.failed = true;
                 }
-                check_expression(checker, source, input_path, declarations, expressions, index, heritage, true);
+                if invalid || !check_named_base(checker, source, input_path, base, class_base) {
+                    check_expression(checker, source, input_path, declarations, expressions, index, heritage, true);
+                }
                 if (types == TYPE_UNKNOWN || types == TYPE_NEVER) &&
                    !unresolved_class_heritage(checker, source, expressions, heritage) {
                     class_without_base = false;
