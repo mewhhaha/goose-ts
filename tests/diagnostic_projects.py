@@ -5333,6 +5333,34 @@ namespace Next {}
     "misplaced_parameter_arrow": strict_project("function (a => b;"),
     "misplaced_constructor_arguments": strict_project("class C {}\nvar b = new C 1, '';"),
     "decorated_invalid_resource": strict_project("@dec\nusing 1\n@dec\nusing value"),
+    "uninitialized_resource_globals": strict_project("""\
+using a;
+async function f() { await using b; }
+for (using item of [1, 2]) {}
+"""),
+    "mixed_resource_globals": strict_project("""\
+using a = 1;
+async function f() { await using b; }
+"""),
+    "resource_modifier_and_initializer_errors": strict_project("""\
+declare using first;
+export using second, third;
+declare namespace Ambient { using untyped; using count = 1; }
+"""),
+    "ambient_initializer_references": strict_project("""\
+enum E { Value }
+declare const member = E.Value;
+declare const indexed = E[`Value`];
+declare const invalid = E[`missing`];
+declare const incorrect: string = 1;
+declare const bad = missing();
+declare const { x } = unknownFactory();
+declare namespace Ambient { using resource = unresolved(); }
+"""),
+    "decorated_binding_patterns": strict_project("""\
+@dec const { a, b } = { a: 1, b: 2 };
+@dec using [x, y] = [1, 2];
+"""),
     "mapped_type_extra_members": strict_project("""\
 type Key = "a" | "b";
 type Before = { enabled: boolean; [P in Key]: number };

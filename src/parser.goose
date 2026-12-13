@@ -3874,6 +3874,16 @@ fn variable_list_continues(parser: Parser&, source: const u8[:], for_initializer
     return true;
 }
 
+fn ambient_literal(source: const u8[:], expressions: const Expression[:], index: i64) -> bool {
+    let value .= expressions[index];
+    let kind = literal_type(source, value.token);
+    if (value.kind == ExpressionKind.Leaf && kind != TYPE_UNKNOWN && kind != TYPE_NULL) ||
+       (value.kind == ExpressionKind.Template && value.right < 0) { return true; }
+    if value.kind != ExpressionKind.Unary || !spells(source, value.token, "-") { return false; }
+    let operand = expressions[value.left].token.kind;
+    return operand == TokenKind.Number || operand == TokenKind.BigInt;
+}
+
 fn parse_variable_binding(parser: Parser&, source: const u8[:],
                           keyword: Token, name: Token, ambient: bool,
                           for_initializer: bool = false,
@@ -3924,7 +3934,6 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     }
     if spells(source, parser.current, "=") {
         advance(parser, source);
-        let start = parser.current.start;
         if spells(source, parser.current, "var") {
             recover_syntax(parser, "TS1109: Expression expected.");
             binding.initializer = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: advance(parser, source) });
@@ -3950,29 +3959,13 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
                 advance(parser, source);
             }
         }
-        if ambient {
-            if !spells(source, keyword, "const") || binding.type_start < binding.type_end {
-                parser.grammar.push(GrammarIssue { start: start, code: 1039 });
-            } else {
-                let value .= parser.expressions[binding.initializer];
-                let kind = literal_type(source, value.token);
-                let literal = (value.kind == ExpressionKind.Leaf && kind != TYPE_UNKNOWN && kind != TYPE_NULL) ||
-                              (value.kind == ExpressionKind.Template && value.right < 0);
-                let negative = value.kind == ExpressionKind.Unary && spells(source, value.token, "-") &&
-                    (parser.expressions[value.left].token.kind == TokenKind.Number ||
-                     parser.expressions[value.left].token.kind == TokenKind.BigInt);
-                if !literal && !negative && value.kind != ExpressionKind.Property && value.kind != ExpressionKind.Element {
-                    parser.grammar.push(GrammarIssue { start: start, code: 1254 });
-                }
-            }
-        }
     } else if binding.assignment_assertion < 0 {
         let iteration = for_initializer && (spells(source, parser.current, "in") || spells(source, parser.current, "of"));
         let constant = spells(source, keyword, "const");
         if !iteration && !ambient && constant && !(for_initializer && spells(source, parser.current, ",")) {
             parser.grammar.push(GrammarIssue { start: name.start, code: 1155 });
         }
-        binding.bare_variable = resource == ResourceKind.None && !iteration &&
+        binding.bare_variable = (ambient || resource == ResourceKind.None) && !iteration &&
                                 binding.type_start == binding.type_end && (!constant || ambient);
         if binding.bare_variable && !ambient {
             parser.has_flow = true;
@@ -4824,6 +4817,16 @@ fn parse_simple_statement(parser: Parser&, source: const u8[:], allow_local: boo
                 if resource != ResourceKind.None { parser.has_resource_syntax = true; }
                 var binding, valid = parse_variable_binding(parser, source, token, name, ambient, for_initializer, resource);
                 if !valid { return -1; }
+                // Block-local declare statements do not enter the module declaration list.
+                if ambient && binding.initializer >= 0 {
+                    let value .= parser.expressions[binding.initializer];
+                    let constant = spells(source, token, "const") && binding.type_start == binding.type_end;
+                    if !constant || (!ambient_literal(source, parser.expressions, binding.initializer) &&
+                       value.kind != ExpressionKind.Property && value.kind != ExpressionKind.Element) {
+                        parser.grammar.push(GrammarIssue { start: expression_start(parser.expressions, binding.initializer),
+                                                          code: if constant { 1254 } else { 1039 } });
+                    }
+                }
                 binding.binding_owner = token.start;
                 binding.function_scoped = function_scoped;
                 parser.locals.push(binding);
@@ -7061,9 +7064,11 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             if !parse_declared_type(parser, source, name, 1333) { return declaration, false; }
             declaration.type_end = parser.type_members.len;
         }
-        if !declaration.ambient && !spells(source, parser.current, "=") {
-            if declaration.resource == ResourceKind.None { parser.grammar.push(GrammarIssue { start: name.start, code: 1182 }); }
-        } else if !declaration.ambient {
+        if !spells(source, parser.current, "=") {
+            if !declaration.ambient && declaration.resource == ResourceKind.None {
+                parser.grammar.push(GrammarIssue { start: name.start, code: 1182 });
+            }
+        } else {
             advance(parser, source);
             declaration.initializer = parse_expression(parser, source, 1);
             if declaration.initializer < 0 { return declaration, false; }

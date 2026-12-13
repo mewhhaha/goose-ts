@@ -73,16 +73,29 @@ fn report_resource_global_types(program: Program&) {
     var asynchronous = false;
     for &parsed in program.parsed {
         if !parsed.has_resource_syntax || !parsed.check_diagnostics { continue; }
-        sync = true;
+        // Only an initializer requires a check against the disposal protocol.
+        // Iteration variables and missing initializers have separate diagnostics.
         for &declaration in program.declarations[parsed.declarations.start..parsed.declarations.end] {
+            if declaration.resource == ResourceKind.None || declaration.initializer < 0 ||
+               declaration.binding_pattern >= 0 { continue; }
+            sync = true;
             if declaration.resource == ResourceKind.Async { asynchronous = true; break; }
         }
         if !asynchronous {
+            let locals = program.locals[parsed.locals.start..parsed.locals.end];
             for &statement in program.statements[parsed.statements.start..parsed.statements.end] {
-                if statement.resource == ResourceKind.Async { asynchronous = true; break; }
+                if statement.kind != StatementKind.Local || statement.resource == ResourceKind.None { continue; }
+                for &binding in locals[statement.child..statement.alternate] {
+                    if binding.binding_owner != statement.token.start || binding.binding_root >= 0 ||
+                       binding.initializer < 0 { continue; }
+                    sync = true;
+                    asynchronous = statement.resource == ResourceKind.Async;
+                    break;
+                }
+                if asynchronous { break; }
             }
         }
-        if asynchronous || !lacks_async { break; }
+        if asynchronous || (sync && !lacks_async) { break; }
     }
     if asynchronous && lacks_async {
         write_stdout("error TS2318: Cannot find global type 'AsyncDisposable'.\n");
@@ -131,18 +144,14 @@ fn check_resource_declaration(checker: Checker&, source: const u8[:], path: cons
         checker.diagnostics.text.append(resource_kind_text(resource));
         checker.diagnostics.text.append("' declaration.\n");
         checker.failed = true;
-        return;
-    }
-    if declaration.starts_statement {
+    } else if declaration.starts_statement {
         if declaration.ambient {
             seek_diagnostic(checker, source, token.start);
             append_diagnostic_position(checker.diagnostics, path, checker.position);
             checker.diagnostics.text.append(if resource == ResourceKind.Async { "TS1546: 'await using'" } else { "TS1545: 'using'" });
             checker.diagnostics.text.append(" declarations are not allowed in ambient contexts.\n");
             checker.failed = true;
-            return;
-        }
-        if resource == ResourceKind.Async {
+        } else if resource == ResourceKind.Async {
             report_resource_context(checker, source, path, token,
                 if declaration.namespace_owner >= 0 { IterationAwait.Invalid } else { IterationAwait.TopLevel });
         }

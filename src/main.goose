@@ -12539,6 +12539,7 @@ fn member_key(expressions: const Expression[:], index: i64, allow_numeric: bool 
     if part.kind == ExpressionKind.Property { return part.token; }
     if part.kind == ExpressionKind.Element {
         let key .= expressions[ungroup(expressions, part.right)];
+        if key.kind == ExpressionKind.Template && key.right < 0 { return key.token; }
         if key.kind == ExpressionKind.Leaf &&
            (key.token.kind == TokenKind.String || (allow_numeric && key.token.kind == TokenKind.Number)) { return key.token; }
     }
@@ -27728,7 +27729,7 @@ fn check_early_class_or_enum(checker: Checker&, source: const u8[:], path: const
             return;
         }
     }
-    if declaration.ambient || declaration.const_enum || (!declaration.class_declaration && !declaration.enum_declaration) ||
+    if declaration.ambient || current.ambient || declaration.const_enum || (!declaration.class_declaration && !declaration.enum_declaration) ||
        (target == owner && !checker.checking_member_key && checker.decorator_depth < 0) || current.function_declaration ||
        (current.class_member && !current.static_member && !current.static_block) ||
        !runs_in_current_flow(checker, -1) || !spells(source, token, source[declaration.name.start..declaration.name.end]) { return; }
@@ -28061,7 +28062,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                 }
             }
         }
-        let before_declaration = !declaration.ambient && target >= owner && !deferred &&
+        let before_declaration = !declaration.ambient && !declarations[owner].ambient && target >= owner && !deferred &&
             !(declaration.binding_leaf && earlier_binding(expressions, declaration.binding_pattern, declaration.name.start, index));
         let block_scoped = before_declaration && !declaration.class_declaration && !spells(source, declaration.keyword, "var");
         let assigned = module_slot >= 0 && checker.saved_facts[index].slot == module_slot &&
@@ -28071,7 +28072,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         // let bindings of an external module require assignment across it.
         let captured = namespace_owner >= 0 && (!checker.is_module || declaration.exported ||
                        declaration.initializer >= 0 || !spells(source, declaration.keyword, "let"));
-        let unassigned = !captured && !asserted && !declaration.ambient && !deferred && !assigned && (!field || checker.is_module) &&
+        let unassigned = !captured && !asserted && !declaration.ambient && !declarations[owner].ambient &&
+                         !deferred && !assigned && (!field || checker.is_module) &&
                          (before_declaration || (declaration.initializer < 0 && declaration.assignment_assertion < 0)) &&
                          !declaration.class_declaration && !declaration.binding_leaf &&
                          (checker.is_module || !spells(source, declaration.keyword, "var") ||
@@ -35473,7 +35475,8 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
     let state .= checker.values[owner];
     if state.resolved { return state.types; }
     let declaration .= declarations[owner];
-    if declaration.ambient || (!declaration.function_declaration && declaration.initializer < 0) {
+    if (declaration.ambient && !ambient_variable_initializer(source, declaration)) ||
+       (!declaration.function_declaration && declaration.initializer < 0) {
         checker.values[owner].types = state.annotation;
         checker.values[owner].resolved = true;
         return state.annotation;
@@ -55895,6 +55898,32 @@ fn module_variable_declaration(source: const u8[:], declaration: const Declarati
            spells(source, declaration.keyword, "const");
 }
 
+fn ambient_variable_initializer(source: const u8[:], declaration: const Declaration&) -> bool {
+    return declaration.ambient && declaration.initializer >= 0 && !declaration.binding_leaf &&
+           !declaration.class_member && (declaration.resource != ResourceKind.None || module_variable_declaration(source, declaration));
+}
+
+fn check_ambient_initializer(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
+    let declaration .= checker.declarations[owner];
+    let index = declaration.initializer;
+    let value .= checker.expressions[index];
+    var code = 1039;
+    if declaration.type_start == declaration.type_end &&
+       (declaration.resource != ResourceKind.None || spells(source, declaration.keyword, "const")) {
+        if declaration.resource != ResourceKind.None && declaration.binding_pattern >= 0 { return; }
+        if ambient_literal(source, checker.expressions, index) { return; }
+        if value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element {
+            let member = enum_member_reference(checker, source, checker.expressions, owner, index);
+            if member.found && !member.reverse { return; }
+        }
+        code = 1254;
+    }
+    grammar_error_at(checker, source, path, expression_start(checker.expressions, index), code);
+    if value.kind != ExpressionKind.Leaf && value.kind != ExpressionKind.Arrow && checker.diagnostics.track_entries {
+        checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+    }
+}
+
 fn bind_namespace_conflicts(checker: Checker&, source: const u8[:], index: i64) {
     let current .= checker.declarations[index];
     if current.class_member || current.binding_pattern >= 0 || current.overload_signature || current.module_import ||
@@ -57282,7 +57311,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             checker.values[index].annotation = resolve_annotation(checker, source, declarations, type_members,
                                                                  annotation_start, end);
-            if declaration.ambient && start == end && declaration.initializer >= 0 && spells(source, declaration.keyword, "const") {
+            if declaration.ambient && start == end && declaration.initializer >= 0 &&
+               (declaration.resource != ResourceKind.None || spells(source, declaration.keyword, "const")) {
                 let value .= expressions[declaration.initializer];
                 if value.kind == ExpressionKind.Leaf {
                     checker.values[index].annotation = literal_type(source, value.token);
@@ -57904,7 +57934,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.resource != ResourceKind.None && parsed.check_diagnostics {
             check_resource_declaration(checker, source, input_path, declaration);
         }
-        if parsed.has_decorator_syntax {
+        if parsed.has_decorator_syntax && !declaration.binding_leaf {
             let owner = if declaration.class_member && current_class >= 0 { current_class } else { index };
             check_declaration_decorators(checker, source, input_path, declarations, expressions, owner, declaration);
         }
@@ -58091,6 +58121,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_enum_declaration(checker, source, input_path, index, declaration);
             continue;
         }
+        let ambient_initializer = ambient_variable_initializer(source, declaration);
+        if ambient_initializer { check_ambient_initializer(checker, source, input_path, index); }
         if declaration.binding_pattern >= 0 {
             if declaration.binding_leaf {
                 if declaration.exported { check_declared_export(checker, source, input_path, declaration.name); }
@@ -58100,7 +58132,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     report_circular_value(checker.diagnostics, input_path, checker.position, source[name.start..name.end], false);
                     checker.failed = true;
                 }
-            } else if declaration.ambient || declaration.initializer < 0 {
+            } else if declaration.initializer < 0 || (declaration.ambient && declaration.type_start + 1 == declaration.type_end &&
+                       spells(source, type_members[declaration.type_start].token, "any")) {
                 if checker.no_implicit_any && declaration.type_start == declaration.type_end {
                     check_implicit_binding_elements(checker, source, input_path, expressions, declaration.binding_pattern);
                 }
@@ -58130,7 +58163,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                        declaration.initializer, members.len > 0,
                                        spells(source, declaration.keyword, "const"));
         }
-        if checker.no_implicit_any && declaration.bare_variable && declaration.exported {
+        if checker.no_implicit_any && declaration.bare_variable && (declaration.exported || declaration.ambient) {
             let token = declaration.name;
             seek_diagnostic(checker, source, token.start);
             report_implicit_any_variable(checker.diagnostics, input_path, checker.position, source[token.start..token.end]);
@@ -58475,7 +58508,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.ambient && declaration.function_declaration && declaration.body >= 0 {
             check_statement(checker, source, input_path, declarations, expressions, index, declaration.body, true);
         }
-        if declaration.alias || declaration.ambient { continue; }
+        if declaration.alias || (declaration.ambient && !ambient_initializer) { continue; }
         if declaration.function_declaration {
             let flow = checker.values[index].flow;
             // Empty accessors are diagnosed during parsing. Nonempty bodies
