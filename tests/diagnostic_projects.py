@@ -782,6 +782,46 @@ class Method { [this.x]() {} x = 1; }
 declare class Ambient { value!: number; }
 function local() { class Inner { x: unique symbol; [this.x] = 1; } }
 """),
+    "computed_field_initialization": strict_project("""\
+const key = Symbol();
+class Initialized {
+    [key]: number;
+    ["name"]: string;
+    constructor() { this[key] = 1; this.name = "ok"; }
+}
+class Unset {
+    [Symbol.iterator]: string;
+    [Symbol.for("s")]: number;
+    [1 + 2] = 1;
+    [key]?: string;
+}
+function local() { class Inner { [key]; [Symbol()]: boolean; } }
+var constructorAlias = Symbol;
+const obj = { [constructorAlias]: 0 };
+class Unresolved { [key]: Missing; [Symbol.iterator]: Missing[]; }
+namespace Keys { export const id = Symbol(); }
+class Qualified { [Keys.id]: number; constructor() { this[Keys.id] = 1; } }
+"""),
+    "computed_overload_names": strict_project("""\
+declare const key: unique symbol;
+declare const dynamicKey: symbol;
+class Methods {
+    ["ok"](): void;
+    ok() {}
+    [key](): void;
+    [Symbol.iterator]() {}
+    [dynamicKey](): void;
+}
+class Mixed {
+    [Symbol.iterator](): void;
+    static [Symbol.iterator](): void;
+    [Symbol.iterator]() {}
+}
+class MissingConstructor { constructor(); run() {} }
+class MissingMethod { run(): void; constructor() {} }
+function first(): void;
+function second() {}
+"""),
     "unique_symbol_declarations": strict_project("""\
 declare const invalid: unique number;
 declare const ok: unique symbol;

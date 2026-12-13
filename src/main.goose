@@ -4601,7 +4601,7 @@ recursive fn simple_object_context(checker: Checker&, source: const u8[:], first
 
 fn append_index_property_name(source: const u8[:], token: Token, display: Diagnostics&) -> bool {
     if token.kind == TokenKind.Identifier || token.kind == TokenKind.Number {
-        append_token(source, token, display.text);
+        display.text.append(object_member_name(source, token));
         return true;
     }
     if token.kind != TokenKind.String { return false; }
@@ -20704,7 +20704,7 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
     let field = checker.declarations[index];
     if field.static_block || source[field.name.start] == '#' || spells(source, field.name, "constructor") { return; }
     let expressions = checker.expressions;
-    var end = field.name.end;
+    let end = field.name.end;
     var numeric = numeric_index_property(source, field.name);
     var symbol = false;
     if field.computed_key >= 0 {
@@ -20718,14 +20718,6 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
             numeric = check_expression(checker, source, path, checker.declarations, expressions,
                                        index, field.computed_key, false) == TYPE_NUMBER;
         } else { return; }
-        var depth = 1;
-        while depth > 0 {
-            let token = scan(source, end);
-            if token.end <= end { return; }
-            if spells(source, token, "[") { depth += 1; }
-            if spells(source, token, "]") { depth -= 1; }
-            end = token.end;
-        }
     }
     let keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];
     for key in keys {
@@ -23617,8 +23609,11 @@ fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: con
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return false; }
     let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     if first >= last {
+        let value_origin = if initializer >= 0 { initializer } else {
+            prior_variable_initializer(checker, source, expressions, owner, index, value.token.start, false)
+        };
         return unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner,
-                                         if initializer >= 0 { initializer } else { index }, "Symbol");
+                                         if value_origin >= 0 { value_origin } else { index }, "Symbol");
     }
     let parameter = assignment_type_parameter(checker, source, first, last);
     if parameter >= 0 && checker.type_members[parameter].base_end == parameter + 1 { return true; }
@@ -23675,6 +23670,15 @@ fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:],
         else if expressions[key].kind != ExpressionKind.Group {
             grammar_error_at(checker, source, path, expression_start(expressions, key), 1171);
         }
+    }
+    if report && field && (symbol_factory(checker, source, owner, key) ||
+       operand.kind == ExpressionKind.Object || operand.kind == ExpressionKind.Array ||
+       (operand.kind == ExpressionKind.Leaf && (spells(source, operand.token, "true") ||
+        spells(source, operand.token, "false") || spells(source, operand.token, "null"))) ||
+       spells(source, operand.token, "void") ||
+       ((types == TYPE_STRING || types == TYPE_NUMBER) && (operand.kind == ExpressionKind.Call ||
+        (operand.kind == ExpressionKind.Binary && !spells(source, operand.token, ","))))) {
+        grammar_error_at(checker, source, path, token.start, 1166);
     }
     var receiver = class_key && operand.kind == ExpressionKind.Leaf && spells(source, operand.token, "this");
     if report && class_key && operand.kind == ExpressionKind.Property {
@@ -31756,21 +31760,34 @@ recursive fn check_declaration_decorators(checker: Checker&, source: const u8[:]
 // produce an instance, but an early return can.
 enum FieldFlow { Pending, Initialized, EarlyReturn, Unsupported }
 
+fn same_key_reference(source: const u8[:], expressions: const Expression[:], first: i64, second: i64) -> bool {
+    var left = first;
+    var right = second;
+    loop {
+        let a .= expressions[ungroup(expressions, left)];
+        let b .= expressions[ungroup(expressions, right)];
+        if a.kind != b.kind || !spells(source, a.token, source[b.token.start..b.token.end]) { return false; }
+        if a.kind != ExpressionKind.Property { return a.kind == ExpressionKind.Leaf; }
+        left = a.left;
+        right = b.left;
+    }
+}
+
 recursive fn constructor_field_flow(source: const u8[:], statements: const Statement[:],
-                                    expressions: const Expression[:], index: i64, name: const u8[:],
+                                    expressions: const Expression[:], index: i64, name: const u8[:], computed: i64,
                                     infer: bool = false) -> FieldFlow {
     if index < 0 { return FieldFlow.Pending; }
     let statement .= statements[index];
     if statement.kind == StatementKind.Block {
         var next = statement.child;
         while next >= 0 {
-            let flow = constructor_field_flow(source, statements, expressions, next, name, infer);
+            let flow = constructor_field_flow(source, statements, expressions, next, name, computed, infer);
             if flow != FieldFlow.Pending { return flow; }
             next = statements[next].next;
         }
     } else if statement.kind == StatementKind.If {
-        let yes = constructor_field_flow(source, statements, expressions, statement.child, name, infer);
-        let no = constructor_field_flow(source, statements, expressions, statement.alternate, name, infer);
+        let yes = constructor_field_flow(source, statements, expressions, statement.child, name, computed, infer);
+        let no = constructor_field_flow(source, statements, expressions, statement.alternate, name, computed, infer);
         // Even a conditional assignment can supply a type for an unannotated field.
         if infer && (yes == FieldFlow.Initialized || no == FieldFlow.Initialized) { return FieldFlow.Initialized; }
         if yes == FieldFlow.EarlyReturn || no == FieldFlow.EarlyReturn { return FieldFlow.EarlyReturn; }
@@ -31780,9 +31797,11 @@ recursive fn constructor_field_flow(source: const u8[:], statements: const State
         let target .= expressions[ungroup(expressions, statement.child)];
         if target.kind == ExpressionKind.Property && object_member_name(source, target.token) == name &&
            spells(source, expressions[target.left].token, "this") { return FieldFlow.Initialized; }
-        if target.kind == ExpressionKind.Element && spells(source, expressions[target.left].token, "this") &&
-           target.right >= 0 && expressions[target.right].token.kind == TokenKind.String && object_member_name(source, expressions[target.right].token) == name {
-            return FieldFlow.Initialized;
+        if target.kind == ExpressionKind.Element && spells(source, expressions[target.left].token, "this") && target.right >= 0 {
+            let key .= expressions[ungroup(expressions, target.right)];
+            if computed >= 0 && same_key_reference(source, expressions, computed, target.right) { return FieldFlow.Initialized; }
+            if key.kind == ExpressionKind.Leaf && (key.token.kind == TokenKind.String || key.token.kind == TokenKind.Number) &&
+               object_member_name(source, key.token) == name { return FieldFlow.Initialized; }
         }
     } else if statement.kind == StatementKind.Throw { return FieldFlow.Initialized; }
     else if statement.kind == StatementKind.Return { return FieldFlow.EarlyReturn; }
@@ -31847,7 +31866,68 @@ fn report_early_field(checker: Checker&, source: const u8[:], path: const u8[:],
     checker.failed = true;
 }
 
-fn check_field_initialization(checker: Checker&, source: const u8[:], path: const u8[:],
+// Method overloads bind to a single property. A dynamic key has no
+// corresponding overload group, even if the following key has the same text.
+fn overload_property_name(checker: Checker&, source: const u8[:], index: i64) -> const u8[:], bool {
+    let method .= checker.declarations[index];
+    if method.computed_key < 0 { return object_member_name(source, method.name), true; }
+    let value = ungroup(checker.expressions, method.computed_key);
+    let key .= checker.expressions[value];
+    if key.kind == ExpressionKind.Leaf && (key.token.kind == TokenKind.String || key.token.kind == TokenKind.Number) {
+        return object_member_name(source, key.token), true;
+    }
+    let symbol = symbol_source(checker, source, index, value);
+    if symbol == SymbolSource.WellKnown || symbol == SymbolSource.Unique {
+        return source[method.name.start..method.name.end], true;
+    }
+    let literal = computed_context_name(checker, source, checker.expressions, index, value);
+    return literal, literal.len > 0;
+}
+
+fn check_overload_implementation(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+    let declarations = checker.declarations;
+    let method .= declarations[index];
+    let expected, bound = overload_property_name(checker, source, index);
+    if !bound { return; }
+    if decorated_constructor(source, method) {
+        if index + 1 < declarations.len && decorated_constructor(source, declarations[index + 1]) { return; }
+        seek_diagnostic(checker, source, method.name.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2390: Constructor implementation is missing.\n");
+        checker.failed = true;
+        return;
+    }
+    if index + 1 < declarations.len {
+        let next .= declarations[index + 1];
+        if next.function_declaration && next.class_member == method.class_member && next.namespace_owner == method.namespace_owner &&
+           next.accessor == 0 && !decorated_constructor(source, next) && (!next.ambient || next.overload_signature) {
+            let actual, named = overload_property_name(checker, source, index + 1);
+            if named && expected == actual {
+                if next.static_member == method.static_member { return; }
+                seek_diagnostic(checker, source, next.name.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append(if method.static_member { "TS2387: Function overload must be static.\n" }
+                                                else { "TS2388: Function overload must not be static.\n" });
+                checker.failed = true;
+                return;
+            }
+            if named && !next.overload_signature {
+                seek_diagnostic(checker, source, next.name.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2389: Function implementation name must be '");
+                checker.diagnostics.text.append(source[method.name.start..method.name.end]);
+                checker.diagnostics.text.append("'.\n");
+                checker.failed = true;
+                return;
+            }
+        }
+    }
+    seek_diagnostic(checker, source, method.name.start);
+    report_missing_overload_implementation(checker.diagnostics, path, checker.position);
+    checker.failed = true;
+}
+
+fn check_field_initialization(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               expressions: const Expression[:], field: const Declaration&, members: const Declaration[:]) {
     if field.assignment_assertion >= 0 {
         if field.initializer < 0 && field.type_start < field.type_end &&
@@ -31861,8 +31941,21 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
         }
     }
     if field.function_declaration || field.static_block || field.initializer >= 0 ||
-       field.computed_key >= 0 || field.name.kind != TokenKind.Identifier { return; }
+       (field.computed_key < 0 && field.name.kind != TokenKind.Identifier) { return; }
     let name = object_member_name(source, field.name);
+    var lookup = name;
+    var computed = -1;
+    if field.computed_key >= 0 {
+        let index = ungroup(expressions, field.computed_key);
+        let key .= expressions[index];
+        if key.kind == ExpressionKind.Leaf && (key.token.kind == TokenKind.String || key.token.kind == TokenKind.Number) {
+            lookup = object_member_name(source, key.token);
+        } else if key.kind == ExpressionKind.Leaf || (key.kind == ExpressionKind.Property &&
+                  (enum_member_reference(checker, source, expressions, owner, index).found ||
+                   local_namespace_receiver(checker, source, checker.declarations[owner], expressions, owner, key.left) >= 0)) {
+            computed = index;
+        }
+    }
     if field.type_start == field.type_end {
         if !checker.no_implicit_any || checker.javascript { return; }
         // Ambient private members carry identity even when their type is erased.
@@ -31877,7 +31970,7 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
         for &member in members {
             if member.body < 0 { continue; }
             if (field.static_member && member.static_block) || (!field.static_member && decorated_constructor(source, member)) {
-                let flow = constructor_field_flow(source, checker.statements, expressions, member.body, name, true);
+                let flow = constructor_field_flow(source, checker.statements, expressions, member.body, lookup, computed, true);
                 if flow == FieldFlow.Initialized || flow == FieldFlow.Unsupported { return; }
             }
         }
@@ -31892,11 +31985,24 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
     let suffix = scan(source, field.name.end);
     if spells(source, suffix, "?") { return; }
     let annotation = contextual_type_span(checker, source, field.type_start, field.type_end);
+    // An unresolved type is an error type and accepts undefined. A container
+    // whose element type is unresolved still requires initialization.
+    if annotation.end == annotation.start + 1 {
+        let syntax .= checker.type_members[annotation.start];
+        if syntax.kind == TypeSyntaxKind.Name && syntax.token.kind == TokenKind.Identifier && !keyword_type(source, syntax.token) {
+            let label = source[syntax.token.start..syntax.token.end];
+            let _, local = local_type_declaration(checker, label, syntax.token.start);
+            if local < 0 && local_type_alias(checker, label, syntax.token.start) < 0 &&
+               !declared_type_parameter(checker, source, label) && !contains(checker.aliases, label) &&
+               !contains(checker.imports, label) && !global_binding(checker, label).has_type &&
+               !standard_type(checker.libraries, label) && lexical_namespace_member(checker, source, label, true) < 0 { return; }
+        }
+    }
     if annotation_absorbs_nullish(checker, source, annotation) ||
        (annotation_nullish_type(checker, source, annotation.start, annotation.end) & TYPE_UNDEFINED) != 0 { return; }
     for &member in members {
         if member.body >= 0 && decorated_constructor(source, member) {
-            let flow = constructor_field_flow(source, checker.statements, expressions, member.body, name);
+            let flow = constructor_field_flow(source, checker.statements, expressions, member.body, lookup, computed);
             if flow == FieldFlow.Initialized || flow == FieldFlow.Unsupported { return; }
             break;
         }
@@ -31982,15 +32088,15 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
             check_declaration_decorators(checker, source, path, declarations, expressions, owner, member, class_expression);
         }
         checker.local_receiver = LocalClassScope { class: index, member: index + 1 + offset, depth: checker.arrow_scopes.len };
-        check_field_initialization(checker, source, path, expressions, member, members);
         check_abstract_class_member(checker, source, path, declaration, member, members);
         if member.computed_key >= 0 {
             let previous = checker.checking_member_key;
             checker.checking_member_key = true;
             check_computed_key(checker, source, path, declarations, expressions, owner, member.name, member.computed_key,
-                               true, true, !member.function_declaration);
+                               true, true, !member.function_declaration && (!class_expression || member.decorators < 0));
             checker.checking_member_key = previous;
         }
+        check_field_initialization(checker, source, path, owner, expressions, member, members);
         if member.static_block {
             check_static_block(checker, source, path, declarations, expressions, owner, member, index);
         } else if member.method_body >= 0 {
@@ -55025,17 +55131,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_module_augmentation(program, resolver, checker, source, input_path, declaration.name);
         }
         if declaration.overload_signature {
-            let name = declaration.name;
-            let text = source[name.start..name.end];
-            if index + 1 >= declarations.len || !declarations[index + 1].function_declaration ||
-               !spells(source, declarations[index + 1].name, text) ||
-               declarations[index + 1].class_member != declaration.class_member ||
-               declarations[index + 1].static_member != declaration.static_member ||
-               (declarations[index + 1].ambient && !declarations[index + 1].overload_signature) {
-                seek_diagnostic(checker, source, name.start);
-                report_missing_overload_implementation(checker.diagnostics, input_path, checker.position);
-                checker.failed = true;
-            }
+            check_overload_implementation(checker, source, input_path, index);
         } else if declaration.function_declaration && !declaration.ambient && checker.values[index].first_overload >= 0 {
             for entry in checker.values[index].first_overload..index {
                 let signature .= declarations[entry];
@@ -55259,7 +55355,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.class_member && current_class >= 0 {
             let parent = declarations[current_class];
             let class_members = declarations[current_class + 1..current_class + 1 + parent.class_member_count];
-            check_field_initialization(checker, source, input_path, expressions, declaration, class_members);
+            if declaration.computed_key < 0 {
+                check_field_initialization(checker, source, input_path, current_class, expressions, declaration, class_members);
+            }
             if declaration.static_member && declaration.computed_key < 0 && object_member_name(source, declaration.name) == "prototype" {
                 if declaration.initializer >= 0 && !declaration.function_declaration {
                     check_prototype_initializer(checker, source, input_path, index, parent, class_members);
@@ -55288,6 +55386,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                    declaration.name, declaration.computed_key, true, true, !declaration.function_declaration);
                 checker.class_key_member = -1;
                 checker.checking_member_key = false;
+                check_field_initialization(checker, source, input_path, current_class, expressions, declaration, class_members);
             } else if declaration.override_member || (checker.no_implicit_override && class_base >= 0 &&
                       !spells(source, declaration.name, "constructor")) {
                 check_class_override(program, checker, source, input_path, parent,

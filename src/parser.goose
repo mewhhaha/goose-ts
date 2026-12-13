@@ -5359,7 +5359,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             }
             computed_key = parse_sequence(parser, source);
             if computed_key < 0 || !spells(source, parser.current, "]") { return false; }
-            advance(parser, source);
+            name.end = advance(parser, source).end;
         } else if name.kind != TokenKind.Identifier && name.kind != TokenKind.String && name.kind != TokenKind.Number {
             return false;
         }
