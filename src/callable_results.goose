@@ -1,7 +1,7 @@
 fn signature_atom(checker: Checker&, span: Span) -> bool {
     if span.start < 0 || span.start + 1 != span.end { return false; }
     let syntax .= checker.type_members[span.start];
-    return syntax.kind == TypeSyntaxKind.Name && syntax.end == span.end && syntax.base_end == span.end && !syntax.keyof;
+    return syntax.kind == TypeSyntaxKind.Name && syntax.base_end == span.end && !syntax.keyof;
 }
 
 fn append_signature_atom(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) -> bool {
@@ -82,7 +82,9 @@ fn append_signature_mismatch(checker: Checker&, source: const u8[:], a: Span, b:
 
 fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, right: i64,
                              optional_left: bool, optional_right: bool, parameter: bool,
-                             detail: Diagnostics&, method: bool = false) -> bool {
+                             detail: Diagnostics&, method: bool = false,
+                             source_name: Token = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false },
+                             target_name: Token = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false }) -> bool {
     let a = Span { start: left, end: left + 1 };
     let b = Span { start: right, end: right + 1 };
     let l = checker.type_members[left].token;
@@ -106,9 +108,9 @@ fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, 
     let indent = if parameter { "    " } else { "  " };
     if parameter {
         detail.text.append("  Types of parameters '");
-        append_token(source, checker.type_members[right - 1].token, detail.text);
+        append_token(source, if source_name.end > 0 { source_name } else { checker.type_members[right - 1].token }, detail.text);
         detail.text.append("' and '");
-        append_token(source, checker.type_members[left - 1].token, detail.text);
+        append_token(source, if target_name.end > 0 { target_name } else { checker.type_members[left - 1].token }, detail.text);
         detail.text.append("' are incompatible.\n");
     }
     detail.text.append(indent);
@@ -1085,11 +1087,137 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+struct ClassConstructor {
+    parameters: Span = Span { start: 0, end: 0 },
+    minimum: i64 = 0,
+    visibility: u8 = 0,
+    rest: bool = false,
+}
+
+fn class_constructor_signature(checker: Checker&, source: const u8[:], local: i64) -> ClassConstructor, bool {
+    let index, _, _ = local_constructor(checker, source, checker.declarations, checker.expressions, local);
+    if index < 0 { return ClassConstructor {}, index == -1; }
+    let ctor .= checker.declarations[index];
+    let visibility, _ = member_modifiers(source, ctor.statement_start, ctor.name.start);
+    return ClassConstructor { parameters: Span { start: ctor.parameter_start, end: ctor.parameter_end },
+                              minimum: ctor.minimum_arguments, visibility: visibility, rest: ctor.rest_parameter }, true;
+}
+
+fn constructor_parameter_difference(checker: Checker&, source: const u8[:], supplied: ClassConstructor,
+                                    target: ClassConstructor, expected: CallableAnnotation, query: bool,
+                                    detail: Diagnostics&) -> bool {
+    let _, maximum = factory_call_arity(checker.type_members, source, expected.parameters);
+    let count = if query { target.parameters.end - target.parameters.start } else { maximum as i64 };
+    if count >= 0 && !target.rest && supplied.minimum > count {
+        return signature_parameter_difference(checker, source, CallableAnnotation {}, expected, supplied.minimum, 0, count, detail);
+    }
+    // Class declarations use Parameter entries. Explicit construct signatures use type nodes.
+    var at = if query { target.parameters.start } else { expected.parameters.start };
+    let end = if query { target.parameters.end } else { expected.parameters.end };
+    var index = supplied.parameters.start;
+    while index < supplied.parameters.end && at < end {
+        let param .= checker.parameters[index];
+        let name = if query { checker.parameters[at].name } else { checker.type_members[at].token };
+        let optional = if query { checker.parameters[at].optional } else { checker.type_members[at].optional };
+        let rest = if query { checker.parameters[at].rest } else { checker.type_members[at].rest };
+        var left = if query { Span { start: checker.parameters[at].type_start, end: checker.parameters[at].type_end } }
+                   else { Span { start: at + 1, end: checker.type_members[at].end } };
+        var right = Span { start: param.type_start, end: param.type_end };
+        if !param.rest || rest { index += 1; }
+        if !rest { at = if query { at + 1 } else { left.end }; }
+        if rest { left = array_element_annotation(checker, source, left.start, left.end); }
+        if param.rest { right = array_element_annotation(checker, source, right.start, right.end); }
+        if !signature_atom(checker, left) || !signature_atom(checker, right) { continue; }
+        if signature_atom_difference(checker, source, left.start, right.start, optional,
+                                     param.optional || param.default_value >= 0, true, detail, query, param.name, name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                annotation: Span, value: i64, expected: CallableAnnotation, query: bool,
+                                abstract_target: bool, offset: i64, argument: bool) -> bool {
+    let origin = class_value_origin(checker, source, checker.expressions, owner, value);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || !checker.declarations[local].class_declaration { return false; }
+    let input, known = class_constructor_signature(checker, source, local);
+    if !known { return false; }
+    var required = -1;
+    var target = ClassConstructor {};
+    var abstract = abstract_target;
+    if query {
+        required = queried_class_origin(checker, source, checker.expressions, owner, annotation, false) - checker.declaration_base;
+        if required < 0 || required >= checker.declarations.len || required == local { return false; }
+        let ctor, resolved = class_constructor_signature(checker, source, required);
+        if !resolved { return false; }
+        target = ctor;
+        abstract = checker.declarations[required].abstract_start >= 0;
+    }
+    var detail = Diagnostics {};
+    var result = -1;
+    var comparison = ClassFieldComparison {};
+    if !abstract && checker.declarations[local].abstract_start >= 0 {
+        detail.text.append("  Cannot assign an abstract constructor type to a non-abstract constructor type.\n");
+    } else if (input.visibility == 1 && target.visibility != 1) || (input.visibility == 2 && target.visibility == 0) {
+        detail.text.append("  Cannot assign a '");
+        detail.text.append(if input.visibility == 1 { "private" } else { "protected" });
+        detail.text.append("' constructor type to a '");
+        detail.text.append(if target.visibility == 2 { "protected" } else { "public" });
+        detail.text.append("' constructor type.\n");
+    } else if !constructor_parameter_difference(checker, source, input, target, expected, query, detail) {
+        if checker.declarations[local].generic_count != 0 { return false; }
+        let instance, array, _ = assignment_class(checker, source, expected.returns);
+        result = if query { checker.declaration_base + required } else { instance };
+        if result >= 0 && !array {
+            if checker.all_declarations[result].generic_count != 0 { return false; }
+            comparison = compare_class_fields(checker, source, origin, result);
+            if comparison.count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 { return false; }
+        } else if signature_atom(checker, expected.returns) {
+            result = -1;
+            let types = annotation_member_type(source, checker.type_members[expected.returns.start].token);
+            if types == TYPE_UNKNOWN || types == TYPE_VOID { return false; }
+            detail.text.append("  Type '");
+            append_token(source, checker.declarations[local].name, detail.text);
+            detail.text.append("' is not assignable to type '");
+            append_signature_atom(checker, source, expected.returns, detail);
+            detail.text.append("'.\n");
+        } else { return false; }
+    }
+    var supplied = Diagnostics {};
+    supplied.text.append("typeof ");
+    append_token(source, checker.declarations[local].name, supplied.text);
+    var wanted = Diagnostics {};
+    if query {
+        wanted.text.append("typeof ");
+        append_token(source, checker.declarations[required].name, wanted.text);
+    } else if signature_atom(checker, annotation) {
+        append_token(source, checker.type_members[annotation.start].token, wanted.text);
+    } else {
+        wanted.text.append(if abstract { "abstract new " } else { "new " });
+        let _, count = append_simple_signature(checker, source, expected, wanted);
+        if count < 0 {
+            wanted.text.clear();
+            let span = Span { start: expected.parameters.start - 1, end: expected.returns.end };
+            if expected.generic_count != 0 || !append_jsx_prop_annotation(checker, source, checker.declarations, span, false, wanted) { return false; }
+        }
+    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    if result >= 0 { append_class_field_difference(checker, source, path, comparison, origin, result, true); }
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
     if target.start >= target.end { return false; }
     let expected, construct, abstract_target = assignment_signature(checker, source, target);
+    if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && checker.has_class_binding &&
+       (construct || checker.type_members[target.start].kind == TypeSyntaxKind.Query) &&
+       check_constructor_assignment(checker, source, path, owner, target, value, expected, !construct,
+                                    abstract_target, offset, argument) { return true; }
     if expected.returns.start >= expected.returns.end {
         return actual == TYPE_UNKNOWN && check_noncallable_target(checker, source, path, owner, target, value, offset, argument);
     }

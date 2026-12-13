@@ -6566,6 +6566,29 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "class_constructor_assignments": strict_project("""\
+abstract class Base {}
+class Concrete extends Base { constructor(value: number) { super(); } }
+class Derived extends Concrete {}
+class Hidden { private constructor() {} }
+class Named { name = "test"; }
+type Factory = new () => Base;
+const tooFew: Factory = Concrete;
+const inherited: { new(): Base } = Derived;
+const query: typeof Base = Concrete;
+const invalid: new (label: string) => Base = Concrete;
+const optional: new (value?: number) => Base = Concrete;
+const rest: new (...args: string[]) => Base = Concrete;
+const abstractCtor: Factory = Base;
+const privateCtor: Factory = Hidden;
+const missing: new (n: number) => Named = Concrete;
+const primitive: new () => number = Named;
+const valid: new (n: number) => Base = Derived;
+const validAbstract: abstract new () => Base = Base;
+declare function make(factory: new () => Base): Base;
+make(Concrete);
+make(Named);
+"""),
     "missing_constructor_before_type_arguments": strict_project("""\
 class Box<T> {}
 new Box<number>();

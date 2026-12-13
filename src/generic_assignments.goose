@@ -1567,7 +1567,6 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     if count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 { return false; }
     let from = checker.all_declarations[instance].name;
     let to = checker.all_declarations[target].name;
-    let shown = if count > 5 { 4 } else { count };
     seek_diagnostic(checker, source, offset);
     let message = checker.diagnostics;
     if array || count == 0 {
@@ -1582,11 +1581,23 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         if array { message.text.append("[]"); }
         message.text.append("'.\n");
     }
+    append_class_field_difference(checker, source, path, comparison, instance, target, array);
+    checker.failed = true;
+    return true;
+}
+
+fn append_class_field_difference(checker: Checker&, source: const u8[:], path: const u8[:],
+                                 comparison: const ClassFieldComparison&, instance: i64, target: i64, nested: bool) {
+    let from = checker.all_declarations[instance].name;
+    let to = checker.all_declarations[target].name;
+    let message = checker.diagnostics;
+    let count = comparison.count;
     if count > 0 {
+        let shown = if count > 5 { 4 } else { count };
         report_missing_required_properties(message, path, checker.position, source[from.start..from.end], source[to.start..to.end],
-                                           source, comparison.missing[..shown], count - shown, array);
+                                           source, comparison.missing[..shown], count - shown, nested);
     } else {
-        if array {
+        if nested {
             message.text.append("  Type '");
             append_token(source, from, message.text);
             message.text.append("' is not assignable to type '");
@@ -1595,21 +1606,18 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         }
         if comparison.restriction.supplied >= 0 {
             append_class_restriction(checker, comparison.restriction, instance, target);
-            checker.failed = true;
-            return true;
+            return;
         }
         message.text.append("  Types of property '");
         append_token(source, checker.all_declarations[comparison.incompatible].name, message.text);
         message.text.append("' are incompatible.\n");
-        if array { message.text.append("  "); }
+        if nested { message.text.append("  "); }
         message.text.append("    Type '");
         append_type(message, comparison.actual);
         message.text.append("' is not assignable to type '");
         append_type(message, comparison.expected);
         message.text.append("'.\n");
     }
-    checker.failed = true;
-    return true;
 }
 
 fn earlier_array_literal(source: const u8[:], a: Token, b: Token) -> bool {
