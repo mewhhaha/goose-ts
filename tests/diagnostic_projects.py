@@ -4220,6 +4220,37 @@ function read(v: unknown) {
 """,
         },
     ),
+    "aliased_truthy_receivers": strict_project("""\
+function stable(row: { key: number } | undefined) {
+    const key = row?.key;
+    if (key) row.key;
+    const missing = !row || row.key < 0;
+    return missing ? 0 : row.key;
+}
+function reassigned(row: { key: number } | undefined) {
+    const key = row?.key;
+    row = undefined;
+    if (key) row.key;
+}
+function nested(input: { readonly stable?: { key: number }, changing?: { key: number } }) {
+    const first = input.stable?.key;
+    const second = input.changing?.key;
+    if (first) input.stable.key;
+    if (second) input.changing.key;
+}
+"""),
+    "optional_chain_comparison_types": strict_project("""\
+type Key = string & { tag: "key" };
+function compare(row: { id: Key | null } | undefined, current: Key, maybe?: Key) {
+    function read(): Key | null { return current; }
+    if (row?.id === current) row.id;
+    if (row?.id === read()) row.id;
+    if (row?.id == read()) row.id;
+    if (row?.id === maybe) row.id;
+    if (row?.id !== current || row.id === null) return;
+    row.id;
+}
+"""),
     "module_initializer_const_guards": strict_project("""\
 declare const value: string | undefined;
 declare function consume(input: string): string;

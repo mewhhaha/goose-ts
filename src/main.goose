@@ -12746,8 +12746,17 @@ recursive fn nonundefined_comparison(checker: Checker&, source: const u8[:], fun
     let span = contextual_type_span(checker, source, first, last);
     if span.start == span.end {
         if expression.kind == ExpressionKind.Call && !expression.construct {
-            let callee .= expressions[ungroup(expressions, expression.left)];
+            let target = ungroup(expressions, expression.left);
+            let callee .= expressions[target];
             if callee.kind == ExpressionKind.Leaf {
+                let local = local_reference(checker, target);
+                if local >= 0 && checker.locals[local].function_binding && checker.locals[local].initializer >= 0 {
+                    let declared .= expressions[checker.locals[local].initializer];
+                    if declared.binding < 0 && declared.type_start < declared.type_end {
+                        let result = contextual_type_span(checker, source, declared.type_start, declared.type_end);
+                        return comparison_type_defined(checker, source, result, excluded, 8);
+                    }
+                }
                 let builtin = source[callee.token.start..callee.token.end];
                 if (builtin == "String" || builtin == "Number" || builtin == "Boolean" || builtin == "Symbol" || builtin == "BigInt") &&
                    unshadowed_standard_value(checker, source, function, expressions, owner, expression.left, builtin) { return true; }
@@ -12772,35 +12781,57 @@ recursive fn nonundefined_comparison(checker: Checker&, source: const u8[:], fun
         let types = flow_type(checker, source, checker.declarations, expressions, owner, local, fact.value);
         return types != TYPE_UNKNOWN && (types & excluded) == 0;
     }
+    return comparison_type_defined(checker, source, span, excluded, 8);
+}
+
+recursive fn comparison_type_defined(checker: Checker&, source: const u8[:], span: Span, excluded: u8, depth: i64) -> bool {
+    if span.start >= span.end || depth == 0 { return false; }
+    let nodes = checker.type_members;
+    if nodes[span.start].end < span.end {
+        // Every union arm must exclude undefined. Within an intersection
+        // a single required constituent suffices, unless any absorbs it.
+        var at = span.start;
+        var defined = false;
+        while at < span.end {
+            let part .= nodes[at];
+            if part.end <= at || part.end > span.end || part.kind == TypeSyntaxKind.Conditional { return false; }
+            if at > span.start && !part.intersection {
+                if !defined { return false; }
+                defined = false;
+            }
+            let item = contextual_type_span(checker, source, at, part.end);
+            if item.start >= item.end || spells(source, nodes[item.start].token, "any") { return false; }
+            defined = defined || comparison_type_defined(checker, source, item, excluded, depth - 1);
+            at = part.end;
+        }
+        return defined;
+    }
     if span.end == span.start + 1 && checker.type_members[span.start].kind == TypeSyntaxKind.Name {
+        let token = nodes[span.start].token;
+        let primitive = annotation_member_type(source, token);
+        if primitive != TYPE_UNKNOWN { return (primitive & excluded) == 0; }
+        if spells(source, token, "symbol") || (spells(source, token, "Date") && unshadowed_standard_type(checker, source, token)) {
+            return true;
+        }
         let imported .= imported_type_reference(checker, source, span);
         if imported.nonnull_query || (imported.types != TYPE_UNKNOWN && (imported.types & excluded) == 0) ||
            spells(source, checker.type_members[span.start].token, "object") { return true; }
     }
     if (object_receiver_nullish(checker, source, span) & excluded) == 0 { return true; }
-    for index in span.start..span.end {
-        let syntax .= checker.type_members[index];
-        if index == span.start && syntax.end == span.end && syntax.base_end < syntax.end &&
-           checker.type_members[syntax.base_end].kind == TypeSyntaxKind.IndexSuffix {
-            if checker.has_imported_binding_properties {
-                let fields = checker.published_binding_properties;
-                let slot = indexed_binding_property(checker, source, span, fields, true);
-                if slot >= 0 {
-                    let field .= fields[slot];
-                    if field.parameter.types != TYPE_UNKNOWN { return (field.parameter.types & excluded) == 0; }
-                    if field.object_nullish == 0 { return true; }
-                }
-            }
-            let types = resolve_annotation(checker, source, checker.declarations, checker.type_members, span.start, span.end);
-            return types != TYPE_UNKNOWN && (types & excluded) == 0;
+    let syntax .= nodes[span.start];
+    if syntax.end != span.end || syntax.base_end >= syntax.end ||
+       nodes[syntax.base_end].kind != TypeSyntaxKind.IndexSuffix { return false; }
+    if checker.has_imported_binding_properties {
+        let fields = checker.published_binding_properties;
+        let slot = indexed_binding_property(checker, source, span, fields, true);
+        if slot >= 0 {
+            let field .= fields[slot];
+            if field.parameter.types != TYPE_UNKNOWN { return (field.parameter.types & excluded) == 0; }
+            if field.object_nullish == 0 { return true; }
         }
-        if syntax.kind != TypeSyntaxKind.Name || syntax.end != index + 1 || syntax.keyof || syntax.intersection {
-            return false;
-        }
-        let types = annotation_member_type(source, syntax.token);
-        if types == TYPE_UNKNOWN || (types & excluded) != 0 { return false; }
     }
-    return true;
+    let types = resolve_annotation(checker, source, checker.declarations, nodes, span.start, span.end);
+    return types != TYPE_UNKNOWN && (types & excluded) == 0;
 }
 
 recursive fn nonnull_optional_condition(checker: Checker&, source: const u8[:], function: const Declaration&,
@@ -12902,6 +12933,20 @@ recursive fn narrow_const_guard(checker: Checker&, source: const u8[:], function
                                 expressions: const Expression[:], index: i64, truthy: bool, aliases_left: i64) {
     let root = ungroup(expressions, index);
     let test .= expressions[root];
+    if truthy && checker.strict_null_checks && (test.kind == ExpressionKind.Leaf ||
+       test.kind == ExpressionKind.Property || test.kind == ExpressionKind.Element || test.kind == ExpressionKind.Call) {
+        // A truthy alias proves its original value was present. Only carry
+        // that fact back through bindings and member paths that cannot change.
+        let optional = optional_chain_receiver(expressions, root);
+        let value = if optional >= 0 { optional } else { root };
+        let base = member_path_root(source, expressions, value, true);
+        if base >= 0 {
+            let slot = flow_slot(checker, source, function, expressions, base);
+            if slot >= 0 && stable_guard_receiver(checker, source, expressions, base, value, slot) {
+                narrow_reference(checker, source, function, expressions, value, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
+            }
+        }
+    }
     if test.kind == ExpressionKind.Leaf && aliases_left > 0 {
         let initializer = const_guard_initializer(checker, source, function, expressions, root);
         if initializer >= 0 {
@@ -13598,7 +13643,8 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             fact.boolean_values = if truthy { BOOLEAN_TRUE } else { BOOLEAN_FALSE };
             write_flow(checker, slot, fact);
         }
-        narrow_const_guard(checker, source, function, expressions, root, truthy, 5);
+        let initializer = const_guard_initializer(checker, source, function, expressions, root);
+        if initializer >= 0 { narrow_const_guard(checker, source, function, expressions, initializer, truthy, 4); }
     }
 }
 
