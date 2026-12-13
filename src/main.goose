@@ -20859,6 +20859,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                                      declared_type_slice(method_receiver, context.start, context.end));
             if keyed_callback && imported_context.start < 0 && arity_error.callable.file < 0 { imported_context = previous; }
         }
+        if report && index == 0 && !contextual_types.declared_callback && imported_context.start >= 0 &&
+           imported_context.end == imported_context.start + 1 && callee.kind == ExpressionKind.Property &&
+           call.alternate == 1 && call.type_arguments == 0 && !call.construct && !call.spread_arguments &&
+           expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
+            contextual_types.declared_callback = retain_method_callback_interface(checker, source, owner, callee, imported_context.start);
+        }
         if report && index == 0 && imported_context.start < 0 && array_context.parameters == 0 &&
            context.start == context.end && forwards_contextual_callback(checker, source, expressions, owner, call) {
             // An open rest tuple supplies contextual parameters even when
@@ -29701,6 +29707,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         if property == TYPE_UNKNOWN && checker.declared_context_scopes > 0 {
             let member = declared_contextual_property(checker, source, owner, index, 12);
+            if report && !member.present && expression.kind == ExpressionKind.Property && receiver == TYPE_UNKNOWN &&
+               receiver_annotation.start == receiver_annotation.end {
+                check_callback_interface_property(checker, source, path, owner, expression.left, token);
+            }
             property = declared_primitive_type(checker, member.annotation);
             if member.optional && checker.strict_null_checks && property != TYPE_UNKNOWN { property |= TYPE_UNDEFINED; }
             property = member_value_after_narrowing(checker, source, expressions, owner, index, property, true);

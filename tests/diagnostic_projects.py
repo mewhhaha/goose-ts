@@ -3859,7 +3859,9 @@ export declare const make: <A>(value: A) => Job<A, never>;
 export interface Provider<S> {
     run<A, E>(f: (service: S) => Job<A, E>): Job<A, E | Error>;
 }
+declare const marker = "tag";
 export interface Store {
+    readonly [marker]: typeof marker;
     list(path: string): Job<ReadonlyArray<string>, Error>;
 }
 export declare const provider: Provider<Store>;
@@ -3879,6 +3881,13 @@ function* read() {
     files?.map(file => { const bad: boolean = file; });
     const counts = yield* provider.run(() => make([1]));
     counts.map(count => { const bad: string = count; });
+    provider.run(store => store.missing());
+    provider.run(store => store.listt("."));
+    provider.run(store => {
+        if ("extra" in store) store.extra;
+        store.tag;
+        return store.list(".");
+    });
 }
 """,
         },

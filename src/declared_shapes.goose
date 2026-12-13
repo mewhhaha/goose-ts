@@ -2140,6 +2140,79 @@ fn declared_binding_type(checker: Checker&, source: const u8[:], formal: i64, na
     return if fallback >= 0 { binding_default_type(source, checker.expressions, fallback, actual) } else { actual };
 }
 
+// Published callback fields describe known reads. Retain the declared interface
+// as well, so a missing property can be checked against the complete declaration.
+fn retain_method_callback_interface(checker: Checker&, source: const u8[:], owner: i64,
+                                    callee: const Expression&, slot: i64) -> bool {
+    let fields = checker.imported_context_types[slot].properties;
+    if fields.start >= fields.end || contains(checker.declared_callback_parameters, slot) { return false; }
+    let receiver = imported_declared_value(checker, source, owner, callee.left, false);
+    if receiver.file < 0 { return false; }
+    let method = declared_member(checker, receiver, object_member_name(source, callee.token), 1, 12);
+    let input = signature_argument(checker, method.annotation, 1, 0);
+    let callback, signature = declared_callable_type(checker, input);
+    let first = signature.parameters.start;
+    if callback.file < 0 || signature.generic_count != 0 || first >= signature.parameters.end { return false; }
+    let param .= declared_type_members(checker, callback.file)[first];
+    if param.end != signature.parameters.end || param.rest || param.optional { return false; }
+    let view = resolve_declared_type(checker, declared_type_slice(callback, first + 1, param.end));
+    if !view.nominal || !checker.all_declarations[view.owner].interface_type { return false; }
+    insert(checker.declared_callback_parameters, slot, remember_declared_type(checker, view));
+    return true;
+}
+
+fn distinct_computed_field(checker: Checker&, file: i64, token: Token, name: const u8[:]) -> bool {
+    let parsed .= checker.parsed_files[file];
+    let text = declared_type_source(checker, file);
+    if token.kind != TokenKind.Identifier || !scan_spells(text, token.end, "]") { return false; }
+    for &decl in checker.all_declarations[parsed.declarations.start..parsed.declarations.end] {
+        if decl.namespace_owner >= 0 || decl.class_member || decl.initializer < 0 ||
+           !spells(text, decl.keyword, "const") || !spells(text, decl.name, text[token.start..token.end]) { continue; }
+        let value .= checker.all_expressions[parsed.expressions.start + decl.initializer];
+        return value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.String &&
+               plain_discriminant_literal(text, value.token) && object_member_name(text, value.token) != name;
+    }
+    return false;
+}
+
+fn check_callback_interface_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                     receiver: i64, token: Token) {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, receiver);
+    let base .= expressions[index];
+    if base.kind != ExpressionKind.Leaf || base.token.kind != TokenKind.Identifier || local_reference(checker, index) >= 0 { return; }
+    let formal = arrow_parameter(checker, source, expressions, owner, source[base.token.start..base.token.end]);
+    if formal < 0 || expressions[formal].binding >= 0 || expressions[formal].rest { return; }
+    let view = resolve_declared_type(checker, declared_callback_type(checker, formal));
+    if !view.nominal || view.syntax.start >= view.syntax.end { return; }
+    let declaration .= checker.all_declarations[view.owner];
+    if !declaration.interface_type || declaration.generic_count != 0 { return; }
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) || !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) { return; }
+    let text = declared_type_source(checker, view.file);
+    let nodes = declared_type_members(checker, view.file);
+    var at = view.syntax.start;
+    var best = (name.len * 2 / 5 + 1) * 10;
+    var suggestion = -1;
+    while at < view.syntax.end {
+        let field .= nodes[at];
+        if field.kind == TypeSyntaxKind.ComputedProperty && distinct_computed_field(checker, view.file, field.token, name) {
+            at = field.end;
+            continue;
+        }
+        if field.kind != TypeSyntaxKind.ObjectProperty { return; }
+        let key = object_member_name(text, field.token);
+        if key == name { return; }
+        let distance = property_spelling_distance(name, key, best);
+        if distance < best { best = distance; suggestion = at; }
+        at = field.end;
+    }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name,
+        text[declaration.name.start..declaration.name.end], if suggestion >= 0 { object_member_name(text, nodes[suggestion].token) } else { "" });
+    checker.failed = true;
+}
+
 recursive fn declared_contextual_property(checker: Checker&, source: const u8[:], owner: i64, index: i64, remaining: i64) -> DeclaredMember {
     if remaining <= 0 { return DeclaredMember {}; }
     let expressions = checker.expressions;
