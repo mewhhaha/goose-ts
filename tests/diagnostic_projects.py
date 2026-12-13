@@ -13,6 +13,28 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nullable_module_closures": strict_project("""\
+declare let current: string | undefined;
+if (!current) throw new Error();
+(() => current.slice(1))();
+const later = () => current.slice(1);
+"""),
+    "nullable_module_reads": strict_project("""\
+type Names = string[] | undefined;
+declare const names: Names;
+declare let current: string | null;
+names.map(n => n.trim());
+current.toString();
+const read = () => names.length;
+"""),
+    "nullable_module_guards": strict_project("""\
+declare const values: string[] | undefined;
+values?.map(n => n.trim());
+if (values) {
+    const read = () => values.length;
+    values.map(n => n.toString());
+}
+"""),
     "mapped_collection_elements": strict_project("""\
 declare function consume(values: number[]): void;
 const labels: string[] = [1, 2].map(n => [n.toString()]);

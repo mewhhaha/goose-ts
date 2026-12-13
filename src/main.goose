@@ -13101,7 +13101,7 @@ fn flow_at(checker: Checker&, slot: i64, expression: i64) -> FlowFact {
     return checker.flow_facts[slot];
 }
 
-fn save_captured_arrow_facts(checker: Checker&, expression: i64) {
+fn save_captured_arrow_facts(checker: Checker&, expression: i64, immediate: bool = false) {
     if checker.flow_changes.len == 0 {
         if checker.captured_arrow_facts.len > 0 { remove(checker.captured_arrow_spans, expression); }
         return;
@@ -13113,7 +13113,7 @@ fn save_captured_arrow_facts(checker: Checker&, expression: i64) {
         let slot = change.slot;
         let arrow = slot - checker.module_flow_slots.end;
         let parameter = slot - checker.locals.len;
-        let captured = (is_module_flow_slot(checker, slot) && !mutable_module_slot(checker, slot)) ||
+        let captured = immediate || (is_module_flow_slot(checker, slot) && !mutable_module_slot(checker, slot)) ||
                        (slot < checker.locals.len && !checker.locals[slot].mutable) ||
                        (parameter >= 0 && parameter < checker.parameters.len &&
                         !checker.expressions[expression].hoisted_function &&
@@ -13212,13 +13212,18 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
         }
         return;
     }
-    save_expression_flow(checker, source, function, expressions, expression.left);
+    let callee = if expression.kind == ExpressionKind.Call { ungroup(expressions, expression.left) } else { -1 };
+    let immediate = callee >= 0 && expressions[callee].kind == ExpressionKind.Arrow &&
+                    !expressions[callee].generator && !expressions[callee].async_function;
+    if !immediate { save_expression_flow(checker, source, function, expressions, expression.left); }
     if expression.kind == ExpressionKind.Call {
         var argument = expression.right;
         while argument >= 0 {
             save_expression_flow(checker, source, function, expressions, expressions[argument].left);
             argument = expressions[argument].right;
         }
+        // A synchronous function starts after its arguments have been evaluated.
+        if immediate { save_captured_arrow_facts(checker, callee, true); }
         // The derived receiver becomes available only after evaluating every
         // argument. Branch joins require the call on each continuing path.
         if function.class_member && checker.this_flow_slot >= 0 && expressions[expression.left].kind == ExpressionKind.Leaf &&
@@ -28290,7 +28295,7 @@ recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], dec
         let binding = expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier;
         let slot = if binding { saved_flow_slot(checker, source, declarations[owner], expressions, index) } else { -1 };
         if binding && slot < 0 { return 0; }
-        if slot >= 0 && checker.arrow_scopes.len > 0 {
+        if slot >= 0 && checker.arrow_scopes.len > 0 && !is_module_flow_slot(checker, slot) {
             let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
             if slot < checker.locals.len {
                 if checker.local_states[slot].function_expression != scope.expression { return 0; }
@@ -51820,18 +51825,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var other_exports = false;
     var qualified_imports: i64[>..] = [];
     var has_class_interfaces = false;
-    var has_mutable_union = false;
     var variable_groups = HashTable<i64, ModuleVariableGroup> {};
     var repeated_variables: VariableDeclarationLink[>..] = [];
     for &declaration, index in declarations {
         if declaration.namespace_declaration && declaration.namespace_end - index >= NAMESPACE_INDEX_THRESHOLD {
             index_scoped_members(checker, source, index);
-        }
-        if !parsed.has_flow && ((declaration.type_start < declaration.type_end &&
-           type_members[declaration.type_start].end < declaration.type_end) ||
-           (declaration.initializer >= 0 && literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN)) &&
-           (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
-            has_mutable_union = true;
         }
         // An interface can merge with a class declared later in the file.
         if declaration.class_declaration && declaration.namespace_owner < 0 &&
@@ -52287,7 +52285,28 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
     }
     var flow_slots = bindings;
-    if parsed.has_flow || has_mutable_union || checker.has_assertion_signatures || variable_groups.count > 0 {
+    // Even straight-line code needs flow slots to check nullable module
+    // bindings. Resolve aliases after the file's type declarations are bound.
+    var prepare_slots = parsed.has_flow || checker.has_assertion_signatures || variable_groups.count > 0;
+    if !prepare_slots {
+        for &declaration in declarations {
+            let mutable = spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var");
+            if mutable && declaration.initializer >= 0 &&
+               literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN {
+                prepare_slots = true;
+                break;
+            }
+            if declaration.type_start >= declaration.type_end || (!mutable && !spells(source, declaration.keyword, "const")) {
+                continue;
+            }
+            if (mutable && type_members[declaration.type_start].end < declaration.type_end) ||
+               (checker.strict_null_checks && annotation_nullish_type(checker, source, declaration.type_start, declaration.type_end) != 0) {
+                prepare_slots = true;
+                break;
+            }
+        }
+    }
+    if prepare_slots {
         checker.saved_facts.resize(expressions.len, SavedFact {});
         for index in declarations.len {
             let declaration .= declarations[index];
@@ -52338,7 +52357,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
                (uninitialized || nullable || literals || (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
-                checker.module_assignment_flow = checker.module_assignment_flow || uninitialized || nullable || literals;
+                checker.module_assignment_flow = checker.module_assignment_flow || uninitialized || nullable || literals ||
+                                                 (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.mutable_module_types.push(if boolean { TYPE_BOOLEAN } else { types });
                 flow_slots += 1;
