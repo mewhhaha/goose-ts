@@ -4705,6 +4705,11 @@ Api.collect([1, 2], Api.trace(function* (item, index) {
 }));
 declare const unrelated: (fn: any) => (x: number) => Api.Task<number>;
 Api.collect([1], unrelated(function* (item) { return item; }));
+const named = Api.trace("read")(function* ([key, values]) {
+    values.map(v => v);
+    return key;
+});
+const direct = Api.trace(function* (x, y, ...zs) { return x; });
 """,
         },
     ),

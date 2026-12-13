@@ -20093,6 +20093,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                                      declared_type_slice(method_receiver, context.start, context.end));
             if keyed_callback && imported_context.start < 0 && arity_error.callable.file < 0 { imported_context = previous; }
         }
+        if report && index == 0 && imported_context.start < 0 && array_context.parameters == 0 &&
+           context.start == context.end && forwards_contextual_callback(checker, source, expressions, owner, call) {
+            // An open rest tuple supplies contextual parameters even when
+            // there is no surrounding call to infer a more specific tuple.
+            let rest = CallbackParameter { rest: true };
+            imported_context = pipeline_callback_context(checker, rest);
+        }
         let argument_expression = if report && !signature_known && !call.construct && !call.spread_arguments &&
                                      array_context.parameters == 0 && imported_context.start < 0 {
             ungroup(expressions, argument.left)
