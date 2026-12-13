@@ -6566,6 +6566,18 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "uncalled_member_conditions": strict_project("""\
+interface Reader<T> { read(): T; close?(): void }
+declare const resource: { reader: Reader<number> };
+if (resource.reader.read) {}
+if (resource.reader.close) {}
+if (resource.reader.read) { resource.reader.read(); }
+declare const enabled: boolean;
+const clock = enabled && window.performance;
+if (clock && clock.measure && clock.mark) { clock.mark("start"); }
+if (window.console.error && window.console.table) {}
+function shadow(console: { log?(): void }) { if (console.log) {} }
+"""),
     "uncalled_function_conditions": strict_project("""\
 function run(required: () => boolean, optional?: () => boolean) {
     if (required) {}

@@ -319,7 +319,7 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
 
 enum DomLibraryType {
     Unknown, Window, Document, DatasetElement, Canvas, Canvas2D, ImageData, StringMap, StringOrUndefined,
-    Navigator, WorkerNavigator, StorageManager, Clipboard,
+    Navigator, WorkerNavigator, StorageManager, Clipboard, Console, Performance,
 }
 
 struct DomLibraryProperty {
@@ -329,6 +329,8 @@ struct DomLibraryProperty {
 }
 
 fn dom_library_type(name: const u8[:]) -> DomLibraryType {
+    if name == "Console" { return DomLibraryType.Console; }
+    if name == "Performance" { return DomLibraryType.Performance; }
     if name == "Window" { return DomLibraryType.Window; }
     if name == "Navigator" { return DomLibraryType.Navigator; }
     if name == "WorkerNavigator" { return DomLibraryType.WorkerNavigator; }
@@ -346,6 +348,12 @@ fn dom_library_type(name: const u8[:]) -> DomLibraryType {
 }
 
 fn dom_library_property(receiver: DomLibraryType, name: const u8[:]) -> DomLibraryProperty {
+    if receiver == DomLibraryType.Window && name == "console" {
+        return DomLibraryProperty { kind: DomLibraryType.Console };
+    }
+    if receiver == DomLibraryType.Window && name == "performance" {
+        return DomLibraryProperty { kind: DomLibraryType.Performance, readonly_property: true };
+    }
     if receiver == DomLibraryType.Window && name == "navigator" {
         return DomLibraryProperty { kind: DomLibraryType.Navigator, readonly_property: true };
     }
@@ -368,6 +376,16 @@ fn dom_library_property(receiver: DomLibraryType, name: const u8[:]) -> DomLibra
         return DomLibraryProperty { kind: DomLibraryType.StringOrUndefined, indexed: true };
     }
     return DomLibraryProperty {};
+}
+
+fn dom_required_method(receiver: DomLibraryType, name: const u8[:]) -> bool {
+    if receiver == DomLibraryType.Console {
+        return contains_sorted_name("assert clear count countReset debug dir dirxml error group groupCollapsed groupEnd info log table time timeEnd timeLog timeStamp trace warn", name);
+    }
+    if receiver == DomLibraryType.Performance {
+        return contains_sorted_name("addEventListener clearMarks clearMeasures clearResourceTimings dispatchEvent getEntries getEntriesByName getEntriesByType mark measure now removeEventListener setResourceTimingBufferSize toJSON", name);
+    }
+    return false;
 }
 
 fn dom_global_primitive(name: const u8[:]) -> u8 {

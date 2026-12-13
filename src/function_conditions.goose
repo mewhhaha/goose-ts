@@ -77,6 +77,26 @@ fn required_callable(checker: Checker&, source: const u8[:], expressions: const 
     }
     if init >= 0 && expressions[ungroup(expressions, init)].kind == ExpressionKind.Arrow { return true; }
     if value.kind == ExpressionKind.Property {
+        let receiver = declared_value_type(checker, source, owner, value.left, 6);
+        if receiver.file >= 0 {
+            let method = declared_member(checker, receiver, name, -1, 8);
+            if method.present && method.annotation.file >= 0 {
+                if method.optional { return false; }
+                let signature, _ = declared_callable_type(checker, method.annotation);
+                return signature.file >= 0;
+            }
+        }
+        if (checker.libraries & (LIB_DOM | LIB_WORKER)) != 0 {
+            var base = value.left;
+            // A short-circuited initializer can only supply its right operand
+            // when the receiver is truthy.
+            let start, end, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, base);
+            if start == end && initial >= 0 {
+                let alias .= expressions[ungroup(expressions, initial)];
+                if alias.kind == ExpressionKind.Binary && spells(source, alias.token, "&&") { base = alias.right; }
+            }
+            if dom_required_method(dom_expression_type(checker, source, expressions, owner, base, 8), name) { return true; }
+        }
         let scope, selected = inferred_result_expression(checker, source, expressions, owner, index, 12);
         if selected < 0 || selected == index { return false; }
         let member .= expressions[selected];

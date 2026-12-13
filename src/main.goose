@@ -29623,6 +29623,12 @@ recursive fn dom_expression_type(checker: Checker&, source: const u8[:], express
         if standard_static_receiver(checker, source, checker.declarations, expressions, owner, index, "window") {
             return DomLibraryType.Window;
         }
+        if standard_static_receiver(checker, source, checker.declarations, expressions, owner, index, "console") {
+            return DomLibraryType.Console;
+        }
+        if standard_static_receiver(checker, source, checker.declarations, expressions, owner, index, "performance") {
+            return DomLibraryType.Performance;
+        }
         if standard_static_receiver(checker, source, checker.declarations, expressions, owner, index, "navigator") {
             return if (checker.libraries & LIB_DOM) != 0 { DomLibraryType.Navigator } else { DomLibraryType.WorkerNavigator };
         }
