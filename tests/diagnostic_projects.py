@@ -4220,6 +4220,26 @@ function read(v: unknown) {
 """,
         },
     ),
+    "evolving_nullish_reads": strict_project("""\
+function read(flag: boolean) {
+    let value;
+    value.key;
+    const initial = value;
+    initial?.key;
+    value = { key: 1 };
+    value.key;
+    value = null;
+    value.key;
+    value?.key;
+    let other = undefined;
+    if (flag) other = "text";
+    other.toUpperCase();
+}
+function invalidWrite(value: string | undefined) {
+    value = null;
+    value.toUpperCase();
+}
+"""),
     "mutable_nullable_initializers": strict_project("""\
 function read(input: { key: number } | undefined) {
     let row = input;

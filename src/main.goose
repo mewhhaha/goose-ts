@@ -14119,12 +14119,21 @@ fn flow_baseline(checker: Checker&, source: const u8[:],
 }
 
 fn evolving_nullish_initializer(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                                initializer: i64, inferred: u8) -> bool {
+                                initializer: i64, inferred: u8 = TYPE_NULLISH) -> bool {
     if !checker.strict_null_checks || !checker.no_implicit_any || initializer < 0 ||
        inferred == TYPE_UNKNOWN || (inferred & ~TYPE_NULLISH) != 0 { return false; }
     let value .= expressions[ungroup(expressions, initializer)];
     return value.kind == ExpressionKind.Leaf &&
            (spells(source, value.token, "null") || spells(source, value.token, "undefined"));
+}
+
+fn evolving_local_read(checker: Checker&, source: const u8[:], slot: i64, index: i64) -> bool {
+    let local .= checker.locals[slot];
+    if !local.mutable || local.type_start < local.type_end || local.binding_root >= 0 ||
+       local.name.start >= checker.expressions[index].token.start ||
+       !runs_in_current_flow(checker, checker.local_states[slot].function_expression) { return false; }
+    return evolving_slot(checker, slot) ||
+           evolving_nullish_initializer(checker, source, checker.expressions, local.initializer);
 }
 
 fn arithmetic_operand(types: u8) -> bool {
@@ -29614,10 +29623,12 @@ recursive fn narrow_nullish_type(checker: Checker&, source: const u8[:], owner: 
     if flow.kind == FlowValueKind.Assignment && flow.operator == '=' && flow.left >= 0 {
         let index = ungroup(checker.expressions, flow.left);
         let expression .= checker.expressions[index];
-        if expression.kind == ExpressionKind.Leaf && spells(source, expression.token, "null") { return types & TYPE_NULL; }
+        if expression.kind == ExpressionKind.Leaf && spells(source, expression.token, "null") {
+            return if (types & TYPE_NULL) != 0 { TYPE_NULL } else { types };
+        }
         if undefined_guard(checker, source, checker.declarations[owner], checker.expressions, index) ||
            (expression.kind == ExpressionKind.Unary && spells(source, expression.token, "void")) {
-            return types & TYPE_UNDEFINED;
+            return if (types & TYPE_UNDEFINED) != 0 { TYPE_UNDEFINED } else { types };
         }
         if expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Property {
             let assigned = expression_nullish_type(checker, source, checker.declarations, checker.expressions,
@@ -30065,6 +30076,11 @@ recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], dec
         if slot >= 0 && slot < checker.locals.len {
             let local .= checker.locals[slot];
             if local.binding_root >= 0 { return 0; }
+            if evolving_local_read(checker, source, slot, index) {
+                let fact = flow_at(checker, slot, index);
+                if fact.array { return 0; }
+                return flow_type(checker, source, declarations, expressions, owner, slot, fact.value) & TYPE_NULLISH;
+            }
             first = local.type_start;
             last = local.type_end;
             // A let binding inherits its initializer's nullability too.

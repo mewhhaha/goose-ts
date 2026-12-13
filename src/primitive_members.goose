@@ -574,6 +574,9 @@ fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, recei
     }
     let local = local_reference(checker, index);
     if !asserted && local >= 0 && unchanged_nullish_initializer(checker, source, index) { return TYPE_NEVER; }
+    if local >= 0 && evolving_local_read(checker, source, local, index) {
+        return if asserted { TYPE_UNKNOWN } else { evolving_empty_receiver(checker, source, owner, local, index) };
+    }
     if local >= 0 && checker.locals[local].mutable &&
        (!runs_in_current_flow(checker, checker.local_states[local].function_expression) ||
         contains(checker.guard_binding_writes, checker.locals[local].name.start)) { return TYPE_UNKNOWN; }
@@ -590,10 +593,25 @@ fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, recei
         prior_variable_initializer(checker, source, expressions, owner, index, leaf.token.start, false)
     };
     if initializer < 0 { return TYPE_UNKNOWN; }
-    let value .= expressions[ungroup(expressions, initializer)];
+    let initial_index = ungroup(expressions, initializer);
+    let value .= expressions[initial_index];
     if value.kind == ExpressionKind.Leaf && (spells(source, value.token, "null") || spells(source, value.token, "undefined")) {
         return TYPE_NEVER;
     }
+    if value.kind == ExpressionKind.Leaf && !asserted {
+        let original = local_reference(checker, initial_index);
+        if original >= 0 && evolving_local_read(checker, source, original, initial_index) {
+            return evolving_empty_receiver(checker, source, owner, original, initial_index);
+        }
+    }
+    return TYPE_UNKNOWN;
+}
+
+fn evolving_empty_receiver(checker: Checker&, source: const u8[:], owner: i64, local: i64, index: i64) -> u8 {
+    let fact = flow_at(checker, local, index);
+    if fact.array { return TYPE_UNKNOWN; }
+    let current = flow_type(checker, source, checker.declarations, checker.expressions, owner, local, fact.value);
+    if current == TYPE_NEVER || (current != TYPE_UNKNOWN && (current & ~TYPE_NULLISH) == 0) { return TYPE_NEVER; }
     return TYPE_UNKNOWN;
 }
 
