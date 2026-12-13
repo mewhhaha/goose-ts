@@ -6597,6 +6597,20 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "namespace_type_and_value_uses": strict_project("""\
+namespace Types { export interface Item { id: number } }
+namespace Values { export const id = 1; }
+import Alias = Values;
+let wrong: Types;
+let alsoWrong: Alias;
+type Missing = typeof Types;
+type Valid = typeof Values;
+let item: Types.Item;
+namespace Merged {}
+namespace Merged { export const foo = 1; }
+type Combined = typeof Merged;
+namespace Nested { export namespace Inner {} type Invalid = Inner; }
+"""),
     "using_named_of": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

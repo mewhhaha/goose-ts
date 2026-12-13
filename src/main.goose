@@ -2135,6 +2135,19 @@ fn lexical_namespace_member(checker: Checker&, source: const u8[:], name: const 
     return -1;
 }
 
+// Namespace declarations merge. An earlier type-only declaration does not
+// prevent a later declaration in the same scope from creating a value.
+fn instantiated_namespace(checker: Checker&, source: const u8[:], space: i64) -> bool {
+    if ambient_namespace_has_value(checker, source, space) { return true; }
+    let declaration .= checker.declarations[space];
+    let name = source[declaration.name.start..declaration.name.end];
+    for &other, index in checker.declarations {
+        if index != space && other.namespace_declaration && other.namespace_owner == declaration.namespace_owner &&
+           spells(source, other.name, name) && ambient_namespace_has_value(checker, source, index) { return true; }
+    }
+    return false;
+}
+
 inline fn local_reference(checker: Checker&, expression: i64) -> i64 {
     if checker.local_refs.len == 0 { return -1; }
     return checker.local_refs[expression];
@@ -26994,7 +27007,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             let space = lexical_namespace_member(checker, source, name, false, true);
             if space >= 0 {
                 if report && checker.track_reads { record_declaration_read(checker, owner, space); }
-                if report && !ambient_namespace_has_value(checker, source, space) {
+                if report && !instantiated_namespace(checker, source, space) {
                     seek_diagnostic(checker, source, token.start);
                     report_namespace_as_value(checker.diagnostics, path, checker.position, name);
                     checker.failed = true;
@@ -36599,9 +36612,20 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 continue;
             }
             if checker.track_reads { record_name_read(checker, source, checker.type_owner, token, -1); }
-            if checker.namespace_declarations.count > 0 &&
-               (lexical_namespace_member(checker, source, name, false) >= 0 ||
-                lexical_namespace_member(checker, source, name, false, true) >= 0) { continue; }
+            if checker.namespace_declarations.count > 0 {
+                if lexical_namespace_member(checker, source, name, false) >= 0 { continue; }
+                let space = lexical_namespace_member(checker, source, name, false, true);
+                if space >= 0 {
+                    let value = get(checker.symbols, name);
+                    if (value == null || checker.declarations[value].qualified_import) &&
+                       !lexical_value_in_type(checker, source, token, name) && !instantiated_namespace(checker, source, space) {
+                        seek_diagnostic(checker, source, token.start);
+                        report_namespace_as_value(checker.diagnostics, path, checker.position, name);
+                        checker.failed = true;
+                    }
+                    continue;
+                }
+            }
             if checker.unstable_severity != EffectSeverity.Off && !lexical_value_in_type(checker, source, token, name) {
                 let imported = get(checker.imports, name);
                 if imported != null {
@@ -36747,7 +36771,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         }
         if checker.disposable_library && (name == "Disposable" || name == "AsyncDisposable" || name == "SuppressedError") { continue; }
         seek_diagnostic(checker, source, token.start);
-        if imported != null || contains(checker.symbols, name) ||
+        if checker.namespace_declarations.count > 0 && lexical_namespace_member(checker, source, name, false, true) >= 0 {
+            report_namespace_as_type(checker.diagnostics, path, checker.position, name);
+        } else if imported != null || contains(checker.symbols, name) ||
            signature_query_parameter(source, checker.type_members, start, start + index, name) ||
            parameter_in_type(checker, source, token, name) {
             report_value_as_type(checker.diagnostics, path, checker.position, name);
