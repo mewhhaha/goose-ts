@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "class_union_switch_discriminants": strict_project("""\
+class One { readonly kind = "one"; value = 1; }
+class Two { constructor(readonly kind: "two") {} }
+class Three { get kind(): "three" { return "three"; } }
+class Dynamic { kind = "one"; }
+function complete(x: One | Two | Three): number {
+    switch (x.kind) {
+        case "one": return x.value;
+        case "two": return 2;
+        case "three": return 3;
+    }
+}
+function partial(x: One | Two): number {
+    switch (x.kind) { case "one": return 1; }
+}
+function mutable(x: Dynamic | Two): number {
+    switch (x.kind) { case "one": return 1; case "two": return 2; }
+}
+"""),
     "ambient_overload_alias_options_and_fallbacks": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

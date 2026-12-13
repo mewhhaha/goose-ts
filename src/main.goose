@@ -29705,6 +29705,46 @@ recursive fn switch_covers_published_property(checker: Checker&, source: const u
     return true;
 }
 
+// Class fields (including constructor parameter properties) may carry a
+// literal type without contributing a published object property.
+fn switch_covers_declared_field(checker: Checker&, source: const u8[:], base: Span, name: const u8[:],
+                                 cases: const Token[:], nullish: SwitchNullish, remaining: i64) -> bool {
+    if base.start >= base.end || remaining <= 0 { return false; }
+    let receiver = DeclaredType { file: checker.file_id, syntax: base, owner: checker.declaration_base + checker.type_owner };
+    let member = declared_member(checker, receiver, name, -1, min(remaining, 12));
+    if !member.present || (member.optional && !switch_covers_undefined(source, cases, nullish)) { return false; }
+    if member.annotation.file >= 0 {
+        let view = resolve_declared_type(checker, member.annotation);
+        if view.file < 0 || view.nominal || view.syntax.start >= view.syntax.end { return false; }
+        let text = declared_type_source(checker, view.file);
+        let members = declared_type_members(checker, view.file);
+        for index in view.syntax.start..view.syntax.end {
+            let part .= members[index];
+            if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != index + 1 { return false; }
+            if spells(text, part.token, "boolean") {
+                if !switch_has_literal(source, cases, "true") || !switch_has_literal(source, cases, "false") { return false; }
+            } else if (!plain_discriminant_literal(text, part.token) && !spells(text, part.token, "undefined")) ||
+                      !switch_covers_literal(source, cases, text, part.token, nullish) { return false; }
+        }
+        return true;
+    }
+    if member.field < 0 { return false; }
+    let field .= checker.all_declarations[member.field];
+    if field.initializer < 0 || field.type_start != field.type_end || field.function_declaration { return false; }
+    let file = declaration_source_index(checker, member.field);
+    if file < 0 { return false; }
+    let text = declared_type_source(checker, file);
+    let span = checker.parsed_files[file].expressions;
+    let expressions = checker.all_expressions[span.start..span.end];
+    let value .= expressions[ungroup(expressions, field.initializer)];
+    let _, readonly = member_modifiers(text, field.statement_start, field.name.start);
+    if !readonly && value.kind != ExpressionKind.ConstAssertion { return false; }
+    let literal = if value.kind == ExpressionKind.ConstAssertion { expressions[ungroup(expressions, value.left)] } else { value };
+    let constant = literal.kind == ExpressionKind.Leaf || (literal.kind == ExpressionKind.Template && literal.right < 0);
+    return constant && plain_discriminant_literal(text, literal.token) &&
+           switch_covers_literal(source, cases, text, literal.token, nullish);
+}
+
 recursive fn switch_covers_property(checker: Checker&, source: const u8[:], annotation: Span,
                                     path: const SwitchAccess[:], cases: const Token[:], remaining: i64,
                                     nullish: SwitchNullish) -> bool {
@@ -29760,7 +29800,8 @@ recursive fn switch_covers_property(checker: Checker&, source: const u8[:], anno
     let access = path[path.len - 1];
     if access.optional && (imported.object_nullish & access.receiver_nullish) != 0 &&
        !switch_covers_undefined(source, cases, nullish) { return false; }
-    return switch_covers_published_property(checker, source, imported.properties, path, cases, remaining, nullish);
+    if switch_covers_published_property(checker, source, imported.properties, path, cases, remaining, nullish) { return true; }
+    return path.len == 1 && switch_covers_declared_field(checker, source, base, name, cases, nullish, remaining);
 }
 
 fn switch_covers_filtered_literals(checker: Checker&, source: const u8[:], span: Span, cases: const Token[:],
@@ -30016,7 +30057,8 @@ fn switch_is_exhaustive(checker: Checker&, source: const u8[:], function: const 
         if branch.expression >= 0 {
             let test_index = ungroup(expressions, branch.expression);
             let test .= expressions[test_index];
-            if test.kind == ExpressionKind.Leaf && (plain_discriminant_literal(source, test.token) ||
+            let constant = test.kind == ExpressionKind.Leaf || (test.kind == ExpressionKind.Template && test.right < 0);
+            if constant && (plain_discriminant_literal(source, test.token) ||
                 undefined_guard(checker, source, function, expressions, test_index)) {
                 cases.push(test.token);
             }
