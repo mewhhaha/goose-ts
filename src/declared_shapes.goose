@@ -2529,7 +2529,7 @@ fn push_declared_callback_parameter(checker: Checker&, annotation: DeclaredType,
                                                             rest: rest, unknown_type: unknown });
 }
 
-fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, target: i64) -> Span {
+fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, target: i64, expected: CallbackArityError&) -> Span {
     let empty = Span { start: -1, end: -1 };
     let expressions = checker.expressions;
     let key = member_key(expressions, target, true);
@@ -2558,13 +2558,19 @@ fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, 
             for &parameter in checker.all_parameters[offset + method.parameter_start..offset + method.parameter_end] {
                 if spells(text, parameter.name, "this") { continue; }
                 let annotation = declared_type_slice(view, parameter.type_start, parameter.type_end);
-                if method.accessor == 's' { return contextual_declared_callback(checker, annotation); }
+                if method.accessor == 's' {
+                    expected.callable = annotation;
+                    return contextual_declared_callback(checker, annotation);
+                }
                 push_declared_callback_parameter(checker, annotation, parameter.rest, parameter.optional || parameter.default_value >= 0);
             }
+            expected.callable = view;
+            expected.method = index;
             return Span { start: first, end: checker.imported_context_types.len };
         }
     }
-    return contextual_declared_callback(checker, declared_member(checker, view, name, -1, 12).annotation);
+    expected.callable = declared_member(checker, view, name, -1, 12).annotation;
+    return contextual_declared_callback(checker, expected.callable);
 }
 
 fn contextual_declared_signature_callback(checker: Checker&, view: DeclaredType, signature: CallableAnnotation) -> Span {
@@ -2901,6 +2907,7 @@ struct CallbackArityError {
     callable: DeclaredType = DeclaredType {},
     minimum: i64 = 0,
     maximum: i64 = 0,
+    method: i64 = -1,
 }
 
 fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i64, callee: i64, call: const Expression&,

@@ -6578,6 +6578,8 @@ Point.prototype.add = function (x, y) {
 };
 point["add"] = (x, y) => x.missing();
 point.visit = value => { const bad: number = value; };
+Point.prototype.add = (x, y, z) => {};
+point.visit = (x, y) => {};
 class Store<T> {
     set value(fn: string | ((item: T) => string)) {}
     get value(): string { return ""; }

@@ -487,10 +487,44 @@ fn report_declared_callback_arity(checker: Checker&, source: const u8[:], path: 
     }
     wanted.text.append(") => ");
     wanted.text.append(result.text);
+    report_callback_count_difference(checker, source, path, index, offset, wanted.text, minimum, maximum, argument);
+}
+
+fn report_assigned_member_arity(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
+                                arity: CallbackArityError) {
+    if arity.method < 0 {
+        let view, signature = declared_callable_type(checker, arity.callable);
+        if view.file >= 0 {
+            report_declared_callback_arity(checker, source, path, index, offset, view, signature, arity.minimum, arity.maximum);
+        }
+        return;
+    }
+    let method .= checker.all_declarations[arity.method];
+    let view = arity.callable;
+    let text = declared_type_source(checker, view.file);
+    let base = checker.parsed_files[view.file].parameters.start;
+    var wanted = Diagnostics {};
+    wanted.text.push('(');
+    for &parameter, i in checker.all_parameters[base + method.parameter_start..base + method.parameter_end] {
+        if parameter.optional || parameter.rest || parameter.binding >= 0 || parameter.default_value >= 0 ||
+           spells(text, parameter.name, "this") { return; }
+        if i > 0 { wanted.text.append(", "); }
+        append_token(text, parameter.name, wanted.text);
+        wanted.text.append(": ");
+        if !append_declared_atom(checker, view, Span { start: parameter.type_start, end: parameter.type_end }, wanted) { return; }
+    }
+    wanted.text.append(") => ");
+    if !append_declared_atom(checker, view, Span { start: method.type_start, end: method.type_end }, wanted) { return; }
+    report_callback_count_difference(checker, source, path, index, offset, wanted.text, arity.minimum, arity.maximum, false);
+}
+
+fn report_callback_count_difference(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
+                                     wanted: const u8[:], minimum: i64, maximum: i64, argument: bool) {
+    let actual = checker.arrow_return_types[index].types;
     var supplied = Diagnostics {};
     let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: actual, result_any: actual == TYPE_UNKNOWN };
     if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, attribute, supplied) { return; }
-    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted, argument);
     checker.diagnostics.text.append("  Target signature provides too few arguments. Expected ");
     format(checker.diagnostics.text, minimum);
     checker.diagnostics.text.append(" or more, but got ");

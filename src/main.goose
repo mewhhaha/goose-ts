@@ -31534,18 +31534,25 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         }
         var types = ContextualTypeArguments { assignment_target: statement.child, assignment_value: statement.expression };
         var callback = Span { start: -1, end: -1 };
+        var arity = CallbackArityError {};
         if property && operator == '=' && rhs.kind == ExpressionKind.Arrow && context.start == context.end {
-            callback = assigned_member_callback(checker, source, owner, target_index);
+            callback = assigned_member_callback(checker, source, owner, target_index, arity);
             if callback.start >= 0 {
                 let supplied = arrow_call_signature(checker, source, declarations, expressions, rhs);
                 if supplied.known && supplied.minimum > callback.end - callback.start &&
                    (callback.start == callback.end || !checker.imported_context_types[callback.end - 1].rest) {
+                    arity.minimum = supplied.minimum;
+                    arity.maximum = callback.end - callback.start;
                     callback = Span { start: -1, end: -1 };
                 } else { types.declared_callback = true; }
             }
         }
         check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true, context,
                          EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types);
+        if arity.minimum > arity.maximum {
+            report_assigned_member_arity(checker, source, path, ungroup(expressions, statement.expression),
+                                         expression_start(expressions, statement.child), arity);
+        }
     }
     return actual;
 }
