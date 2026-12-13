@@ -2686,31 +2686,124 @@ fn overload_literal_input(checker: Checker&, source: const u8[:], owner: i64, va
 
 fn argument_literal_display(checker: Checker&, source: const u8[:], owner: i64, value: i64,
                             actual: u8, expected: u8, display: Diagnostics&) {
-    // TypeScript widens literals for a comparison against at most two
-    // constituents. Boolean itself contributes true and false.
+    // Keep literals for unit types and unions containing unit types.
+    // Boolean itself widens, but contributes true and false to a union.
     let target = argument_target(actual, expected);
-    if target == 0 || value < 0 { return; }
-    if (target & ~TYPE_NULLISH) == 0 {
-        append_argument_literal(checker, source, owner, value, actual, display);
-        return;
-    }
-    let rest = target & (target - 1);
-    if rest == 0 || ((target & TYPE_BOOLEAN) == 0 && (rest & (rest - 1)) == 0) { return; }
+    if value < 0 || target == TYPE_BOOLEAN || (target & (TYPE_NULLISH | TYPE_BOOLEAN | TYPE_NEVER)) == 0 { return; }
     append_argument_literal(checker, source, owner, value, actual, display);
+}
+
+// Read explicit annotations without re-entering expression inference while formatting a diagnostic.
+fn literal_reference_annotation(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> Span {
+    let token = checker.expressions[input].token;
+    let name = source[token.start..token.end];
+    let arrow = arrow_parameter(checker, source, checker.expressions, owner, name);
+    if arrow >= 0 {
+        let parameter .= checker.expressions[arrow];
+        if parameter.kind == ExpressionKind.ArrowParameter && parameter.binding < 0 {
+            return Span { start: parameter.left, end: parameter.alternate };
+        }
+        return Span { start: 0, end: 0 };
+    }
+    let local = local_reference(checker, input);
+    if local >= 0 {
+        let declaration .= checker.locals[local];
+        if declaration.binding_source >= 0 { return Span { start: 0, end: 0 }; }
+        return Span { start: declaration.type_start, end: declaration.type_end };
+    }
+    let parameter = find_parameter(checker, source, checker.declarations[owner], name);
+    if parameter >= 0 {
+        let declaration .= checker.parameters[parameter];
+        if declaration.binding >= 0 { return Span { start: 0, end: 0 }; }
+        return Span { start: declaration.type_start, end: declaration.type_end };
+    }
+    let symbol = get(checker.symbols, name);
+    if symbol == null { return Span { start: 0, end: 0 }; }
+    let declaration .= checker.declarations[symbol];
+    if declaration.function_declaration || declaration.class_declaration || declaration.binding_leaf { return Span { start: 0, end: 0 }; }
+    return Span { start: declaration.type_start, end: declaration.type_end };
 }
 
 fn append_argument_literal(checker: Checker&, source: const u8[:], owner: i64, value: i64,
                            actual: u8, display: Diagnostics&) {
-    let input = overload_literal_input(checker, source, owner, value);
-    let node .= checker.expressions[input];
-    if node.kind == ExpressionKind.Leaf && literal_type(source, node.token) == actual {
-        append_assignment_literal(source, node.token, display);
-    } else if node.kind == ExpressionKind.Unary && spells(source, node.token, "-") &&
-              checker.expressions[node.left].kind == ExpressionKind.Leaf &&
-              checker.expressions[node.left].token.kind == TokenKind.Number {
-        display.text.push('-');
-        append_token(source, checker.expressions[node.left].token, display.text);
+    if value < 0 { return; }
+    var input = ungroup(checker.expressions, value);
+    let reference .= checker.expressions[input];
+    if reference.kind == ExpressionKind.Leaf && reference.token.kind == TokenKind.Identifier &&
+       literal_type(source, reference.token) == TYPE_UNKNOWN {
+        let initial = prior_const_initializer(checker, source, checker.expressions, owner, input, reference.token.start);
+        if initial >= 0 { input = initial; }
+        else {
+            let annotation = literal_reference_annotation(checker, source, owner, input);
+            if annotation.start >= 0 && annotation.start < annotation.end {
+                let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+                if span.start >= 0 && span.start + 1 == span.end {
+                    let token = checker.type_members[span.start].token;
+                    if literal_type(source, token) == actual {
+                        append_numeric_or_literal(source, token, false, display);
+                        return;
+                    }
+                }
+            }
+            let initializer = prior_variable_initializer(checker, source, checker.expressions, owner, input, reference.token.start, false);
+            if initializer >= 0 && checker.expressions[initializer].kind == ExpressionKind.ConstAssertion { input = initializer; }
+            else if actual == TYPE_BOOLEAN || (annotation.start >= 0 && annotation.start + 1 < annotation.end &&
+                    literal_type(source, checker.type_members[annotation.start].token) == actual) {
+                let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, input);
+                let flow = if slot >= 0 { flow_at(checker, slot, input).value } else { -1 };
+                let assigned = assigned_literal_initializer(checker, source, owner, input, slot, flow);
+                if assigned >= 0 { input = assigned; }
+            }
+        }
     }
+    while checker.expressions[input].kind == ExpressionKind.ConstAssertion ||
+          checker.expressions[input].kind == ExpressionKind.Satisfies {
+        input = ungroup(checker.expressions, checker.expressions[input].left);
+    }
+    let node .= checker.expressions[input];
+    if node.kind == ExpressionKind.Template && node.right < 0 && actual == TYPE_STRING {
+        append_jsx_string_literal(source, node.token, display);
+        return;
+    }
+    var token = node.token;
+    let negative = node.kind == ExpressionKind.Unary && spells(source, token, "-");
+    if negative || (node.kind == ExpressionKind.Unary && spells(source, token, "+")) {
+        let operand .= checker.expressions[node.left];
+        if operand.kind != ExpressionKind.Leaf || (operand.token.kind != TokenKind.Number &&
+           !(negative && operand.token.kind == TokenKind.BigInt)) { return; }
+        token = operand.token;
+    } else if node.kind != ExpressionKind.Leaf { return; }
+    if literal_type(source, token) != actual { return; }
+    append_numeric_or_literal(source, token, negative, display);
+}
+
+fn append_numeric_or_literal(source: const u8[:], input: Token, negate: bool, display: Diagnostics&) {
+    var token = input;
+    var negative = negate;
+    if (token.kind == TokenKind.Number || token.kind == TokenKind.BigInt) && source[token.start] == '-' {
+        negative = !negative;
+        token.start += 1;
+        while token.start < token.end && !decimal_digit(source[token.start]) { token.start += 1; }
+        if token.start >= token.end { return; }
+    }
+    if token.kind == TokenKind.Number {
+        let number = read_enum_number(source, token);
+        if number.known {
+            emit_enum_number(if negative { -number.number } else { number.number }, display.text);
+        }
+        return;
+    }
+    if negative { display.text.push('-'); }
+    append_assignment_literal(source, token, display);
+}
+
+fn report_expression_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              value: i64, actual: u8, expected: u8, distinct: bool = false, label: const u8[:] = "") {
+    var literal = Diagnostics {};
+    if !distinct && label.len == 0 {
+        argument_literal_display(checker, source, owner, value, actual, expected, literal);
+    }
+    report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected, distinct, label, literal.text);
 }
 
 fn annotated_constructor(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -30221,7 +30314,7 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
         } else if !report_intersection_initializer(checker, source, path, owner, declaration.initializer, state.inferred, state.annotation) {
             let literals = contextual_literal_union(checker, source, expressions, owner, declaration.initializer, state.inferred);
             let label = logical_boolean_label(checker, source, owner, declaration.initializer, state.inferred);
-            report_type_mismatch(checker.diagnostics, path, checker.position, state.inferred, state.annotation, literals, label);
+            report_expression_mismatch(checker, source, path, owner, declaration.initializer, state.inferred, state.annotation, literals, label);
         }
         checker.failed = true;
     }
@@ -32008,9 +32101,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         } else { token.start };
         seek_diagnostic(checker, source, offset);
         let defined = target & ~TYPE_NULLISH;
-        let displayed = if defined != 0 && (assigned & TYPE_NULLISH) == 0 {
-            defined
-        } else { target };
+        let displayed = argument_target(assigned, target);
         let value = if update || projected { target_expression } else { expressions[ungroup(expressions, statement.expression)] };
         let literal_target = projected && (target == TYPE_UNDEFINED || target == TYPE_NULL || target == TYPE_NEVER);
         if literal_target {
@@ -32039,17 +32130,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             report_tuple_write_literal(checker.diagnostics, path, checker.position, source, value.token);
         } else if mismatch && exact_optional && (assigned & TYPE_UNDEFINED) != 0 {
             report_exact_optional_write(checker.diagnostics, path, checker.position, assigned, target);
-        } else if mismatch && !projected && !update && operator == '=' && displayed == TYPE_NEVER {
-            var literal = Diagnostics {};
-            append_argument_literal(checker, source, owner, statement.expression, assigned, literal);
-            if literal.text.len > 0 {
-                report_named_type_mismatch(checker.diagnostics, path, checker.position, literal.text[..], "never");
-            } else { report_type_mismatch(checker.diagnostics, path, checker.position, assigned, displayed); }
         } else if mismatch {
-            let label = if !projected && operator == '=' {
-                logical_boolean_label(checker, source, owner, statement.expression, assigned)
-            } else { "" };
-            report_type_mismatch(checker.diagnostics, path, checker.position, assigned, displayed, false, label);
+            if !projected && !update && operator == '=' {
+                let label = logical_boolean_label(checker, source, owner, statement.expression, assigned);
+                report_expression_mismatch(checker, source, path, owner, statement.expression, assigned, displayed, false, label);
+            } else { report_type_mismatch(checker.diagnostics, path, checker.position, assigned, displayed); }
         }
         if !literal_target && default_mismatch && (!mismatch || default_type != assigned) {
             let expected = if defined != 0 && (default_type & TYPE_NULLISH) == 0 {
@@ -34659,7 +34744,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 checked, statement.token.start);
             if !annotation_error && expected != TYPE_UNKNOWN && checked != TYPE_UNKNOWN && !assignable(checked, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, statement.token.start);
-                report_type_mismatch(checker.diagnostics, path, checker.position, checked, expected);
+                report_expression_mismatch(checker, source, path, owner, statement.expression, checked, expected);
                 checker.failed = true;
             }
         }
@@ -58558,7 +58643,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             seek_diagnostic(checker, source, declaration.name.start);
             let literals = contextual_literal_union(checker, source, expressions, index, declaration.initializer, actual);
             let label = logical_boolean_label(checker, source, index, declaration.initializer, actual);
-            report_type_mismatch(checker.diagnostics, input_path, checker.position, actual, annotation, literals, label);
+            report_expression_mismatch(checker, source, input_path, index, declaration.initializer, actual, annotation, literals, label);
             checker.failed = true;
         }
         if declaration.exported && !declaration.function_declaration && !declaration.default_export {

@@ -5396,6 +5396,23 @@ class C { guard(x: number): x is string { return true; } }
 type IsRest = (...xs: number[]) => xs is number[];
 function valid(value?: string): value is undefined { return !value; }
 """),
+    "literal_and_nullish_mismatch_display": strict_project("""\
+let first: string | null = 1;
+let second: string | boolean = -11;
+let third: number | boolean = `abc`;
+let fourth: boolean | undefined = 0x11;
+const frozen = 2 as const;
+let fifth: null = frozen;
+declare const literal: 3;
+function fail(): undefined { return literal; }
+declare const minus: -5;
+let sixth: null = minus;
+let nullable: ?never = null;
+declare let target: string | number | null;
+target = false;
+declare function take(value: string | number | bigint): void;
+take(true);
+"""),
     "mapped_type_extra_members": strict_project("""\
 type Key = "a" | "b";
 type Before = { enabled: boolean; [P in Key]: number };

@@ -3128,6 +3128,9 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != resolved.start + 1 { return false; }
     let single = head.end == resolved.end;
     let never = single && spells(source, head.token, "never");
+    if never && (head.jsdoc_suffix == '?' || (head.jsdoc_prefix >= 0 && source[head.jsdoc_prefix] == '?')) {
+        return false;
+    }
     let object = if single { resolved } else { nonnull_union_constituent(checker, source, resolved) };
     if check_standard_object_target(checker, source, path, owner, standard_assignment_annotation(checker, source, object),
                                     value, actual, offset, argument) { return true; }

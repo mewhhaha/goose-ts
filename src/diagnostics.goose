@@ -119,10 +119,11 @@ fn append_union_mismatch(message: Diagnostics&, actual: u8, expected: u8, distin
 }
 
 fn report_type_mismatch(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                        actual: u8, expected: u8, distinct_literals: bool = false, boolean_label: const u8[:] = "") {
+                        actual: u8, expected: u8, distinct_literals: bool = false, boolean_label: const u8[:] = "",
+                        literal: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2322: Type '");
-    append_type(message, actual, boolean_label);
+    if literal.len > 0 { message.text.append(literal); } else { append_type(message, actual, boolean_label); }
     message.text.append("' is not assignable to type '");
     append_type(message, argument_target(actual, expected));
     message.text.append("'.\n");
