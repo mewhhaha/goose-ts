@@ -13,6 +13,24 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "namespace_runtime_receivers": strict_project(
+        """\
+namespace Types { export interface Factory { (): void } }
+Types.Factory();
+Types["Factory"];
+namespace Root {
+    export namespace Empty {}
+    export namespace Ready { export const value = 1 }
+}
+Root.Empty.value;
+Root.Ready();
+new Root.Ready();
+Root.Ready.value;
+namespace Merged { export interface Item {} }
+namespace Merged { export const value = 1 }
+Merged.value;
+"""
+    ),
     "qualified_generic_reference_arity": strict_project(
         """\
 namespace Models {

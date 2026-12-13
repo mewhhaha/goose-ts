@@ -673,6 +673,19 @@ fn report_interface_base(checker: Checker&, path: const u8[:], name: const u8[:]
     checker.diagnostics.text.append("'. Did you mean 'implements'?\n");
 }
 
+// Look up the type side even if the namespace has no runtime representation.
+recursive fn base_namespace(checker: Checker&, source: const u8[:], index: i64) -> i64, Token {
+    let part .= checker.expressions[index];
+    let name = source[part.token.start..part.token.end];
+    if part.kind == ExpressionKind.Leaf {
+        return lexical_namespace_member(checker, source, name, false, true), part.token;
+    }
+    if part.kind != ExpressionKind.Property { return -1, part.token; }
+    let parent, root = base_namespace(checker, source, part.left);
+    if parent < 0 { return -1, root; }
+    return scoped_namespace_member(checker, source, parent, name, false, true, true), root;
+}
+
 // An extends clause parses its base as an expression. Its type arguments
 // still need the same count and constraint checks as a type reference.
 fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -691,23 +704,20 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
     }
     let usage = TypeSyntax { kind: TypeSyntaxKind.Generic, token: token, arguments: count, base_end: base.type_end };
     if base.kind == ExpressionKind.Property {
-        let receiver .= checker.expressions[base.left];
-        if receiver.kind != ExpressionKind.Leaf { return false; }
-        let root = source[receiver.token.start..receiver.token.end];
-        let parent = lexical_namespace_member(checker, source, root, false, true);
+        let parent, root = base_namespace(checker, source, base.left);
         if parent < 0 { return false; }
         let target = scoped_namespace_member(checker, source, parent, name, true, false, true);
         if target >= 0 && checker.declarations[target].class_declaration {
             check_alias_arguments(checker, source, path, checker.declarations[target], usage, checker.type_members,
-                                  base.type_start, target, receiver.token.start);
+                                  base.type_start, target, root.start);
             return false;
         }
         if target >= 0 && checker.declarations[target].interface_type {
-            seek_diagnostic(checker, source, receiver.token.start);
-            report_interface_base(checker, path, source[receiver.token.start..token.end]);
-        } else if !instantiated_namespace(checker, source, parent) {
-            seek_diagnostic(checker, source, receiver.token.start);
-            report_namespace_as_value(checker.diagnostics, path, checker.position, root);
+            seek_diagnostic(checker, source, root.start);
+            report_interface_base(checker, path, source[root.start..token.end]);
+        } else if checker.expressions[base.left].kind == ExpressionKind.Leaf && !instantiated_namespace(checker, source, parent) {
+            seek_diagnostic(checker, source, root.start);
+            report_namespace_as_value(checker.diagnostics, path, checker.position, source[root.start..root.end]);
         } else { return false; }
         checker.failed = true;
         return true;

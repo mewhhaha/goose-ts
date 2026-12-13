@@ -2174,11 +2174,10 @@ fn lexical_namespace_member(checker: Checker&, source: const u8[:], name: const 
 // prevent a later declaration in the same scope from creating a value.
 fn instantiated_namespace(checker: Checker&, source: const u8[:], space: i64) -> bool {
     if ambient_namespace_has_value(checker, source, space) { return true; }
-    let declaration .= checker.declarations[space];
-    let name = source[declaration.name.start..declaration.name.end];
     for &other, index in checker.declarations {
-        if index != space && other.namespace_declaration && other.namespace_owner == declaration.namespace_owner &&
-           spells(source, other.name, name) && ambient_namespace_has_value(checker, source, index) { return true; }
+        if index != space && other.namespace_declaration &&
+           same_namespace_scope(source, checker.declarations, space, index) &&
+           ambient_namespace_has_value(checker, source, index) { return true; }
     }
     return false;
 }
@@ -16561,7 +16560,12 @@ recursive fn local_namespace_receiver(checker: Checker&, source: const u8[:], fu
     let name = source[token.start..token.end];
     if target.kind == ExpressionKind.Property {
         let parent = local_namespace_receiver(checker, source, function, expressions, owner, target.left);
-        return if parent >= 0 { scoped_namespace_member(checker, source, parent, name, false, true, true) } else { -1 };
+        if parent < 0 { return -1; }
+        let nested = scoped_namespace_member(checker, source, parent, name, false, true, true);
+        // Let the inner access diagnose an erased namespace before checking its members.
+        if nested >= 0 && !instantiated_namespace(checker, source, nested) &&
+           scoped_namespace_member(checker, source, parent, name, false, false, true) < 0 { return -1; }
+        return nested;
     }
     if target.kind != ExpressionKind.Leaf || local_reference(checker, actual) >= 0 ||
        find_parameter(checker, source, function, name) >= 0 ||
@@ -16832,10 +16836,27 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
     if checker.namespace_declarations.count > 0 {
         let parent = local_namespace_receiver(checker, source, function, expressions, owner, access.left);
         if parent >= 0 {
+            let receiver .= expressions[ungroup(expressions, access.left)];
+            if receiver.kind == ExpressionKind.Leaf && !instantiated_namespace(checker, source, parent) {
+                let root = source[receiver.token.start..receiver.token.end];
+                if !contains(checker.symbols, root) && !contains(checker.imports, root) &&
+                   !standard_value(checker.libraries, root) && !global_binding(checker, root).has_value &&
+                   lexical_namespace_member(checker, source, root, false) < 0 {
+                    if report {
+                        seek_diagnostic(checker, source, receiver.token.start);
+                        report_namespace_as_value(checker.diagnostics, path, checker.position, root);
+                        checker.failed = true;
+                    }
+                    return null, true;
+                }
+            }
             let token = property;
             let name = object_member_name(source, token);
             var target = scoped_namespace_member(checker, source, parent, name, false, false, true);
-            if target < 0 { target = scoped_namespace_member(checker, source, parent, name, false, true, true); }
+            if target < 0 {
+                target = scoped_namespace_member(checker, source, parent, name, false, true, true);
+                if target >= 0 && !instantiated_namespace(checker, source, target) { target = -1; }
+            }
             if target >= 0 {
                 if report && !indexed && checker.declarations[target].class_declaration {
                     if function.class_member && function.static_member && !function.function_declaration &&
@@ -20548,6 +20569,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 generator = member.member.generator;
             } else if report && !call.construct && member.member.construct_only && overload == -1 {
                 check_imported_class_call(checker, source, path, expressions, callee_index, member.member);
+            } else if report && overload == -1 && imported_origin >= checker.declaration_base &&
+                      imported_origin < checker.declaration_base + declarations.len &&
+                      declarations[imported_origin - checker.declaration_base].namespace_declaration {
+                let key = declarations[imported_origin - checker.declaration_base].name;
+                var display: u8[>..] = [];
+                display.append("typeof ");
+                display.append(source[key.start..key.end]);
+                let start = if !call.construct && callee.kind == ExpressionKind.Property { callee.token.start }
+                            else { expression_start(expressions, callee_index) };
+                seek_diagnostic(checker, source, start);
+                if call.construct { report_not_constructable(checker.diagnostics, path, checker.position, display); }
+                else { report_object_not_callable(checker.diagnostics, path, checker.position, display); }
+                checker.failed = true;
             } else if overload == -1 && report && member.member.value_type != TYPE_UNKNOWN {
                 seek_diagnostic(checker, source, token.start);
                 report_not_callable(checker.diagnostics, path, checker.position, member.member.value_type);
@@ -46042,6 +46076,7 @@ recursive fn ambient_namespace_has_value(checker: Checker&, source: const u8[:],
             if (!explicit || child.exported) && ambient_namespace_has_value(checker, source, index) { return true; }
             index = child.namespace_end;
         } else {
+            if child.qualified_import && child.exported && !child.type_only_reference { return true; }
             if explicit && child.export_list && !child.reexport {
                 for &specifier in checker.namespace_specifiers[child.export_start..child.export_end] {
                     let name = specifier.local;
