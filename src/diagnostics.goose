@@ -501,6 +501,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         7027 => { message.text.append("TS7027: Unreachable code detected.\n"); },
         7028 => { message.text.append("TS7028: Unused label.\n"); },
         7029 => { message.text.append("TS7029: Fallthrough case in switch.\n"); },
+        7030 => { message.text.append("TS7030: Not all code paths return a value.\n"); },
         1155 => { message.text.append("TS1155: 'const' declarations must be initialized.\n"); },
         1156 => {
             message.text.append("TS1156: '");

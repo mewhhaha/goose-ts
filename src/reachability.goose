@@ -1,3 +1,45 @@
+fn requires_return_value(kind: ReturnEndType) -> bool {
+    return kind == ReturnEndType.Required || kind == ReturnEndType.MaybeUndefined || kind == ReturnEndType.Unknown;
+}
+
+fn meaningful_return(checker: Checker&, source: const u8[:], owner: i64, index: i64, actual: u8) -> bool {
+    if actual != TYPE_UNKNOWN {
+        if !checker.strict_null_checks && (actual & ~TYPE_NULLISH) == 0 { return false; }
+        return requires_return_value(primitive_return_end(actual));
+    }
+    let value = ungroup(checker.expressions, index);
+    let expression .= checker.expressions[value];
+    if expression.kind == ExpressionKind.Object || expression.kind == ExpressionKind.Array ||
+       expression.kind == ExpressionKind.Arrow || expression.construct { return true; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+    if first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name {
+        let token = checker.type_members[first].token;
+        let function .= checker.declarations[owner];
+        if type_parameter_in(checker.type_members, source, source[token.start..token.end],
+                             function.generic_start, function.generic_end) { return true; }
+    }
+    return requires_return_value(return_end_annotation(checker, source, first, last));
+}
+
+fn return_expression_location(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    let expression .= checker.expressions[index];
+    if expression.alternate >= 0 { return checker.expressions[expression.alternate].token.start; }
+    let token = expression.token;
+    if spells(source, token, "function") {
+        let declaration .= checker.declarations[owner];
+        if declaration.initializer == index { return declaration.name.start; }
+        for &local in checker.locals[declaration.local_start..declaration.local_end] {
+            if local.initializer == index { return local.name.start; }
+        }
+    }
+    if expression.async_function {
+        var end = token.start;
+        while end > 0 && (source[end - 1] == ' ' || source[end - 1] == '\t') { end -= 1; }
+        if end >= 5 && source[end - 5..end] == "async" { return end - 5; }
+    }
+    return token.start;
+}
+
 // Only an explicit return annotation makes a call an exit in control flow.
 // A function inferred to throw may acquire other return paths during checking.
 fn never_returning_call(checker: Checker&, source: const u8[:], expressions: const Expression[:],

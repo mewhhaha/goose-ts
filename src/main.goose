@@ -438,6 +438,7 @@ struct ReturnFlow {
     value_return: bool = false,
     bare_return: bool = false,
     unknown_return: bool = false,
+    returns_value: bool = false,
     reachable_return: bool = false,
     falls_through: bool = true,
 }
@@ -994,6 +995,7 @@ struct ArrowScope {
     first_parameter: i64,
     expected: u8 = TYPE_UNKNOWN,
     self_name: i64 = -1,
+    returns_value: bool = false,
     async_function: bool = false,
     generic_start: i64 = 0,
     generic_end: i64 = 0,
@@ -1814,6 +1816,7 @@ root struct Checker {
     report_unreachable: bool = false,
     report_unused_labels: bool = false,
     no_fallthrough_cases: bool = false,
+    no_implicit_returns: bool = false,
     track_reads: bool = false,
     write_target: i64 = -1,
     read_bindings: HashTable<i64, bool>&,
@@ -26614,6 +26617,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             check_type_names(checker, source, path, method.type_start, method.type_end);
         } else if report && method.method_body >= 0 && (checker.track_reads || method.generator ||
+           checker.no_implicit_returns || checker.report_unreachable || checker.report_unused_labels || checker.no_fallthrough_cases ||
            contextual_signature_start(checker, source, context.start, context.end) >= 0 ||
            (contextual_types.overload_context && imported_context.start >= 0)) {
             check_method_function(checker, source, path, declarations, expressions, owner, method, -1,
@@ -26910,6 +26914,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             restore_flow(checker, body_start);
             let flow = check_statement(checker, source, path, declarations, expressions, owner, expression.body, false);
             return_types = inferred_arrow_return(flow);
+            if checker.no_implicit_returns {
+                checker.arrow_scopes[checker.arrow_scopes.len - 1].returns_value = flow.returns_value;
+                if expression.type_start == expression.type_end && flow.falls_through && flow.returns_value {
+                    let offset = return_expression_location(checker, source, owner, index);
+                    grammar_error_at(checker, source, path, offset, 7030);
+                }
+            }
             check_return_end(checker, source, path, expression.type_start, result.start, result.end, expected, flow);
             check_statement(checker, source, path, declarations, expressions, owner, expression.body, report);
         } else {
@@ -28034,6 +28045,7 @@ fn include_return_types(flow: ReturnFlow&, nested: ReturnFlow) {
     flow.value_return = flow.value_return || nested.value_return;
     flow.bare_return = flow.bare_return || nested.bare_return;
     flow.unknown_return = flow.unknown_return || nested.unknown_return;
+    flow.returns_value = flow.returns_value || nested.returns_value;
 }
 
 fn constant_condition(source: const u8[:], expressions: const Expression[:], index: i64) -> i64 {
@@ -32021,6 +32033,13 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             } else if declarations[owner].async_function {
                 result = awaited_return_annotation(checker, source, result);
             }
+            if !has_expression && checker.no_implicit_returns && !checker.strict_null_checks {
+                let required = if result.start < result.end {
+                    requires_return_value(return_end_annotation(checker, source, result.start, result.end))
+                } else if arrow { checker.arrow_scopes[checker.arrow_scopes.len - 1].returns_value }
+                else { checker.values[owner].flow.returns_value };
+                if required { grammar_error_at(checker, source, path, statement.token.start, 7030); }
+            }
             let annotation_error = ((!arrow && !generator) || checked == TYPE_NULL || checked == TYPE_UNDEFINED) &&
                 check_annotated_assignment(checker, source, path, owner,
                 result.start, result.end, statement.expression, checked, statement.token.start);
@@ -32069,6 +32088,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         flow.value_return = has_expression;
         flow.bare_return = !has_expression;
         flow.unknown_return = actual == TYPE_UNKNOWN;
+        if checker.no_implicit_returns && has_expression && control.reachable_return {
+            flow.returns_value = meaningful_return(checker, source, owner, statement.expression, actual);
+        }
     } else if statement.kind == StatementKind.Switch {
         var target = TYPE_UNKNOWN;
         if report {
@@ -34209,7 +34231,12 @@ fn check_return_end(checker: Checker&, source: const u8[:], path: const u8[:], a
        annotation == ReturnEndType.Void || annotation == ReturnEndType.Undefined { return; }
     let missing_value = !flow.reachable_return;
     if annotation != ReturnEndType.Never && !missing_value &&
-       (!checker.strict_null_checks || annotation != ReturnEndType.Required) { return; }
+       (!checker.strict_null_checks || annotation != ReturnEndType.Required) {
+        if checker.no_implicit_returns {
+            grammar_error_at(checker, source, path, checker.type_members[annotation_start].token.start, 7030);
+        }
+        return;
+    }
     seek_diagnostic(checker, source, checker.type_members[annotation_start].token.start);
     if annotation == ReturnEndType.Never {
         report_reachable_never_end(checker.diagnostics, path, checker.position);
@@ -36804,6 +36831,7 @@ root struct Program {
     report_unreachable: bool = false,
     report_unused_labels: bool = false,
     no_fallthrough_cases: bool = false,
+    no_implicit_returns: bool = false,
     no_unused_locals: bool = false,
     no_unused_parameters: bool = false,
     force_modules: bool = false,
@@ -53223,6 +53251,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         report_unreachable: program.report_unreachable && parsed.check_diagnostics,
         report_unused_labels: program.report_unused_labels,
         no_fallthrough_cases: program.no_fallthrough_cases,
+        no_implicit_returns: program.no_implicit_returns,
         track_reads: track_reads, read_bindings: read_bindings,
         commonjs_source: has_suffix(input_path, ".cts"),
         class_member_lists: class_member_lists,
@@ -54816,6 +54845,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                members[0].end == declaration.type_end;
                 let start = if promised { declaration.type_start + 1 } else { declaration.type_start };
                 check_return_end(checker, source, input_path, declaration.type_start, start, declaration.type_end, annotation, flow);
+            } else if checker.no_implicit_returns && flow.falls_through && flow.returns_value {
+                grammar_error_at(checker, source, input_path, declaration.name.start, 7030);
             }
             checker.super_call_owner = -1;
             check_statement(checker, source, input_path, declarations, expressions,
@@ -55414,6 +55445,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         else if argument == "--allowUnreachableCode" { options.allow_unreachable_code = if flag { 1 } else { 0 }; }
         else if argument == "--allowUnusedLabels" { options.allow_unused_labels = if flag { 1 } else { 0 }; }
         else if argument == "--noFallthroughCasesInSwitch" { options.no_fallthrough_cases = if flag { 1 } else { 0 }; }
+        else if argument == "--noImplicitReturns" { options.no_implicit_returns = if flag { 1 } else { 0 }; }
         else if argument == "--noUnusedLocals" { options.no_unused_locals = if flag { 1 } else { 0 }; }
         else if argument == "--noUnusedParameters" { options.no_unused_parameters = if flag { 1 } else { 0 }; }
         else if argument == "--experimentalDecorators" { options.experimental_decorators = if flag { 1 } else { 0 }; }
@@ -55443,6 +55475,7 @@ fn apply_strict_options(program: Program&, options: const ProjectOptions&) {
     program.allow_unreachable_code = options.allow_unreachable_code == 1;
     program.report_unreachable = options.allow_unreachable_code == 0;
     program.no_fallthrough_cases = options.no_fallthrough_cases == 1;
+    program.no_implicit_returns = options.no_implicit_returns == 1;
     let strict = options.strict != 0;
     program.no_implicit_any = if options.no_implicit_any >= 0 { options.no_implicit_any == 1 } else { strict };
     program.no_implicit_this = if options.no_implicit_this >= 0 { options.no_implicit_this == 1 } else { strict };

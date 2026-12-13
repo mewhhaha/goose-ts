@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "implicit_return_paths": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"noImplicitReturns":true},"files":["main.ts"]}',
+            "main.ts": """\
+function partial(b: boolean) { if (b) return 1; }
+function bare(b: boolean) { if (b) return 1; return; }
+function ok(b: boolean): number | void { if (b) return 1; }
+function generic<T>(x: T) { if (x) return x; }
+const handlers = { get(b: boolean) { if (b) return 1; } };
+const callback = (b: boolean) => { if (b) return 1; };
+async function task(b: boolean): Promise<number> { if (b) return 1; }
+""",
+        },
+    ),
     "predicate_optional_chain_receivers": strict_project("""\
 declare function requireValue<T>(x: T): asserts x is NonNullable<T>;
 declare function hasValue<T>(x: T): x is NonNullable<T>;
