@@ -2704,34 +2704,119 @@ fn append_structural_source(checker: Checker&, source: const u8[:], owner: i64, 
     return true;
 }
 
-fn append_map_entry_types(checker: Checker&, source: const u8[:], input: i64, display: Diagnostics&) -> bool {
+fn map_entry_type(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> u8 {
+    let expressions = checker.expressions;
+    let item = ungroup(expressions, index);
+    let value .= expressions[item];
+    if undefined_guard(checker, source, checker.declarations[owner], expressions, item) { return TYPE_UNDEFINED; }
+    if value.kind == ExpressionKind.Unary && spells(source, value.token, "-") {
+        let operand .= expressions[ungroup(expressions, value.left)];
+        if operand.kind == ExpressionKind.Leaf { return literal_type(source, operand.token) & (TYPE_NUMBER | TYPE_BIGINT); }
+    }
+    if value.kind == ExpressionKind.TypeAssertion {
+        return map_primitive_type(checker, source, Span { start: value.type_start, end: value.type_end });
+    }
+    return if value.kind == ExpressionKind.Leaf { literal_type(source, value.token) } else { TYPE_UNKNOWN };
+}
+
+fn map_primitive_type(checker: Checker&, source: const u8[:], span: Span) -> u8 {
+    var types = TYPE_UNKNOWN;
+    for index in span.start..span.end {
+        let node .= checker.type_members[index];
+        if node.kind != TypeSyntaxKind.Name || node.keyof || node.intersection || node.end != index + 1 { return TYPE_UNKNOWN; }
+        let value = primitive_type(source, node.token);
+        if value == TYPE_UNKNOWN || value == TYPE_NEVER { return TYPE_UNKNOWN; }
+        types |= value;
+    }
+    return types;
+}
+
+fn map_candidate_order(types: u8) -> i64 {
+    if types == TYPE_UNDEFINED { return 0; }
+    if types == TYPE_NULL { return 1; }
+    if types == TYPE_STRING { return 2; }
+    if types == TYPE_NUMBER { return 3; }
+    if types == TYPE_BIGINT { return 4; }
+    return 5;
+}
+
+fn include_map_candidate(candidate: u8, order: i64, inferred: u8&, first: i64&) {
+    let current = inferred & ~TYPE_NULLISH;
+    let base = candidate & ~TYPE_NULLISH;
+    inferred |= candidate & TYPE_NULLISH;
+    if base == 0 { return; }
+    if base == current { first = min(first, order); return; }
+    if (base & current) == current || ((base & current) != base && order < first) {
+        inferred = (inferred & TYPE_NULLISH) | base;
+        first = order;
+    }
+}
+
+// Inference visits the union of entry tuples in key order, then value order.
+// Each column keeps its first widened primitive plus nullish constituents.
+fn map_entry_types(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> u8, u8 {
     let expressions = checker.expressions;
     let array .= expressions[ungroup(expressions, input)];
-    if array.kind != ExpressionKind.Array { return false; }
+    if array.kind != ExpressionKind.Array { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
     var entry = array.left;
-    if entry < 0 { display.text.append("unknown, unknown"); return true; }
     var keys = TYPE_UNKNOWN;
     var values = TYPE_UNKNOWN;
+    var first_key = 100;
+    var first_value = 100;
     while entry >= 0 {
         let member .= expressions[entry];
-        if member.left < 0 || spells(source, member.token, "...") { return false; }
+        if member.left < 0 || spells(source, member.token, "...") { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
         let pair .= expressions[ungroup(expressions, member.left)];
-        if pair.kind != ExpressionKind.Array || pair.left < 0 { return false; }
+        if pair.kind != ExpressionKind.Array || pair.left < 0 { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
         let key .= expressions[pair.left];
-        if key.left < 0 || key.right < 0 || spells(source, key.token, "...") { return false; }
+        if key.left < 0 || key.right < 0 || spells(source, key.token, "...") { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
         let value .= expressions[key.right];
-        if value.left < 0 || value.right >= 0 || spells(source, value.token, "...") { return false; }
-        let a = literal_assignment_field(checker, source, key.left);
-        let b = literal_assignment_field(checker, source, value.left);
-        if a.array || b.array || a.types == TYPE_UNKNOWN || b.types == TYPE_UNKNOWN { return false; }
-        keys |= a.types;
-        values |= b.types;
+        if value.left < 0 || value.right >= 0 || spells(source, value.token, "...") { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
+        let a = map_entry_type(checker, source, owner, key.left);
+        let b = map_entry_type(checker, source, owner, value.left);
+        if a == TYPE_UNKNOWN || b == TYPE_UNKNOWN { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
+        let order = map_candidate_order(a) * 6 + map_candidate_order(b);
+        include_map_candidate(a, order, keys, first_key);
+        include_map_candidate(b, order, values, first_value);
         entry = member.right;
     }
-    append_type(display, keys);
-    display.text.append(", ");
-    append_type(display, values);
-    return true;
+    return keys, values;
+}
+
+fn check_map_entries(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, call: const Expression&) {
+    let expressions = checker.expressions;
+    let input = expressions[call.right].left;
+    if input < 0 || !standard_static_receiver(checker, source, checker.declarations, expressions, owner, call.left, "Map") { return; }
+    var keys, values = map_entry_types(checker, source, owner, input);
+    if keys == TYPE_UNKNOWN { return; }
+    if call.type_arguments == 2 {
+        let key = explicit_call_type_argument(checker.type_members, call, 0);
+        let value = explicit_call_type_argument(checker.type_members, call, 1);
+        keys = map_primitive_type(checker, source, key);
+        values = map_primitive_type(checker, source, value);
+    } else if call.type_arguments > 0 { return; }
+    var entry = expressions[ungroup(expressions, input)].left;
+    while entry >= 0 {
+        let pair .= expressions[ungroup(expressions, expressions[entry].left)];
+        var item = pair.left;
+        while item >= 0 {
+            let field .= expressions[item];
+            let actual = map_entry_type(checker, source, owner, field.left);
+            let expected = if item == pair.left { keys } else { values };
+            if expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+                let base = expected & ~TYPE_NULLISH;
+                let item_value .= expressions[ungroup(expressions, field.left)];
+                let start = if item_value.kind == ExpressionKind.TypeAssertion && item_value.left >= 0 &&
+                               expressions[item_value.left].token.start < item_value.token.start { item_value.left } else { field.left };
+                report_overload_mismatch(checker, source, path, OverloadMismatch {
+                    offset: expression_start(expressions, start), actual: actual,
+                    expected: if base != 0 && base != TYPE_BOOLEAN { base } else { expected }, nested: true,
+                });
+            }
+            item = field.right;
+        }
+        entry = expressions[entry].right;
+    }
 }
 
 fn resolved_promise_input(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64 {
@@ -2856,15 +2941,22 @@ fn append_library_instance(checker: Checker&, source: const u8[:], owner: i64, i
         if expressions[call.right].left < 0 { return false; }
         let arg .= expressions[ungroup(expressions, expressions[call.right].left)];
         let empty = arg.kind == ExpressionKind.Array && arg.left < 0;
-        let absent = arg.kind == ExpressionKind.Leaf && (literal_type(source, arg.token) & TYPE_NULLISH) != 0;
+        let absent = arg.kind == ExpressionKind.Leaf && (spells(source, arg.token, "null") ||
+            undefined_guard(checker, source, checker.declarations[owner], expressions, ungroup(expressions, expressions[call.right].left)));
         if name == "Set" || name == "WeakSet" {
             if empty { display.text.append(if checker.strict_null_checks { "never" } else { "any" }); }
             else if absent { display.text.append(if name == "Set" { "unknown" } else { "WeakKey" }); }
             else if types != TYPE_UNKNOWN { append_type(display, types); }
             else { return false; }
         } else if name == "WeakMap" && (empty || absent) { display.text.append("WeakKey, any"); }
-        else if name == "Map" && absent { display.text.append("unknown, unknown"); }
-        else if name != "Map" || !append_map_entry_types(checker, source, expressions[call.right].left, display) { return false; }
+        else if name == "Map" && (absent || empty) { display.text.append("unknown, unknown"); }
+        else if name == "Map" {
+            let keys, values = map_entry_types(checker, source, owner, expressions[call.right].left);
+            if keys == TYPE_UNKNOWN { return false; }
+            append_type(display, keys);
+            display.text.append(", ");
+            append_type(display, values);
+        } else { return false; }
     }
     display.text.push('>');
     return true;

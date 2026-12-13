@@ -20838,6 +20838,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         while checker.inference_arguments.len > inference_start { checker.inference_arguments.pop(); }
     }
     if receiver >= 0 { checker.call_pipeline_depth -= 1; }
+    if report && call.construct && call.alternate == 1 && !call.spread_arguments && spells(source, token, "Map") {
+        check_map_entries(checker, source, path, owner, call);
+    }
     if call.construct && nonconstructable_builtin(checker, source, expressions, owner, callee_index) {
         construct_arrow = true;
         nonvoid_construction = true;

@@ -7070,6 +7070,17 @@ chain.on("data", s => { const wrong: number = s; });
 chain.visit(s => s.missing());
 chain.accept(s => s);
 """),
+    "map_constructor_overloads": strict_project("""\
+const first = new Map([["", true], ["", 0]]);
+const last = new Map([["", 0], ["", true]]);
+const mixed: string = new Map([[1, 0], ["key", 1]]);
+const pairs = new Map([["a", 0], [1, false]]);
+const valid = new Map([["", 1], ["other", undefined]]);
+const typed = new Map<string, number>([[1, true], ["", 1]]);
+const optional: number = new Map(undefined);
+const absent: number = new Set(undefined);
+function custom(Map: any) { return new Map([["", 0], ["", true]]); }
+"""),
     "generic_library_to_primitive": strict_project("""\
 const set: number = new Set(["a", "b"]);
 const map: string = new Map([["one", 1]]);
