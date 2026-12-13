@@ -26064,6 +26064,82 @@ fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, 
     return selected;
 }
 
+// With strictNullChecks off, null and undefined widen to any in inferred
+// object properties. Return the array depth, or -1 for a concrete type.
+recursive fn widening_any_depth(checker: Checker&, source: const u8[:], owner: i64,
+                                index: i64, remaining: i64) -> i64 {
+    if index < 0 || remaining == 0 { return -1; }
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, index);
+    let item .= expressions[input];
+    if item.kind == ExpressionKind.Leaf && (spells(source, item.token, "null") ||
+       undefined_guard(checker, source, checker.declarations[owner], expressions, input)) { return 0; }
+    if item.kind == ExpressionKind.Unary && spells(source, item.token, "void") { return 0; }
+    if item.kind == ExpressionKind.Conditional {
+        let left = widening_any_depth(checker, source, owner, item.right, remaining - 1);
+        let right = widening_any_depth(checker, source, owner, item.alternate, remaining - 1);
+        if left == right || left == 0 { return right; }
+        return if right == 0 { left } else { -1 };
+    }
+    if item.kind != ExpressionKind.Array { return -1; }
+    var depth = 0;
+    var at = item.left;
+    while at >= 0 {
+        let element .= expressions[at];
+        if spells(source, element.token, "...") { return -1; }
+        let child = widening_any_depth(checker, source, owner, element.left, remaining - 1);
+        if child < 0 || (child > 0 && depth > 0 && child != depth) { return -1; }
+        if child > 0 { depth = child; }
+        at = element.right;
+    }
+    return depth + 1;
+}
+
+recursive fn check_widening_properties(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                       index: i64, remaining: i64 = 32) {
+    if index < 0 || !checker.no_implicit_any || checker.strict_null_checks || remaining == 0 { return; }
+    let expressions = checker.expressions;
+    let item .= expressions[ungroup(expressions, index)];
+    if item.kind == ExpressionKind.ConstAssertion || item.kind == ExpressionKind.Satisfies {
+        check_widening_properties(checker, source, path, owner, item.left, remaining - 1);
+        return;
+    }
+    if item.kind != ExpressionKind.Object && item.kind != ExpressionKind.Array { return; }
+    var at = item.left;
+    if item.kind == ExpressionKind.Object {
+        // Spreading any makes the whole object any.
+        while at >= 0 {
+            let member .= expressions[at];
+            if member.left >= 0 && spells(source, member.token, "...") &&
+               untyped_call_value(checker, source, checker.declarations, expressions, owner, member.left, 8) { return; }
+            at = member.right;
+        }
+    }
+    at = item.left;
+    while at >= 0 {
+        let member .= expressions[at];
+        at = member.right;
+        if member.left < 0 || spells(source, member.token, "...") { continue; }
+        let depth = if item.kind == ExpressionKind.Object {
+            widening_any_depth(checker, source, owner, member.left, remaining)
+        } else { -1 };
+        if depth < 0 {
+            check_widening_properties(checker, source, path, owner, member.left, remaining - 1);
+            continue;
+        }
+        let name = if member.alternate < 0 { member.token } else { property_name_token(source, member.token.start) };
+        if spells(source, name, "[") { continue; }
+        seek_diagnostic(checker, source, name.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS7018: Object literal's property '");
+        checker.diagnostics.text.append(source[name.start..name.end]);
+        checker.diagnostics.text.append("' implicitly has an 'any");
+        for _ in depth { checker.diagnostics.text.append("[]"); }
+        checker.diagnostics.text.append("' type.\n");
+        checker.failed = true;
+    }
+}
+
 recursive fn check_collection_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                          declarations: const Declaration[:], expressions: const Expression[:],
                                          owner: i64, expression: const Expression&, report: bool, context: Span,
@@ -29924,6 +30000,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             save_expression_flow(checker, source, declarations[owner], expressions, expression.left);
             restore_flow(checker, body_start);
             let return_context = arrow_return_context(checker, source, expression.left, Span { start: start, end: expression.type_end });
+            if report && return_context.start == return_context.end {
+                check_widening_properties(checker, source, path, owner, expression.left);
+            }
             let actual = if expression.async_function {
                 check_awaited_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context)
             } else {
@@ -31407,6 +31486,9 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
     if !declaration.parameter_binding { check_local_await_binding(checker, source, path, owner, name); }
     infer_local(checker, source, declarations, expressions, owner, index);
     let state = checker.local_states[index];
+    if declaration.type_start == declaration.type_end && declaration.binding_root < 0 {
+        check_widening_properties(checker, source, path, owner, declaration.initializer);
+    }
     if resource != ResourceKind.None {
         if checker.track_reads && text.len > 0 && text[0] == '_' { insert(checker.read_bindings, name.start, true); }
         check_resource_initializer(checker, source, path, owner, declaration.initializer, state.inferred, resource);
@@ -35954,6 +36036,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                     return_type = Span { start: declarations[owner].type_start, end: declarations[owner].type_end };
                 }
                 if async_function { return_type = awaited_return_annotation(checker, source, return_type); }
+                if return_type.start == return_type.end {
+                    check_widening_properties(checker, source, path, owner, statement.expression);
+                }
             }
             if async_function {
                 actual = check_awaited_expression(checker, source, path, declarations, expressions,
@@ -60012,6 +60097,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_resource_initializer(checker, source, input_path, index, declaration.initializer, actual, declaration.resource);
         }
         if !declaration.function_declaration {
+            if declaration.type_start == declaration.type_end && declaration.binding_pattern < 0 {
+                check_widening_properties(checker, source, input_path, index, declaration.initializer);
+            }
             check_callable_result(checker, source, input_path, expressions, index, declaration.initializer,
                                            Span { start: declaration.type_start, end: declaration.type_end },
                                            declaration.name.start, EMPTY_CONTEXTUAL_TYPE_ARGUMENTS);

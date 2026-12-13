@@ -252,7 +252,15 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
     var at = target.fields.start;
     while at < target.fields.end {
         let field .= checker.type_members[at];
-        if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at { return; }
+        if field.end <= at { return; }
+        // Symbol keys do not admit extra string keys or participate in spelling suggestions.
+        if field.kind == TypeSyntaxKind.ComputedProperty {
+            let _, kind = interface_symbol_key(checker, source, field);
+            if kind == SymbolSource.Widened { return; }
+            at = field.end;
+            continue;
+        }
+        if field.kind != TypeSyntaxKind.ObjectProperty { return; }
         let candidate = object_member_name(source, field.token);
         if candidate == name { return; }
         let distance = property_spelling_distance(name, candidate, limit);

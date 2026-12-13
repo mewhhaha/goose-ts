@@ -13,6 +13,38 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inferred_object_property_widening": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strictNullChecks":false,"noImplicitAny":true},"files":["main.ts"]}',
+            "main.ts": """\
+const plain = { p: null, s: undefined, items: [] };
+const nested = [{ inner: { list: [[null]], mixed: [null, 1] } }];
+const typed: { p: number } = { p: null };
+function inferred() { return { value: null }; }
+function explicit(): { value: number } { return { value: null }; }
+const inferredArrow = () => ({ value: void 0 });
+declare const source: any;
+const erased = { value: null, ...source };
+""",
+        },
+    ),
+    "excess_property_with_symbol_keys": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext"},"files":["main.ts"]}',
+            "main.ts": """\
+interface Resource { [Symbol.dispose](): void; value: number; }
+using resource: Resource = { [Symbol.dispose]() {}, value: 1, extra: true };
+declare const key: unique symbol;
+interface Config { [key]: string; option: boolean; }
+const valid: Config = { [key]: "value", option: true };
+const invalid: Config = { [key]: "value", option: true, extra: 1 };
+""",
+        },
+    ),
     "disposable_iterator_protocols": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
