@@ -13,6 +13,31 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "ambient_overload_alias_options_and_fallbacks": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts","io.d.ts"]}',
+            "io.d.ts": """\
+type TextFormat = "utf8" | "ascii";
+declare module "io" {
+    type Raw = "binary";
+    export function read(path: string, options?: { format?: null } | null): Uint8Array;
+    export function read(path: string, options: { format: Raw } | Raw): Uint8Array;
+    export function read(path: string, options: { format: TextFormat } | TextFormat): string;
+    export function read(path: string, options?: Raw | TextFormat | { format?: Raw | TextFormat }): Uint8Array | string;
+}
+""",
+            "main.ts": """\
+import { read } from "io";
+read("a").map(byte => { const bad: string = byte; return byte; });
+read("a", "binary").map(byte => { const bad: string = byte; return byte; });
+const text: number = read("a", "utf8");
+read("a", { format: "ascii" }).split(",").map(s => { const bad: number = s; });
+read("a", { format: "binary" }).map(byte => { const ok: number = byte; return byte; });
+""",
+        },
+    ),
     "conditional_generic_callback_members": strict_project("""\
 interface Group { entries: string[] }
 type Metadata<T> = T extends undefined ? { metadata?: undefined } : { metadata: T };

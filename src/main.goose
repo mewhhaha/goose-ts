@@ -753,6 +753,7 @@ struct GlobalBinding {
     has_type: bool = false,
     value_type: u8 = TYPE_UNKNOWN,
     alias_type: u8 = TYPE_UNKNOWN,
+    typed_array: u8 = TYPE_UNKNOWN,
     value_file: i64 = -1,
     value_index: i64 = -1,
     type_file: i64 = -1,
@@ -1079,6 +1080,12 @@ struct CallArgumentContext {
 struct AmbientParameterType {
     text: Span,
     syntax: Span,
+}
+
+struct AmbientPrimitiveAlias {
+    types: u8,
+    source: i64 = -1,
+    syntax: Span = Span { start: 0, end: 0 },
 }
 
 struct GenericCallResult {
@@ -1692,7 +1699,7 @@ root struct Checker {
     published_call_arguments: const Span[:],
     published_call_argument_contexts: const CallArgumentContext[:],
     ambient_parameter_types: const AmbientParameterType[:],
-    ambient_name_types: HashTable<i64, u8>&,
+    ambient_name_types: HashTable<i64, AmbientPrimitiveAlias>&,
     call_overload_ranges: HashTable<i64, Span>&,
     array_method_names: HashTable<u64, bool>&,
     delegated_value_names: HashTable<u64, bool>&,
@@ -3304,6 +3311,43 @@ fn typed_array_buffer_argument(checker: Checker&, source: const u8[:], expressio
     return Span { start: 0, end: 0 };
 }
 
+// Follow ambient return aliases to a typed array or an interface derived
+// from one. Keep this separate from Array results: map preserves the view.
+fn ambient_typed_array_element(checker: Checker&, overload: const CallOverload&) -> u8 {
+    if overload.ambient_factory < 0 { return TYPE_UNKNOWN; }
+    var source = checker.published_sources[overload.ambient_source.start..overload.ambient_source.end];
+    var nodes = checker.all_type_members[overload.ambient_members.start..overload.ambient_members.end];
+    let signature = nodes[overload.ambient_factory];
+    var index = signature.base_end;
+    var end = signature.end;
+    for _ in 8 {
+        if index >= end { break; }
+        let head = nodes[index];
+        if head.end != end || head.base_end != end || head.keyof ||
+           (head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic) { break; }
+        let name = source[head.token.start..head.token.end];
+        let element = typed_array_element(name);
+        let binding = global_binding(checker, name);
+        if element != TYPE_UNKNOWN && !binding.has_type && standard_type(checker.libraries, name) { return element; }
+        if binding.typed_array != TYPE_UNKNOWN { return binding.typed_array; }
+        if binding.type_file < 0 { break; }
+        source = declared_type_source(checker, binding.type_file);
+        nodes = declared_type_members(checker, binding.type_file);
+        if binding.type_index <= -2 {
+            let alias = nodes[-2 - binding.type_index];
+            if alias.kind != TypeSyntaxKind.AmbientAlias { break; }
+            index = alias.base_end;
+            end = alias.end;
+        } else if binding.type_index >= 0 {
+            let declaration .= checker.all_declarations[binding.type_index];
+            if declaration.interface_type || declaration.class_declaration { break; }
+            index = declaration.type_start;
+            end = declaration.type_end;
+        } else { break; }
+    }
+    return TYPE_UNKNOWN;
+}
+
 fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                         owner: i64, receiver: i64, result: TypedArraySource? = null) -> u8 {
     var index = ungroup(expressions, receiver);
@@ -3354,6 +3398,13 @@ fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: con
         if value.kind != ExpressionKind.Call { return TYPE_UNKNOWN; }
         let target = ungroup(expressions, value.left);
         let callee .= expressions[target];
+        if !result && !value.construct && !value.spread_arguments && checker.ambient_parameter_types.len > 0 {
+            let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, target);
+            if member.ambient_overloads.start >= 0 {
+                let selected = matching_ambient_overload(checker, source, expressions, value, member.ambient_overloads);
+                if selected >= 0 { return ambient_typed_array_element(checker, checker.call_overloads[selected]); }
+            }
+        }
         if !value.construct && callee.kind != ExpressionKind.Property { return TYPE_UNKNOWN; }
         let method = source[callee.token.start..callee.token.end];
         if value.construct || method == "from" || method == "of" {
@@ -17244,23 +17295,39 @@ fn check_overload_arity(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+fn ambient_alias_accepts_literal(checker: Checker&, source: const u8[:], token: Token, actual: u8,
+                                 alias: const AmbientPrimitiveAlias&, definite: bool) -> bool {
+    if !assignable(actual, alias.types, checker.strict_null_checks) { return false; }
+    if alias.source < 0 { return !definite; }
+    let text = checker.published_sources[alias.source..];
+    for &part in checker.all_type_members[alias.syntax.start..alias.syntax.end] {
+        if annotation_member_type(text, part.token) != actual { continue; }
+        if primitive_type(text, part.token) == actual { return true; }
+        if !plain_discriminant_literal(text, part.token) || !plain_discriminant_literal(source, token) { return !definite; }
+        if part.token.kind == token.kind && object_member_name(text, part.token) == object_member_name(source, token) {
+            return true;
+        }
+    }
+    return false;
+}
+
 recursive fn ambient_annotation_accepts_argument(checker: Checker&, source: const u8[:],
                                                    expressions: const Expression[:], argument: const Expression&,
                                                    overload: const CallOverload&, annotation: Span,
-                                                   depth: i64 = 8) -> bool {
-    if depth == 0 || annotation.start >= annotation.end { return true; }
+                                                   depth: i64 = 8, definite: bool = false) -> bool {
+    if depth == 0 || annotation.start >= annotation.end { return !definite; }
     let text = checker.published_sources[overload.ambient_source.start..overload.ambient_source.end];
     let members = checker.all_type_members[overload.ambient_members.start..overload.ambient_members.end];
     let object = argument.kind == ExpressionKind.Object;
     let actual = if object { TYPE_UNKNOWN } else { literal_type(source, argument.token) };
     if !object && (actual == TYPE_UNKNOWN || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0)) {
-        return true;
+        return !definite;
     }
     var at = annotation.start;
     var branch = true;
     while at < annotation.end {
         let part .= members[at];
-        if part.end <= at || part.end > annotation.end || part.kind == TypeSyntaxKind.Conditional { return true; }
+        if part.end <= at || part.end > annotation.end || part.kind == TypeSyntaxKind.Conditional { return !definite; }
         if at > annotation.start && !part.intersection {
             if branch { return true; }
             branch = true;
@@ -17268,7 +17335,7 @@ recursive fn ambient_annotation_accepts_argument(checker: Checker&, source: cons
         if branch && part.base_end == part.end && !part.keyof {
             if part.kind == TypeSyntaxKind.Group {
                 branch = ambient_annotation_accepts_argument(checker, source, expressions, argument, overload,
-                                                             Span { start: at + 1, end: part.end }, depth - 1);
+                                                             Span { start: at + 1, end: part.end }, depth - 1, definite);
             } else if part.kind == TypeSyntaxKind.Name {
                 let expected = annotation_member_type(text, part.token);
                 if expected != TYPE_UNKNOWN {
@@ -17278,30 +17345,68 @@ recursive fn ambient_annotation_accepts_argument(checker: Checker&, source: cons
                         branch = part.token.kind == argument.token.kind &&
                                  object_member_name(text, part.token) == object_member_name(source, argument.token);
                     }
-                } else if object {
-                    branch = !contains(checker.ambient_name_types, overload.ambient_members.start + at);
+                } else {
+                    let alias = get(checker.ambient_name_types, overload.ambient_members.start + at);
+                    branch = if alias != null { !object && ambient_alias_accepts_literal(checker, source, argument.token, actual, alias, definite) }
+                             else { !definite };
+                }
+            } else if part.kind == TypeSyntaxKind.Object && !object {
+                // A string can supply length, but has no common property with
+                // a weak options object containing only unrelated fields.
+                branch = at + 1 == part.end && (actual & TYPE_NULLISH) == 0;
+                var field_at = at + 1;
+                while field_at < part.end && (actual & TYPE_NULLISH) == 0 {
+                    let field .= members[field_at];
+                    field_at = max(field_at + 1, field.end);
+                    if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier {
+                        branch = !definite;
+                        break;
+                    }
+                    let name = text[field.token.start..field.token.end];
+                    if object_prototype_property(name) || contains_sorted_name(primitive_members(actual), name) {
+                        branch = !definite || (actual == TYPE_STRING && name == "length" &&
+                                 ambient_primitive_type(text, members, field.base_end, field.end) == TYPE_NUMBER);
+                    } else if !field.optional {
+                        branch = false;
+                        break;
+                    }
                 }
             } else if part.kind == TypeSyntaxKind.Object && object {
                 var field_at = at + 1;
+                var matched = 0;
                 while field_at < part.end && branch {
                     let field .= members[field_at];
                     field_at = max(field_at + 1, field.end);
                     if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier ||
-                       field.object_accessor != 0 { continue; }
+                       field.object_accessor != 0 {
+                        if definite { branch = false; }
+                        continue;
+                    }
                     let name = text[field.token.start..field.token.end];
                     if object_prototype_property(name) { continue; }
                     let value = object_literal_property(source, expressions, argument.left, name);
                     if value < 0 { branch = field.optional; }
                     else {
+                        matched += 1;
                         let initializer .= expressions[ungroup(expressions, value)];
                         if initializer.kind == ExpressionKind.Leaf {
                             branch = ambient_annotation_accepts_argument(checker, source, expressions, initializer, overload,
-                                                                         Span { start: field.base_end, end: field.end }, depth - 1);
-                        }
+                                Span { start: field.base_end, end: field.end }, depth - 1, definite);
+                        } else if definite { branch = false; }
                     }
                 }
-            }
-        }
+                if definite && branch && at + 1 < part.end {
+                    var property = argument.left;
+                    while property >= 0 {
+                        let entry .= expressions[property];
+                        if entry.alternate >= 0 || spells(source, entry.token, "...") { branch = false; break; }
+                        matched -= 1;
+                        property = entry.right;
+                    }
+                    if matched != 0 { branch = false; }
+                }
+            } else if definite { branch = false; }
+        } else if definite { branch = false; }
         at = part.end;
     }
     return branch;
@@ -17325,6 +17430,10 @@ fn ambient_overload_accepts_objects(checker: Checker&, source: const u8[:], expr
             if field < 0 &&
                !ambient_annotation_accepts_argument(checker, source, expressions, value, overload,
                                                     checker.ambient_parameter_types[slot].syntax) { return false; }
+        } else if value.kind == ExpressionKind.Leaf && literal_type(source, value.token) != TYPE_UNKNOWN &&
+                  !ambient_annotation_accepts_argument(checker, source, expressions, value, overload,
+                                                       checker.ambient_parameter_types[slot].syntax) {
+            return false;
         }
         slot += 1;
         argument = expressions[argument].right;
@@ -17348,12 +17457,23 @@ fn matching_ambient_overload(checker: Checker&, source: const u8[:], expressions
         }
         let earlier .= checker.call_overloads[first];
         if candidate.rest || earlier.rest || candidate.generic_count > 0 || earlier.generic_count > 0 { return -1; }
-        // Identical supplied parameter types leave omitted optional parameters out of overload selection.
+        // Prefer the earlier signature when the supplied arguments establish
+        // every difference with a later, broader overload.
         let text = checker.published_sources;
+        var argument = call.right;
         for offset in call.alternate {
-            let a = checker.ambient_parameter_types[earlier.ambient_parameters.start + offset].text;
+            let parameter = checker.ambient_parameter_types[earlier.ambient_parameters.start + offset];
+            let a = parameter.text;
             let b = checker.ambient_parameter_types[candidate.ambient_parameters.start + offset].text;
-            if a.start < 0 || b.start < 0 || text[a.start..a.end] != text[b.start..b.end] { return -1; }
+            if a.start < 0 || b.start < 0 || argument < 0 { return -1; }
+            if text[a.start..a.end] != text[b.start..b.end] {
+                let value .= expressions[ungroup(expressions, expressions[argument].left)];
+                if (value.kind != ExpressionKind.Object && value.kind != ExpressionKind.Leaf) ||
+                   !ambient_annotation_accepts_argument(checker, source, expressions, value, earlier, parameter.syntax, 8, true) {
+                    return -1;
+                }
+            }
+            argument = expressions[argument].right;
         }
     }
     return first;
@@ -35536,7 +35656,7 @@ root struct Program {
     call_arguments: Span[>..] = [],
     call_argument_contexts: CallArgumentContext[>..] = [],
     ambient_parameter_types: AmbientParameterType[>..] = [],
-    ambient_name_types: HashTable<i64, u8>&,
+    ambient_name_types: HashTable<i64, AmbientPrimitiveAlias>&,
     call_overload_ranges: HashTable<i64, Span>&,
     array_method_names: HashTable<u64, bool>&,
     delegated_value_names: HashTable<u64, bool>&,
@@ -36993,13 +37113,31 @@ fn publish_ambient_overload(program: Program&, file: ParsedFile, source: const u
                 let name = source[part.token.start..part.token.end];
                 let local = get(symbols, name);
                 let binding = if local != null { local } else { get(outer, name) };
-                var mask = TYPE_UNKNOWN;
-                if binding != null { mask = binding.alias.types; }
-                else if allow_globals {
+                var info = AmbientPrimitiveAlias { types: TYPE_UNKNOWN };
+                if binding != null {
+                    info.types = binding.alias.types;
+                    let index = get(aliases, name);
+                    if index != null {
+                        let alias .= members[index];
+                        info.source = file.source.start;
+                        info.syntax = Span { start: file.members.start + alias.base_end, end: file.members.start + alias.end };
+                    }
+                } else if allow_globals {
                     let global = get(program.global_bindings, name);
-                    if global != null { mask = global.alias_type; }
+                    if global != null && global.type_file >= 0 && global.alias_type != TYPE_UNKNOWN {
+                        info.types = global.alias_type;
+                        let owner .= program.parsed[global.type_file];
+                        info.source = owner.source.start;
+                        if global.type_index <= -2 {
+                            let alias .= program.members[owner.members.start - 2 - global.type_index];
+                            info.syntax = Span { start: owner.members.start + alias.base_end, end: owner.members.start + alias.end };
+                        } else if global.type_index >= 0 {
+                            let alias .= program.declarations[global.type_index];
+                            info.syntax = Span { start: owner.members.start + alias.type_start, end: owner.members.start + alias.type_end };
+                        }
+                    }
                 }
-                if mask != TYPE_UNKNOWN { insert(program.ambient_name_types, file.members.start + position, mask); }
+                if info.types != TYPE_UNKNOWN { insert(program.ambient_name_types, file.members.start + position, info); }
             }
         }
         if !parameter.optional && !parameter.rest && (types & TYPE_VOID) == 0 {
@@ -37637,6 +37775,14 @@ fn collect_ambient_globals(program: Program&, source: const u8[:], members: cons
                 binding.alias_type = member.alias.types;
                 binding.type_file = file_id;
                 binding.type_index = -2 - at;
+                // Later declarations may merge additional methods into the interface.
+                if item.kind == TypeSyntaxKind.AmbientInterface && item.base_end < item.end {
+                    let base .= members[item.base_end];
+                    if base.kind == TypeSyntaxKind.Generic || base.kind == TypeSyntaxKind.Name {
+                        let element = typed_array_element(source[base.token.start..base.token.end]);
+                        if element != TYPE_UNKNOWN { binding.typed_array = element; }
+                    }
+                }
             }
             if member.has_value {
                 binding.has_value = true;
@@ -54601,7 +54747,7 @@ fn main() {
     var program_named_call_results = HashTable<i64, Span> {};
     var program_global_bindings = HashTable<const u8[:], GlobalBinding> {};
     var program_ambient_qualifications = HashTable<i64, ModuleExport> {};
-    var program_ambient_name_types = HashTable<i64, u8> {};
+    var program_ambient_name_types = HashTable<i64, AmbientPrimitiveAlias> {};
     var program_augmentation_heads = HashTable<i64, i64> {};
     var program_enum_definitions = HashTable<i64, EnumDefinition> {};
     var program_class_heritage = HashTable<i64, ClassHeritage> {};
