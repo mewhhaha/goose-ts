@@ -131,6 +131,16 @@ const holder = { unfrozen } as const;
 holder.unfrozen.x = 2;
 """
     ),
+    "call_in_field_type": strict_project(
+        """\
+class Derived extends Base {
+    a: super();
+    static b: factory.make();
+    c: Factory<string>(name);
+    valid: () => void;
+}
+"""
+    ),
     "instantiation_instanceof_operands": strict_project(
         """\
 declare class Box<T> { value: T }
@@ -4516,6 +4526,18 @@ alias({ strict: true, select: v => {
 const extra = <svg:path:extra />;
 const attribute = <svg:path name:={1} />;
 """,
+        },
+    ),
+    "jsx_element_attributes": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve"},"files":["main.tsx"]}',
+            "main.tsx": 'const view = <Panel 左=<Élève /> right=<日本語>{missing}</日本語> />;',
+        },
+    ),
+    "jsx_unescaped_text": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve"},"files":["main.tsx"]}',
+            "main.tsx": 'const view = <Panel left=<i /> right=<b>x > y }</b>> &gt; {x > y} </Panel>;',
         },
     ),
     "jsx_unclosed_tags": (

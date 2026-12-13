@@ -1146,9 +1146,15 @@ fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instant
 
 fn jsx_name_end(source: const u8[:], start: i64) -> i64 {
     var at = start;
-    while identifier_start(byte_at(source, at)) || decimal_digit(byte_at(source, at)) ||
-          byte_at(source, at) == '.' || byte_at(source, at) == '-' || byte_at(source, at) == ':' {
-        at += 1;
+    while at < source.len {
+        let byte = source[at];
+        if identifier_start(byte) || decimal_digit(byte) || byte == '.' || byte == '-' || byte == ':' {
+            at += 1;
+        } else if byte >= 128 {
+            let width = unicode_identifier_width(source, at, at > start);
+            if width == 0 { break; }
+            at += width;
+        } else { break; }
     }
     return at;
 }
@@ -1162,10 +1168,12 @@ fn jsx_attribute_start(source: const u8[:], first: i64, brace: i64) -> i64 {
     var start = end;
     while start > first {
         let byte = source[start - 1];
-        if !identifier_start(byte) && !decimal_digit(byte) && byte != '-' && byte != ':' { break; }
+        if byte < 128 && !identifier_start(byte) && !decimal_digit(byte) && byte != '-' && byte != ':' { break; }
         start -= 1;
     }
-    return if start < end && identifier_start(source[start]) { start } else { -1 };
+    if start < end && (identifier_start(source[start]) ||
+       (source[start] >= 128 && jsx_name_end(source, start) == end)) { return start; }
+    return -1;
 }
 
 fn add_jsx_part(parser: Parser&, first: i64&, last: i64&, start: i64, end: i64, expression: i64) {
@@ -1376,7 +1384,8 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
             while at < source.len && source[at] != byte { at += 1; }
             if at >= source.len { return -1; }
             at += 1;
-        } else if in_tag && at > attribute_start && source[at - 1] <= ' ' && (identifier_start(byte) || byte == ':') {
+        } else if in_tag && at > attribute_start && source[at - 1] <= ' ' && (identifier_start(byte) ||
+                  byte == ':' || (byte >= 128 && unicode_identifier_width(source, at, false) > 0)) {
             let end = jsx_name_end(source, at);
             if byte == ':' { jsx_namespace_suffix(parser, source, end); }
             else { jsx_name_prefix(parser, source, at, end, false); }
@@ -1439,8 +1448,13 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 return -1;
             }
             at = parser.current.end;
-        } else if !in_tag && byte == '<' {
-            if byte_at(source, at + 1) == '/' {
+        } else if !in_tag && (byte == '>' || byte == '}') {
+            let message = if byte == '>' { "TS1382: Unexpected token. Did you mean `{'>'}` or `&gt;`?" }
+                          else { "TS1381: Unexpected token. Did you mean `{'}'}` or `&rbrace;`?" };
+            parser.recovered.push(ParseIssue { start: at, message: message });
+            at += 1;
+        } else if byte == '<' && (!in_tag || jsx_attribute_start(source, start, at) >= 0) {
+            if !in_tag && byte_at(source, at + 1) == '/' {
                 let close_start = jsx_name_start(source, at + 2);
                 let close_end = jsx_name_end(source, close_start);
                 let close_prefix = jsx_name_prefix(parser, source, close_start, close_end, true);
@@ -1496,6 +1510,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
             }, true, tag);
             if child < 0 { return -1; }
             add_jsx_part(parser, first, last, start, at, child);
+            if in_tag { parser.expressions[last].alternate = jsx_attribute_start(source, start, at); }
             at = parser.expressions[child].token.end;
             start = at;
         } else {
@@ -6291,6 +6306,34 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
     }
 }
 
+fn recover_field_call(parser: Parser&, source: const u8[:]) -> bool {
+    let unexpected = "TS1068: Unexpected token. A constructor, method, accessor, or property was expected.";
+    recover_syntax(parser, "TS1441: Cannot start a function call in a type annotation.");
+    advance(parser, source);
+    // Arguments are read as separate class members once the annotation ends.
+    loop {
+        var separator = unexpected;
+        if valid_method_name(source, parser.current) {
+            let name = advance(parser, source);
+            if spells(source, parser.current, ":") {
+                advance(parser, source);
+                if !parse_type_members(parser, source, true, TypeContext.Field) { return false; }
+                separator = "TS1442: Expected '=' for property initializer.";
+            } else if name.kind == TokenKind.Identifier {
+                parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
+            } else { separator = "TS1005: ';' expected."; }
+        }
+        if !spells(source, parser.current, ",") && !spells(source, parser.current, ")") { return false; }
+        recover_syntax(parser, separator);
+        let delimiter = advance(parser, source);
+        if spells(source, delimiter, ")") { break; }
+    }
+    if spells(source, parser.current, "=") || spells(source, parser.current, "=>") {
+        recover_syntax(parser, unexpected);
+    }
+    return true;
+}
+
 recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Declaration&,
                          ambient_syntax: bool = false) -> bool {
     declaration.class_declaration = true;
@@ -6618,6 +6661,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     let unique_error = if static_member && readonly_member { 0 } else { 1331 };
                     if !parse_declared_type(parser, source, name, unique_error, TypeContext.Field) { return false; }
                     member.type_end = parser.type_members.len;
+                    if spells(source, parser.current, "(") && !recover_field_call(parser, source) { return false; }
                 }
                 if spells(source, parser.current, "=") {
                     advance(parser, source);
