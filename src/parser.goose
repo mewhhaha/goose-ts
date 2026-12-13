@@ -1910,7 +1910,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                (spells(source, following, "[") || (async_prefix && spells(source, following, "*")) ||
                 ((following.kind == TokenKind.Identifier || following.kind == TokenKind.String ||
                   following.kind == TokenKind.Number) &&
-                 (scan_spells(source, following.end, "(") || (async_prefix && scan_spells(source, following.end, "<"))))) {
+                 (scan_spells(source, following.end, "(") || scan_spells(source, following.end, "<")))) {
                 async_method = async_prefix;
                 if async_method && parser.current.line_break { return -1; }
                 if !async_method { accessor = if spells(source, name, "get") { 'g' } else { 's' }; }
@@ -4875,14 +4875,73 @@ fn valid_method_name(source: const u8[:], token: Token) -> bool {
            token.kind == TokenKind.Number || spells(source, token, "[");
 }
 
+fn check_accessor_parameters(parser: Parser&, source: const u8[:], member: const Declaration&,
+                             returns: bool, invalid: bool) {
+    let name = member.name.start;
+    var first = member.parameter_start;
+    if first < member.parameter_end && spells(source, parser.parameters[first].name, "this") {
+        parser.grammar.push(GrammarIssue { start: parser.parameters[first].name.start, code: 2784 });
+        if first + 1 < member.parameter_end || member.accessor == 'g' { first += 1; }
+    }
+    if invalid { return; }
+    let count = member.parameter_end - first;
+    if member.generic_count > 0 {
+        parser.grammar.push(GrammarIssue { start: name, code: 1094 });
+    } else if member.accessor == 'g' {
+        if count > 0 { parser.grammar.push(GrammarIssue { start: name, code: 1054 }); }
+    } else if count != 1 {
+        parser.grammar.push(GrammarIssue { start: name, code: 1049 });
+    } else if returns {
+        parser.grammar.push(GrammarIssue { start: name, code: 1095 });
+    } else {
+        let parameter .= parser.parameters[first];
+        if parameter.rest && !parameter.optional {
+            parser.grammar.push(GrammarIssue { start: parameter.rest_start, code: 1053 });
+        } else if parameter.optional && !parameter.rest {
+            parser.grammar.push(GrammarIssue { start: scan(source, parameter.name.end).start, code: 1051 });
+        } else if parameter.default_value >= 0 {
+            parser.grammar.push(GrammarIssue { start: name, code: 1052 });
+        }
+    }
+}
+
+// Only returns belonging to this setter count. Local functions and classes
+// own their bodies and expressions may contain nested arrows.
+recursive fn check_setter_returns(parser: Parser&, first: i64) {
+    var at = first;
+    while at >= 0 {
+        let statement .= parser.statements[at];
+        let kind = statement.kind;
+        if kind == StatementKind.Return && statement.expression >= 0 {
+            parser.grammar.push(GrammarIssue { start: statement.token.start, code: 2408 });
+        } else if kind == StatementKind.If || kind == StatementKind.Try {
+            check_setter_returns(parser, statement.child);
+            check_setter_returns(parser, statement.alternate);
+            if kind == StatementKind.Try { check_setter_returns(parser, statement.finally_body); }
+        } else if kind == StatementKind.Block || kind == StatementKind.Switch || kind == StatementKind.Case ||
+                  kind == StatementKind.Labeled || kind == StatementKind.With || loop_statement(kind) {
+            check_setter_returns(parser, statement.child);
+        }
+        at = statement.next;
+    }
+}
+
 fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration&, optional_method: bool = false,
-                  object_method: bool = false) -> bool {
+                  object_method: bool = false, invalid_modifier: bool = false) -> bool {
     let previous_top_level_await = parser.top_level_await;
     let previous_static_block = parser.class_static_block;
     let previous_new_target = parser.new_target_allowed;
     parser.top_level_await = false;
     parser.class_static_block = false;
     declaration.function_declaration = true;
+    let constructor = declaration.class_member && !object_method && declaration.accessor == 0 &&
+                      !declaration.generator && spells(source, declaration.name, "constructor");
+    let generic_constructor = constructor && spells(source, parser.current, "<");
+    if generic_constructor {
+        let first = scan(source, parser.current.end);
+        let position = if spells(source, first, ">") { parser.current.end } else { first.start };
+        parser.grammar.push(GrammarIssue { start: position, code: 1092 });
+    }
     if !parse_declaration_type_parameters(parser, source, declaration) { return false; }
     if !spells(source, parser.current, "(") {
         syntax_error(parser, parser.current.start, "TS1005: '(' expected.");
@@ -4891,8 +4950,6 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     advance(parser, source);
     declaration.parameter_start = parser.parameters.len;
     declaration.local_start = parser.locals.len;
-    let constructor = declaration.class_member && !declaration.static_member &&
-                      declaration.accessor == 0 && spells(source, declaration.name, "constructor");
     parser.new_target_allowed = !declaration.class_member || constructor;
     var rest_comma = -1;
     var order = ParameterListGrammar {};
@@ -5015,12 +5072,19 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     check_parameter_names(parser, source, declaration.parameter_start, declaration.parameter_end);
     let close = advance(parser, source);
     declaration.type_start = parser.type_members.len;
+    if declaration.accessor != 0 {
+        check_accessor_parameters(parser, source, declaration, spells(source, parser.current, ":"),
+                                  order.failed || invalid_modifier);
+    }
     if spells(source, parser.current, ":") {
         advance(parser, source);
-        if constructor { parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1093 }); }
+        if constructor && !generic_constructor { parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1093 }); }
         if !parse_return_type(parser, source) { return false; }
     }
     declaration.type_end = if constructor { declaration.type_start } else { parser.type_members.len };
+    if declaration.accessor != 0 && invalid_modifier && !spells(source, parser.current, "{") {
+        declaration.ambient = true;
+    }
     if (object_method || declaration.accessor != 0) && !declaration.ambient && declaration.abstract_start < 0 &&
        !optional_method && (spells(source, parser.current, "}") || spells(source, parser.current, ";") ||
                             (object_method && spells(source, parser.current, ","))) {
@@ -5085,6 +5149,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         parser.grammar.push(GrammarIssue { start: rest_comma, code: 1013 });
     }
     declaration.body = parse_function_body(parser, source, declaration.class_member && !object_method);
+    if declaration.accessor == 's' { check_setter_returns(parser, declaration.body); }
     if declaration.body >= 0 && declaration.accessor == 'g' && !declaration.ambient &&
        parser.statements[declaration.body].child < 0 {
         parser.grammar.push(GrammarIssue { start: declaration.name.start, code: 2378 });
@@ -5346,6 +5411,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         var const_member = false;
         var async_start = -1;
         var accessibility = -1;
+        var method_modifier = -1;
+        var constructor_modifier = -1;
+        let modifier_issues = parser.grammar.len;
         while (class_modifier(source, name) || spells(source, name, "accessor") || spells(source, name, "const") ||
                spells(source, name, "declare") || spells(source, name, "export")) &&
               (parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String ||
@@ -5357,14 +5425,22 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             if static_member && spells(source, name, "static") {
                 parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
             }
-            if static_member && (spells(source, name, "public") || spells(source, name, "private") ||
-                                 spells(source, name, "protected")) {
-                parser.grammar.push(GrammarIssue { start: name.start, code: 1029 });
-            }
             if spells(source, name, "export") { parser.grammar.push(GrammarIssue { start: name.start, code: 1031 }); }
             if spells(source, name, "public") || spells(source, name, "protected") || spells(source, name, "private") {
+                if parser.grammar.len == modifier_issues && (accessibility >= 0 || static_member) {
+                    parser.grammar.push(GrammarIssue { start: name.start, code: if accessibility >= 0 { 1028 } else { 1029 } });
+                }
                 accessibility = name.start;
             }
+            if spells(source, name, "readonly") || spells(source, name, "accessor") {
+                if parser.grammar.len == modifier_issues && ((readonly_member && spells(source, name, "readonly")) ||
+                   (auto_accessor && spells(source, name, "accessor"))) {
+                    parser.grammar.push(GrammarIssue { start: name.start, code: 1030 });
+                }
+                method_modifier = name.start;
+            }
+            if constructor_modifier < 0 && (spells(source, name, "static") || spells(source, name, "override") ||
+               spells(source, name, "async")) { constructor_modifier = name.start; }
             const_member = const_member || spells(source, name, "const");
             static_member = static_member || spells(source, name, "static");
             override_member = override_member || spells(source, name, "override");
@@ -5406,6 +5482,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         }
         if name.kind == TokenKind.Identifier && source[name.start] == '#' {
             if accessibility >= 0 { parser.grammar.push(GrammarIssue { start: accessibility, code: 18010 }); }
+            else if abstract_start >= 0 { parser.grammar.push(GrammarIssue { start: abstract_start, code: 18019 }); }
             if spells(source, name, "#constructor") { parser.grammar.push(GrammarIssue { start: name.start, code: 18012 }); }
         }
         var computed_key = -1;
@@ -5459,16 +5536,42 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         if static_block {
             if !parse_class_static_block(parser, source, member) { return false; }
         } else {
+            let constructor_name = spells(source, name, "constructor");
+            if constructor_name && accessor == 0 && !generator && !spells(source, parser.current, "(") &&
+               !spells(source, parser.current, "<") {
+                recover_syntax(parser, "TS1005: '(' expected.");
+            }
             let optional = !parser.current.line_break && spells(source, parser.current, "?");
             if ambient_syntax { parser.type_members[marker].optional = optional; }
             if optional { advance(parser, source); }
             if spells(source, parser.current, "(") || spells(source, parser.current, "<") {
+                let constructor = constructor_name || (name.kind == TokenKind.String &&
+                                  object_member_name(source, name) == "constructor");
                 if declare_member {
                     parser.grammar.push(GrammarIssue { start: declare_start, code: 1031 });
-                    if spells(source, name, "constructor") { member.ambient = declaration.ambient; }
+                    if constructor || accessor != 0 { member.ambient = declaration.ambient; }
+                } else if parser.grammar.len == modifier_issues {
+                    if method_modifier >= 0 {
+                        parser.grammar.push(GrammarIssue { start: method_modifier, code: if readonly_member { 1024 } else { 1275 } });
+                    } else if constructor && accessor == 0 && !generator {
+                        if constructor_modifier >= 0 {
+                            parser.grammar.push(GrammarIssue { start: constructor_modifier, code: 1089 });
+                            member.override_member = false;
+                        }
+                    }
                 }
-                if !parse_function(parser, source, member, optional) { return false; }
+                let invalid_modifier = parser.grammar.len > modifier_issues;
+                if constructor_name && (accessor != 0 || generator) {
+                    parser.grammar.push(GrammarIssue { start: name.start, code: if generator { 1368 } else { 1341 } });
+                }
+                if !parse_function(parser, source, member, optional, false, invalid_modifier) { return false; }
             } else {
+                if name.kind == TokenKind.String && object_member_name(source, name) == "constructor" {
+                    parser.grammar.push(GrammarIssue { start: name.start, code: 18006 });
+                }
+                if name.kind == TokenKind.Identifier && source[name.start] == '#' && declare_member && accessibility < 0 {
+                    parser.grammar.push(GrammarIssue { start: declare_start, code: 18019 });
+                }
                 if generator {
                     syntax_error(parser, parser.current.start, "TS1005: '(' expected.");
                     return false;

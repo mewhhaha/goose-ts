@@ -500,6 +500,26 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             message.text.append(source[modifier.start..modifier.end]);
             message.text.append("' modifier cannot appear on a module or namespace element.\n");
         },
+        1024 => { message.text.append("TS1024: 'readonly' modifier can only appear on a property declaration or index signature.\n"); },
+        1028 => { message.text.append("TS1028: Accessibility modifier already seen.\n"); },
+        1049 => { message.text.append("TS1049: A 'set' accessor must have exactly one parameter.\n"); },
+        1051 => { message.text.append("TS1051: A 'set' accessor cannot have an optional parameter.\n"); },
+        1052 => { message.text.append("TS1052: A 'set' accessor parameter cannot have an initializer.\n"); },
+        1053 => { message.text.append("TS1053: A 'set' accessor cannot have rest parameter.\n"); },
+        1054 => { message.text.append("TS1054: A 'get' accessor cannot have parameters.\n"); },
+        1089 => {
+            message.text.append("TS1089: '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' modifier cannot appear on a constructor declaration.\n");
+        },
+        1092 => { message.text.append("TS1092: Type parameters cannot appear on a constructor declaration.\n"); },
+        1094 => { message.text.append("TS1094: An accessor cannot have type parameters.\n"); },
+        1095 => { message.text.append("TS1095: A 'set' accessor cannot have a return type annotation.\n"); },
+        1341 => { message.text.append("TS1341: Class constructor may not be an accessor.\n"); },
+        1368 => { message.text.append("TS1368: Class constructor may not be a generator.\n"); },
+        2408 => { message.text.append("TS2408: Setters cannot return a value.\n"); },
+        2784 => { message.text.append("TS2784: 'get' and 'set' accessors cannot declare 'this' parameters.\n"); },
+        18006 => { message.text.append("TS18006: Classes may not have a field named 'constructor'.\n"); },
         1093 => { message.text.append("TS1093: Type annotation cannot appear on a constructor declaration.\n"); },
         1101 => { message.text.append("TS1101: 'with' statements are not allowed in strict mode.\n"); },
         2410 => { message.text.append("TS2410: The 'with' statement is not supported. All symbols in a 'with' block will have type 'any'.\n"); },
@@ -570,6 +590,11 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         },
         1308 => { message.text.append("TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.\n"); },
         2524 => { message.text.append("TS2524: 'await' expressions cannot be used in a parameter initializer.\n"); },
+        18019 => {
+            message.text.append("TS18019: '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' modifier cannot be used with a private identifier.\n");
+        },
         18010 => { message.text.append("TS18010: An accessibility modifier cannot be used with a private identifier.\n"); },
         18012 => { message.text.append("TS18012: '#constructor' is a reserved word.\n"); },
         18016 => { message.text.append("TS18016: Private identifiers are not allowed outside class bodies.\n"); },

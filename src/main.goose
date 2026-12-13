@@ -23928,6 +23928,13 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         }
         if member.left >= 0 {
             let value .= expressions[member.left];
+            if report && checker.no_implicit_any && expression.kind == ExpressionKind.Object &&
+               value.kind == ExpressionKind.ObjectMethod && member.alternate < 0 {
+                let method .= checker.local_classes[value.alternate];
+                if method.accessor == 's' && !method.ambient {
+                    check_object_setter(checker, source, path, expression.left, method);
+                }
+            }
             if value.kind == ExpressionKind.BindingDefault {
                 if report {
                     let equals = scan(source, value.token.end);
@@ -32228,6 +32235,41 @@ fn accessor_name(checker: Checker&, source: const u8[:], member: const Declarati
     return "";
 }
 
+fn setter_parameter(source: const u8[:], parameters: const Parameter[:], setter: const Declaration&) -> i64 {
+    let first = setter.parameter_start;
+    if first + 1 < setter.parameter_end && spells(source, parameters[first].name, "this") { return first + 1; }
+    return first;
+}
+
+fn check_object_setter(checker: Checker&, source: const u8[:], path: const u8[:], first: i64,
+                       setter: const Declaration&) {
+    let slot = setter_parameter(source, checker.parameters, setter);
+    if slot < setter.parameter_end && checker.parameters[slot].type_start < checker.parameters[slot].type_end &&
+       slot + 1 == setter.parameter_end { return; }
+    let name = object_member_name(source, setter.name);
+    let expressions = checker.expressions;
+    var at = first;
+    while at >= 0 {
+        let field .= expressions[at];
+        at = field.right;
+        if field.alternate < 0 && field.left >= 0 && expressions[field.left].kind == ExpressionKind.ObjectMethod &&
+           checker.local_classes[expressions[field.left].alternate].accessor == 'g' &&
+           object_member_name(source, field.token) == name { return; }
+    }
+    if slot >= setter.parameter_end || checker.parameters[slot].type_start == checker.parameters[slot].type_end {
+        seek_diagnostic(checker, source, setter.name.start);
+        report_unannotated_setter(checker.diagnostics, path, checker.position, name);
+        checker.failed = true;
+    }
+    for &parameter in checker.parameters[slot..setter.parameter_end] {
+        if parameter.type_start < parameter.type_end || parameter.default_value >= 0 || parameter.binding >= 0 { continue; }
+        seek_diagnostic(checker, source, if parameter.rest { parameter.rest_start } else { parameter.name.start });
+        report_implicit_any_parameter(checker.diagnostics, path, checker.position,
+                                      source[parameter.name.start..parameter.name.end], parameter.rest);
+        checker.failed = true;
+    }
+}
+
 fn setter_getter(checker: Checker&, source: const u8[:], parent: i64, setter: const Declaration&) -> i64 {
     if parent < 0 { return -1; }
     let name = accessor_name(checker, source, setter);
@@ -32284,7 +32326,7 @@ fn check_abstract_class_member(checker: Checker&, source: const u8[:], path: con
                                             if constructor { "constructor" } else { incompatible }, member.function_declaration);
             checker.failed = true;
         }
-        if member.body >= 0 || member.initializer >= 0 {
+        if !constructor && (member.body >= 0 || member.initializer >= 0) {
             seek_diagnostic(checker, source, member.name.start);
             report_abstract_member_body(checker.diagnostics, path, checker.position, name, member.function_declaration);
             checker.failed = true;
@@ -55594,13 +55636,30 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_declared_export(checker, source, input_path, declaration.name);
         }
         if declaration.function_declaration {
-            if checker.no_implicit_any && declaration.ambient && declaration.type_start == declaration.type_end &&
+            if checker.no_implicit_any && declaration.ambient && declaration.body < 0 && declaration.type_start == declaration.type_end &&
                (!declaration.class_member || (declaration.accessor == 0 && declaration.abstract_start < 0 &&
                 (declaration.static_member || !spells(source, declaration.name, "constructor")))) {
                 let name = declaration.name;
                 seek_diagnostic(checker, source, name.start);
                 report_implicit_any_return(checker.diagnostics, input_path, checker.position, source[name.start..name.end]);
                 checker.failed = true;
+            }
+            var setter_value = -1;
+            var paired_setter = false;
+            if checker.no_implicit_any && declaration.accessor == 's' {
+                setter_value = setter_parameter(source, parameters, declaration);
+                if setter_value >= declaration.parameter_end || parameters[setter_value].type_start == parameters[setter_value].type_end {
+                    let getter = setter_getter(checker, source, current_class, declaration);
+                    let private = declaration.ambient && private_binding(source, declaration.statement_start, declaration.name);
+                    paired_setter = private || getter >= 0;
+                    if !private && (getter < 0 || (declarations[getter].ambient &&
+                       declarations[getter].type_start == declarations[getter].type_end)) {
+                        seek_diagnostic(checker, source, declaration.name.start);
+                        report_unannotated_setter(checker.diagnostics, input_path, checker.position,
+                                                  accessor_name(checker, source, declaration));
+                        checker.failed = true;
+                    }
+                }
             }
             for parameter_index in declaration.parameter_start..declaration.parameter_end {
                 let parameter = parameters[parameter_index];
@@ -55656,18 +55715,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                                actual, IterationKind.DefaultParameter, parameter.binding);
                     }
                 } else if checker.no_implicit_any && parameter.type_start == parameter.type_end {
-                    if declaration.accessor == 's' && parameter_index == declaration.parameter_end - 1 {
-                        if declaration.ambient && private_binding(source, declaration.statement_start, declaration.name) { continue; }
-                        let getter = setter_getter(checker, source, current_class, declaration);
-                        if getter < 0 || (declarations[getter].ambient &&
-                           declarations[getter].type_start == declarations[getter].type_end) {
-                            seek_diagnostic(checker, source, declaration.name.start);
-                            report_unannotated_setter(checker.diagnostics, input_path, checker.position,
-                                                      accessor_name(checker, source, declaration));
-                            checker.failed = true;
-                        }
-                        if getter >= 0 { continue; }
-                    }
+                    if paired_setter && parameter_index == setter_value { continue; }
                     if parameter.binding >= 0 {
                         if declaration.body < 0 && all_unused_renames(source, expressions, parameter.binding, members) { continue; }
                         check_implicit_binding_elements(checker, source, input_path, expressions, parameter.binding);

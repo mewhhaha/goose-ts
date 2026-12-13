@@ -3853,6 +3853,45 @@ for (;;) let d = 4;
     "missing_function_close": strict_project("function f() { const n = 1;\n"),
     "missing_condition_close": strict_project("class C { f() { if (x.y\n} }\n"),
     "unfinished_if_condition": strict_project("if (x\n"),
+    "accessor_parameter_grammar": strict_project("""\
+class Access {
+    get first(n: number) {}
+    set second() {}
+    set third(x: number, y: number) {}
+    set fourth(x?: number) {}
+    set fifth(...args: string[]) {}
+    set sixth(x = 1) {}
+    set seventh(x: string): void {}
+    get eighth<T>(): T { throw 1; }
+    set ninth(this: Access, value: string) { if (value) return value; }
+    set valid(value: number) {
+        const nested = () => { return value; };
+        nested();
+        return;
+    }
+}
+const obj = {
+    get title() { return ""; },
+    set title(next) {},
+    set invalid(value) {},
+    set id(n: number) { return n; },
+};
+"""),
+    "class_member_modifier_grammar": strict_project("""\
+class First { public private constructor() {} }
+class Second { static constructor<T>(input: T) {} }
+class Third { constructor< >() {} }
+class Fourth { get constructor() { return 1; } }
+abstract class Fifth { abstract constructor() {} }
+abstract class Sixth {
+    abstract #field: number;
+    declare #other: string;
+    readonly get name() { return ""; }
+    public public get id() {}
+    declare get count() {}
+}
+"""),
+    "constructor_field_grammar": strict_project("class C { public constructor; }\n"),
     "incomplete_accessor_signatures": strict_project("""\
 const a = { get item() };
 const b = { set value(x) };
