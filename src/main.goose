@@ -39865,7 +39865,8 @@ fn check_export_list(checker: Checker&, source: const u8[:], path: const u8[:],
         if !emit {
             check_export_specifier(checker, source, path, specifier,
                                    local_member.has_value, local_member.has_type, "",
-                                   local_member.has_value || local_member.has_type || imported != null);
+                                   local_member.has_value || local_member.has_type || imported != null ||
+                                   contains(checker.namespace_declarations, name));
             if !specifier.type_only && runtime_value && imported != null {
                 imported.used = true;
             }
@@ -40479,18 +40480,31 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
                 let modifier = parser.current;
                 let next = scan(source, modifier.end);
                 if spells(source, next, source[modifier.start..modifier.end]) && !scan_spells(source, next.end, "=") {
-                    parser.grammar.push(GrammarIssue { start: next.start, code: 1030 });
+                    let following = scan(source, next.end);
+                    if spells(source, next, "export") && (ambient_export_list_follows(following, source) || spells(source, following, "*")) {
+                        parser.grammar.push(GrammarIssue { start: modifier.start, code: 1193 });
+                    } else {
+                        parser.grammar.push(GrammarIssue { start: next.start, code: 1030 });
+                    }
                     advance(parser, source);
                     continue;
                 }
             }
             let start = parser.current;
             var keyword = start;
-            let exported = spells(source, keyword, "export");
+            var exported = spells(source, keyword, "export");
             if exported { keyword = scan(source, keyword.end); }
             let declared = spells(source, keyword, "declare");
             let modifier = keyword;
             if declared { keyword = scan(source, keyword.end); }
+            if declared && spells(source, keyword, "export") {
+                let next = scan(source, keyword.end);
+                if spells(source, next, "namespace") || (spells(source, next, "module") && scan(source, next.end).kind == TokenKind.Identifier) {
+                    parser.grammar.push(GrammarIssue { start: keyword.start, first_name: modifier.start, code: if exported { 1030 } else { 1029 } });
+                    keyword = next;
+                    exported = true;
+                }
+            }
             let global = spells(source, keyword, "global") && scan_spells(source, keyword.end, "{");
             if global && exported { parser.grammar.push(GrammarIssue { start: start.start, code: 2668 }); }
             if global && !parser.global_augmentation && namespace_index < 0 && (declared || parser.declaration_file) {
@@ -40506,9 +40520,6 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
                 continue;
             }
             if global || spells(source, keyword, "namespace") || spells(source, keyword, "module") {
-                if global && declared && parser.ambient_namespace {
-                    parser.grammar.push(GrammarIssue { start: modifier.start, code: 1038 });
-                }
                 var name = if global { keyword } else { scan(source, keyword.end) };
                 if spells(source, name, "{") {
                     parser.recovered.push(ParseIssue { start: name.start, message: "TS1437: Namespace must be given a name." });
@@ -40522,6 +40533,9 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
                 }
                 if end_name.kind == TokenKind.Identifier && spells(source, opening, "{") &&
                    (global || (!name.line_break && !spells(source, name, "in") && !spells(source, name, "instanceof"))) {
+                    if declared && (parser.ambient_namespace || parser.global_augmentation) {
+                        parser.grammar.push(GrammarIssue { start: modifier.start, code: 1038 });
+                    }
                     // Only the first segment is a binding. Later segments
                     // accept any IdentifierName, including reserved words.
                     if reserved_binding_name(source, name) {
@@ -55166,6 +55180,11 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
                                                   declaration.type_start + 1, declaration.type_end);
             if enum_member.found { return; }
         }
+        if declaration.exported && !declaration.ambient && !declaration.type_only_reference &&
+           !contains(checker.symbols, name) && !resolves_type_identifier(checker, source, root) {
+            seek_diagnostic(checker, source, root.start);
+            report_unknown_name(checker.diagnostics, path, checker.position, name);
+        }
         check_namespace_root(checker, source, path, root, declaration.type_start + 1, declaration.type_end);
     } else if declaration.type_start + 1 < declaration.type_end && (imported == null || !imported.unresolved) {
         var scope: u8[>..] = [];
@@ -55177,6 +55196,13 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
             prefix.type_end = index + 1;
             let _, found = qualified_import_member(checker, source, prefix);
             if !found {
+                if imported == null && declaration.exported && !declaration.ambient && !declaration.type_only_reference {
+                    let space = lexical_namespace_member(checker, source, name, false, true);
+                    if space >= 0 && !instantiated_namespace(checker, source, space) && !contains(checker.symbols, name) {
+                        seek_diagnostic(checker, source, root.start);
+                        report_namespace_as_value(checker.diagnostics, path, checker.position, name);
+                    }
+                }
                 seek_diagnostic(checker, source, member.start);
                 report_missing_namespace_member(checker.diagnostics, path, checker.position, scope,
                                                 source[member.start..member.end]);
@@ -58333,7 +58359,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             continue;
         }
-        if declaration.ambient_module && declaration.ambient && is_module && declaration.namespace_owner < 0 && parsed.check_diagnostics {
+        if declaration.ambient_module && declaration.ambient && is_module && declaration.namespace_owner < 0 &&
+           !declaration.global_augmentation && parsed.check_diagnostics {
             check_module_augmentation(program, resolver, checker, source, input_path, declaration.name);
         }
         if declaration.overload_signature {
@@ -58408,7 +58435,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     if binding != null && binding.duplicate { export_error(checker, source, input_path, local.start, name, 2300); }
                 }
             }
-            if declaration.import_equals && assignment_esm && !declaration.type_only_reference && !declaration_file {
+            if declaration.import_equals && assignment_esm && !declaration.type_only_reference && !declaration.ambient {
                 seek_diagnostic(checker, source, declaration.statement_start);
                 report_module_assignment(checker.diagnostics, input_path, checker.position, true);
                 checker.failed = true;

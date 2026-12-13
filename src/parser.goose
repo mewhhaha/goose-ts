@@ -6689,12 +6689,34 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         if decorators != -2 && spells(source, parser.current, "@") {
             decorators = parse_decorators(parser, source, decorators);
         }
-        let explicit_declare = spells(source, parser.current, "declare");
+        let modifier = parser.current;
+        let explicit_declare = spells(source, modifier, "declare");
         if explicit_declare { advance(parser, source); }
-        if (explicit_declare || parser.list_exported) && spells(source, parser.current, "export") && scan_spells(source, parser.current.end, "=") {
-            parser.grammar.push(GrammarIssue { start: first.start, code: 1120 });
-            advance(parser, source);
+        if (explicit_declare || parser.list_exported) && spells(source, parser.current, "export") {
+            let misplaced = advance(parser, source);
+            if spells(source, parser.current, "=") {
+                parser.grammar.push(GrammarIssue { start: first.start, code: 1120 });
+            } else if ambient_export_list_follows(parser.current, source) || spells(source, parser.current, "*") {
+                parser.grammar.push(GrammarIssue { start: first.start, code: 1193 });
+            } else if !parser.list_exported {
+                parser.grammar.push(GrammarIssue { start: misplaced.start, first_name: modifier.start, code: 1029 });
+            } else {
+                parser.grammar.push(GrammarIssue { start: misplaced.start, code: 1030 });
+            }
             parser.list_exported = true;
+            if spells(source, parser.current, "export") { advance(parser, source); }
+        } else if explicit_declare && (parser.ambient_namespace || parser.global_augmentation) {
+            parser.grammar.push(GrammarIssue { start: modifier.start, code: 1038 });
+        } else if explicit_declare && spells(source, parser.current, "import") {
+            parser.grammar.push(GrammarIssue { start: modifier.start, code: 1079 });
+        } else if explicit_declare && spells(source, parser.current, "default") {
+            if parser.list_exported {
+                parser.recovered.push(ParseIssue { start: first.start, message: "TS1128: Declaration or statement expected." });
+            }
+            recover_syntax(parser, "TS1005: 'export' expected.");
+            parser.list_exported = true;
+        } else if explicit_declare && spells(source, parser.current, "async") {
+            parser.grammar.push(GrammarIssue { start: parser.current.start, first_name: parser.current.start, code: 1040 });
         }
         parser.list_ambient = explicit_declare || parser.declaration_file || parser.global_augmentation || parser.ambient_namespace;
         parser.list_resource = if decorated_pattern { ResourceKind.Sync } else { resource_declaration_kind(source, parser.current) };
@@ -6837,14 +6859,10 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         }
     } else if spells(source, keyword, "module") && name.kind == TokenKind.String {
         if declaration.exported { parser.grammar.push(GrammarIssue { start: statement_start, code: 2668 }); }
-        let modifier = if declaration.exported { scan(source, first.end) } else { first };
-        if parser.ambient_namespace && spells(source, modifier, "declare") {
-            parser.grammar.push(GrammarIssue { start: modifier.start, code: 1038 });
-        }
         if !declaration.ambient {
             parser.grammar.push(GrammarIssue { start: name.start, code: 1035 });
         }
-        if parser.namespace_body { parser.grammar.push(GrammarIssue { start: name.start, code: 2435 }); }
+        if parser.namespace_body || parser.global_augmentation { parser.grammar.push(GrammarIssue { start: name.start, code: 2435 }); }
         declaration.ambient_module = true;
         if spells(source, parser.current, "{") {
             declaration.ambient_module_body = true;
@@ -7098,7 +7116,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                 if !parse_qualified_reference(parser, source) { return declaration, false; }
                 declaration.type_end = parser.type_members.len;
             }
-        } else if declaration.exported {
+        } else if declaration.exported && !declaration.ambient {
             return declaration, false;
         } else if name.kind != TokenKind.String {
             let type_only = spells(source, name, "type") && !spells(source, parser.current, "from") &&

@@ -2868,6 +2868,32 @@ const c = { [`x`]: 1 };
     "missing_export_modifier": strict_project("default function () {}\n"),
     "invalid_enum_members": strict_project("enum E { , first,, second third }\n"),
     "invalid_export_assignment_modifiers": strict_project("var x; export declare export = x;\n"),
+    "invalid_declare_import_modifiers": strict_project("""\
+namespace Source { interface Hidden {} export interface Visible {} }
+declare export import Hidden = Source.Hidden;
+export declare import Visible = Source.Visible;
+declare import Other = Source.Unknown;
+export import Missing = Source.Unknown;
+export import Absent = NotDeclared.Item;
+export { Source };
+"""),
+    "invalid_declare_order": strict_project("""\
+declare export class C {}
+declare export namespace Nested {}
+declare async function f() {}
+declare export { C as Other };
+"""),
+    "nested_ambient_modifiers": strict_project("""\
+namespace Wrapper {
+    declare namespace Nested {
+        export declare function f(): void;
+        declare namespace Child {}
+        declare class Item {}
+    }
+}
+export {};
+declare global { declare interface GlobalItem {} }
+"""),
     "invalid_nested_augmentation": strict_project("""\
 namespace Outer { declare global { interface X {} } }
 declare namespace Ambient { declare global { interface Y {} } }
