@@ -96,16 +96,31 @@ fn append_type(message: Diagnostics&, types: u8, boolean_label: const u8[:] = ""
     }
 }
 
+fn append_source_type(message: Diagnostics&, actual: u8, literal: const u8[:], fallback: u8,
+                      boolean_label: const u8[:] = "") {
+    if literal.len == 0 { append_type(message, actual, boolean_label); return; }
+    if fallback == TYPE_UNKNOWN { message.text.append(literal); return; }
+    // Broad primitive types precede fresh literals, then boolean and nullish constituents.
+    let before = actual & ~(fallback | TYPE_BOOLEAN | TYPE_NULLISH);
+    let after = actual & ~fallback & (TYPE_BOOLEAN | TYPE_NULLISH);
+    if before != 0 { append_type(message, before); message.text.append(" | "); }
+    message.text.append(literal);
+    if after != 0 { message.text.append(" | "); append_type(message, after); }
+}
+
 fn append_union_mismatch(message: Diagnostics&, actual: u8, expected: u8, distinct_literals: bool = false,
-                         named_target: const u8[:] = "", indent: const u8[:] = "") {
+                         named_target: const u8[:] = "", indent: const u8[:] = "",
+                         fallback: u8 = TYPE_UNKNOWN, literal: const u8[:] = "") {
     if distinct_literals || (actual & (actual - 1)) != 0 {
-        let members: u8[8] = [TYPE_UNDEFINED, TYPE_NULL, TYPE_VOID, TYPE_STRING,
-                                TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN, TYPE_NEVER];
+        let members: u8[9] = [TYPE_UNDEFINED, TYPE_NULL, TYPE_VOID, TYPE_STRING & ~fallback,
+                               TYPE_NUMBER & ~fallback, TYPE_BIGINT & ~fallback, fallback, TYPE_BOOLEAN, TYPE_NEVER];
         for member in members {
             if (actual & member) != 0 && !assignable(member, expected) {
                 message.text.append(indent);
                 message.text.append("  Type '");
-                append_type(message, member);
+                if member == fallback && (expected & (TYPE_NULLISH | TYPE_NEVER)) != 0 {
+                    message.text.append(literal);
+                } else { append_type(message, member); }
                 message.text.append("' is not assignable to type '");
                 if named_target.len > 0 { message.text.append(named_target); }
                 else if (member & TYPE_NULLISH) == 0 && (expected & ~TYPE_NULLISH) != 0 {
@@ -120,14 +135,14 @@ fn append_union_mismatch(message: Diagnostics&, actual: u8, expected: u8, distin
 
 fn report_type_mismatch(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                         actual: u8, expected: u8, distinct_literals: bool = false, boolean_label: const u8[:] = "",
-                        literal: const u8[:] = "") {
+                        literal: const u8[:] = "", fallback: u8 = TYPE_UNKNOWN) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2322: Type '");
-    if literal.len > 0 { message.text.append(literal); } else { append_type(message, actual, boolean_label); }
+    append_source_type(message, actual, literal, fallback, boolean_label);
     message.text.append("' is not assignable to type '");
     append_type(message, argument_target(actual, expected));
     message.text.append("'.\n");
-    append_union_mismatch(message, actual, expected, distinct_literals);
+    append_union_mismatch(message, actual, expected, distinct_literals, "", "", fallback, literal);
 }
 
 fn report_exact_optional_write(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
@@ -1665,7 +1680,7 @@ fn report_circular_value(message: Diagnostics&, path: const u8[:], position: Dia
 }
 
 fn report_enum_error(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                     code: i64, types: u8 = TYPE_UNKNOWN, display: const u8[:] = "") {
+                     code: i64, types: u8 = TYPE_UNKNOWN, display: const u8[:] = "", fallback: u8 = TYPE_UNKNOWN) {
     append_diagnostic_position(message, path, position);
     if code == 1061 { message.text.append("TS1061: Enum member must have initializer.\n"); }
     else if code == 1066 { message.text.append("TS1066: In ambient enum declarations member initializer must be constant expression.\n"); }
@@ -1680,10 +1695,9 @@ fn report_enum_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     else if code == 2651 { message.text.append("TS2651: A member initializer in a enum declaration cannot reference members declared after it, including members defined in other enums.\n"); }
     else {
         message.text.append("TS18033: Type '");
-        if display.len > 0 { message.text.append(display); }
-        else { append_type(message, types); }
+        append_source_type(message, types, display, fallback);
         message.text.append("' is not assignable to type 'number' as required for computed enum member values.\n");
-        if types != TYPE_UNKNOWN { append_union_mismatch(message, types, TYPE_NUMBER); }
+        if types != TYPE_UNKNOWN { append_union_mismatch(message, types, TYPE_NUMBER, false, "", "", fallback, display); }
     }
 }
 
@@ -1919,14 +1933,15 @@ fn argument_target(actual: u8, expected: u8) -> u8 {
 }
 
 fn report_argument_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                        actual: u8, expected: u8, literal: const u8[:] = "", preserve_nullish: bool = false) {
+                        actual: u8, expected: u8, literal: const u8[:] = "", preserve_nullish: bool = false,
+                        fallback: u8 = TYPE_UNKNOWN) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2345: Argument of type '");
-    if literal.len > 0 { message.text.append(literal); } else { append_type(message, actual); }
+    append_source_type(message, actual, literal, fallback);
     message.text.append("' is not assignable to parameter of type '");
     append_type(message, if preserve_nullish { expected } else { argument_target(actual, expected) });
     message.text.append("'.\n");
-    append_union_mismatch(message, actual, expected);
+    append_union_mismatch(message, actual, expected, false, "", "", fallback, literal);
 }
 
 fn report_not_callable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, actual: u8, getter: bool = false) {

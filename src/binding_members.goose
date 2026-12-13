@@ -37,7 +37,7 @@ fn missing_binding_member(checker: Checker&, source: const u8[:], path: const u8
 
 fn primitive_binding_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token, primitive: u8) {
     let name = object_member_name(source, token);
-    if primitive == TYPE_NULL || primitive == TYPE_UNDEFINED {
+    if primitive == TYPE_NULL || primitive == TYPE_UNDEFINED || primitive == TYPE_VOID {
         missing_binding_member(checker, source, path, token, primitive_name(primitive));
         return;
     }
@@ -169,28 +169,38 @@ fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
     }
 }
 
+fn check_empty_binding(checker: Checker&, source: const u8[:], path: const u8[:],
+                       offset: i64, types: u8, unknown: bool) {
+    let nullish = if types == TYPE_VOID { TYPE_UNDEFINED } else { types & TYPE_NULLISH };
+    if checker.strict_null_checks && nullish != 0 && types != TYPE_ALL {
+        seek_diagnostic(checker, source, offset);
+        report_nullish_object(checker.diagnostics, path, checker.position, nullish);
+        checker.failed = true;
+    } else if unknown {
+        seek_diagnostic(checker, source, offset);
+        report_unknown_receiver(checker.diagnostics, path, checker.position);
+        checker.failed = true;
+    }
+}
+
 fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              pattern: i64, input: i64, context: Span) {
     let expressions = checker.expressions;
-    if pattern >= 0 && expressions[pattern].kind == ExpressionKind.Array {
-        check_tuple_pattern(checker, source, path, owner, pattern, input, context, true);
-        return;
-    }
-    if pattern < 0 || expressions[pattern].kind != ExpressionKind.Object { return; }
+    if pattern < 0 { return; }
+    let array = expressions[pattern].kind == ExpressionKind.Array;
+    if !array && expressions[pattern].kind != ExpressionKind.Object { return; }
     // An empty binding still requires an object-coercible initializer.
     if expressions[pattern].left < 0 && input >= 0 {
         if binding_input_is_any(checker, source, owner, input) { return; }
         let types = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
-        let nullish = types & TYPE_NULLISH;
-        if checker.strict_null_checks && nullish != 0 && types != TYPE_ALL {
-            seek_diagnostic(checker, source, expressions[pattern].token.start);
-            report_nullish_object(checker.diagnostics, path, checker.position, nullish);
-            checker.failed = true;
-        } else if expression_has_unknown_type(checker, source, checker.declarations, expressions, owner, input) {
-            seek_diagnostic(checker, source, expressions[pattern].token.start);
-            report_unknown_receiver(checker.diagnostics, path, checker.position);
-            checker.failed = true;
-        }
+        let unknown = expression_has_unknown_type(checker, source, checker.declarations, expressions, owner, input) ||
+                      unknown_binding_type(checker, source, checker.declarations, expressions,
+                                           owner, ungroup(expressions, input)) == UnknownBindingType.Unknown;
+        check_empty_binding(checker, source, path, expressions[pattern].token.start, types, unknown);
+        return;
+    }
+    if array {
+        check_tuple_pattern(checker, source, path, owner, pattern, input, context, true);
         return;
     }
     var part = expressions[pattern].left;

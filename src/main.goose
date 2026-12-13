@@ -1880,6 +1880,7 @@ root struct Checker {
     write_target: i64 = -1,
     accessor_write_target: i64 = -1,
     read_bindings: HashTable<i64, bool>&,
+    binding_literals: HashTable<i64, Token>&,
     commonjs_source: bool = false,
     class_members: ClassPropertyName[>..<] = [],
     class_member_lists: HashTable<i64, ClassMemberList>&,
@@ -2732,13 +2733,43 @@ fn overload_literal_input(checker: Checker&, source: const u8[:], owner: i64, va
     return index;
 }
 
+fn binding_literal_display(checker: Checker&, source: const u8[:], owner: i64, value: i64,
+                           actual: u8, expected: u8, display: Diagnostics&) -> u8 {
+    if value < 0 || checker.binding_literals.count == 0 { return TYPE_UNKNOWN; }
+    let input = ungroup(checker.expressions, value);
+    let node .= checker.expressions[input];
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return TYPE_UNKNOWN; }
+    let name = source[node.token.start..node.token.end];
+    let local = local_reference(checker, input);
+    var offset = -1;
+    if local >= 0 { offset = checker.locals[local].name.start; }
+    else {
+        let symbol = get(checker.symbols, name);
+        if symbol == null || !checker.declarations[symbol].binding_leaf ||
+           arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 ||
+           find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return TYPE_UNKNOWN; }
+        offset = checker.declarations[symbol].name.start;
+    }
+    let fallback = get(checker.binding_literals, offset);
+    if fallback == null { return TYPE_UNKNOWN; }
+    let kind = literal_type(source, fallback);
+    if (actual & kind) == 0 || ((actual & ~TYPE_BOOLEAN) == kind && expected == TYPE_BOOLEAN) ||
+       (actual == kind && (expected & (TYPE_NEVER | TYPE_NULLISH)) == 0) { return TYPE_UNKNOWN; }
+    append_numeric_or_literal(source, fallback, false, display);
+    return if display.text.len > 0 { kind } else { TYPE_UNKNOWN };
+}
+
 fn argument_literal_display(checker: Checker&, source: const u8[:], owner: i64, value: i64,
-                            actual: u8, expected: u8, display: Diagnostics&) {
+                            actual: u8, expected: u8, display: Diagnostics&) -> u8 {
+    let fallback = binding_literal_display(checker, source, owner, value, actual, expected, display);
+    if fallback != TYPE_UNKNOWN { return fallback; }
     // Keep literals for unit types and unions containing unit types.
     // Boolean itself widens, but contributes true and false to a union.
     let target = argument_target(actual, expected);
-    if value < 0 || target == TYPE_BOOLEAN || (target & (TYPE_NULLISH | TYPE_BOOLEAN | TYPE_NEVER)) == 0 { return; }
-    append_argument_literal(checker, source, owner, value, actual, display);
+    if value >= 0 && target != TYPE_BOOLEAN && (target & (TYPE_NULLISH | TYPE_BOOLEAN | TYPE_NEVER)) != 0 {
+        append_argument_literal(checker, source, owner, value, actual, display);
+    }
+    return TYPE_UNKNOWN;
 }
 
 // Read explicit annotations without re-entering expression inference while formatting a diagnostic.
@@ -2848,10 +2879,11 @@ fn append_numeric_or_literal(source: const u8[:], input: Token, negate: bool, di
 fn report_expression_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               value: i64, actual: u8, expected: u8, distinct: bool = false, label: const u8[:] = "") {
     var literal = Diagnostics {};
+    var fallback = TYPE_UNKNOWN;
     if !distinct && label.len == 0 {
-        argument_literal_display(checker, source, owner, value, actual, expected, literal);
+        fallback = argument_literal_display(checker, source, owner, value, actual, expected, literal);
     }
-    report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected, distinct, label, literal.text);
+    report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected, distinct, label, literal.text, fallback);
 }
 
 fn annotated_constructor(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -22016,9 +22048,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let supplied = if spread { primitive_array_input(checker, source, owner, argument.left).types } else { actual };
             if supplied != TYPE_UNKNOWN && !assignable(supplied, insertion, checker.strict_null_checks) {
                 var display = Diagnostics {};
+                var fallback = TYPE_UNKNOWN;
                 if !spread {
                     if insertion == TYPE_NEVER { append_argument_literal(checker, source, owner, argument.left, supplied, display); }
-                    else { argument_literal_display(checker, source, owner, argument.left, supplied, insertion, display); }
+                    else { fallback = argument_literal_display(checker, source, owner, argument.left, supplied, insertion, display); }
                 }
                 if array_method.overloaded {
                     begin_last_overload_error(checker, source, path, argument.token.start);
@@ -22027,7 +22060,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     checker.diagnostics.text.append("' is not assignable to parameter of type 'number'.\n");
                 } else {
                     seek_diagnostic(checker, source, argument.token.start);
-                    report_argument_type(checker.diagnostics, path, checker.position, supplied, insertion, display.text);
+                    report_argument_type(checker.diagnostics, path, checker.position, supplied, insertion, display.text, false, fallback);
                 }
                 checker.failed = true;
                 array_method = ArrayMethodSignature {};
@@ -22240,8 +22273,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 } else {
                     seek_diagnostic(checker, source, argument.token.start);
                     var display = Diagnostics {};
-                    argument_literal_display(checker, source, owner, argument.left, actual, expected, display);
-                    report_argument_type(checker.diagnostics, path, checker.position, actual, expected, display.text[..]);
+                    let fallback = argument_literal_display(checker, source, owner, argument.left, actual, expected, display);
+                    report_argument_type(checker.diagnostics, path, checker.position, actual, expected, display.text[..], false, fallback);
                     rejected_argument = true;
                     checker.failed = true;
                 }
@@ -31625,6 +31658,11 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
         return;
     }
     if object.kind != ExpressionKind.Object { return; }
+    if object.left < 0 {
+        let types = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
+        check_empty_binding(checker, source, path, object.token.start, types, annotation_is_unknown(checker, source, annotation));
+        return;
+    }
     check_class_pattern(checker, source, path, owner, object, -1, annotation);
     var next = object.left;
     while next >= 0 {
@@ -36883,6 +36921,21 @@ fn inferred_binding_type(checker: Checker&, source: const u8[:], expressions: co
     }
     let types = annotated_binding_type(checker, source, checker.declarations, expressions, pattern, name,
                                        span.start, span.end, true);
+    let immutable = if local >= 0 { !checker.locals[local].mutable }
+                    else { spells(source, checker.declarations[owner].keyword, "const") };
+    if immutable && first < last && types != TYPE_UNKNOWN {
+        let item = direct_binding_member(source, expressions, pattern, name, true);
+        if item >= 0 && expressions[expressions[item].left].kind == ExpressionKind.BindingDefault {
+            let fallback = iteration_expression(expressions, expressions[expressions[item].left].right);
+            let kind = literal_type(source, fallback.token);
+            if fallback.kind == ExpressionKind.Leaf && (kind & types & ~TYPE_NULLISH) != 0 {
+                let declared = resolve_annotation(checker, source, checker.declarations, checker.type_members, first, last);
+                if declared != TYPE_UNKNOWN && (declared & kind) == 0 {
+                    insert(checker.binding_literals, token.start, fallback.token);
+                }
+            }
+        }
+    }
     if (types & TYPE_NULLISH) == 0 { return types; }
     // A destructuring read observes the same property guard as a direct read.
     if slot < 0 { return types; }
@@ -41697,7 +41750,10 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
         if error != 0 {
             let offset = if member.left >= 0 { expression_start(expressions, member.left) } else { token.start };
             seek_diagnostic(checker, source, offset);
-            report_enum_error(checker.diagnostics, path, checker.position, error, types, display.text);
+            let fallback = if error == 18033 && types != TYPE_UNKNOWN {
+                binding_literal_display(checker, source, owner, member.left, types, TYPE_NUMBER, display)
+            } else { TYPE_UNKNOWN };
+            report_enum_error(checker.diagnostics, path, checker.position, error, types, display.text, fallback);
             if checker.diagnostics.track_entries && member.left >= 0 &&
                (expressions[member.left].kind == ExpressionKind.Binary || expressions[member.left].kind == ExpressionKind.Call) {
                 checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
@@ -59119,6 +59175,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     let track_reads = (program.no_unused_locals || program.no_unused_parameters) && parsed.check_diagnostics &&
                       !declaration_source(input_path);
     var read_bindings = HashTable<i64, bool> {};
+    var binding_literals = HashTable<i64, Token> {};
     // Checks can visit the right operand or a declaration body before the
     // earlier site that receives the enclosing assignment's diagnostic.
     var diagnostics = Diagnostics { track_entries: true };
@@ -59364,6 +59421,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         no_fallthrough_cases: program.no_fallthrough_cases,
         no_implicit_returns: program.no_implicit_returns,
         track_reads: track_reads, read_bindings: read_bindings,
+        binding_literals: binding_literals,
         commonjs_source: has_suffix(input_path, ".cts"),
         class_member_lists: class_member_lists,
         class_heritage: program.class_heritage, published_predicates: program.published_predicates,

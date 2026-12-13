@@ -4488,9 +4488,9 @@ fn check_inference_arguments(checker: Checker&, source: const u8[:], path: const
     if rejected < end {
         let item = checker.inference_arguments[rejected];
         var display = Diagnostics {};
-        argument_literal_display(checker, source, owner, item.value, item.types, item.rejected_by, display);
+        let fallback = argument_literal_display(checker, source, owner, item.value, item.types, item.rejected_by, display);
         seek_diagnostic(checker, source, item.offset);
-        report_argument_type(checker.diagnostics, path, checker.position, item.types, item.rejected_by, display.text[..]);
+        report_argument_type(checker.diagnostics, path, checker.position, item.types, item.rejected_by, display.text[..], false, fallback);
         checker.failed = true;
     }
 }

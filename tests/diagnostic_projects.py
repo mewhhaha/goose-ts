@@ -144,6 +144,30 @@ const call = String(1) as const;
 const unknownName = missing.prop as const;
 """
     ),
+    "empty_binding_checks": strict_project(
+        """\
+declare const v: void;
+declare const input: unknown;
+const {} = v;
+const [] = v;
+const { value } = v;
+const {} = input;
+function consume({}: string | undefined, {}: unknown, {}: void) {}
+"""
+    ),
+    "destructured_literal_union": strict_project(
+        """\
+declare const source: { key: string, value?: number, ready: string | number };
+const { key = 1, value = "empty", ready = false } = source;
+let { key: mutable = 1 } = source;
+const badKey: number = key;
+const badMutable: number = mutable;
+const invalid: number = ready;
+declare function consume(value: number): void;
+consume(value);
+enum Test { Invalid = value }
+"""
+    ),
     "destructured_annotation_defaults": strict_project(
         """\
 declare const source: { nested: { code: number }, optional?: string, loose: any, raw: unknown };
