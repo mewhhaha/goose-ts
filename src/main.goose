@@ -1859,6 +1859,7 @@ root struct Checker {
     no_implicit_returns: bool = false,
     track_reads: bool = false,
     write_target: i64 = -1,
+    accessor_write_target: i64 = -1,
     read_bindings: HashTable<i64, bool>&,
     commonjs_source: bool = false,
     class_members: ClassPropertyName[>..<] = [],
@@ -24711,7 +24712,8 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             }
             if member.declaration >= 0 && checker.all_declarations[member.declaration].accessor != 0 {
-                let writing = checker.write_target >= 0 && expressions[checker.write_target].token.start == access.token.start;
+                let writing = checker.accessor_write_target >= 0 &&
+                              expressions[checker.accessor_write_target].token.start == access.token.start;
                 let desired = if writing { 's' } else { 'g' };
                 if checker.all_declarations[member.declaration].accessor != desired {
                     for other in members {
@@ -32842,9 +32844,14 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     if asserted || reads_target || property {
         let previous = checker.write_target;
+        let accessor = checker.accessor_write_target;
+        // Compound assignments and updates count as reads for unused-member
+        // diagnostics, but their access check uses the setter.
+        checker.accessor_write_target = target_index;
         if !reads_target { checker.write_target = target_index; }
         check_expression(checker, source, path, declarations, expressions, owner, statement.child, true);
         checker.write_target = previous;
+        checker.accessor_write_target = accessor;
     }
     if check_operands && left_nullish != 0 {
         check_arithmetic_operand(checker, source, path, expressions, statement.child, left,
@@ -34889,7 +34896,7 @@ fn check_abstract_class_member(checker: Checker&, source: const u8[:], path: con
     }
     let abstract = member.abstract_start >= 0;
     let untyped_getter = member.ambient && member.accessor == 'g' && member.type_start == member.type_end;
-    let accessor_pair = member.accessor != 0 && (abstract || parent.abstract_start >= 0 || untyped_getter);
+    let accessor_pair = member.accessor != 0 && accessor_name(checker, source, member).len > 0;
     if !abstract && !accessor_pair { return; }
     let name = object_member_name(source, member.name);
     var private = false;
@@ -34930,6 +34937,16 @@ fn check_abstract_class_member(checker: Checker&, source: const u8[:], path: con
             if abstract != (other.abstract_start >= 0) {
                 seek_diagnostic(checker, source, member.name.start);
                 report_abstract_accessor_pair(checker.diagnostics, path, checker.position);
+                checker.failed = true;
+            }
+            let own, _ = member_modifiers(source, member.statement_start, member.name.start);
+            let paired, _ = member_modifiers(source, other.statement_start, other.name.start);
+            let getter = if member.accessor == 'g' { own } else { paired };
+            let setter = if member.accessor == 's' { own } else { paired };
+            if getter != setter && (getter == 1 || setter == 0) {
+                seek_diagnostic(checker, source, member.name.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2808: A get accessor must be at least as accessible as the setter\n");
                 checker.failed = true;
             }
             if other.accessor == 's' && other.parameter_start < other.parameter_end {

@@ -3452,6 +3452,14 @@ a.value;
 b.value;
 a.value = 2;
 b.value = 2;
+a.value += 2;
+b.value++;
+class Invalid {
+    private get first() { return 1; }
+    protected set first(v: number) {}
+    set second(v: number) {}
+    protected get second() { return 1; }
+}
 """),
     "private_identifier_visibility": strict_project("""\
 class Base {
