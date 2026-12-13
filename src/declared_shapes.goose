@@ -2077,6 +2077,67 @@ fn declared_parameter_tuple(checker: Checker&, input: DeclaredType) -> DeclaredT
     return view;
 }
 
+// Parameters<F> preserves the names and optionality of a finite signature.
+// A rest parameter can supply further positions, so it has no fixed bound.
+fn check_parameter_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:], formal: i64, first: i64) {
+    let input = declared_parameter_tuple(checker, declared_callback_type(checker, formal));
+    let argument = resolve_declared_type(checker, declared_wrapper_argument(checker, input, "Parameters"));
+    if argument.file < 0 { return; }
+    let inferred = argument.callback_expression >= 0;
+    var view = argument;
+    var next = -1;
+    var end = -1;
+    if inferred {
+        next = checker.expressions[argument.callback_expression].right;
+    } else {
+        let callable, signature = declared_callable_type(checker, argument);
+        if callable.file < 0 || signature.generic_count > 0 { return; }
+        view = callable;
+        next = signature.parameters.start;
+        end = signature.parameters.end;
+    }
+    let text = declared_type_source(checker, view.file);
+    let members = declared_type_members(checker, view.file);
+    var display = Diagnostics {};
+    display.text.push('[');
+    var length = 0;
+    var slot = first;
+    while next >= 0 && next != end {
+        if slot < 0 { return; }
+        let name = if inferred { checker.expressions[next].token } else { members[next].token };
+        if name.kind != TokenKind.Identifier { return; }
+        var optional = false;
+        var element = view;
+        if inferred {
+            let item .= checker.expressions[next];
+            if item.rest || item.binding >= 0 || item.default_value >= 0 { return; }
+            optional = item.optional;
+            element = DeclaredType { file: view.file, owner: view.owner, syntax: Span { start: item.left, end: item.alternate } };
+            next = item.right;
+        } else {
+            let item .= members[next];
+            if item.rest || item.end <= next || item.end > end { return; }
+            optional = item.optional;
+            element = declared_type_slice(view, next + 1, item.end);
+            next = item.end;
+        }
+        if spells(text, name, "this") { continue; }
+        if element.syntax.start < 0 || element.syntax.start + 1 != element.syntax.end { return; }
+        let types = primitive_type(text, members[element.syntax.start].token);
+        if types == TYPE_UNKNOWN { return; }
+        if length > 0 { display.text.append(", "); }
+        append_token(text, name, display.text);
+        display.text.append(if optional { "?: " } else { ": " });
+        append_type(display, types);
+        if optional && checker.strict_null_checks && types != TYPE_UNDEFINED { display.text.append(" | undefined"); }
+        length += 1;
+        slot = checker.expressions[slot].right;
+    }
+    if slot < 0 { return; }
+    display.text.push(']');
+    report_tuple_pattern_bounds(checker, source, path, first, length, display);
+}
+
 // Preserve the declaring file and substitutions when a callback reads an
 // individual tuple slot, either by index or through a binding pattern.
 fn declared_tuple_slot(checker: Checker&, input: DeclaredType, position: i64) -> DeclaredMember {
@@ -2094,7 +2155,7 @@ fn declared_tuple_slot(checker: Checker&, input: DeclaredType, position: i64) ->
             var ordinal = 0;
             while parameter >= 0 {
                 let item .= checker.expressions[parameter];
-                if item.rest { break; }
+                if item.rest { return DeclaredMember {}; }
                 if ordinal == position {
                     let slot = DeclaredType { file: argument.file, syntax: Span { start: item.left, end: item.alternate },
                                               owner: argument.owner };
@@ -2103,7 +2164,7 @@ fn declared_tuple_slot(checker: Checker&, input: DeclaredType, position: i64) ->
                 parameter = item.right;
                 ordinal += 1;
             }
-            return DeclaredMember {};
+            return DeclaredMember { annotation: DeclaredType { file: argument.file, combined: TYPE_UNDEFINED } };
         }
         let callable, signature = declared_callable_type(checker, argument);
         if callable.file < 0 || signature.generic_count > 0 { return DeclaredMember {}; }
@@ -2129,6 +2190,9 @@ fn declared_tuple_slot(checker: Checker&, input: DeclaredType, position: i64) ->
         if ordinal == position { return DeclaredMember { annotation: element, optional: item.optional }; }
         ordinal += 1;
         index = item.end;
+    }
+    if index == end && node.kind != TypeSyntaxKind.Tuple {
+        return DeclaredMember { annotation: DeclaredType { file: view.file, combined: TYPE_UNDEFINED } };
     }
     return DeclaredMember {};
 }

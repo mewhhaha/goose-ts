@@ -255,7 +255,14 @@ recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: c
         length = binding_tuple_literal(checker, source, owner, array, exact || frozen >= 0, display, pattern);
         if length < 0 { return -1; }
     }
-    var next = root.left;
+    report_tuple_pattern_bounds(checker, source, path, root.left, length, display);
+    return length;
+}
+
+fn report_tuple_pattern_bounds(checker: Checker&, source: const u8[:], path: const u8[:], first: i64,
+                               length: i64, display: Diagnostics&) {
+    let expressions = checker.expressions;
+    var next = first;
     var position = 0;
     while next >= 0 {
         let part .= expressions[next];
@@ -284,7 +291,6 @@ recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: c
         position += 1;
         next = part.right;
     }
-    return length;
 }
 
 // A variadic parameter may expand to a fixed tuple. Only a known open-ended

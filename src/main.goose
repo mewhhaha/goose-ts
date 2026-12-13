@@ -9772,9 +9772,15 @@ recursive fn json_expression_shape(checker: Checker&, source: const u8[:], decla
 
 fn direct_object_binding_member(source: const u8[:], expressions: const Expression[:], pattern: i64,
                                 name: const u8[:], allow_default: bool = false) -> i64 {
+    if pattern < 0 || expressions[pattern].kind != ExpressionKind.Object { return -1; }
+    return direct_binding_member(source, expressions, pattern, name, allow_default);
+}
+
+fn direct_binding_member(source: const u8[:], expressions: const Expression[:], pattern: i64,
+                         name: const u8[:], allow_default: bool) -> i64 {
     if pattern < 0 { return -1; }
     let root = expressions[pattern];
-    if root.kind != ExpressionKind.Object || root.type_start != root.type_end { return -1; }
+    if (root.kind != ExpressionKind.Object && root.kind != ExpressionKind.Array) || root.type_start != root.type_end { return -1; }
     var next = root.left;
     while next >= 0 {
         let item = expressions[next];
@@ -12388,7 +12394,7 @@ fn arrow_flow_slot(checker: Checker&, expressions: const Expression[:], target: 
 fn destructured_arrow_slot(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                            binding: i64, name: const u8[:]) -> i64 {
     if checker.destructured_arrow_slots.count == 0 { return -1; }
-    let field = direct_object_binding_member(source, expressions, binding, name, true);
+    let field = direct_binding_member(source, expressions, binding, name, true);
     if field < 0 { return -1; }
     let slot = get(checker.destructured_arrow_slots, field);
     return if slot == null { -1 } else { slot };
@@ -12449,7 +12455,7 @@ fn register_destructured_arrow_slots(checker: Checker&, source: const u8[:], exp
         next = parameter.right;
         if parameter.binding < 0 { continue; }
         let pattern .= expressions[parameter.binding];
-        if pattern.kind != ExpressionKind.Object { continue; }
+        if pattern.kind != ExpressionKind.Object && pattern.kind != ExpressionKind.Array { continue; }
         var field = pattern.left;
         while field >= 0 {
             let index = field;
@@ -29364,6 +29370,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_object_binding_properties(checker, source, path, declarations, expressions, owner, parameter.binding, annotation);
                 let fields = array_context.element_properties;
                 let pattern .= expressions[parameter.binding];
+                if !parameter.rest && annotation.start == annotation.end && pattern.kind == ExpressionKind.Array &&
+                   checker.declared_context_scopes > 0 {
+                    check_parameter_tuple_pattern(checker, source, path, next, pattern.left);
+                }
                 if position == 0 && !parameter.rest && annotation.start == annotation.end &&
                    pattern.kind == ExpressionKind.Object && fields.start < fields.end &&
                    checker.published_binding_properties[fields.start].projected_start == fields.start {
@@ -32269,11 +32279,16 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
     } else if literal || (root.kind == ExpressionKind.Leaf && known != TYPE_UNKNOWN && (known & ~TYPE_NULLISH) == 0 &&
                           empty_receiver_type(checker, source, owner, index) == TYPE_NEVER) {
         known & TYPE_NULLISH
-    } else if root.kind == ExpressionKind.Leaf && (known & TYPE_NULLISH) != 0 && (known & ~TYPE_NULLISH) == 0 &&
-              checker.arrow_scopes.len > 0 {
+    } else if root.kind == ExpressionKind.Leaf && (known & TYPE_NULLISH) != 0 && checker.arrow_scopes.len > 0 {
         let parameter = arrow_parameter(checker, source, expressions, owner, source[root.token.start..root.token.end]);
-        if parameter >= 0 && expressions[parameter].binding < 0 && expressions[parameter].left == expressions[parameter].alternate &&
+        if parameter >= 0 && (known & ~TYPE_NULLISH) == 0 && expressions[parameter].binding < 0 &&
+           expressions[parameter].left == expressions[parameter].alternate &&
            contextual_primitive_parameter(checker, expressions, parameter) == known { known }
+        else if parameter >= 0 && expressions[parameter].binding >= 0 && checker.declared_context_scopes > 0 &&
+                expressions[expressions[parameter].binding].kind == ExpressionKind.Array &&
+                declared_binding_type(checker, source, parameter, source[root.token.start..root.token.end]) == known {
+            known & TYPE_NULLISH
+        }
         else { expression_nullish_type(checker, source, declarations, expressions, owner, index) }
     } else { expression_nullish_type(checker, source, declarations, expressions, owner, index) };
     if types == 0 { return; }

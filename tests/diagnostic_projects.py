@@ -34,6 +34,7 @@ export declare const api: {
 import { api } from "./lib";
 const box = api.build(() => ({
     typed: api.track<(name: string, id: number) => void>(),
+    optional: api.track<(name: string, id?: number) => void>(),
     inferred: api.track((count: number, label: string) => label),
     loose: api.track(),
     other: api.record((name: string) => name),
@@ -45,6 +46,11 @@ box.typed.info.calls.map(([name, id]) => { name.invalid; id.invalid; });
 box.inferred.info.calls.filter(row => row[0].invalid);
 box.loose.info.calls.filter(([x, y]) => x + y);
 box.typed.info.calls.map(([name, id]) => name.toUpperCase() + id.toFixed());
+box.typed.info.calls.map(([name, id, missing]) => missing.bad);
+box.other.info.calls.map(([name, n = 0]) => n.toFixed());
+box.optional.info.calls.map(([, id, extra]) => { id.toFixed(); extra.bad; });
+box.optional.info.calls.map(([, id]) => { if (id !== undefined) id.toFixed(); });
+box.optional.info.calls.map(([, id = 0]) => id.toFixed());
 """,
         },
     ),
