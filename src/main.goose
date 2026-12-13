@@ -1707,6 +1707,7 @@ root struct Checker {
     unknown_catch: bool = true,
     strict_null_checks: bool = true,
     strict_function_types: bool = true,
+    strict_bind_call_apply: bool = true,
     has_decorator_syntax: bool = false,
     experimental_decorators: bool = false,
     exact_optional_property_types: bool = false,
@@ -21031,6 +21032,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var array_method = ArrayMethodSignature {};
     if !signature_known && !handled_callee && !call.construct && call.type_arguments == 0 &&
        callee.kind == ExpressionKind.Property && (checker.libraries & LIB_ES5) != 0 {
+        if report && checker.strict_bind_call_apply && spells(source, callee.token, "apply") {
+            check_apply_arguments(checker, source, path, owner, callee.left, call);
+        }
         array_method = array_method_signature(checker, source, path, owner, callee, call, report);
         if array_method.result != TYPE_UNKNOWN { result = array_method.result; }
     }
@@ -58027,6 +58031,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         unknown_catch: program.unknown_catch,
         strict_null_checks: program.strict_null_checks,
         strict_function_types: program.strict_function_types,
+        strict_bind_call_apply: program.strict_bind_call_apply,
         has_decorator_syntax: parsed.has_decorator_syntax,
         experimental_decorators: program.experimental_decorators,
         exact_optional_property_types: program.exact_optional_property_types,

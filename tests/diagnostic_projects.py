@@ -13,6 +13,31 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "apply_unchecked_arguments": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"strictBindCallApply":false},"files":["main.ts"]}',
+            "main.ts": "function invoke() { function f(n: number) {} f.apply(null, arguments); f.apply(null, []); }\n",
+        },
+    ),
+    "apply_implicit_arguments": strict_project(
+        """\
+function pair(x: number, label?: string) {}
+function rest(...args: number[]) {}
+class Container {
+    run() {
+        function empty() {}
+        const nested = async () => await empty.apply(this, arguments);
+        pair.apply(null, arguments);
+        pair.apply(null, []);
+        pair.apply(null, [1]);
+        empty.apply(null, []);
+        rest.apply(null, arguments);
+    }
+}
+"""
+    ),
     "await_arrow_parameter_recovery": strict_project(
         """\
 async function invalid(a = await => await): Promise<void> {}

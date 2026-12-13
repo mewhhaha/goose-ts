@@ -1051,7 +1051,8 @@ fn array_member_count(libraries: i64, readonly: bool) -> i64 {
 }
 
 fn append_missing_array_properties(checker: Checker&, message: Diagnostics&, actual: const u8[:],
-                                    wanted: const u8[:], readonly: bool, nested: bool, length: bool = false) {
+                                    wanted: const u8[:], readonly: bool, nested: bool, length: bool = false,
+                                    iterable: bool = false) {
     message.text.append(if nested { "  Type '" } else { "TS2740: Type '" });
     message.text.append(actual);
     message.text.append("' is missing the following properties from type '");
@@ -1061,7 +1062,8 @@ fn append_missing_array_properties(checker: Checker&, message: Diagnostics&, act
     } else {
         message.text.append(if readonly { "': length, concat, join, slice, and " } else { "': length, pop, push, concat, and " });
     }
-    format(message.text, array_member_count(checker.libraries, readonly) - (if length { 5 } else { 4 }));
+    let shared = (if length { 1 } else { 0 }) + (if iterable && (checker.libraries & LIB_ITERABLE) != 0 { 1 } else { 0 });
+    format(message.text, array_member_count(checker.libraries, readonly) - 4 - shared);
     message.text.append(" more.\n");
 }
 

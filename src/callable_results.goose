@@ -2112,6 +2112,109 @@ fn append_callable_parameter(checker: Checker&, source: const u8[:], name: Token
     return true;
 }
 
+// Function.apply expects a tuple of the receiver's runtime parameters.
+// The implicit arguments object has a numeric index but no fixed length.
+fn check_apply_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         receiver: i64, call: const Expression&) {
+    let expressions = checker.expressions;
+    if call.spread_arguments || call.right < 0 { return; }
+    let second = expressions[call.right].right;
+    if second < 0 || expressions[second].right >= 0 { return; }
+    let index = ungroup(expressions, expressions[second].left);
+    let input .= expressions[index];
+    let empty = input.kind == ExpressionKind.Array && input.left < 0;
+    let enclosing .= checker.declarations[owner];
+    if !empty && (input.kind != ExpressionKind.Leaf || !spells(source, input.token, "arguments") ||
+       local_reference(checker, index) >= 0 || find_parameter(checker, source, enclosing, "arguments") >= 0 ||
+       arrow_parameter(checker, source, expressions, owner, "arguments") >= 0 ||
+       (!enclosing.function_declaration && this_function_scope(checker, source, expressions, owner) < 0)) { return; }
+
+    let target = result_function_target(checker, source, expressions, owner, receiver);
+    var arrow = -1;
+    var first = 0;
+    var end = 0;
+    if target >= 0 {
+        let declaration .= checker.declarations[target];
+        if declaration.generic_count > 0 || checker.values[target].first_overload >= 0 { return; }
+        first = declaration.parameter_start;
+        end = declaration.parameter_end;
+    } else {
+        let local = local_callable_arrow(checker, source, expressions, owner, receiver);
+        if local < 0 { return; }
+        let function .= expressions[local];
+        if function.kind != ExpressionKind.Arrow || function.generic_start < function.generic_end || function.binding >= 0 { return; }
+        arrow = function.right;
+    }
+    var tuple = Diagnostics {};
+    tuple.text.push('[');
+    var count = 0;
+    var required = 0;
+    while arrow >= 0 || first < end {
+        var parameter: Parameter;
+        if arrow >= 0 {
+            let node .= expressions[arrow];
+            parameter = Parameter { name: node.token, type_start: node.left, type_end: node.alternate,
+                                    optional: node.optional, default_value: node.default_value,
+                                    binding: node.binding, rest: node.rest };
+            arrow = node.right;
+        } else {
+            parameter = checker.parameters[first];
+            first += 1;
+        }
+        if parameter.binding >= 0 { return; }
+        let span = Span { start: parameter.type_start, end: parameter.type_end };
+        if spells(source, parameter.name, "this") {
+            if !signature_atom(checker, span) { return; }
+            let token = checker.type_members[span.start].token;
+            if spells(source, token, "any") || spells(source, token, "unknown") { continue; }
+            let actual .= expressions[ungroup(expressions, expressions[call.right].left)];
+            if actual.kind != ExpressionKind.Leaf { return; }
+            let given = literal_type(source, actual.token);
+            let wanted = primitive_type(source, token);
+            if given == TYPE_UNKNOWN || wanted == TYPE_UNKNOWN { return; }
+            if !assignable(given, wanted, checker.strict_null_checks) {
+                report_assignment_difference(checker, source, path, actual.token.start, primitive_name(given), primitive_name(wanted), true);
+                return;
+            }
+            continue;
+        }
+        if parameter.rest {
+            var array = Diagnostics {};
+            if count > 0 || empty || span.start + 2 != span.end ||
+               checker.type_members[span.start + 1].kind != TypeSyntaxKind.ArraySuffix ||
+               !append_signature_atom(checker, source, Span { start: span.start, end: span.start + 1 }, array) { return; }
+            array.text.append("[]");
+            seek_diagnostic(checker, source, input.token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            append_missing_array_properties(checker, checker.diagnostics, "IArguments", array.text, false, false, true, true);
+            checker.failed = true;
+            return;
+        }
+        if count > 0 { tuple.text.append(", "); }
+        append_token(source, parameter.name, tuple.text);
+        let optional = parameter.optional || parameter.default_value >= 0;
+        tuple.text.append(if optional { "?: " } else { ": " });
+        var nullable = optional && checker.strict_null_checks;
+        if span.start < span.end {
+            if !append_signature_atom(checker, source, span, tuple) { return; }
+            let token = checker.type_members[span.start].token;
+            if spells(source, token, "any") || spells(source, token, "unknown") || spells(source, token, "undefined") { nullable = false; }
+        } else if parameter.default_value >= 0 {
+            let initial .= expressions[parameter.default_value];
+            let types = literal_type(source, initial.token);
+            if initial.kind != ExpressionKind.Leaf || types == TYPE_UNKNOWN || (types & TYPE_NULLISH) != 0 { return; }
+            append_type(tuple, types);
+        } else { return; }
+        if nullable { tuple.text.append(" | undefined"); }
+        count += 1;
+        if !optional { required = count; }
+    }
+    if empty && required == 0 { return; }
+    tuple.text.push(']');
+    report_assignment_difference(checker, source, path, input.token.start, if empty { "[]" } else { "IArguments" }, tuple.text, true);
+    if empty { append_tuple_length_difference(checker.diagnostics, 0, required, count); }
+}
+
 fn check_callable_result(checker: Checker&, source: const u8[:], path: const u8[:],
                          expressions: const Expression[:], owner: i64, value: i64,
                          property: Span, offset: i64, context: const ContextualTypeArguments&) {
