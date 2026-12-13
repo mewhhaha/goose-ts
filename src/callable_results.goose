@@ -2502,9 +2502,10 @@ recursive fn append_projected_fields(checker: Checker&, fields: Span, display: D
             if !append_projected_fields(checker, shape.properties, display, depth - 1, cost, detailed) { return false; }
         } else if field.literals.end == field.literals.start + 1 {
             let literal = checker.published_property_literals[field.literals.start];
-            if literal.kind != TokenKind.String || literal.end <= literal.start + 1 { return false; }
-            cost += literal.end - literal.start;
-            display.text.push('"'); display.text.append(checker.published_sources[literal.start + 1..literal.end - 1]); display.text.push('"');
+            if literal.kind != TokenKind.String && literal.kind != TokenKind.Identifier { return false; }
+            let name = projected_member_span(0, literal);
+            cost += name.end - name.start + 2;
+            display.text.push('"'); display.text.append(checker.published_sources[name.start..name.end]); display.text.push('"');
         } else if shape.unknown_type { display.text.append("unknown"); }
         else if shape.types != TYPE_UNKNOWN {
             let before = display.text.len;

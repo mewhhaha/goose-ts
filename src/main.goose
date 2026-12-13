@@ -1765,6 +1765,7 @@ root struct Checker {
     pipe_value_arguments: HashTable<i64, PipeValueArguments>&,
     class_constructor_results: HashTable<i64, TaggedClassBase>&,
     tagged_handlers: HashTable<i64, TaggedHandlerOverloads>&,
+    tagged_matchers: HashTable<i64, TaggedMatcher>&,
     pipeline_transform_ranges: HashTable<i64, Span>&,
     pipeline_transforms: const PipelineTransform[:],
     container_argument_rules: const ContainerArgumentRule[:],
@@ -9537,8 +9538,8 @@ recursive fn union_branch_selection(checker: Checker&, source: const u8[:], shap
 fn check_projected_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             node: i64, fields: Span, token: const Token&) {
     let name = object_member_name(source, token);
-    if object_prototype_property(name) || !unrefined_object_receiver(checker, source, checker.declarations,
-                                                                    checker.expressions, owner, node) { return; }
+    if object_prototype_property(name) || (node >= 0 && !unrefined_object_receiver(checker, source, checker.declarations,
+                                                                                  checker.expressions, owner, node)) { return; }
     let text = checker.published_sources;
     var closest = Span { start: 0, end: 0 };
     var distance = (name.len * 2 / 5 + 1) * 10;
@@ -20916,6 +20917,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                        checker.pipeline_transform_ranges.count > 0 || checker.tagged_handlers.count > 0) {
         pipeline_method_receiver(checker, source, expressions, call)
     } else { -1 };
+    if report && checker.tagged_matchers.count > 0 && (call.alternate == 1 || call.alternate == 2) {
+        apply_tagged_matcher(checker, source, expressions, owner, call);
+    }
     if report && checker.tagged_handlers.count > 0 {
         if receiver >= 0 { prepare_tagged_stage(checker, source, expressions, owner, call, receiver); }
         if imported_origin >= 0 && call.alternate >= 2 {
@@ -29289,6 +29293,20 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                           position >= array_context.parameters && position >= callback_context.end - callback_context.start,
                                           next, index);
                 check_object_binding_properties(checker, source, path, declarations, expressions, owner, parameter.binding, annotation);
+                let fields = array_context.element_properties;
+                let pattern .= expressions[parameter.binding];
+                if position == 0 && !parameter.rest && annotation.start == annotation.end &&
+                   pattern.kind == ExpressionKind.Object && fields.start < fields.end &&
+                   checker.published_binding_properties[fields.start].projected_start == fields.start {
+                    var item = pattern.left;
+                    while item >= 0 {
+                        let entry .= expressions[item];
+                        item = entry.right;
+                        if entry.alternate < 0 && !spells(source, entry.token, "...") {
+                            check_projected_property(checker, source, path, owner, -1, fields, entry.token);
+                        }
+                    }
+                }
             }
             let rest_context = parameter.rest && (contextual_start >= 0 || array_context.parameters > 0 ||
                                                    callback_context.start >= 0);
@@ -30222,7 +30240,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN &&
            expression.kind == ExpressionKind.Property && (checker.union_property_shapes.count > 0 ||
-           (checker.arrow_scopes.len > 0 && checker.value_property_projections.len > 0)) &&
+           (checker.arrow_scopes.len > 0 && (checker.value_property_projections.len > 0 || checker.tagged_handler_inputs.count > 0))) &&
            checker.has_imported_binding_properties {
             check_imported_union_property(checker, source, path, declarations, expressions, owner, expression.left,
                                           receiver_annotation, token);
@@ -40558,6 +40576,7 @@ root struct Program {
     pipe_value_arguments: HashTable<i64, PipeValueArguments>&,
     class_constructor_results: HashTable<i64, TaggedClassBase>&,
     tagged_handlers: HashTable<i64, TaggedHandlerOverloads>&,
+    tagged_matchers: HashTable<i64, TaggedMatcher>&,
     pipeline_transform_ranges: HashTable<i64, Span>&,
     pipeline_transforms: PipelineTransform[>..] = [],
     container_argument_rules: ContainerArgumentRule[>..] = [],
@@ -52944,6 +52963,9 @@ fn publish_pipeline_transforms(program: Program&, checker: Checker&, source: con
         if item.kind == TypeSyntaxKind.GenericFunction || item.kind == TypeSyntaxKind.Function {
             let signature = callable_annotation(checker, source, index, item.end);
             if signature.returns.start < signature.returns.end {
+                if signature.generic_count == 1 && signature.parameters.start == signature.parameters.end {
+                    publish_tagged_matcher_factory(program, checker, source, offset, owner, signature);
+                }
                 let entry = pipeline_transform_signature(checker, source, owner, signature);
                 found = found || entry.carrier >= 0 || entry.preserves_carrier >= 0;
                 if count == 0 { first = entry; } else { overloads.push(entry); }
@@ -57594,6 +57616,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         delegated_calls: program.delegated_calls[..],
         pipe_wrappers: program.pipe_wrappers,
         pipe_value_arguments: program.pipe_value_arguments, pipe_arities: program.pipe_arities, class_constructor_results: program.class_constructor_results, tagged_handlers: program.tagged_handlers, pipeline_transform_ranges: program.pipeline_transform_ranges,
+        tagged_matchers: program.tagged_matchers,
         pipeline_transforms: program.pipeline_transforms[..],
         container_argument_rules: program.container_argument_rules[..],
         unary_result_types: program.unary_result_types, callable_return_ranges: program.callable_return_ranges, callable_return_templates: program.callable_return_templates[..],
@@ -58590,6 +58613,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         let declaration .= declarations[index];
         if declaration.generic_count > 0 && declaration.alias && !declaration.interface_type {
             publish_result_union(program, checker, source, index);
+            if declaration.generic_count == 1 { publish_distributed_tag(program, checker, source, parsed.source.start, index); }
         } else if parsed.has_indexed_this && declaration.interface_type {
             publish_result_methods(program, checker, source, index);
         } else if declaration.generic_count > 0 || (declaration.type_start < declaration.type_end &&
@@ -58605,6 +58629,14 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             let annotation = contextual_type_span(checker, source, declaration.type_start, declaration.type_end);
             publish_generic_object_result(program, checker, file_id, source, index, annotation);
         }
+    }
+    if program.tagged_matchers.count > 0 && !declaration_file {
+        for index in declarations.len {
+            if declarations[index].initializer >= 0 {
+                publish_tagged_matcher(program, checker, source, parsed.source.start, index);
+            }
+        }
+        checker.published_binding_properties = program.binding_properties[..];
     }
     if program.generic_result_arguments.len > result_arguments {
         checker.has_generic_object_result = true;
@@ -60422,6 +60454,7 @@ fn main() {
     var program_pipe_arities = HashTable<i64, i64> {};
     var class_constructor_results = HashTable<i64, TaggedClassBase> {};
     var program_tagged_handlers = HashTable<i64, TaggedHandlerOverloads> {};
+    var tagged_matchers = HashTable<i64, TaggedMatcher> {};
     var program_pipeline_transform_ranges = HashTable<i64, Span> {};
     var program_unary_result_types = HashTable<i64, PublishedUnaryResult> {};
     var program_callable_return_ranges = HashTable<i64, Span> {};
@@ -60519,6 +60552,7 @@ fn main() {
         picked_aliases: picked_aliases,
         pipe_wrappers: program_pipe_wrappers,
         pipe_value_arguments: program_pipe_value_arguments, pipe_arities: program_pipe_arities, class_constructor_results: class_constructor_results, tagged_handlers: program_tagged_handlers, pipeline_transform_ranges: program_pipeline_transform_ranges,
+        tagged_matchers: tagged_matchers,
         unary_result_types: program_unary_result_types, callable_return_ranges: program_callable_return_ranges,
         iterator_callback_factories: iterator_callback_factories,
         indexed_delegate_factories: indexed_delegate_factories, indexed_delegate_results: indexed_delegate_results,

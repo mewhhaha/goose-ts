@@ -4134,6 +4134,37 @@ function* read() {
 """,
         },
     ),
+    "distributed_union_matcher_inputs": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "lib.d.ts": """\
+type Flat<T> = { [P in keyof T]: T[P] } extends infer B ? B : never;
+export type Events<A> = keyof A extends infer T ? T extends keyof A ?
+  Flat<{ readonly kind: T } & { readonly [K in keyof A[T]]: A[T][K] }> : never : never;
+type Dispatch<A extends {readonly kind:string}> = {
+  readonly visit: {
+    <C extends { readonly [T in A["kind"]]: (payload: Extract<A,{readonly kind:T}>) => any }>(cases:C): (value:A)=>unknown;
+    <C extends { readonly [T in A["kind"]]: (payload: Extract<A,{readonly kind:T}>) => any }>(value:A,cases:C):unknown;
+  }
+};
+export declare const dispatch: <A extends {readonly kind:string}>() => Dispatch<A>;
+""",
+            "data.ts": """\
+import {Events,dispatch} from "./lib";
+export type Signal=Events<{On:{url:string;port:number};Off:{};}>;
+export const Signal=dispatch<Signal>();
+""",
+            "main.ts": """\
+import * as model from "./data";
+declare let s:model.Signal;
+model.Signal.visit(s,{On:({url,port})=>url+port,Off:()=>""});
+model.Signal.visit(s,{On:(p)=>p.url,Off:p=>p.kind});
+model.Signal.visit(s,{On:({url,nope})=>url.toFixed(),Off:()=>0});
+model.Signal.visit(s,{On:(p)=>p.nonsense,Off:p=>p.url});
+model.Signal.visit({On:({url})=>url,Off:()=>""});
+""",
+        },
+    ),
     "tagged_constructor_handler_inputs": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

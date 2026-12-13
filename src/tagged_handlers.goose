@@ -1,3 +1,218 @@
+// A distributed union, a factory returning a mapped handler method, and
+// the instantiated method have separate declaration origins.
+struct TaggedMatcher {
+    tag: Span,
+    method: Span = Span { start: 0, end: 0 },
+    cases: Span = Span { start: 0, end: 0 },
+    direct: bool = false,
+    curried: bool = false,
+}
+
+fn matcher_shape(checker: Checker&, source: const u8[:], owner: i64, syntax: Span) -> Span {
+    if syntax.start >= syntax.end { return syntax; }
+    let node .= checker.type_members[syntax.start];
+    if (node.kind != TypeSyntaxKind.Generic && node.kind != TypeSyntaxKind.Qualified) ||
+       node.arguments != 1 || node.end != syntax.end || node.base_end != syntax.end { return syntax; }
+    let view = TypeView { syntax: syntax, owner: owner };
+    let target = type_view_declaration(checker, source, view);
+    let identity = if target >= 0 {
+        callback_preserving_alias(checker, source, target, declaration_type_shape(checker.type_members, checker.declarations[target]))
+    } else { imported_named_type(checker, source, syntax, true).preserves_object_callbacks };
+    return if identity { type_argument_view(checker, view, 0).syntax } else { syntax };
+}
+
+// keyof A extends infer T ? T extends keyof A ?
+//   { readonly tag: T } & { readonly [K in keyof A[T]]: A[T][K] } : never : never
+fn publish_distributed_tag(program: Program&, checker: Checker&, source: const u8[:], offset: i64, owner: i64) {
+    let alias .= checker.declarations[owner];
+    let nodes = checker.type_members;
+    let at = alias.type_start;
+    let end = alias.type_end;
+    if at + 22 > end || !nodes[at].keyof || nodes[at + 1].kind != TypeSyntaxKind.Conditional ||
+       nodes[at + 2].kind != TypeSyntaxKind.Infer || nodes[at + 3].kind != TypeSyntaxKind.TypeParameter ||
+       nodes[at + 5].kind != TypeSyntaxKind.Conditional || !nodes[at + 6].keyof ||
+       !spells(source, nodes[end - 1].token, "never") || !spells(source, nodes[end - 2].token, "never") { return; }
+    let input = object_member_name(source, nodes[alias.generic_start].token);
+    let key = object_member_name(source, nodes[at + 3].token);
+    if !spells(source, nodes[at].token, input) || !spells(source, nodes[at + 4].token, key) ||
+       !spells(source, nodes[at + 6].token, input) { return; }
+    let body = matcher_shape(checker, source, owner, Span { start: at + 7, end: end - 2 });
+    let shape = body.start;
+    if shape + 13 != body.end || nodes[shape].kind != TypeSyntaxKind.Object || nodes[shape].end != shape + 3 ||
+       nodes[shape + 1].kind != TypeSyntaxKind.ObjectProperty || !nodes[shape + 1].readonly_property ||
+       !spells(source, nodes[shape + 2].token, key) || !nodes[shape + 3].intersection ||
+       nodes[shape + 3].kind != TypeSyntaxKind.Mapped || nodes[shape + 3].end != end - 2 ||
+       !scan_spells(source, nodes[shape + 3].token.end, "readonly") ||
+       nodes[shape + 4].kind != TypeSyntaxKind.MappedKey || !nodes[shape + 5].keyof ||
+       nodes[shape + 6].kind != TypeSyntaxKind.IndexSuffix || nodes[shape + 9].kind != TypeSyntaxKind.IndexSuffix ||
+       nodes[shape + 11].kind != TypeSyntaxKind.IndexSuffix ||
+       !spells(source, nodes[shape + 5].token, input) || !spells(source, nodes[shape + 7].token, key) ||
+       !spells(source, nodes[shape + 8].token, input) || !spells(source, nodes[shape + 10].token, key) ||
+       !spells(source, nodes[shape + 12].token, object_member_name(source, nodes[shape + 4].token)) { return; }
+    insert(program.tagged_matchers, checker.declaration_base + owner,
+           TaggedMatcher { tag: projected_member_span(offset, nodes[shape + 1].token) });
+}
+
+// In a returned object the payload parameter belongs to the enclosing
+// alias, while the cases parameter belongs to the method overload.
+fn matcher_overload(checker: Checker&, source: const u8[:], owner: i64, signature: CallableAnnotation) -> i64, Token {
+    let empty = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    let alias .= checker.declarations[owner];
+    let nodes = checker.type_members;
+    let mapped = signature.generics.start + 1;
+    if signature.generic_count != 1 || mapped + 5 >= signature.generics.end ||
+       nodes[mapped].kind != TypeSyntaxKind.Mapped || nodes[mapped].end != signature.generics.end ||
+       nodes[mapped + 1].kind != TypeSyntaxKind.MappedKey || nodes[mapped + 2].kind != TypeSyntaxKind.Name ||
+       nodes[mapped + 2].end != mapped + 5 || !spells(source, nodes[mapped + 2].token,
+           object_member_name(source, nodes[alias.generic_start].token)) { return 0, empty; }
+    let key = literal_type_index(checker, mapped + 3, mapped + 5);
+    if key.kind != TokenKind.String { return 0, empty; }
+    let callback = callable_annotation(checker, source, mapped + 5, nodes[mapped].end);
+    if callback.parameters.start >= callback.parameters.end || callback.generic_count > 0 { return 0, empty; }
+    let arg, last = required_object_parameter(checker, source, callback.parameters.start, false);
+    if arg.start >= arg.end || last != callback.parameters.end || nodes[arg.start].base_end != arg.end { return 0, empty; }
+    let generics = Span { start: alias.generic_start, end: alias.generic_end };
+    let slot, tag = extract_discriminator(checker, source, arg.start, owner, generics, nodes[mapped + 1].token);
+    if slot != 0 || object_member_name(source, key) != object_member_name(source, tag) ||
+       signature.parameters.start >= signature.parameters.end { return 0, empty; }
+    let first, next = required_object_parameter(checker, source, signature.parameters.start, false);
+    if first.start >= first.end { return 0, empty; }
+    if next == signature.parameters.end {
+        if type_parameter_index(source, nodes, signature.generics, first) != 0 { return 0, empty; }
+        return 1, tag;
+    }
+    let second, end = required_object_parameter(checker, source, next, false);
+    if end != signature.parameters.end || type_parameter_index(source, nodes, generics, first) != 0 ||
+       type_parameter_index(source, nodes, signature.generics, second) != 0 { return 0, empty; }
+    return 2, tag;
+}
+
+fn publish_tagged_matcher_factory(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
+                                  owner: i64, signature: CallableAnnotation) {
+    let result = TypeView { syntax: signature.returns, owner: owner };
+    let nodes = checker.type_members;
+    if nodes[result.syntax.start].arguments != 1 ||
+       type_parameter_index(source, nodes, signature.generics, type_argument_view(checker, result, 0).syntax) != 0 { return; }
+    let target = type_view_declaration(checker, source, result);
+    if target < 0 { return; }
+    let alias .= checker.declarations[target];
+    if !alias.alias || alias.generic_count != 1 { return; }
+    let shape = matcher_shape(checker, source, target, declaration_type_shape(nodes, alias));
+    if shape.start >= shape.end { return; }
+    var object = shape.start;
+    if nodes[object].kind == TypeSyntaxKind.Mapped { object = nodes[object].end; }
+    if object >= shape.end || nodes[object].kind != TypeSyntaxKind.Object || nodes[object].end != shape.end ||
+       (object != shape.start && !nodes[object].intersection) { return; }
+    var member = object + 1;
+    while member < shape.end {
+        let at = member;
+        member = nodes[at].end;
+        if member <= at { return; }
+        if nodes[at].kind != TypeSyntaxKind.ObjectProperty || at + 2 >= nodes[at].end ||
+           nodes[at + 1].kind != TypeSyntaxKind.Object || nodes[at + 1].end != nodes[at].end { continue; }
+        var matcher = TaggedMatcher { tag: Span { start: 0, end: 0 }, method: projected_member_span(offset, nodes[at].token) };
+        var index = at + 2;
+        while index < nodes[at].end && nodes[index].kind == TypeSyntaxKind.GenericFunction {
+            let method = callable_annotation(checker, source, index, nodes[index].end);
+            let arity, field = matcher_overload(checker, source, target, method);
+            if arity == 0 || (matcher.tag.start < matcher.tag.end &&
+               object_member_name(source, field) != source[matcher.tag.start - offset..matcher.tag.end - offset]) { break; }
+            matcher.tag = projected_member_span(offset, field);
+            if arity == 1 { matcher.curried = true; } else { matcher.direct = true; }
+            index = nodes[index].end;
+        }
+        if index == nodes[at].end {
+            insert(program.tagged_matchers, checker.declaration_base + owner, matcher);
+            return;
+        }
+    }
+}
+
+fn matcher_value_reference(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64, value: i64) -> i64 {
+    let member .= imported_value_member(checker, source, checker.declarations, expressions, owner, value);
+    if member.has_value { return member.value_origin; }
+    let local = module_value_reference(checker, source, expressions, owner, value);
+    return if local >= 0 { checker.declaration_base + local } else { -1 };
+}
+
+fn publish_tagged_matcher(program: Program&, checker: Checker&, source: const u8[:], offset: i64, owner: i64) {
+    let declaration .= checker.declarations[owner];
+    if declaration.type_start != declaration.type_end || declaration.binding_leaf || !spells(source, declaration.keyword, "const") ||
+       contains(program.tagged_matchers, checker.declaration_base + owner) { return; }
+    let call .= checker.expressions[ungroup(checker.expressions, declaration.initializer)];
+    if call.kind != ExpressionKind.Call || call.type_arguments != 1 || call.alternate != 0 ||
+       call.optional || call.construct || call.type_start >= call.type_end { return; }
+    let origin = matcher_value_reference(checker, source, checker.expressions, owner, call.left);
+    let factory = get(program.tagged_matchers, origin);
+    if factory == null || factory.method.start == factory.method.end || factory.cases.start < factory.cases.end { return; }
+    var matcher = factory;
+    let nodes = checker.type_members;
+    let alias = type_view_declaration(checker, source, TypeView { syntax: Span { start: call.type_start, end: call.type_end }, owner: owner });
+    if alias < 0 || !checker.declarations[alias].alias || checker.declarations[alias].generic_count > 0 { return; }
+    let view = TypeView { syntax: declaration_type_shape(nodes, checker.declarations[alias]), owner: alias };
+    let distributed = get(program.tagged_matchers, delegation_container_origin(checker, source, view));
+    if distributed == null || distributed.method.start < distributed.method.end ||
+       program.sources[distributed.tag.start..distributed.tag.end] != program.sources[matcher.tag.start..matcher.tag.end] { return; }
+    let table = type_argument_view(checker, view, 0).syntax;
+    if table.start >= table.end || nodes[table.start].kind != TypeSyntaxKind.Object || nodes[table.start].end != table.end { return; }
+    var active: i64[>..<] = [];
+    var properties: BindingProperty[>..<] = [];
+    var cases: BindingProperty[>..<] = [];
+    var index = table.start + 1;
+    while index < table.end {
+        let entry .= nodes[index];
+        if entry.kind != TypeSyntaxKind.ObjectProperty || entry.optional || index + 1 >= entry.end ||
+           nodes[index + 1].kind != TypeSyntaxKind.Object || nodes[index + 1].end != entry.end { return; }
+        let fields, _ = publish_binding_properties(program, checker, source, checker.declarations, offset,
+                                                    Span { start: index + 1, end: entry.end }, active, properties);
+        let start = program.binding_properties.len;
+        var name = entry.token;
+        name.start += offset;
+        name.end += offset;
+        let literal = program.property_literals.len;
+        program.property_literals.push(name);
+        program.binding_properties.push(BindingProperty { projected_start: start as i32, name: matcher.tag,
+            parameter: CallbackParameter { types: TYPE_STRING }, literals: Span { start: literal, end: literal + 1 },
+            readonly_property: true });
+        for i in fields.start..fields.end {
+            var field = program.binding_properties[i];
+            field.readonly_property = true;
+            program.binding_properties.push(field);
+        }
+        cases.push(BindingProperty { name: projected_member_span(offset, entry.token),
+                   parameter: CallbackParameter { properties: Span { start: start, end: program.binding_properties.len } } });
+        index = entry.end;
+    }
+    let first = program.binding_properties.len;
+    program.binding_properties.append(cases[..]);
+    matcher.cases = Span { start: first, end: program.binding_properties.len };
+    insert(program.tagged_matchers, checker.declaration_base + owner, matcher);
+}
+
+fn apply_tagged_matcher(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64, call: const Expression&) {
+    if call.optional || call.construct || call.spread_arguments || call.type_arguments > 0 { return; }
+    let method .= expressions[ungroup(expressions, call.left)];
+    if method.kind != ExpressionKind.Property { return; }
+    let index = pipeline_argument(expressions, call, (call.alternate - 1) as i32);
+    if index < 0 || expressions[index].kind != ExpressionKind.Object { return; }
+    let origin = matcher_value_reference(checker, source, expressions, owner, method.left);
+    let matcher = get(checker.tagged_matchers, origin);
+    if matcher == null || matcher.cases.start >= matcher.cases.end || (call.alternate == 1 && !matcher.curried) ||
+       (call.alternate == 2 && !matcher.direct) ||
+       !spells(source, method.token, checker.published_sources[matcher.method.start..matcher.method.end]) { return; }
+    var item = expressions[index].left;
+    while item >= 0 {
+        let field .= expressions[item];
+        item = field.right;
+        if field.left < 0 || field.alternate >= 0 || expressions[field.left].kind != ExpressionKind.Arrow { continue; }
+        let entry, found = json_named_property(checker, matcher.cases, object_member_name(source, field.token));
+        if found {
+            checker.has_imported_binding_properties = true;
+            insert(checker.tagged_handler_inputs, field.left, ArrayCallbackContext { parameters: 1, element_properties: entry.properties });
+        }
+    }
+}
+
 // A mapped handler gets the member of the input union whose discriminator
 // equals the handler's property name. Keep the carrier slot and discriminator
 // from the declaration so namespace imports and renamed exports work alike.
