@@ -158,9 +158,47 @@ fn field_suggestion(checker: Checker&, source: const u8[:], fields: Span, name: 
     return closest;
 }
 
-fn augmented_array(checker: Checker&) -> bool {
-    return contains(checker.aliases, "Array") || contains(checker.aliases, "ReadonlyArray") ||
-           global_binding(checker, "Array").has_type || global_binding(checker, "ReadonlyArray").has_type;
+fn augmented_array(checker: Checker&, kind: InferenceShapeKind = InferenceShapeKind.Unknown) -> bool {
+    return (kind != InferenceShapeKind.ReadonlyArray && (contains(checker.aliases, "Array") || global_binding(checker, "Array").has_type)) ||
+           (kind != InferenceShapeKind.Array && (contains(checker.aliases, "ReadonlyArray") || global_binding(checker, "ReadonlyArray").has_type));
+}
+
+// A script can merge members into the library array interfaces. Bind the
+// element of T[] just as we would the explicit argument in Array<T>.
+fn augmented_array_member(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,
+                          name: const u8[:], arity: i64) -> u8 {
+    if checker.is_module || (!contains(checker.aliases, "Array") && !contains(checker.aliases, "ReadonlyArray")) ||
+       contains_sorted_name(ARRAY_MEMBERS, name) { return TYPE_UNKNOWN; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, receiver);
+    if first >= last { return TYPE_UNKNOWN; }
+    let nodes = checker.type_members;
+    let head .= nodes[first];
+    var element = inference_projection(checker, source, nodes, first, last);
+    if head.kind == TypeSyntaxKind.Generic && head.arguments == 1 && head.base_end == last && head.end == last &&
+       (spells(source, head.token, "Array") || spells(source, head.token, "ReadonlyArray")) {
+        let kind = if spells(source, head.token, "Array") { InferenceShapeKind.Array } else { InferenceShapeKind.ReadonlyArray };
+        element = InferenceProjection { kind: kind, start: first + 1, end: last };
+    }
+    if element.kind != InferenceShapeKind.Array && element.kind != InferenceShapeKind.ReadonlyArray { return TYPE_UNKNOWN; }
+    let key = if element.kind == InferenceShapeKind.Array { "Array" } else { "ReadonlyArray" };
+    let alias = get(checker.aliases, key);
+    if alias == null { return TYPE_UNKNOWN; }
+    let declaration .= checker.declarations[alias];
+    if !declaration.interface_type || declaration.generic_count != 1 { return TYPE_UNKNOWN; }
+    let origin = checker.declaration_base + alias;
+    let argument = DeclaredType { file: checker.file_id, syntax: Span { start: element.start, end: element.end },
+                                  owner: checker.declaration_base + owner };
+    let binding = checker.declared_type_bindings.len;
+    checker.declared_type_bindings.push(DeclaredTypeBinding { owner: origin, name: nodes[declaration.generic_start].token,
+                                                              argument: argument, previous: -1 });
+    let view = DeclaredType { file: checker.file_id, syntax: declaration_type_shape(nodes, declaration),
+                              owner: origin, bindings: binding, nominal: true };
+    let member = declared_member(checker, view, name, arity, 12);
+    if !member.present || member.optional { return TYPE_UNKNOWN; }
+    if arity < 0 { return declared_primitive_type(checker, member.annotation); }
+    let callable, signature = declared_callable_type(checker, member.annotation, arity);
+    if callable.file < 0 || signature.generic_count > 0 { return TYPE_UNKNOWN; }
+    return declared_primitive_type(checker, declared_type_slice(callable, signature.returns.start, signature.returns.end));
 }
 
 recursive fn check_literal_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -367,7 +405,9 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
         var candidates = "";
         var absent = false;
         if part.base_end < part.end && nodes[part.base_end].kind == TypeSyntaxKind.ArraySuffix {
-            if augmented_array(checker) { return false; }
+            if augmented_array(checker, if part.readonly_start >= 0 { InferenceShapeKind.ReadonlyArray } else { InferenceShapeKind.Array }) {
+                return false;
+            }
             candidates = ARRAY_MEMBERS;
             composite = true;
         } else if part.base_end != part.end { return false; }

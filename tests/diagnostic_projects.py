@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "augmented_array_element_types": strict_project("""\
+interface Collection<T> { first: T; }
+interface Array<T> extends Collection<T> { take(): T; }
+const items: string[] = [];
+const a: number = items.take();
+const b: number = items.first;
+const c: string = items.take();
+const d: string = items.first;
+const frozen: readonly string[] = [];
+frozen.take();
+"""),
     "tuple_class_assertions": strict_project("""\
 class X { x = 1; }
 class Y { y = 1; }

@@ -21697,6 +21697,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            array_join_returns_string(checker, source, expressions, owner, call, callee_index) { return TYPE_STRING; }
         if (method == "format" || method == "formatRange") && optional_chain_receiver(expressions, call.left) < 0 &&
            intl_formatter_receiver(checker, source, expressions, owner, callee.left, method) { return TYPE_STRING; }
+        if !callee.optional && call.type_arguments == 0 && !call.spread_arguments {
+            result = augmented_array_member(checker, source, owner, callee.left, method, call.alternate);
+        }
     }
     if result == TYPE_UNKNOWN && !signature_known && !handled_callee && !call.construct && !call.optional &&
        call.type_arguments == 0 && checker.arrow_scopes.len > 0 && callee.kind == ExpressionKind.Property && !callee.optional {
@@ -30346,6 +30349,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             check_imported_union_property(checker, source, path, declarations, expressions, owner, expression.left,
                                           receiver_annotation, token);
         }
+        if property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
+            property = augmented_array_member(checker, source, owner, expression.left, source[token.start..token.end], -1);
+        }
         if property != TYPE_UNKNOWN && expression.optional && (left & TYPE_NULLISH) != 0 {
             property |= TYPE_UNDEFINED;
         }
@@ -38387,7 +38393,8 @@ fn check_primitive_type_index(checker: Checker&, source: const u8[:], path: cons
     let property = object_member_name(source, key);
     if dimensions > 0 {
         if numeric_index_property(source, key) || object_prototype_property(property) ||
-           contains_sorted_name(ARRAY_MEMBERS, property) || augmented_array(checker) ||
+           contains_sorted_name(ARRAY_MEMBERS, property) ||
+           augmented_array(checker, if head.readonly_start >= 0 { InferenceShapeKind.ReadonlyArray } else { InferenceShapeKind.Array }) ||
            head.kind != TypeSyntaxKind.Name || head.token.kind != TokenKind.Identifier { return; }
         var array: u8[>..] = [];
         if head.readonly_start >= 0 { array.append("readonly "); }
