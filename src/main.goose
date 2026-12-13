@@ -26245,8 +26245,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                      receiver_annotation);
             }
             if expression.kind == ExpressionKind.Property && left != TYPE_UNKNOWN {
-                check_primitive_member(checker, source, path, owner, root, left & ~TYPE_NULLISH, token,
+                let defined = left & ~TYPE_NULLISH;
+                let types = if defined == TYPE_NEVER || (checker.strict_null_checks && expression.optional && defined == TYPE_UNKNOWN) {
+                    empty_receiver_type(checker, source, owner, root)
+                } else { defined };
+                check_primitive_member(checker, source, path, owner, root, types, token,
                                        Span { start: 0, end: 0 }, expression.optional);
+                if types == TYPE_NEVER { return TYPE_UNKNOWN; }
             } else if expression.kind == ExpressionKind.Property && binding == UnknownBindingType.Other && !narrowed_result &&
                       (checker.generic_start < checker.generic_end || checker.enclosing_class_generics.start < checker.enclosing_class_generics.end ||
                        (checker.arrow_scopes.len > 0 && checker.arrow_scopes[checker.arrow_scopes.len - 1].generic_start <
@@ -28388,8 +28393,10 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
                    (known != TYPE_UNKNOWN && spells(source, root.token, "this")));
     let types = if index == receiver && (root.kind == ExpressionKind.Property || root.kind == ExpressionKind.Element) {
         property_nullish_type(checker, source, declarations, expressions, owner, index, annotation)
-    } else if literal { known & TYPE_NULLISH }
-                else { expression_nullish_type(checker, source, declarations, expressions, owner, index) };
+    } else if literal || (root.kind == ExpressionKind.Leaf && known != TYPE_UNKNOWN && (known & ~TYPE_NULLISH) == 0 &&
+                          empty_receiver_type(checker, source, owner, index) == TYPE_NEVER) {
+        known & TYPE_NULLISH
+    } else { expression_nullish_type(checker, source, declarations, expressions, owner, index) };
     if types == 0 { return; }
     report_nullish_access(checker, source, path, expressions, receiver, types);
 }
@@ -52330,7 +52337,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let nullable = checker.strict_null_checks && types == TYPE_UNKNOWN &&
                                declaration.type_start < declaration.type_end &&
                                annotation_nullish_type(checker, source, declaration.type_start, declaration.type_end) != 0;
-                if nullable || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
+                let null_literal = checker.strict_null_checks && declaration.initializer >= 0 &&
+                                   expressions[declaration.initializer].kind == ExpressionKind.Leaf &&
+                                   (spells(source, expressions[declaration.initializer].token, "null") ||
+                                    spells(source, expressions[declaration.initializer].token, "undefined"));
+                if nullable || null_literal || (types & TYPE_NULLISH) != 0 || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
                    (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) {
                     checker.values[index].const_union = true;
                     checker.module_const_unions = true;

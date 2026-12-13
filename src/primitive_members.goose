@@ -336,14 +336,50 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
     checker.failed = true;
 }
 
+// A primitive mask cannot represent the object side of a nullable union.
+// Check the declaration and capture boundary before treating it as empty.
+fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> u8 {
+    let expressions = checker.expressions;
+    let root .= expressions[receiver];
+    let asserted = root.kind == ExpressionKind.NonNullAssertion;
+    let index = if asserted { ungroup(expressions, root.left) } else { receiver };
+    let leaf .= expressions[index];
+    if leaf.kind != ExpressionKind.Leaf && leaf.kind != ExpressionKind.TypeAssertion { return TYPE_UNKNOWN; }
+    if leaf.kind == ExpressionKind.Leaf && (spells(source, leaf.token, "null") || spells(source, leaf.token, "undefined")) {
+        return TYPE_NEVER;
+    }
+    let local = local_reference(checker, index);
+    if local >= 0 && checker.locals[local].mutable &&
+       (!runs_in_current_flow(checker, checker.local_states[local].function_expression) ||
+        contains(checker.guard_binding_writes, checker.locals[local].name.start)) { return TYPE_UNKNOWN; }
+    let first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if first < last {
+        let declared = resolve_annotation(checker, source, checker.declarations, checker.type_members, first, last);
+        if declared != TYPE_UNKNOWN {
+            if asserted && (declared & ~TYPE_NULLISH) != 0 { return declared & ~TYPE_NULLISH; }
+            return TYPE_NEVER;
+        }
+        if asserted || annotation_nullish_type(checker, source, first, last) == 0 { return TYPE_UNKNOWN; }
+    }
+    let initializer = if initial >= 0 { initial } else {
+        prior_variable_initializer(checker, source, expressions, owner, index, leaf.token.start, false)
+    };
+    if initializer < 0 { return TYPE_UNKNOWN; }
+    let value .= expressions[ungroup(expressions, initializer)];
+    if value.kind == ExpressionKind.Leaf && (spells(source, value.token, "null") || spells(source, value.token, "undefined")) {
+        return TYPE_NEVER;
+    }
+    return TYPE_UNKNOWN;
+}
+
 fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           receiver: i64, types: u8, token: Token, constraint: Span = Span { start: 0, end: 0 },
                           optional: bool = false) {
     let name = source[token.start..token.end];
-    if types == TYPE_VOID {
+    if types == TYPE_VOID || types == TYPE_NEVER {
         seek_diagnostic(checker, source, token.start);
         report_missing_property(checker.diagnostics, path, checker.position, name,
-                                if optional && checker.strict_null_checks { "never" } else { "void" });
+                                if types == TYPE_NEVER || (optional && checker.strict_null_checks) { "never" } else { "void" });
         checker.failed = true;
         return;
     }

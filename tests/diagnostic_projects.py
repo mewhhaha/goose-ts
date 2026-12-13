@@ -13,6 +13,30 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nullable_object_closure_writes": strict_project("""\
+function run() {
+    let active: { name: string } | null = null;
+    const read = () => {
+        if (active) return active.name;
+        return "";
+    };
+    try {
+        active = { name: "test" };
+        return read();
+    } finally {
+        if (active) active.name.toUpperCase();
+    }
+}
+"""),
+    "never_receiver_members": strict_project("""\
+declare const impossible: never;
+impossible.toString();
+impossible?.field;
+const empty = null;
+empty.field;
+empty?.field;
+empty!.field;
+"""),
     "nullable_module_closures": strict_project("""\
 declare let current: string | undefined;
 if (!current) throw new Error();
