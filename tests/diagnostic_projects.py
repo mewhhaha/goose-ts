@@ -87,6 +87,8 @@ class Merged {}
             "classes.ts": "export default class C {}\nexport default class C {}\n",
             "mixed.ts": "export default function f() {}\nexport default class Other {}\n",
             "bodies.ts": "export default function f() {}\nexport default function g() {}\n",
+            "merged.ts": "export default interface Shape {}\nexport default function() {}\nexport default function() {}\n",
+            "value.ts": "const x = 1;\nexport default x;\nexport default class C {}\nexport default interface C {}\n",
             "alias.ts": "export default class C {}\ntype Shape = {};\nexport default Shape;\n",
             "literal.ts": "export default { x: 1 };\nexport default function f() {}\n",
             "valid.ts": "export default interface Shape {}\nexport default class C {}\n",

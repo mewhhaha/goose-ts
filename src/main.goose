@@ -59319,16 +59319,18 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.default_export && (default_exports > 1 || (default_expression >= 0 && default_interface)) {
             let named = declaration.class_declaration || declaration.function_declaration || declaration.interface_type;
             let at = if named && !declaration.anonymous { declaration.name.start } else { declaration.statement_start };
-            let alias_class = default_alias >= 0 && default_classes > 0;
+            let alias_class = !default_interface && default_alias >= 0 && default_classes > 0;
             let shared = default_functions > 0 && default_expression < 0;
-            if !declaration.interface_type && !declaration.overload_signature &&
-               (shared || (alias_class && (index == default_alias || declaration.class_declaration))) {
+            // Merged interfaces share the exported symbol's redeclaration
+            // diagnostic. Only executable declarations have duplicate bodies.
+            if !declaration.overload_signature &&
+               (shared || (alias_class && (index == default_alias || declaration.class_declaration || declaration.interface_type))) {
                 export_error(checker, source, input_path, at, "default", 2323);
             }
             if shared && !declaration.interface_type {
                 let code = if default_classes == 0 { 2393 } else if declaration.class_declaration { 2813 } else { 2814 };
                 export_error(checker, source, input_path, at, "default", code);
-            } else if (!declaration.interface_type || (default_interface && index < default_expression)) &&
+            } else if (!declaration.interface_type || index < default_expression) &&
                       (!alias_class || default_exports > 2) {
                 let alias = default_export_identifier(source, expressions, declaration);
                 seek_diagnostic(checker, source, if alias >= 0 { alias } else { at });
