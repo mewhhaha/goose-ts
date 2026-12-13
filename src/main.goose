@@ -16217,6 +16217,8 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
 
 struct OverloadMismatch {
     offset: i64 = -1,
+    class_origin: i64 = -1,
+    constructor: bool = false,
     actual: u8 = TYPE_UNKNOWN,
     expected: u8 = TYPE_UNKNOWN,
     callable: Span = Span { start: 0, end: 0 },
@@ -16388,7 +16390,10 @@ fn report_overload_mismatch(checker: Checker&, source: const u8[:], path: const 
             checker.diagnostics.text.append(if mismatch.nested { "' is not assignable to type '" }
                                              else { "' is not assignable to parameter of type '" });
         }
-        if side == 0 && mismatch.function_owner >= 0 {
+        if side == 0 && mismatch.class_origin >= 0 {
+            if mismatch.constructor { checker.diagnostics.text.append("typeof "); }
+            checker.diagnostics.text.append(class_display_name(checker, mismatch.class_origin));
+        } else if side == 0 && mismatch.function_owner >= 0 {
             if mismatch.argument >= 0 {
                 append_function_value(checker, source, mismatch.function_owner, mismatch.argument, checker.diagnostics);
             } else if signature_atom(checker, mismatch.binding_type) {
@@ -16553,6 +16558,12 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 if index + 1 < end && expressions[item].kind == ExpressionKind.Arrow &&
                    incompatible_callback_parameters(checker, source, expressions[item], target) { break; }
                 if expected != TYPE_UNKNOWN && actual == TYPE_UNKNOWN {
+                    let origin, static = class_primitive_source(checker, source, owner, item, expected);
+                    if origin >= 0 {
+                        mismatch = OverloadMismatch { offset: expression_start(expressions, input), expected: expected,
+                                                       class_origin: origin, constructor: static };
+                        break;
+                    }
                     mismatch = overload_function_input(checker, source, owner, item, expected);
                     // A callback cannot satisfy a primitive parameter even
                     // before its body has a contextual return type.
@@ -20391,6 +20402,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                            else { expected };
             let literal_error = !rest_argument && !(actual == TYPE_UNDEFINED && (accepted & TYPE_UNDEFINED) != 0) &&
                 check_literal_target(checker, source, path, owner, context, argument.left, actual, argument.token.start, true);
+            if !literal_error && actual == TYPE_UNKNOWN && !rest_argument && context.start + 1 == context.end &&
+               checker.type_members[context.start].kind == TypeSyntaxKind.Name &&
+               primitive_type(source, checker.type_members[context.start].token) == (expected & ~TYPE_UNDEFINED) {
+                check_class_primitive_target(checker, source, path, owner, argument.left, expected & ~TYPE_UNDEFINED, argument.token.start, true);
+            }
             if !literal_error && expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, accepted, checker.strict_null_checks) {
                 let last = checker.inference_arguments.len - 1;
                 if last >= inference_start && checker.inference_arguments[last].value == argument.left {
@@ -20800,6 +20816,17 @@ fn class_value_origin(checker: Checker&, source: const u8[:], expressions: const
     if receiver.kind != ExpressionKind.Leaf || receiver.token.kind != TokenKind.Identifier ||
        local_reference(checker, target) >= 0 { return -1; }
     let name = source[receiver.token.start..receiver.token.end];
+    if checker.has_decorator_syntax && checker.declarations[owner].class_declaration {
+        let parameter = arrow_parameter(checker, source, expressions, owner, name);
+        if parameter >= 0 && expressions[parameter].binding < 0 && !expressions[parameter].rest &&
+           expressions[parameter].left == expressions[parameter].alternate {
+            for &scope in checker.arrow_scopes {
+                if scope.first_parameter == parameter && scope.array_context.decorator == DecoratorContext.Class {
+                    return checker.declaration_base + owner;
+                }
+            }
+        }
+    }
     var origin = -1;
     let symbol = get(checker.symbols, name);
     let scoped = if checker.declarations[owner].namespace_owner >= 0 {
@@ -31034,7 +31061,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         } else if assigned == TYPE_UNKNOWN && checker.generic_start == checker.generic_end &&
            checker.arrow_scopes.len == 0 {
             let context = Span { start: start, end: end };
-            annotation_error = check_literal_target(checker, source, path, owner, context, statement.expression,
+            annotation_error = check_class_primitive_target(checker, source, path, owner, statement.expression,
+                                                            target, target_expression.token.start) ||
+                check_literal_target(checker, source, path, owner, context, statement.expression,
                                                      assigned, target_expression.token.start) ||
                 check_array_assignment(checker, source, path, owner, context, statement.expression,
                                                        assigned, target_expression.token.start) ||

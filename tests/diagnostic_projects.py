@@ -6566,6 +6566,29 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "class_primitive_targets": strict_project("""\
+@((target, context) => {
+    const wrong: number = target;
+    const count: number = target.count;
+})
+class Item { static count = 1; }
+let item = new Item();
+const prototype: string = Item.prototype;
+const wrong: number = Item;
+let title: string;
+title = item;
+function takesNumber(n: number = 0) {}
+takesNumber(Item);
+takesNumber(new Item());
+function getTitle(): string { return Item; }
+class Box {
+    constructor(value: string);
+    constructor(value: number);
+    constructor(value: Item);
+    constructor(value: unknown) {}
+}
+new Box(item);
+"""),
     "decorator_callback_context": strict_project("""\
 @((target, context) => {
     const name: string = context.name;

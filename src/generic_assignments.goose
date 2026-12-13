@@ -2922,6 +2922,56 @@ fn check_symbol_assignment(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
+fn class_primitive_source(checker: Checker&, source: const u8[:], owner: i64,
+                         value: i64, primitive: u8) -> i64, bool {
+    if !checker.has_class_binding || value < 0 || owner < 0 ||
+       (primitive != TYPE_STRING && primitive != TYPE_BOOLEAN && primitive != TYPE_NUMBER && primitive != TYPE_BIGINT) {
+        return -1, false;
+    }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let expression .= expressions[index];
+    var origin = -1;
+    var static = false;
+    if expression.kind == ExpressionKind.Call && expression.construct {
+        origin = class_value_origin(checker, source, expressions, owner, expression.left);
+    } else if expression.kind == ExpressionKind.Property && spells(source, expression.token, "prototype") {
+        origin = class_value_origin(checker, source, expressions, owner, expression.left);
+    } else if expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Call ||
+              expression.kind == ExpressionKind.TypeAssertion {
+        origin = class_value_origin(checker, source, expressions, owner, index);
+        static = origin >= 0;
+        if !static {
+            var annotation = Span { start: 0, end: 0 };
+            let instance, _ = class_instance_origin(checker, source, expressions, owner, index, annotation, false, true);
+            origin = instance;
+        }
+    }
+    if origin < 0 || !checker.all_declarations[origin].class_declaration ||
+       (!static && checker.all_declarations[origin].generic_count != 0) ||
+       class_display_name(checker, origin).len == 0 { return -1, false; }
+    return origin, static;
+}
+
+fn check_class_primitive_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               value: i64, primitive: u8, offset: i64, argument: bool = false) -> bool {
+    let origin, static = class_primitive_source(checker, source, owner, value, primitive);
+    if origin < 0 { return false; }
+    var display = Diagnostics {};
+    if static { display.text.append("typeof "); }
+    display.text.append(class_display_name(checker, origin));
+    seek_diagnostic(checker, source, offset);
+    if argument {
+        report_argument_type(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, primitive, display.text);
+    } else {
+        var expected = Diagnostics {};
+        append_type(expected, primitive);
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, display.text, expected.text);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
@@ -2948,6 +2998,7 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
             if checker.has_request_context && check_request_assignment(checker, source, path, owner, value, offset,
                                                                          target, primitive) { return true; }
             if (primitive & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) != 0 {
+                if check_class_primitive_target(checker, source, path, owner, value, primitive, offset) { return true; }
                 let instance = awaited_class_instance(checker, source, owner, value);
                 if instance.owner >= 0 {
                     let declaration .= checker.all_declarations[instance.owner];
