@@ -2373,6 +2373,18 @@ class Numeric { [key: number]: RegExp; 0!: number; }
 class Base { [key: string]: number; }
 interface Derived extends Base { key: string; }
 """),
+    "class_index_signature_compatibility": strict_project("""\
+class Base { [i: string]: string; [j: number]: string; }
+class Derived extends Base { [i: number]: number; }
+class Numeric { [i: number]: number; }
+class Textual extends Numeric { [key: string]: string; }
+class Wider extends Numeric { [key: number]: string | number; }
+class Static { static [i: string]: string; static [j: number]: number; }
+class Valid { [i: string]: string | number; [j: number]: number; }
+class Literal { static [i: string]: boolean; static [j: number]: 1; }
+interface Union { [i: number]: 1 | 2; [j: string]: 1; }
+interface Subset { [i: number]: 1; [j: string]: 1 | 2; }
+"""),
     "inherited_class_index_properties": strict_project("""\
 class Parent {
     count = 0;

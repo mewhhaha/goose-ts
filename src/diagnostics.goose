@@ -1534,12 +1534,12 @@ fn report_duplicate_index_signature(message: Diagnostics&, path: const u8[:], po
 }
 
 fn report_incompatible_number_index(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                    actual: u8, expected: u8) {
+                                    actual: const u8[:], expected: const u8[:]) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2413: 'number' index type '");
-    append_type(message, actual);
+    message.text.append(actual);
     message.text.append("' is not assignable to 'string' index type '");
-    append_type(message, expected);
+    message.text.append(expected);
     message.text.append("'.\n");
 }
 

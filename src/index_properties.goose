@@ -1,5 +1,78 @@
 import hash_table;
 
+fn class_index_difference(checker: Checker&, source: const u8[:], origin: i64, base: i64) -> const u8[:], u8, u8 {
+    if checker.all_declarations[origin].class_index_start >= 0 {
+        let keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];
+        for key in keys {
+            let actual, _, _ = class_index_signature(checker, source, origin, false, key, "", true);
+            if actual == TYPE_UNKNOWN { continue; }
+            let expected, _, _ = class_index_signature(checker, source, base, false, key, "", true);
+            if expected == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { continue; }
+            let name = if key == TYPE_STRING { "string" } else if key == TYPE_NUMBER { "number" } else { "symbol" };
+            return name, actual, expected;
+        }
+    }
+    return "", TYPE_UNKNOWN, TYPE_UNKNOWN;
+}
+
+fn append_index_value(checker: Checker&, source: const u8[:], span: Span, types: u8, display: Diagnostics&) {
+    if !discriminant_literals(checker, source, span) {
+        append_type(display, types);
+        return;
+    }
+    for index in span.start..span.end {
+        if index > span.start { display.text.append(" | "); }
+        append_assignment_literal(source, checker.type_members[index].token, display);
+    }
+}
+
+fn check_index_pair(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                    numeric: u8, text: u8, from: Span, to: Span) {
+    if numeric == TYPE_UNKNOWN || text == TYPE_UNKNOWN { return; }
+    if assignable(numeric, text, checker.strict_null_checks) {
+        if !discriminant_literals(checker, source, to) || from.start >= from.end { return; }
+        var matched = true;
+        for index in from.start..from.end {
+            let part .= checker.type_members[index];
+            if part.kind != TypeSyntaxKind.Name || part.end != index + 1 ||
+               annotation_member_type(source, part.token) == TYPE_UNKNOWN { return; }
+            if !literal_target_accepts(checker, source, to, part.token) { matched = false; }
+        }
+        if matched { return; }
+    }
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    append_index_value(checker, source, from, numeric, actual);
+    append_index_value(checker, source, to, text, expected);
+    seek_diagnostic(checker, source, offset);
+    report_incompatible_number_index(checker.diagnostics, path, checker.position, actual.text, expected.text);
+    checker.failed = true;
+}
+
+fn check_class_index_pair(checker: Checker&, source: const u8[:], path: const u8[:], origin: i64, signature: i64) {
+    let item .= checker.type_members[signature];
+    let keys = broad_index_keys(source, checker.type_members, signature + 1, item.base_end);
+    if (keys & (TYPE_NUMBER | TYPE_STRING)) == 0 { return; }
+    let numeric, _, number_index = class_index_signature(checker, source, origin, item.static_index, TYPE_NUMBER, "", true);
+    if numeric == TYPE_UNKNOWN { return; }
+    let text, _, string_index = class_index_signature(checker, source, origin, item.static_index, TYPE_STRING, "", true);
+    if text == TYPE_UNKNOWN { return; }
+    // Prefer the numeric declaration, unless it came from the base class.
+    if number_index != signature {
+        if string_index != signature { return; }
+        var own = checker.all_declarations[origin].class_index_start;
+        while own >= 0 {
+            if own == number_index { return; }
+            own = checker.type_members[own].argument_end;
+        }
+    }
+    let empty = TypeSyntax { kind: TypeSyntaxKind.IndexSignature, token: item.token };
+    let number = if number_index >= 0 { checker.type_members[number_index] } else { empty };
+    let string = if string_index >= 0 { checker.type_members[string_index] } else { empty };
+    check_index_pair(checker, source, path, item.index_signature_start, numeric, text,
+                     Span { start: number.base_end, end: number.end }, Span { start: string.base_end, end: string.end });
+}
+
 // The first declaration of a property in the derived-to-base walk wins.
 // Inherited properties are checked at the new index signature's location.
 fn check_inherited_index_members(checker: Checker&, source: const u8[:], path: const u8[:],

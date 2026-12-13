@@ -35694,11 +35694,9 @@ fn check_index_member_compatibility(checker: Checker&, source: const u8[:], path
                                            signature.base_end, signature.end);
         let key = if symbol { "symbol" } else if index == 0 { "number" } else { "string" };
         if member.kind == TypeSyntaxKind.IndexSignature {
-            if expected == TYPE_UNKNOWN || value == TYPE_UNKNOWN ||
-               assignable(value, expected, checker.strict_null_checks) { continue; }
-            seek_diagnostic(checker, source, member.index_signature_start);
-            report_incompatible_number_index(checker.diagnostics, path, checker.position, value, expected);
-            checker.failed = true;
+            check_index_pair(checker, source, path, member.index_signature_start, value, expected,
+                             Span { start: member.base_end, end: member.end },
+                             Span { start: signature.base_end, end: signature.end });
         } else {
             let start = member.token.start - member.arguments;
             var end = member.token.end;
@@ -56093,6 +56091,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             var signature = declaration.class_index_start;
             while signature >= 0 {
                 let item = checker.type_members[signature];
+                check_class_index_pair(checker, source, input_path, checker.declaration_base + index, signature);
                 if class_base >= 0 {
                     check_inherited_index_members(checker, source, input_path, checker.declaration_base + index, signature);
                 }

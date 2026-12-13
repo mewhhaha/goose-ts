@@ -643,9 +643,10 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
     if incompatible { return; }
     let actual = checker.declaration_base + owner;
     var conflict = class_restriction(checker, actual, base, false);
-    let static_side = conflict.supplied < 0;
+    let key, supplied, required = class_index_difference(checker, source, actual, base);
+    let static_side = conflict.supplied < 0 && key.len == 0;
     if static_side { conflict = class_restriction(checker, actual, base, true); }
-    if conflict.supplied < 0 && difference.index < 0 { return; }
+    if static_side && conflict.supplied < 0 && difference.index < 0 { return; }
     seek_diagnostic(checker, source, declaration.name.start);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
@@ -656,6 +657,15 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
     message.text.append("'.\n");
     if conflict.supplied >= 0 {
         append_class_restriction(checker, conflict, actual, base);
+    } else if key.len > 0 {
+        message.text.append("  '");
+        message.text.append(key);
+        message.text.append("' index signatures are incompatible.\n    Type '");
+        append_type(message, supplied);
+        message.text.append("' is not assignable to type '");
+        append_type(message, required);
+        message.text.append("'.\n");
+        append_union_mismatch(message, supplied, required, false, "", "    ");
     } else {
         append_static_difference(checker, source, difference);
     }
