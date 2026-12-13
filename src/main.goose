@@ -31659,6 +31659,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     if spells(source, token, "instanceof") {
         if report { check_instanceof_operand(checker, source, path, expressions, owner, expression.left, left, true); }
         let operand = ungroup(expressions, expression.right);
+        if report && expressions[operand].kind == ExpressionKind.Instantiation {
+            seek_diagnostic(checker, source, expression_start(expressions, operand));
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2848: The right-hand side of an 'instanceof' expression must not be an instantiation expression.\n");
+            checker.failed = true;
+        }
         if !builtin_instanceof_target(checker, source, declarations[owner], expressions, owner, operand) {
             let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
             if report { check_instanceof_operand(checker, source, path, expressions, owner, expression.right, right, false); }

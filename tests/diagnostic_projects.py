@@ -131,6 +131,36 @@ const holder = { unfrozen } as const;
 holder.unfrozen.x = 2;
 """
     ),
+    "instantiation_instanceof_operands": strict_project(
+        """\
+declare class Box<T> { value: T }
+declare const maybeBox: unknown;
+maybeBox instanceof Box;
+Box<number> instanceof Object;
+maybeBox instanceof Box<number> && true;
+maybeBox instanceof ((Box<number>));
+"""
+    ),
+    "missing_prefixed_type_arguments": strict_project(
+        """\
+declare class Box<T> { value: T }
+const invalid = Box<?>;
+type Alias = Box<?>;
+type Query = typeof Box<?>;
+"""
+    ),
+    "invalid_type_query_targets": strict_project(
+        """\
+var literal: typeof 1;
+var empty: typeof {};
+var tuple: typeof [];
+var pattern: typeof /abc/;
+var call: typeof factory();
+var signature: typeof (): void;
+var invalid: typeof function named() {};
+var valid: typeof Math.round;
+"""
+    ),
     "signature_separator_recovery": strict_project(
         """\
 type Fn = (n: number): number;
