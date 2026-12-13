@@ -86,6 +86,8 @@ struct ProjectOptions {
     import_options: bool = false,
     module_assignment: ModuleAssignmentMode = ModuleAssignmentMode.Unspecified,
     preserve_const_enums: i64 = -1,
+    isolated_modules: i64 = -1,
+    verbatim_module_syntax: i64 = -1,
     force_modules: i64 = -1,
     libraries: i64 = -1,
     disposable_library: i64 = -1,
@@ -135,6 +137,9 @@ root struct ProjectConfig {
     module_value: i64 = -1,
     resolution_value: i64 = -1,
     iteration_key: i64 = -1,
+    isolated_key: i64 = -1,
+    verbatim_key: i64 = -1,
+    preserve_enums_key: i64 = -1,
     library_key: i64 = -1,
     null_checks_key: i64 = -1,
     initialization_key: i64 = -1,
@@ -172,6 +177,12 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
     var errors: OptionDiagnostic[>..] = [];
     if options.no_lib == 1 && options.libraries >= 0 {
         errors.push(OptionDiagnostic { offset: config.library_key, code: 5053, option: "lib" });
+    }
+    if options.preserve_const_enums == 0 && (options.isolated_modules == 1 || options.verbatim_module_syntax == 1) {
+        let verbatim = options.verbatim_module_syntax == 1;
+        let key = if verbatim { config.verbatim_key } else { config.isolated_key };
+        errors.push(OptionDiagnostic { offset: dependency_offset(config.preserve_enums_key, key),
+                                       code: 5091, option: if verbatim { "verbatimModuleSyntax" } else { "isolatedModules" } });
     }
     if options.decorator_metadata == 1 && options.experimental_decorators != 1 {
         errors.push(OptionDiagnostic { offset: dependency_offset(config.decorators_key, config.metadata_key),
@@ -221,7 +232,11 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
             advance_position(position, config.root_source, issue.offset);
             append_diagnostic_position(message, config.text[path.start..path.end], position);
         } else { message.text.append("error "); }
-        if issue.code == 5052 {
+        if issue.code == 5091 {
+            message.text.append("TS5091: Option 'preserveConstEnums' cannot be disabled when '");
+            message.text.append(issue.option);
+            message.text.append("' is enabled.\n");
+        } else if issue.code == 5052 {
             message.text.append("TS5052: Option '");
             message.text.append(issue.option);
             message.text.append("' cannot be specified without specifying option '");
@@ -628,6 +643,9 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
         package_self_resolution = if lower == "bundler" || lower == "node16" || lower == "nodenext" { 1 } else { 0 };
     }
     let iteration = json::member(compiler, "downlevelIteration");
+    let isolated = json::member(compiler, "isolatedModules");
+    let verbatim = json::member(compiler, "verbatimModuleSyntax");
+    let preserve_enums = json::member(compiler, "preserveConstEnums");
     let initialization = json::member(compiler, "strictPropertyInitialization");
     let exact_optional = json::member(compiler, "exactOptionalPropertyTypes");
     let decorators = json::member(compiler, "experimentalDecorators");
@@ -636,7 +654,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let declaration_map = json::member(compiler, "declarationMap");
     let removed_target = valid_target && ascii_equal_folded(target, "es5");
     if config.layers.len == 0 && (parents.start >= 0 || removed_target || removed_module.len > 0 ||
-                                  removed_resolution.len > 0 || iteration != null ||
+                                  removed_resolution.len > 0 || iteration != null || preserve_enums != null ||
                                   initialization != null || exact_optional != null || metadata != null ||
                                   declaration != null || declaration_map != null || json::member(compiler, "noLib") != null) {
         config.root_source.append(raw);
@@ -647,6 +665,9 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
         config.module_value = option_offset(text, module_node);
         config.resolution_value = option_offset(text, resolution_node);
         config.iteration_key = option_offset(text, iteration, false);
+        config.isolated_key = option_offset(text, isolated, false);
+        config.verbatim_key = option_offset(text, verbatim, false);
+        config.preserve_enums_key = option_offset(text, preserve_enums, false);
         config.null_checks_key = option_offset(text, json::member(compiler, "strictNullChecks"), false);
         config.initialization_key = option_offset(text, initialization, false);
         config.exact_optional_key = option_offset(text, exact_optional, false);
@@ -721,7 +742,9 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             removed_target: removed_target, removed_module: removed_module,
             removed_resolution: removed_resolution, downlevel_iteration: iteration != null,
             module_await: module_await, import_options: import_options, module_assignment: module_assignment,
-            preserve_const_enums: read_config_bool(config, json::member(compiler, "preserveConstEnums"), path),
+            preserve_const_enums: read_config_bool(config, preserve_enums, path),
+            isolated_modules: read_config_bool(config, isolated, path),
+            verbatim_module_syntax: read_config_bool(config, verbatim, path),
             force_modules: force_modules,
             libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
             skip_lib_check: read_config_bool(config, json::member(compiler, "skipLibCheck"), path),
@@ -798,6 +821,8 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
         base.removed_module = override.removed_module;
     }
     if override.preserve_const_enums >= 0 { base.preserve_const_enums = override.preserve_const_enums; }
+    if override.isolated_modules >= 0 { base.isolated_modules = override.isolated_modules; }
+    if override.verbatim_module_syntax >= 0 { base.verbatim_module_syntax = override.verbatim_module_syntax; }
     if override.force_modules >= 0 { base.force_modules = override.force_modules; }
     if override.libraries >= 0 { base.libraries = override.libraries; }
     if override.disposable_library >= 0 { base.disposable_library = override.disposable_library; }

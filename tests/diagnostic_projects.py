@@ -13,6 +13,56 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "enum_member_type_queries": strict_project(
+        """\
+enum Color { Green }
+const enum Flags { Active }
+let allowed: typeof Flags;
+let wrong: typeof Flags.Active;
+let missing: typeof Color.Gren;
+let valid: typeof Color.Green;
+function read(Flags: { Active: boolean }) { let x: typeof Flags.Active; }
+"""
+    ),
+    "local_enum_before_declaration": strict_project(
+        """\
+function early() {
+    const deferred = () => Code.OK;
+    const value = Code["OK"];
+    const constant = Flags.Active;
+    enum Code { OK }
+    const enum Flags { Active }
+    return [deferred(), value, constant];
+}
+"""
+    ),
+    "isolated_enum_before_declaration": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"isolatedModules":true},"files":["main.ts"]}',
+            "main.ts": """\
+const config = { enabled: Flags.Enabled };
+const enum Flags { Enabled = 1 }
+declare const enum ExternalStatus { Ready = 2 }
+enum Result { Value = ExternalStatus.Ready + 1 }
+const invalid = ExternalStatus.Ready;
+let allowed: ExternalStatus.Ready;
+function early() {
+    return Local.Enabled;
+    const enum Local { Enabled }
+}
+""",
+        },
+    ),
+    "verbatim_const_enum_option_conflict": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"verbatimModuleSyntax":true,"preserveConstEnums":false},"files":["main.ts"]}',
+            "main.ts": "const enum Token { Item }\n",
+        },
+    ),
     "nested_ambient_namespace_merges": strict_project(
         """\
 declare namespace Lib { namespace Net { interface Request {} } }

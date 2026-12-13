@@ -22,6 +22,7 @@ struct EnumDefinition {
     exported: bool = false,
     types: u8 = TYPE_UNKNOWN,
     inlined: bool = false,
+    ambient: bool = false,
 }
 
 struct EnumReference {

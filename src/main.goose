@@ -1597,6 +1597,8 @@ root struct Checker {
     has_enum_bindings: bool = false,
     local_enum_base: i64 = 0,
     preserve_const_enums: bool = false,
+    isolated_modules: bool = false,
+    verbatim_module_syntax: bool = false,
     dynamic_namespaces: HashTable<i64, DynamicNamespace>&,
     missing_runtime_modules: HashTable<i64, bool>&,
     import_types: HashTable<i64, ImportTypeBinding>&,
@@ -15770,7 +15772,7 @@ fn publish_enum(program: Program&, checker: Checker&, source: const u8[:], sourc
         members: Span { start: start, end: program.enum_values.len },
         name: Span { start: source_offset + declaration.name.start, end: source_offset + declaration.name.end },
         path: Span { start: file.start, end: file.end }, exported: declaration.exported, types: types,
-        inlined: declaration.const_enum,
+        inlined: declaration.const_enum, ambient: declaration.ambient,
     });
     return types;
 }
@@ -15954,11 +15956,68 @@ fn enum_qualified_type(checker: Checker&, source: const u8[:], members: const Ty
     return EnumReference { origin: origin, member: index, value: checker.enum_values[index].value, found: true };
 }
 
+fn enum_member_suggestion(checker: Checker&, definition: EnumDefinition, name: const u8[:]) -> Span {
+    var best = (name.len * 2 / 5 + 1) * 10;
+    var suggested = Span { start: 0, end: 0 };
+    for entry in checker.enum_values[definition.members.start..definition.members.end] {
+        let candidate = checker.published_sources[entry.name.start..entry.name.end];
+        let distance = property_spelling_distance(name, candidate, best);
+        if distance < best {
+            suggested = entry.name;
+            best = distance;
+        }
+    }
+    return suggested;
+}
+
+fn check_enum_query(checker: Checker&, source: const u8[:], path: const u8[:],
+                    root: Token, first: i64, end: i64) {
+    let members = checker.type_members;
+    var last = first;
+    while last < end && members[last].kind == TypeSyntaxKind.QueryProperty { last += 1; }
+    if last == first { return; }
+    let item = enum_qualified_type(checker, source, members, root, first, last);
+    if item.origin < 0 { return; }
+    let definition = get(checker.enum_definitions, item.origin);
+    if definition == null { return; }
+    if definition.inlined {
+        seek_diagnostic(checker, source, root.start);
+        report_enum_error(checker.diagnostics, path, checker.position, 2475);
+        checker.failed = true;
+    }
+    if item.found { return; }
+    let key = members[last - 1].token;
+    let name = source[key.start..key.end];
+    if !definition.inlined && object_prototype_property(name) { return; }
+    let suggested = enum_member_suggestion(checker, definition, name);
+    var display: u8[>..] = [];
+    display.append("typeof ");
+    display.append(checker.published_sources[definition.name.start..definition.name.end]);
+    seek_diagnostic(checker, source, key.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display,
+                            checker.published_sources[suggested.start..suggested.end]);
+    checker.failed = true;
+}
+
+fn check_ambient_enum_access(checker: Checker&, source: const u8[:], path: const u8[:],
+                             offset: i64, definition: EnumDefinition) {
+    if !checker.isolated_modules || !definition.inlined || !definition.ambient { return; }
+    seek_diagnostic(checker, source, offset);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2748: Cannot access ambient const enums when '");
+    checker.diagnostics.text.append(if checker.verbatim_module_syntax { "verbatimModuleSyntax" } else { "isolatedModules" });
+    checker.diagnostics.text.append("' is enabled.\n");
+    checker.failed = true;
+}
+
 fn check_enum_access(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
                       index: i64, reference: EnumReference, wide: u8) {
     let definition = get(checker.enum_definitions, reference.origin);
     if definition == null { return; }
     let expression .= expressions[index];
+    if checker.isolated_modules {
+        check_ambient_enum_access(checker, source, path, expression_start(expressions, expression.left), definition);
+    }
     let root = member_path_root(source, expressions, index, false);
     var imported_type_only = false;
     if root >= 0 && local_reference(checker, root) < 0 {
@@ -15966,13 +16025,15 @@ fn check_enum_access(checker: Checker&, source: const u8[:], path: const u8[:], 
         let binding = get(checker.imports, source[token.start..token.end]);
         if binding != null {
             imported_type_only = binding.type_only;
-            if imported_type_only || !definition.inlined || !reference.value.known {
+            if imported_type_only || checker.isolated_modules || !definition.inlined || !reference.value.known {
                 use_import(checker, source, path, token, binding, true);
             }
         }
     }
     if reference.found {
-        if definition.inlined && reference.value.known { insert(checker.enum_sites, index, reference.value); }
+        if definition.inlined && !checker.isolated_modules && reference.value.known {
+            insert(checker.enum_sites, index, reference.value);
+        }
     } else if definition.inlined && expression.kind == ExpressionKind.Element &&
               member_key(expressions, index).kind == TokenKind.End {
         seek_diagnostic(checker, source, expression_start(expressions, expression.right));
@@ -15997,15 +16058,7 @@ fn check_enum_access(checker: Checker&, source: const u8[:], path: const u8[:], 
         }
         var suggested = Span { start: 0, end: 0 };
         if !indexed || (!definition.inlined && key.kind == TokenKind.String) {
-            var best = (name.len * 2 / 5 + 1) * 10;
-            for entry in checker.enum_values[definition.members.start..definition.members.end] {
-                let candidate = checker.published_sources[entry.name.start..entry.name.end];
-                let distance = property_spelling_distance(name, candidate, best);
-                if distance < best {
-                    suggested = entry.name;
-                    best = distance;
-                }
-            }
+            suggested = enum_member_suggestion(checker, definition, name);
         }
         let subject = checker.published_sources[definition.name.start..definition.name.end];
         var display: u8[>..] = [];
@@ -16025,12 +16078,15 @@ fn check_enum_access(checker: Checker&, source: const u8[:], path: const u8[:], 
     }
 }
 
-fn check_enum_value_use(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, token: Token, origin: i64) {
+fn check_enum_value_use(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, token: Token,
+                        origin: i64, qualified_start: i64 = -1) {
     if !checker.has_enum_bindings || origin < 0 || checker.declarations[owner].export_assignment { return; }
     let definition = get(checker.enum_definitions, origin);
     if definition == null || !definition.inlined { return; }
-    seek_diagnostic(checker, source, token.start);
+    let offset = if qualified_start < 0 { token.start } else { qualified_start };
+    seek_diagnostic(checker, source, offset);
     report_enum_error(checker.diagnostics, path, checker.position, 2475);
+    if !checker.verbatim_module_syntax { check_ambient_enum_access(checker, source, path, offset, definition); }
     checker.failed = true;
 }
 
@@ -29096,6 +29152,16 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
     }
 }
 
+fn check_early_local_enum(checker: Checker&, source: const u8[:], path: const u8[:], local: i64, token: Token) {
+    let binding .= checker.locals[local];
+    if binding.enum_binding < 0 || token.start >= binding.name.start ||
+       (checker.local_classes[binding.enum_binding].const_enum && !checker.isolated_modules) ||
+       !runs_in_current_flow(checker, checker.local_states[local].function_expression) { return; }
+    seek_diagnostic(checker, source, token.start);
+    report_early_reference(checker.diagnostics, path, checker.position, source[token.start..token.end], true, false, false, true);
+    checker.failed = true;
+}
+
 fn check_early_class_or_enum(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, target: i64, token: Token) {
     if target < owner || target >= checker.declarations.len { return; }
     let declaration .= checker.declarations[target];
@@ -29107,7 +29173,8 @@ fn check_early_class_or_enum(checker: Checker&, source: const u8[:], path: const
             return;
         }
     }
-    if declaration.ambient || current.ambient || declaration.const_enum || (!declaration.class_declaration && !declaration.enum_declaration) ||
+    if declaration.ambient || current.ambient || (declaration.const_enum && !checker.isolated_modules) ||
+       (!declaration.class_declaration && !declaration.enum_declaration) ||
        (target == owner && !checker.checking_member_key && checker.decorator_depth < 0) || current.function_declaration ||
        (current.class_member && !current.static_member && !current.static_block) ||
        !runs_in_current_flow(checker, -1) || !spells(source, token, source[declaration.name.start..declaration.name.end]) { return; }
@@ -29266,7 +29333,10 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         let binding .= checker.locals[local];
         if report && checker.track_reads { record_local_read(checker, local); }
         if binding.enum_binding >= 0 {
-            if report { check_enum_value_use(checker, source, path, owner, token, local_enum_origin(checker, local)); }
+            if report {
+                check_early_local_enum(checker, source, path, local, token);
+                check_enum_value_use(checker, source, path, owner, token, local_enum_origin(checker, local));
+            }
             return TYPE_UNKNOWN;
         }
         let before = !binding.function_scoped && token.start < binding.initialization_end &&
@@ -29829,9 +29899,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if report && enum_value_origin(checker, source, expressions, owner, expression.left) < 0 {
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, true);
             } else if report && member.origin >= checker.declaration_base {
-                let base .= expressions[ungroup(expressions, expression.left)];
+                let receiver = ungroup(expressions, expression.left);
+                let base .= expressions[receiver];
                 if base.kind == ExpressionKind.Leaf {
-                    check_early_class_or_enum(checker, source, path, owner, member.origin - checker.declaration_base, base.token);
+                    let local = local_reference(checker, receiver);
+                    if local >= 0 { check_early_local_enum(checker, source, path, local, base.token); }
+                    else { check_early_class_or_enum(checker, source, path, owner, member.origin - checker.declaration_base, base.token); }
                 }
             }
             var wide = TYPE_UNKNOWN;
@@ -29853,6 +29926,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if handled {
             if report && property != null && expression.kind == ExpressionKind.Property {
                 record_unstable_use(checker, expression.token, property.member);
+                if checker.has_enum_bindings {
+                    check_enum_value_use(checker, source, path, owner, token, property.member.value_origin,
+                                         expression_start(expressions, expression.left));
+                }
             }
             return if property == null { TYPE_UNKNOWN } else { property.member.value_type };
         }
@@ -39625,6 +39702,10 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             let token = syntax.token;
             let name = source[token.start..token.end];
             if signature_query_parameter(source, checker.type_members, start, start + index, name) { continue; }
+            if checker.has_enum_bindings && index + 1 < members.len && members[index + 1].kind == TypeSyntaxKind.QueryProperty &&
+               !lexical_value_in_type(checker, source, token, name) {
+                check_enum_query(checker, source, path, token, start + index + 1, syntax.base_end);
+            }
             if !checker.native_class_fields && constructor_shadows_field_reference(checker, source, checker.type_owner, name) &&
                !lexical_value_in_type(checker, source, token, name) {
                 let field = checker.declarations[checker.type_owner].name;
@@ -41052,6 +41133,25 @@ fn emit_enum_declaration(source: const u8[:], declaration: Declaration, body: Bo
     emit_namespace_invocation(name, if declaration.exported { parent_name } else { "" }, output, !already_indented);
 }
 
+// Constant evaluation has already folded these expressions. Check any enum
+// accesses it consumed without treating unqualified member names as variables.
+recursive fn check_folded_enum_accesses(checker: Checker&, source: const u8[:], path: const u8[:],
+                                        owner: i64, index: i64) {
+    let expressions = checker.expressions;
+    let current = ungroup(expressions, index);
+    let item .= expressions[current];
+    if item.kind == ExpressionKind.Property || item.kind == ExpressionKind.Element {
+        let origin = enum_value_origin(checker, source, expressions, owner, item.left);
+        let definition = get(checker.enum_definitions, origin);
+        if definition != null {
+            check_ambient_enum_access(checker, source, path, expression_start(expressions, item.left), definition);
+        }
+    } else if item.kind == ExpressionKind.Unary || item.kind == ExpressionKind.Binary {
+        check_folded_enum_accesses(checker, source, path, owner, item.left);
+        if item.kind == ExpressionKind.Binary { check_folded_enum_accesses(checker, source, path, owner, item.right); }
+    }
+}
+
 fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           declaration: const Declaration&) {
     let expressions = checker.expressions;
@@ -41100,6 +41200,9 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
         }
         let constant = get(checker.enum_sites, index);
         if constant == null { break; }
+        if checker.isolated_modules && constant.known && member.left >= 0 {
+            check_folded_enum_accesses(checker, source, path, owner, member.left);
+        }
         var error = 0;
         var types = TYPE_UNKNOWN;
         if !constant.known {
@@ -41490,6 +41593,8 @@ root struct Program {
     enum_values: EnumMemberValue[>..] = [],
     enum_text: u8[>..] = [],
     preserve_const_enums: bool = false,
+    isolated_modules: bool = false,
+    verbatim_module_syntax: bool = false,
     interface_augmentations: InterfaceAugmentation[>..] = [],
     augmentation_heads: HashTable<i64, i64>&,
     module_assignment: ModuleAssignmentMode = ModuleAssignmentMode.ESM,
@@ -58591,6 +58696,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         enum_text: program.enum_text[..],
         has_enum_bindings: parsed.has_enums, local_enum_base: program.declarations.len + parsed.local_classes.start,
         preserve_const_enums: program.preserve_const_enums,
+        isolated_modules: program.isolated_modules,
+        verbatim_module_syntax: program.verbatim_module_syntax,
         dynamic_namespaces: checker_dynamic_namespaces,
         missing_runtime_modules: checker_missing_runtime_modules,
         import_types: checker_import_types,
@@ -61137,6 +61244,9 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         if argument == "--noEmit" && flag { continue; }
         if argument == "--pretty" && !flag { continue; }
         if argument == "--strict" { options.strict = if flag { 1 } else { 0 }; }
+        else if argument == "--isolatedModules" { options.isolated_modules = if flag { 1 } else { 0 }; }
+        else if argument == "--verbatimModuleSyntax" { options.verbatim_module_syntax = if flag { 1 } else { 0 }; }
+        else if argument == "--preserveConstEnums" { options.preserve_const_enums = if flag { 1 } else { 0 }; }
         else if argument == "--noImplicitAny" { options.no_implicit_any = if flag { 1 } else { 0 }; }
         else if argument == "--strictPropertyInitialization" { options.strict_property_initialization = if flag { 1 } else { 0 }; }
         else if argument == "--useUnknownInCatchVariables" { options.unknown_catch = if flag { 1 } else { 0 }; }
@@ -61167,6 +61277,11 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
     if program.files.len == 0 { abort("expected a source file"); }
     program.synthetic_default_imports = options.synthetic_default_imports != 0 && options.module_interop != 0;
     apply_strict_options(program, options);
+    if program.isolated_modules && options.preserve_const_enums == 0 {
+        program.option_errors.append("error TS5091: Option 'preserveConstEnums' cannot be disabled when '");
+        program.option_errors.append(if options.verbatim_module_syntax == 1 { "verbatimModuleSyntax" } else { "isolatedModules" });
+        program.option_errors.append("' is enabled.\n");
+    }
     if !program.strict_null_checks {
         if program.exact_optional_property_types {
             program.option_errors.append("error TS5052: Option 'exactOptionalPropertyTypes' cannot be specified without specifying option 'strictNullChecks'.\n");
@@ -61178,6 +61293,9 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
 }
 
 fn apply_strict_options(program: Program&, options: const ProjectOptions&) {
+    program.verbatim_module_syntax = options.verbatim_module_syntax == 1;
+    program.isolated_modules = options.isolated_modules == 1 || program.verbatim_module_syntax;
+    program.preserve_const_enums = program.isolated_modules || options.preserve_const_enums == 1;
     program.define_class_fields = if options.define_class_fields >= 0 { options.define_class_fields == 1 }
                                   else { program.target_year < 0 || program.target_year >= 2022 };
     program.no_unused_locals = options.no_unused_locals == 1;
@@ -61540,7 +61658,6 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.import_options = config.options.import_options;
     program.module_assignment = config.options.module_assignment;
     program.synthetic_default_imports = config.options.synthetic_default_imports != 0 && config.options.module_interop != 0;
-    program.preserve_const_enums = config.options.preserve_const_enums == 1;
     program.top_level_await_options = target >= 2017 && (module == 1 || (module < 0 && target >= 2022));
     program.force_modules = config.options.force_modules == 1;
     program.skip_lib_check = config.options.skip_lib_check == 1;
