@@ -529,6 +529,7 @@ enum CollectionKind { None, Map, WeakMap, Set }
 
 struct CollectionSignature {
     kind: CollectionKind = CollectionKind.None,
+    readonly: bool = false,
     key: Span = Span { start: 0, end: 0 },
     value: Span = Span { start: 0, end: 0 },
 }
@@ -946,6 +947,8 @@ struct ArrayCallbackContext {
     typed_array: bool = false,
     mapped_element: u8 = TYPE_UNKNOWN,
     typed_from_result: u8 = TYPE_UNKNOWN,
+    map_insert_result: u8 = TYPE_UNKNOWN,
+    map_insert_computed: bool = false,
     second_element: u8 = TYPE_NUMBER,
     unknown_element: bool = false,
     unknown_second_element: bool = false,
@@ -7239,7 +7242,9 @@ fn standard_collection_annotation(checker: Checker&, source: const u8[:], annota
        lexical_namespace_member(checker, source, name, true) >= 0 {
         return empty;
     }
-    return collection_arguments(checker, kind, annotation.start + 1, annotation.end);
+    var result = collection_arguments(checker, kind, annotation.start + 1, annotation.end);
+    result.readonly = name == "ReadonlyMap" || name == "ReadonlySet";
+    return result;
 }
 
 fn collection_arguments(checker: Checker&, kind: CollectionKind, first: i64, last: i64) -> CollectionSignature {
@@ -19078,6 +19083,85 @@ fn apply_returned_callback_context(checker: Checker&, source: const u8[:], owner
     }
 }
 
+fn report_unavailable_insert(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                             signature: CollectionSignature) {
+    var display = Diagnostics {};
+    display.text.append(if signature.readonly { "ReadonlyMap<" }
+                        else if signature.kind == CollectionKind.WeakMap { "WeakMap<" } else { "Map<" });
+    if !append_signature_atom(checker, source, signature.key, display) { return; }
+    display.text.append(", ");
+    if !append_signature_atom(checker, source, signature.value, display) { return; }
+    display.text.push('>');
+    seek_diagnostic(checker, source, token.start);
+    let name = source[token.start..token.end];
+    if signature.readonly { report_missing_property(checker.diagnostics, path, checker.position, name, display.text); }
+    else {
+        report_library_member(checker.diagnostics, path, checker.position, name, display.text,
+                              if checker.typescript { "esnext" } else { "es2026" });
+    }
+    checker.failed = true;
+}
+
+fn check_map_insert_callback(checker: Checker&, source: const u8[:], path: const u8[:], index: i64,
+                             context: const ArrayCallbackContext&, returned: u8) {
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    let computed = context.map_insert_computed;
+    let result = context.map_insert_result;
+    let key = context.element_annotation;
+    let signature = arrow_call_signature(checker, source, checker.declarations, expressions, arrow);
+    var parameter = TYPE_UNKNOWN;
+    if computed && arrow.right >= 0 {
+        let formal .= expressions[arrow.right];
+        parameter = map_primitive_type(checker, source, Span { start: formal.left, end: formal.alternate });
+    }
+    let wrong_parameter = computed && parameter != TYPE_UNKNOWN && context.element != TYPE_UNKNOWN &&
+                          !assignable(context.element, parameter, checker.strict_null_checks);
+    let arity = computed && signature.known && signature.minimum > 1;
+    let mismatch = returned != TYPE_UNKNOWN && (arrow.async_function || !assignable(returned, result, checker.strict_null_checks));
+    if computed && !wrong_parameter && !arity && !mismatch { return; }
+    var supplied = Diagnostics {};
+    var expected = Diagnostics {};
+    if computed && !wrong_parameter && !arity && arrow.body < 0 && arrow.type_start == arrow.type_end {
+        if arrow.async_function { supplied.text.append("Promise<"); }
+        append_type(supplied, returned);
+        if arrow.async_function { supplied.text.push('>'); }
+        append_type(expected, result);
+        report_assignment_difference(checker, source, path, expression_start(expressions, arrow.left), supplied.text, expected.text, false);
+        return;
+    }
+    let field = JsxAttributeType { part: index, types: TYPE_UNKNOWN, result: returned, result_any: returned == TYPE_UNKNOWN };
+    let first = if computed && !arity { key } else { Span { start: 0, end: 0 } };
+    if !append_jsx_inferred_arrow(checker, source, checker.declarations, expressions, index, field, supplied,
+                                  Span { start: -1, end: -1 }, first) { return; }
+    if computed {
+        expected.text.append("(key: ");
+        if !append_signature_atom(checker, source, key, expected) { return; }
+        expected.text.append(") => ");
+    }
+    append_type(expected, result);
+    report_assignment_difference(checker, source, path, arrow.token.start, supplied.text, expected.text, true);
+    let message = checker.diagnostics;
+    if message.track_entries { message.entries[message.entries.len - 1].extended_span = true; }
+    if !computed { return; }
+    if arity {
+        message.text.append("  Target signature provides too few arguments. Expected ");
+        format(message.text, signature.minimum);
+        message.text.append(" or more, but got 1.\n");
+        return;
+    }
+    if wrong_parameter {
+        message.text.append("  Types of parameters '");
+        append_token(source, expressions[arrow.right].token, message.text);
+        message.text.append("' and 'key' are incompatible.\n  ");
+    }
+    message.text.append("  Type '");
+    append_type(message, if wrong_parameter { context.element } else { returned });
+    message.text.append("' is not assignable to type '");
+    append_type(message, if wrong_parameter { parameter } else { result });
+    message.text.append("'.\n");
+}
+
 fn simple_arrow_result(checker: Checker&, source: const u8[:], arrow: const Expression&) -> u8 {
     let expressions = checker.expressions;
     let returned = sole_return_expression(checker, arrow);
@@ -20032,12 +20116,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     let invalid_arrow_types = generic_signature && generic_count > 0 && call.type_arguments > 0 &&
                               (call.type_arguments < minimum_arrow_types || call.type_arguments > generic_count);
     if invalid_arrow_types { result = TYPE_UNKNOWN; }
-    let map_method = parameter_start < 0 && annotation_parameter < 0 && !arrow_signature_known &&
-                     !handled_callee && !call.construct && callee.kind == ExpressionKind.Property &&
-                     spells(source, callee.token, "get");
-    let lookup = if map_method {
+    let property_call = parameter_start < 0 && annotation_parameter < 0 && !arrow_signature_known &&
+                        !handled_callee && !call.construct && callee.kind == ExpressionKind.Property;
+    let map_method = property_call && spells(source, callee.token, "get");
+    let computed_insert = property_call && spells(source, callee.token, "getOrInsertComputed");
+    let insert_method = computed_insert || property_call && spells(source, callee.token, "getOrInsert");
+    var lookup = if map_method || insert_method {
         map_lookup_signature(checker, source, declarations, expressions, owner, callee)
     } else { CollectionSignature {} };
+    let insert_libraries = if checker.typescript { LIB_MAP_UPSERT }
+                           else { LIB_MAP_UPSERT | LIB_ES2026_BUNDLE | LIB_COLLECTION_2026 };
+    if insert_method && lookup.kind != CollectionKind.None && (lookup.readonly || (checker.libraries & insert_libraries) == 0) {
+        if report { report_unavailable_insert(checker, source, path, callee.token, lookup); }
+        lookup = CollectionSignature {};
+    }
     let local_map = lookup.value.start < lookup.value.end;
     let published_map = if map_method && !local_map {
         published_map_member(checker, source, declarations, expressions, owner, callee)
@@ -20049,12 +20141,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                   else if report && map_signature { primitive_property_type(checker, source, declarations, lookup.key) }
                   else { TYPE_UNKNOWN };
     if map_signature {
-        minimum_arguments = if (map_key & TYPE_VOID) != 0 { 0 } else { 1 };
-        parameter_count = 1;
+        minimum_arguments = if insert_method { 2 } else if (map_key & TYPE_VOID) != 0 { 0 } else { 1 };
+        parameter_count = if insert_method { 2 } else { 1 };
         result = if web_get { TYPE_STRING } else if local_map {
             resolve_annotation(checker, source, declarations, checker.type_members, lookup.value.start, lookup.value.end)
         } else { checker.published_map_lookups[published_map].types };
-        if checker.strict_null_checks { result = union_types(result, if web_get { TYPE_NULL } else { TYPE_UNDEFINED }); }
+        if checker.strict_null_checks && !insert_method { result = union_types(result, if web_get { TYPE_NULL } else { TYPE_UNDEFINED }); }
     }
     var conversion_parameter = TYPE_UNKNOWN;
     if !handled_callee && !call.construct && parameter_start < 0 && annotation_parameter < 0 && !arrow_signature_known {
@@ -20484,6 +20576,18 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
             set_array_method_context(checker, source, path, declarations, expressions, owner, call, callee, argument, array_context);
         }
+        if local_map && insert_method && index == 1 && !call.spread_arguments {
+            if computed_insert {
+                let callback .= expressions[ungroup(expressions, argument.left)];
+                if callback.kind == ExpressionKind.Arrow && arrow_call_signature(checker, source, declarations, expressions, callback).minimum <= 1 {
+                    array_context.parameters = 1;
+                    array_context.element = map_key;
+                }
+                array_context.element_annotation = lookup.key;
+                array_context.map_insert_computed = true;
+            }
+            if !rejected_argument && call.alternate == 2 { array_context.map_insert_result = result; }
+        }
         if report && (index == 1 || index == 2) && imported_origin >= 0 && checker.container_callbacks.count > 0 &&
            !call.construct && !call.spread_arguments && call.alternate >= 2 &&
            (expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow ||
@@ -20750,7 +20854,23 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
                 allows_undefined = parameter.optional || parameter.default_value >= 0;
             } else if map_signature {
-                expected = map_key;
+                if index == 0 {
+                    expected = map_key;
+                    if local_map { context = lookup.key; }
+                } else if insert_method {
+                    if computed_insert && actual != TYPE_UNKNOWN {
+                        var supplied = Diagnostics {};
+                        var callback = Diagnostics {};
+                        append_type(supplied, actual);
+                        callback.text.append("(key: ");
+                        if append_signature_atom(checker, source, lookup.key, callback) {
+                            callback.text.append(") => ");
+                            if append_signature_atom(checker, source, lookup.value, callback) {
+                                report_assignment_difference(checker, source, path, argument.token.start, supplied.text, callback.text, true);
+                            }
+                        }
+                    } else if !computed_insert { expected = result; context = lookup.value; }
+                }
             } else if conversion_parameter != TYPE_UNKNOWN {
                 expected = conversion_parameter;
             } else {
@@ -20813,7 +20933,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     checker.failed = true;
                 }
             } else if expected == TYPE_UNKNOWN && !rest_argument && actual != TYPE_UNDEFINED {
-                check_object_requirement(checker, source, path, context.start, context.end, actual, argument.token.start, true);
+                rejected_argument = check_object_requirement(checker, source, path, context.start, context.end, actual, argument.token.start, true);
             } else if expected == TYPE_UNKNOWN && actual == TYPE_UNDEFINED && !rest_argument &&
                       ((local_signature && !checker.parameters[slot].optional && checker.parameters[slot].default_value < 0) ||
                        (arrow_signature_known && !allows_undefined)) {
@@ -26658,7 +26778,8 @@ fn append_jsx_destructured_parameter(source: const u8[:], expressions: const Exp
 
 fn append_jsx_inferred_arrow(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                              expressions: const Expression[:], index: i64, attribute: const JsxAttributeType&,
-                             display: Diagnostics&, context: Span = Span { start: -1, end: -1 }) -> bool {
+                             display: Diagnostics&, context: Span = Span { start: -1, end: -1 },
+                             first: Span = Span { start: 0, end: 0 }) -> bool {
     let arrow .= expressions[index];
     display.text.push('(');
     var next = arrow.right;
@@ -26673,7 +26794,9 @@ fn append_jsx_inferred_arrow(checker: Checker&, source: const u8[:], declaration
         display.text.append(": ");
         let annotation = Span { start: parameter.left, end: parameter.alternate };
         if annotation.start == annotation.end {
-            if parameter.binding < 0 && slot >= 0 && slot < context.end && checker.imported_context_types[slot].types != TYPE_UNKNOWN {
+            if next == arrow.right && first.start < first.end {
+                if !append_signature_atom(checker, source, first, display) { return false; }
+            } else if parameter.binding < 0 && slot >= 0 && slot < context.end && checker.imported_context_types[slot].types != TYPE_UNKNOWN {
                 append_type(display, checker.imported_context_types[slot].types);
             } else if parameter.default_value >= 0 {
                 let value .= expressions[ungroup(expressions, parameter.default_value)];
@@ -28589,6 +28712,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
             }
+        }
+        if report && array_context.map_insert_result != TYPE_UNKNOWN {
+            check_map_insert_callback(checker, source, path, index, array_context, return_types);
         }
         let asserted = context.start == checker.asserted_context.start && context.end == checker.asserted_context.end &&
                        context.start < context.end;

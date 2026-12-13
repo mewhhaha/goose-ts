@@ -55,6 +55,8 @@ let LIB_ASYNC_ITERABLE: i64 = 1 << 50;
 let LIB_SYMBOL_METADATA: i64 = 1 << 51;
 let LIB_SYMBOL_MATCH_ALL: i64 = 1 << 52;
 let LIB_TYPED_ARRAYS_2017: i64 = 1 << 53;
+let LIB_MAP_UPSERT: i64 = 1 << 54;
+let LIB_COLLECTION_2026: i64 = 1 << 55;
 let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
 let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
@@ -73,7 +75,7 @@ let LIB_MODERN: i64 = LIB_ES2022 | LIB_ARRAY_COPY | LIB_INTL_2023;
 let LIB_ES2024: i64 = LIB_MODERN | LIB_PROMISE_RESOLVERS | LIB_STRING_WELL_FORMED | LIB_OBJECT_GROUP_BY | LIB_MAP_GROUP_BY |
                       LIB_RESIZABLE_BUFFER | LIB_GROWABLE_BUFFER;
 let LIB_ES2025: i64 = LIB_ES2024 | LIB_INTL_2025 | LIB_FLOAT16 | LIB_ITERATOR_HELPERS;
-let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT | LIB_UINT8_ENCODING | LIB_SYMBOL_METADATA;
+let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT | LIB_UINT8_ENCODING | LIB_SYMBOL_METADATA | LIB_MAP_UPSERT;
 
 fn library_for_target(year: i64) -> i64 {
     if year == 9999 { return LIB_ESNEXT; }
@@ -146,6 +148,8 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2024.promise" { return LIB_PROMISE_RESOLVERS; }
     if name == "es2024.object" { return LIB_OBJECT_GROUP_BY; }
     if name == "es2024.collection" { return LIB_MAP_GROUP_BY; }
+    if name == "esnext.collection" { return LIB_MAP_UPSERT; }
+    if name == "es2026.collection" { return LIB_COLLECTION_2026; }
     if name == "es2026.json" { return LIB_JSON_CONTEXT; }
     if name == "esnext.uint8array" || name == "es2026.uint8array" { return LIB_UINT8_ENCODING; }
     if name == "esnext" { return LIB_ESNEXT; }

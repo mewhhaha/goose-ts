@@ -7904,6 +7904,46 @@ namespace Merged { export const foo = 1; }
 type Combined = typeof Merged;
 namespace Nested { export namespace Inner {} type Invalid = Inner; }
 """),
+    "map_insert_library": strict_project("""\
+declare const map: Map<string, number>;
+map.getOrInsert("a", 1);
+map.getOrInsertComputed("b", () => 2);
+"""),
+    "map_insert_older_library": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2025"},"files":["main.ts"]}',
+            "main.ts": 'declare const m: Map<string, number>; m.getOrInsert("key", 1);\n',
+        },
+    ),
+    "map_insert_signatures": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext","lib":["esnext"]},"files":["main.ts"]}',
+            "main.ts": """\
+declare const map: Map<string, number>;
+declare const weak: WeakMap<object, number>;
+declare const view: ReadonlyMap<string, number>;
+const ok: number = map.getOrInsert("a", 1);
+const wrong: string = map.getOrInsertComputed("b", key => key.length);
+map.getOrInsert("a");
+map.getOrInsert("a", () => 1);
+map.getOrInsert(1, "wrong");
+map.getOrInsertComputed("a", 1);
+map.getOrInsertComputed("a", key => key);
+map.getOrInsertComputed("a", () => { return true; });
+map.getOrInsertComputed("a", (key: number) => 1);
+map.getOrInsertComputed("a", (one, two) => 1);
+weak.getOrInsert({}, "text");
+weak.getOrInsertComputed({}, () => false);
+weak.getOrInsertComputed({}, key => { const wrong: number = key; return 1; });
+view.getOrInsert("a", 1);
+view.getOrInsertComputed("a", () => 1);
+""",
+        },
+    ),
     "using_named_of": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
