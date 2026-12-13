@@ -18123,6 +18123,37 @@ fn apply_returned_callback_context(checker: Checker&, source: const u8[:], owner
     }
 }
 
+fn simple_arrow_result(checker: Checker&, source: const u8[:], arrow: const Expression&) -> u8 {
+    let expressions = checker.expressions;
+    let returned = sole_return_expression(checker, arrow);
+    if returned < 0 { return TYPE_UNKNOWN; }
+    let body .= expressions[ungroup(expressions, returned)];
+    if body.kind == ExpressionKind.Template { return TYPE_STRING; }
+    let coalesce = body.kind == ExpressionKind.Binary && spells(source, body.token, "??");
+    if !coalesce && body.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    let input .= expressions[ungroup(expressions, if coalesce { body.left } else { returned })];
+    if !coalesce && literal_type(source, input.token) != TYPE_UNKNOWN { return literal_type(source, input.token); }
+    if input.kind != ExpressionKind.Leaf || input.token.kind != TokenKind.Identifier { return TYPE_UNKNOWN; }
+    var param = arrow.right;
+    while param >= 0 {
+        let item .= expressions[param];
+        if item.binding < 0 && !item.rest && item.left < item.alternate && item.default_value < 0 &&
+           spells(source, item.token, source[input.token.start..input.token.end]) {
+            let types = resolve_annotation(checker, source, checker.declarations, checker.type_members, item.left, item.alternate);
+            if types == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+            if !coalesce { return if item.optional && checker.strict_null_checks { types | TYPE_UNDEFINED } else { types }; }
+            let fallback .= expressions[ungroup(expressions, body.right)];
+            if fallback.kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+            let other = literal_type(source, fallback.token);
+            if other == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+            if !item.optional && (types & TYPE_NULLISH) == 0 { return types; }
+            return (types & ~TYPE_NULLISH) | other;
+        }
+        param = item.right;
+    }
+    return TYPE_UNKNOWN;
+}
+
 fn object_literal_callable(checker: Checker&, source: const u8[:], owner: i64, callee: i64) -> i64 {
     let expressions = checker.expressions;
     let access .= expressions[callee];
@@ -18776,19 +18807,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 result = arrow_call_type(checker, source, declarations, arrow_generic, call, returned.start, returned.end);
                 if generic_count == 0 && !generator && !async_function && returned.start == returned.end {
                     result = inferred_local_call_type(checker, source, owner, callee_index, target);
-                    if result == TYPE_UNKNOWN && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
-                        let annotation = arrow_return_annotation(checker, source, expressions, arrow);
-                        if annotation.start < annotation.end {
-                            result = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
-                        } else {
-                            let value = sole_return_expression(checker, arrow);
-                            if value >= 0 {
-                                let body .= expressions[ungroup(expressions, value)];
-                                if body.kind == ExpressionKind.Leaf { result = literal_type(source, body.token); }
-                                if body.kind == ExpressionKind.Template { result = TYPE_STRING; }
-                            }
-                        }
-                    }
+                    if result == TYPE_UNKNOWN { result = simple_arrow_result(checker, source, arrow); }
                 }
                 if generic_count > 0 && call.type_arguments == 0 && !call.spread_arguments &&
                    call.alternate >= minimum_arguments && (rest_parameter || call.alternate <= parameter_count) {
@@ -27794,11 +27813,20 @@ fn contextual_literal_union(checker: Checker&, source: const u8[:], expressions:
            (if context.parameters == 4 { slot != 1 } else { slot != 0 && !(context.compare_elements && slot == 1) }) {
             return false;
         }
-        let input, _, frozen = const_literal_source(checker, source, expressions, owner, context.literal_source);
+        let column = if context.spread_literal_rows { slot } else { -1 };
+        var input, _, frozen = const_literal_source(checker, source, expressions, owner, context.literal_source);
+        if expressions[input].kind == ExpressionKind.Call {
+            let returned, async = inferred_literal_return(checker, source, owner, expressions[input]);
+            if returned < 0 || async { return false; }
+            let literal .= expressions[ungroup(expressions, returned)];
+            if literal.kind != ExpressionKind.ConstAssertion { return false; }
+            input = ungroup(expressions, literal.left);
+            if expressions[input].kind != ExpressionKind.Array { return false; }
+            frozen = true;
+        }
         let receiver .= expressions[input];
         if receiver.kind == ExpressionKind.Array || receiver.kind == ExpressionKind.Property || receiver.kind == ExpressionKind.Element {
-            return callback_array_literal_union(checker, source, expressions, owner, input, frozen,
-                if context.spread_literal_rows { slot } else { -1 }, key, nested, types, flow);
+            return callback_array_literal_union(checker, source, expressions, owner, input, frozen, column, key, nested, types, flow);
         }
         if nested || key.len > 0 || receiver.kind != ExpressionKind.Leaf ||
            receiver.token.kind != TokenKind.Identifier { return false; }
@@ -28943,6 +28971,8 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
                    (known != TYPE_UNKNOWN && spells(source, root.token, "this")));
     let types = if index == receiver && (root.kind == ExpressionKind.Property || root.kind == ExpressionKind.Element) {
         property_nullish_type(checker, source, declarations, expressions, owner, index, annotation)
+    } else if root.kind == ExpressionKind.Call && (known & TYPE_NULLISH) != 0 && (known & ~TYPE_NULLISH) == 0 {
+        known
     } else if literal || (root.kind == ExpressionKind.Leaf && known != TYPE_UNKNOWN && (known & ~TYPE_NULLISH) == 0 &&
                           empty_receiver_type(checker, source, owner, index) == TYPE_NEVER) {
         known & TYPE_NULLISH

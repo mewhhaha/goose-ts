@@ -13,6 +13,15 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "arrow_return_nullish_and_const_tuple": strict_project("""\
+const missing = () => null;
+const read = (input?: string) => input ?? "fallback";
+const keys = () => ["a", "b"] as const;
+const bad: number = read();
+const good: string = read("value");
+keys().map(k => { const wrong: number = k; });
+missing().value;
+"""),
     "literal_returns_in_assignment_context": strict_project("""\
 function rows() { return ["a", "b"]; }
 const api = {
