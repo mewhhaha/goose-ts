@@ -2083,6 +2083,8 @@ fn missing_library_members(checker: Checker&, source: const u8[:], path: const u
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
+    if actual == TYPE_UNKNOWN && checker.type_members[context.start].kind == TypeSyntaxKind.Generic &&
+       check_collection_instance(checker, source, path, owner, context, value, offset, argument) { return true; }
     let target = assignment_array_type(checker, source, context.start, context.end);
     if target.types == TYPE_UNKNOWN {
         var view = TypedArraySource {};
@@ -2729,6 +2731,94 @@ fn map_primitive_type(checker: Checker&, source: const u8[:], span: Span) -> u8 
         types |= value;
     }
     return types;
+}
+
+fn append_collection_type(display: Diagnostics&, name: const u8[:], map: bool, keys: u8, values: u8) {
+    display.text.append(name);
+    display.text.push('<');
+    if map {
+        append_type(display, keys);
+        display.text.append(", ");
+    }
+    append_type(display, values);
+    display.text.push('>');
+}
+
+fn append_collection_callback(display: Diagnostics&, collection: const u8[:], map: bool, keys: u8, values: u8) {
+    display.text.append("(callbackfn: (value: ");
+    append_type(display, values);
+    display.text.append(if map { ", key: " } else { ", value2: " });
+    append_type(display, keys);
+    display.text.append(if map { ", map: " } else { ", set: " });
+    display.text.append(collection);
+    display.text.append(") => void, thisArg?: any) => void");
+}
+
+fn check_collection_instance(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             context: Span, value: i64, offset: i64, argument: bool) -> bool {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || !call.construct || call.spread_arguments { return false; }
+    let target = standard_collection_annotation(checker, source, context);
+    let map = target.kind == CollectionKind.Map;
+    if !map && target.kind != CollectionKind.Set { return false; }
+    let name = if map { "Map" } else { "Set" };
+    if !standard_static_receiver(checker, source, checker.declarations, expressions, owner, call.left, name) { return false; }
+    let key = map_primitive_type(checker, source, target.key);
+    let element = map_primitive_type(checker, source, target.value);
+    if key == TYPE_UNKNOWN || element == TYPE_UNKNOWN { return false; }
+    var keys = TYPE_UNKNOWN;
+    var values = TYPE_UNKNOWN;
+    if call.type_arguments > 0 {
+        if call.type_arguments != (if map { 2 } else { 1 }) { return false; }
+        let args = collection_arguments(checker, target.kind, call.type_start, call.type_end);
+        keys = map_primitive_type(checker, source, args.key);
+        values = map_primitive_type(checker, source, args.value);
+    } else if call.alternate == 1 && expressions[call.right].left >= 0 {
+        if map {
+            keys, values = map_entry_types(checker, source, owner, expressions[call.right].left);
+        } else {
+            let _, inferred = inferred_set_element(checker, source, expressions, owner, index, 9223372036854775807, false);
+            keys = inferred;
+            values = inferred;
+        }
+    }
+    if keys == TYPE_UNKNOWN || values == TYPE_UNKNOWN || values == TYPE_NEVER { return false; }
+    let wrong_key = map && !assignable(keys, key, checker.strict_null_checks);
+    let wrong_value = !assignable(values, element, checker.strict_null_checks);
+    if !wrong_key && !wrong_value { return false; }
+    let token = checker.type_members[context.start].token;
+    let expected = source[token.start..token.end];
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    append_collection_type(from, name, map, keys, values);
+    append_collection_type(to, expected, map, key, element);
+    report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
+    // A readonly target compares structurally through forEach, whose callback
+    // takes the value first. Matching generic declarations compare keys first.
+    let structural = expected != name;
+    let compare_key = wrong_key && (!structural || !wrong_value);
+    if structural {
+        checker.diagnostics.text.append("  Types of property 'forEach' are incompatible.\n    Type '");
+        append_collection_callback(checker.diagnostics, from.text, map, keys, values);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        append_collection_callback(checker.diagnostics, to.text, map, key, element);
+        checker.diagnostics.text.append("'.\n      Types of parameters 'callbackfn' and 'callbackfn' are incompatible.\n");
+        checker.diagnostics.text.append(if compare_key { "        Types of parameters 'key' and 'key' are incompatible.\n" }
+                                        else { "        Types of parameters 'value' and 'value' are incompatible.\n" });
+    }
+    let actual = if compare_key { keys } else { values };
+    let wanted = if compare_key { key } else { element };
+    let indent = if structural { "          " } else { "  " };
+    checker.diagnostics.text.append(indent);
+    checker.diagnostics.text.append("Type '");
+    append_type(checker.diagnostics, actual);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    append_type(checker.diagnostics, wanted);
+    checker.diagnostics.text.append("'.\n");
+    append_union_mismatch(checker.diagnostics, actual, wanted, false, "", indent);
+    return true;
 }
 
 fn map_candidate_order(types: u8) -> i64 {

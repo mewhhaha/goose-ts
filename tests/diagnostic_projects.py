@@ -7070,6 +7070,19 @@ chain.on("data", s => { const wrong: number = s; });
 chain.visit(s => s.missing());
 chain.accept(s => s);
 """),
+    "primitive_collection_assignments": strict_project("""\
+const badKey: Map<string, number> = new Map([[1, 2]]);
+const badValue: Map<number, string> = new Map([[1, 2], [2, null]]);
+const badBoth: Map<string, boolean> = new Map<number, string>();
+const readonlyMap: ReadonlyMap<string, boolean> = new Map([[1, "text"]]);
+const badSet: Set<string> = new Set(["a", 1]);
+const readonlySet: ReadonlySet<number> = new Set(["a", 1]);
+const ok: Map<number, string | null> = new Map([[1, null]]);
+const allowed: Set<number | boolean> = new Set([1, false]);
+declare function take(values: Map<string, number>): void;
+take(new Map([[1, 1]]));
+take(new Map([["a", 1]]));
+"""),
     "map_constructor_overloads": strict_project("""\
 const first = new Map([["", true], ["", 0]]);
 const last = new Map([["", 0], ["", true]]);
