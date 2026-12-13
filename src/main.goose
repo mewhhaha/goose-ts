@@ -1945,6 +1945,7 @@ root struct Checker {
     has_request_context: bool = false,
     contextual_row_scopes: i64 = 0,
     binding_function_expression: i64 = -1,
+    binding_iteration_source: i64 = -1,
     immediate_function_expression: i64 = -1,
     delegated_operand: i64 = -1,
     diagnostics: Diagnostics&,
@@ -11521,6 +11522,14 @@ recursive fn bind_expression(checker: Checker&, source: const u8[:], function: c
             let local = visible_local(checker, name);
             if local < 0 || !checker.local_states[local].file_variable || find_parameter(checker, source, function, name) < 0 {
                 checker.local_refs[index] = local;
+                if local >= 0 && checker.binding_iteration_source >= 0 &&
+                   checker.locals[local].iteration_source == checker.binding_iteration_source {
+                    let binding .= checker.locals[local];
+                    if binding.type_start == binding.type_end && checker.local_states[local].merged_variable < 0 &&
+                       checker.local_states[local].function_expression == checker.binding_function_expression {
+                        checker.local_states[local].circular = true;
+                    }
+                }
             }
             if checker.namespace_qualifiers.len > 0 && function.namespace_owner >= 0 && local < 0 &&
                arrow_parameter(checker, source, expressions, checker.type_owner, name) < 0 &&
@@ -11654,7 +11663,10 @@ fn declare_scope_locals(checker: Checker&, source: const u8[:], function: const 
                     insert(checker.local_class_names, name, index);
                 }
                 checker.local_states[index].function_expression = checker.binding_function_expression;
-                if previous >= 0 && checker.local_states[previous].scope == scope {
+                // A file var uses the first executable statement as its scope
+                // anchor. The statement's lexical scope is still nested in it.
+                if previous >= 0 && !checker.local_states[previous].file_variable &&
+                   checker.local_states[previous].scope == scope {
                     if statement.kind == StatementKind.Local && checker.locals[previous].function_scoped {
                         let variable_first = checker.locals[previous].name.start < token.start;
                         let conflict = if variable_first { LocalConflict.Duplicate } else { LocalConflict.Block };
@@ -11836,7 +11848,10 @@ recursive fn bind_statement(checker: Checker&, source: const u8[:], function: co
         bind_sequence(checker, source, function, expressions, statement.for_initializer);
         bind_expression(checker, source, function, expressions, statement.iteration_target);
         record_guard_binding_write(checker, source, function, expressions, statement.iteration_target);
+        let previous = checker.binding_iteration_source;
+        if iteration_loop(statement.kind) { checker.binding_iteration_source = statement.expression; }
         bind_expression(checker, source, function, expressions, statement.expression);
+        checker.binding_iteration_source = previous;
         bind_sequence(checker, source, function, expressions, statement.for_update);
         bind_statement(checker, source, function, expressions, statement.child);
         restore_scope(checker, source, scope_start);
@@ -11848,10 +11863,11 @@ recursive fn bind_statement(checker: Checker&, source: const u8[:], function: co
         for local in statement.child..statement.alternate {
             if statement.kind == StatementKind.Local && checker.locals[local].binding_owner != statement.token.start { continue; }
             let variable .= checker.locals[local];
-            if variable.function_scoped && variable.initializer >= 0 {
+            if variable.function_scoped {
                 let existing = visible_local(checker, source[variable.name.start..variable.name.end]);
                 if existing >= 0 && existing != local &&
-                   checker.local_states[existing].scope != checker.local_states[local].scope &&
+                   (checker.local_states[local].file_variable ||
+                    checker.local_states[existing].scope != checker.local_states[local].scope) &&
                    checker.local_states[existing].function_expression == checker.binding_function_expression {
                     let shadow .= checker.locals[existing];
                     if !shadow.function_scoped && !shadow.function_binding && !shadow.class_binding &&
@@ -26208,6 +26224,14 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         }
         let before = !binding.function_scoped && token.start < binding.initialization_end &&
                      !earlier_binding(expressions, binding.binding_root, binding.name.start, index);
+        if binding.iteration_source >= 0 && token.start < binding.initialization_end && checker.local_states[local].circular {
+            if report && before && runs_in_current_flow(checker, checker.local_states[local].function_expression) {
+                seek_diagnostic(checker, source, token.start);
+                report_early_reference(checker.diagnostics, path, checker.position, name, true, false, false);
+                checker.failed = true;
+            }
+            return TYPE_UNKNOWN;
+        }
         if report && checker.unstable_severity != EffectSeverity.Off && !binding.mutable && binding.binding_source < 0 {
             record_stability_alias(checker, token, expressions, binding.initializer);
         }
@@ -26224,7 +26248,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             return TYPE_UNKNOWN;
         }
         let pending = !fact.assigned && (binding.function_scoped || binding.initializer < 0) &&
-                      binding.iteration_source < 0 && binding.binding_source < 0 && binding.assignment_assertion < 0 &&
+                      (binding.iteration_source < 0 || binding.function_scoped) &&
+                      binding.binding_source < 0 && binding.assignment_assertion < 0 &&
                       !binding.catch_parameter && !binding.parameter_binding && !binding.class_binding;
         // A read that still needs a definite assignment uses its declared type
         // for subsequent checks, even when a guard eliminated some union arms.
@@ -29937,6 +29962,12 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             report_tuple_write_literal(checker.diagnostics, path, checker.position, source, value.token);
         } else if mismatch && exact_optional && (assigned & TYPE_UNDEFINED) != 0 {
             report_exact_optional_write(checker.diagnostics, path, checker.position, assigned, target);
+        } else if mismatch && !projected && !update && operator == '=' && displayed == TYPE_NEVER {
+            var literal = Diagnostics {};
+            append_argument_literal(checker, source, owner, statement.expression, assigned, literal);
+            if literal.text.len > 0 {
+                report_named_type_mismatch(checker.diagnostics, path, checker.position, literal.text[..], "never");
+            } else { report_type_mismatch(checker.diagnostics, path, checker.position, assigned, displayed); }
         } else if mismatch {
             let label = if !projected && operator == '=' {
                 logical_boolean_label(checker, source, owner, statement.expression, assigned)
@@ -30163,6 +30194,14 @@ recursive fn prepare_loop(checker: Checker&, source: const u8[:], function: cons
     if statement.iteration_target >= 0 {
         let projected = if statement.kind == StatementKind.ForIn { TYPE_STRING } else { TYPE_UNKNOWN };
         save_assignment_flow(checker, source, function, expressions, statement.iteration_target, -1, '=', true, projected);
+    } else if iteration && statement.for_initializer >= 0 {
+        // The body sees an assigned element, but the loop can run zero times.
+        let head .= checker.statements[statement.for_initializer];
+        for slot in head.child..head.alternate {
+            if checker.locals[slot].function_scoped && checker.locals[slot].iteration_source == statement.expression {
+                write_flow(checker, slot, FlowFact { assigned: true });
+            }
+        }
     }
     let body_reachable = reachable && (do_while || condition != 0);
     let body = prepare_statement(checker, source, function, expressions, statement.child, body_reachable);
@@ -31796,9 +31835,25 @@ recursive fn check_iteration_head(checker: Checker&, source: const u8[:], path: 
     let binding .= checker.statements[statement.for_initializer];
     if binding.child == binding.alternate && binding.iteration_pattern < 0 { return; }
     let lexical = spells(source, binding.token, "let") || spells(source, binding.token, "const");
-    for local in checker.locals[binding.child..binding.alternate] {
+    for index in binding.child..binding.alternate {
+        let local .= checker.locals[index];
+        if local.binding_owner != binding.token.start { continue; }
         check_strict_identifier(checker, source, path, owner, local.name, true, lexical);
         check_local_await_binding(checker, source, path, owner, local.name);
+        let state .= checker.local_states[index];
+        if local.function_scoped && (state.merged_variable >= 0 || state.merged_parameter != -1) {
+            check_redeclared_local(checker, source, path, owner, index, local.name, source[local.name.start..local.name.end]);
+        }
+        if state.conflict == LocalConflict.Block {
+            seek_diagnostic(checker, source, local.name.start);
+            report_name_error(checker.diagnostics, path, checker.position, source[local.name.start..local.name.end], 2451);
+            checker.failed = true;
+        }
+        if state.circular && checker.no_implicit_any {
+            seek_diagnostic(checker, source, local.name.start);
+            report_circular_value(checker.diagnostics, path, checker.position, source[local.name.start..local.name.end], false);
+            checker.failed = true;
+        }
     }
     let property_iteration = statement.kind == StatementKind.ForIn;
     if !property_iteration { check_iteration_pattern(checker, source, path, owner, statement, binding.iteration_pattern); }

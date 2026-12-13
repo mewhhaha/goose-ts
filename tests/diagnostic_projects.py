@@ -13,6 +13,30 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "loop_binding_inference": strict_project("""\
+for (var x of x) {}
+for (let y of y) {}
+for (let k in k) {}
+for (let item of [item]) {}
+for (const item of [() => item]) {}
+for (let item of []) { item = "unexpected"; }
+function assignments() {
+  value;
+  for (var value of [0]) { value; }
+  value;
+  var other: string;
+  for (var other of [1]) {}
+}
+"""),
+    "loop_binding_conflicts": strict_project("""\
+for (let x of [1]) { var x; }
+for (let y in {}) { var y = 1; }
+for (let [a, a] of [[]]) {}
+function local() {
+  for (let n = 0; n < 2; n++) { var n; }
+  for (const value of [1]) { let value = 0; }
+}
+"""),
     "implicit_return_paths": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
