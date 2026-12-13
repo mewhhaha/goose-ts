@@ -6566,6 +6566,35 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "exported_array_result_properties": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "base.ts": """\
+type Row = { id: number };
+export function select<T extends Row>(input: readonly T[]) {
+    const active = input.filter(row => row.id > 0);
+    return { rows: active.filter(row => row.id < 10) };
+}
+export declare function labels(): readonly { text: string }[];
+""",
+            "service.ts": """\
+import { select, labels } from "./base";
+export function state() {
+    const selected = select([{ id: 1 }]);
+    const items = labels();
+    return { ...selected, items };
+}
+""",
+            "main.ts": """\
+import { state } from "./service";
+const { rows, items } = state();
+rows.map(row => { const bad: string = row.id; });
+items.map(item => { const bad: number = item.text; });
+""",
+        },
+    ),
     "private_return_type_context": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

@@ -5486,7 +5486,11 @@ recursive fn array_callback_element_annotation(checker: Checker&, source: const 
             } else if typed && value.type_arguments == 0 {
                 // Keep a single object element through an unannotated filter.
                 // A predicate inferred from its body can narrow a union.
-                let element = array_callback_element_annotation(checker, source, declarations, expressions, owner, callee.left, limit);
+                var element = array_callback_element_annotation(checker, source, declarations, expressions, owner, callee.left, limit);
+                if owner >= 0 && declarations[owner].generic_count == 1 {
+                    let bound = sole_object_parameter_bound(checker, source, declared_generic_signature(declarations[owner]), element);
+                    if bound.start < bound.end { element = bound; }
+                }
                 let shape = contextual_type_span(checker, source, element.start, element.end);
                 if shape.start < shape.end && checker.type_members[shape.start].end == shape.end &&
                    checker.type_members[shape.start].kind == TypeSyntaxKind.Object { return element; }
@@ -42842,6 +42846,11 @@ recursive fn publish_inferred_object_properties(program: Program&, checker: Chec
                     array: true, array_element: types,
                 };
                 let literal .= expressions[ungroup(expressions, item.left)];
+                if !tuple && properties.start >= properties.end && checker.has_imported_binding_properties {
+                    let imported = imported_array_element_properties(checker, source, declarations, expressions,
+                                                                      owner, item.left, token.end);
+                    if imported.discriminant < 0 { parameter.array_element_properties = imported.fields; }
+                }
                 if properties.start >= properties.end && literal.kind == ExpressionKind.Array && literal.left >= 0 {
                     let entry .= expressions[literal.left];
                     if entry.right < 0 && entry.left >= 0 && !spells(source, entry.token, "...") &&
