@@ -13,6 +13,24 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "keyed_callback_history": strict_project("""\
+type Fn = (...args: any[]) => any;
+type Ctor = new (...args: any[]) => any;
+type Args<T> = T extends Fn ? Parameters<T> : never;
+interface Calls<T> { rows: Args<T>[] }
+declare function select<T, K extends keyof T>(obj: T, key: K, extra: true): never;
+declare function select<T, K extends keyof T>(obj: T, key: K):
+    Required<T>[K] extends Ctor | Fn ? Calls<Required<T>[K]> : never;
+declare const store: { select: typeof select };
+const obj = { write: (s: string, n: number) => n, read: (id: boolean) => id };
+const writes = store.select(obj, "write");
+writes.rows.map(([s, n]) => { const a: number = s; const b: string = n; });
+const reads = store.select(obj, "read");
+reads.rows.forEach(row => { const wrong: number = row[0]; });
+declare const other: { run(label: string): void };
+const runs = select(other, "run");
+runs.rows.map(([label]) => { const wrong: boolean = label; });
+"""),
     "tuple_array_callback_slots": strict_project("""\
 declare const rows: [key: string, value: number][];
 rows.map(([key, value]) => { const a: number = key; const b: string = value; });
