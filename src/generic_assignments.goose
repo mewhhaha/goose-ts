@@ -149,6 +149,17 @@ fn append_assignment_field(display: Diagnostics&, field: AssignmentField) {
     if field.array { display.text.append("[]"); }
 }
 
+fn append_index_target(checker: Checker&, source: const u8[:], field: const TypeSyntax&, key: u8, display: Diagnostics&) -> bool {
+    display.text.append(if field.readonly_property { "{ readonly [" } else { "{ [" });
+    append_token(source, field.token, display.text);
+    display.text.append(": ");
+    append_type(display, key);
+    display.text.append("]: ");
+    if !append_signature_atom(checker, source, Span { start: field.base_end, end: field.end }, display) { return false; }
+    display.text.append("; }");
+    return true;
+}
+
 fn append_assignment_record(checker: Checker&, source: const u8[:], record: AssignmentRecord,
                             display: Diagnostics&, context: Span = Span { start: 0, end: 0 },
                             nested: i64 = -1, nested_type: const u8[:] = "") -> bool {
@@ -553,13 +564,7 @@ fn check_record_signature_target(checker: Checker&, source: const u8[:], path: c
             spells(source, nodes[field.base_end].token, "unknown")) {
             location = expression_start(checker.expressions, value);
         }
-        expected.text.append(if field.readonly_property { "{ readonly [" } else { "{ [" });
-        append_token(source, field.token, expected.text);
-        expected.text.append(": ");
-        append_type(expected, key);
-        expected.text.append("]: ");
-        if !append_signature_atom(checker, source, Span { start: field.base_end, end: field.end }, expected) { return false; }
-        expected.text.append("; }");
+        if !append_index_target(checker, source, field, key, expected) { return false; }
         if indexer >= 0 {
             let index .= nodes[indexer];
             if index.arguments != 1 || index.invalid_index_parameter || index.base_end + 1 != index.end { return false; }
@@ -2618,48 +2623,105 @@ fn nested_record_element(checker: Checker&, source: const u8[:], path: const u8[
         }
         return check_missing_record_fields(checker, source, path, given, wanted, offset);
     }
-    var missing = -1;
+    return array_literal_to_record(checker, source, path, value, AssignmentRecord { fields: fields, site: context.start },
+                                   offset, tuple, false, true);
+}
+
+fn array_literal_to_record(checker: Checker&, source: const u8[:], path: const u8[:], value: const Expression&,
+                           record: AssignmentRecord, offset: i64, tuple: bool, argument: bool, nested: bool) -> bool {
+    let nodes = checker.type_members;
+    let fields = if record.interface_index >= 0 { declaration_type_shape(nodes, checker.declarations[record.interface_index]) }
+                 else { record.fields };
+    if fields.start >= fields.end || augmented_array(checker) { return false; }
+    var missing: Span[5] = default<Span[5]>();
     var required = 0;
     var shared = false;
     var length_type = -1;
+    var missing_index = false;
+    var tuple_context = tuple;
     var index = fields.start;
     while index < fields.end {
         let field .= nodes[index];
+        if !nested && field.kind == TypeSyntaxKind.IndexSignature && field.end == fields.end && index == fields.start &&
+           field.arguments == 1 && field.base_end + 1 == field.end &&
+           broad_index_keys(source, nodes, index + 1, field.base_end) == TYPE_STRING {
+            let token = nodes[field.base_end].token;
+            let expected = primitive_type(source, token);
+            if expected == TYPE_UNKNOWN && !spells(source, token, "unknown") { return false; }
+            var item = value.left;
+            while item >= 0 {
+                let entry .= checker.expressions[item];
+                if entry.left < 0 { return false; }
+                let element = literal_assignment_field(checker, source, entry.left);
+                if element.types == TYPE_UNKNOWN || element.array ||
+                   (expected != TYPE_UNKNOWN && !assignable(element.types, expected, checker.strict_null_checks)) { return false; }
+                item = entry.right;
+            }
+            missing_index = true;
+            break;
+        }
         if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= index { return false; }
         let name = object_member_name(source, field.token);
+        if !nested && numeric_index_property(source, field.token) {
+            let position = tuple_index_position(source, field.token);
+            if position < 0 || index != fields.start || field.end != fields.end { return false; }
+            tuple_context = position == 0;
+            var item = value.left;
+            var slot = 0;
+            while item >= 0 && slot < position { item = checker.expressions[item].right; slot += 1; }
+            if item >= 0 {
+                if tuple_context || checker.expressions[item].left < 0 { return false; }
+                let expected = assignment_field(checker, source, record, index);
+                let actual = literal_assignment_field(checker, source, checker.expressions[item].left);
+                if expected.types == TYPE_UNKNOWN || actual.types == TYPE_UNKNOWN || actual.array || expected.array ||
+                   !assignable(actual.types, expected.types, checker.strict_null_checks) { return false; }
+            }
+        }
         if name == "length" && field.end == index + 2 { length_type = index + 1; }
         if object_prototype_property(name) || contains_sorted_name(ARRAY_MEMBERS, name) { shared = true; }
-        else if !field.optional { required += 1; missing = index; }
+        else if !field.optional {
+            if required < missing.len { missing[required] = Span { start: field.token.start, end: field.token.end }; }
+            required += 1;
+        }
         index = field.end;
     }
     if required == 0 && shared && length_type < 0 { return false; }
     var given = Diagnostics {};
     var target = Diagnostics {};
-    if !append_nested_array(checker, source, value.left, tuple, given) ||
-       !append_jsx_object_annotation(checker, source, checker.declarations, fields, target, 8) { return false; }
+    if !append_nested_array(checker, source, value.left, tuple_context, given) { return false; }
+    if missing_index && nodes[record.site].kind == TypeSyntaxKind.Object {
+        if !append_index_target(checker, source, nodes[fields.start], TYPE_STRING, target) { return false; }
+    } else if !append_assignment_record(checker, source, record, target) { return false; }
+    if missing_index {
+        report_assignment_difference(checker, source, path, offset, given.text, target.text, argument);
+        checker.diagnostics.text.append("  Index signature for type 'string' is missing in type '");
+        checker.diagnostics.text.append(given.text);
+        checker.diagnostics.text.append("'.\n");
+        return true;
+    }
     if required == 0 && length_type >= 0 {
         let token = nodes[length_type].token;
         let kind = primitive_type(source, token);
-        let literal = tuple && token.kind == TokenKind.Number && plain_discriminant_literal(source, token);
+        let literal = (tuple || !nested) && token.kind == TokenKind.Number && plain_discriminant_literal(source, token);
         if !literal && (kind == TYPE_UNKNOWN || kind == TYPE_NUMBER) { return false; }
         var count = 0;
         var item = value.left;
         while item >= 0 { count += 1; item = checker.expressions[item].right; }
-        if literal && tuple_index_position(source, token) == count { return false; }
-        report_assignment_difference(checker, source, path, offset, given.text, target.text, false);
+        if literal && tuple && tuple_index_position(source, token) == count { return false; }
+        report_assignment_difference(checker, source, path, offset, given.text, target.text, argument);
         let message .= checker.diagnostics;
         message.text.append("  Types of property 'length' are incompatible.\n    Type '");
-        if literal { format(message.text, count); } else { message.text.append("number"); }
+        if literal && tuple { format(message.text, count); } else { message.text.append("number"); }
         message.text.append("' is not assignable to type '");
         append_token(source, token, message.text);
         message.text.append("'.\n");
     } else if required == 0 {
         report_no_shared_properties(checker, source, path, offset, given.text, target.text);
-    } else if required == 1 {
-        let key = nodes[missing].token;
-        let names = [Span { start: key.start, end: key.end }];
+    } else if required == 1 || !nested {
+        let shown = if required > missing.len { 4 } else { required };
         seek_diagnostic(checker, source, offset);
-        report_missing_required_properties(checker.diagnostics, path, checker.position, given.text, target.text, source, names);
+        report_missing_required_properties(checker.diagnostics, path, checker.position, given.text, target.text,
+                                           source, missing[..shown], required - shown);
         checker.failed = true;
     } else { report_assignment_difference(checker, source, path, offset, given.text, target.text, false); }
     return true;
@@ -2881,6 +2943,12 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
         let literal .= checker.expressions[ungroup(checker.expressions, value)];
         if literal.kind == ExpressionKind.Array &&
            check_widened_array_length(checker, source, path, context, literal.left, offset, argument) { return true; }
+        if literal.kind == ExpressionKind.Array {
+            let record = annotated_record(checker, source, owner, context.start, context.end);
+            if record.site >= 0 && array_literal_to_record(checker, source, path, literal, record, offset, false, argument, false) {
+                return true;
+            }
+        }
         var view = TypedArraySource {};
         if typed_array_descriptor(checker, source, context, view) {
             return check_typed_array_target(checker, source, path, owner, view, value, offset, argument);

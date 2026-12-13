@@ -114,6 +114,27 @@ let widened: { length: 2 }[] = [[1, 2]];
 let variants: { length: 2 }[] = [{length: 2}, [true, true], [1, 2]];
 let frozen: { length: 2 }[] = [[1, 2] as const];
 """),
+    "array_literal_record_targets": strict_project("""\
+interface CallableObject { call(arg: number): void; }
+declare function register(value: CallableObject): void;
+declare let handler: CallableObject;
+handler = ["x"];
+register([1, 2]);
+register(() => {});
+interface PairInfo { first: string; second: string; }
+let pair: PairInfo = ["one", "two"];
+let weak: { name?: string } = [];
+let exact: { length: 2 } = [1, 2];
+interface First { 0: number; }
+let first: First = [];
+first = ["bad"];
+first = [1, 2];
+interface Numeric { [index: number]: string; }
+let numeric: Numeric = [1, "yes", 2];
+interface Dictionary { [key: string]: number; }
+let dict: Dictionary = [1, 2];
+dict = ["bad"];
+"""),
     "numeric_keys_in_array_context": strict_project("""\
 let items: number[][] = [{0: "bad"}, {length: 1}, {"0": 42}];
 let tuples: [string, number][] = [{0: 1}, {length: 3}, {length: 2}];

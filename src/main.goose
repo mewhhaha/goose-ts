@@ -25209,6 +25209,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         } else if target.start < target.end && checker.type_members[target.start].kind == TypeSyntaxKind.Object &&
                   checker.type_members[target.start].base_end == target.end {
             indexed = Span { start: target.start + 1, end: target.end };
+        } else if target.start + 1 == target.end && checker.type_members[target.start].kind == TypeSyntaxKind.Name {
+            let record = annotated_record(checker, source, owner, target.start, target.end);
+            if record.interface_index >= 0 {
+                indexed = declaration_type_shape(checker.type_members, declarations[record.interface_index]);
+            }
         }
     }
     var partial = false;
@@ -25263,6 +25268,12 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     if field.kind == TypeSyntaxKind.ObjectProperty && tuple_index_position(source, field.token) == position {
                         item_annotation = Span { start: at + 1, end: field.end };
                         break;
+                    }
+                    if field.kind == TypeSyntaxKind.IndexSignature && field.arguments == 1 {
+                        let key = broad_index_keys(source, checker.type_members, at + 1, field.base_end);
+                        if key == TYPE_NUMBER || (key == TYPE_STRING && item_annotation.start == item_annotation.end) {
+                            item_annotation = Span { start: field.base_end, end: field.end };
+                        }
                     }
                     at = field.end;
                 }
