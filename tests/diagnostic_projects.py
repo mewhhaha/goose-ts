@@ -13,6 +13,32 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "weak_constraint_without_bigint_wrapper": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"lib":["es2019"]},"files":["main.ts"]}',
+            "main.ts": """\
+declare function check<A, B extends A>(): void;
+check<{ key?: string }, bigint>();
+check<{ key: string }, bigint>();
+check<{ key?: string }, number>();
+""",
+        },
+    ),
+    "primitive_structural_constraints": strict_project("""\
+declare function read<T extends { length: number }>(): void;
+read<string>();
+read<number>();
+read<string | number>();
+declare function options<T extends { key?: string }>(): void;
+options<boolean>();
+options<null>();
+declare const run: <T extends { key: string }>(cb: (x: T) => void) => void;
+run<number>(x => { const wrong: boolean = x; });
+"""),
+    "structural_method_display": strict_project("""\
+declare const item: { get(key: string): number; close?(): void; run: () => string };
+const bad: boolean = item;
+"""),
     "structural_primitive_assignments": strict_project("""\
 declare function read(value: number): void;
 declare const item: { key: string };

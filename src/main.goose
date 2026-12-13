@@ -17108,12 +17108,74 @@ fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: cons
     return Span { start: start, end: checker.imported_context_types.len };
 }
 
+// Check the required fields of an inline constraint against each primitive
+// constituent. With only optional fields, at least one key must be shared.
+fn check_structural_constraint(checker: Checker&, source: const u8[:], path: const u8[:], fields: Span,
+                               argument: const TypeSyntax&, actual: u8) -> bool {
+    let unknown = actual == TYPE_UNKNOWN && spells(source, argument.token, "unknown");
+    if !unknown && (actual == TYPE_UNKNOWN || actual == TYPE_NEVER) { return false; }
+    var failed = TYPE_UNKNOWN;
+    var weak = false;
+    for kind in [TYPE_UNDEFINED, TYPE_NULL, TYPE_VOID, TYPE_STRING, TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN] {
+        if (actual & kind) == 0 { continue; }
+        if (kind & (TYPE_NULLISH | TYPE_VOID)) != 0 { failed = kind; break; }
+        let wrapper = if kind == TYPE_NUMBER { "Number" } else if kind == TYPE_STRING { "String" }
+                      else if kind == TYPE_BIGINT { "BigInt" } else { "Boolean" };
+        if contains(checker.aliases, wrapper) || global_binding(checker, wrapper).has_type { return false; }
+        var shared_key = false;
+        var missing_required = false;
+        var at = fields.start;
+        while at < fields.end {
+            let field .= checker.type_members[at];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at || field.end > fields.end { return false; }
+            let name = object_member_name(source, field.token);
+            let present = object_prototype_property(name) || contains_sorted_name(primitive_members(kind), name);
+            shared_key = shared_key || present;
+            if !field.optional && !present { missing_required = true; break; }
+            at = field.end;
+        }
+        // Without a BigInt wrapper, bigint behaves like {} for weak targets.
+        if !missing_required && kind == TYPE_BIGINT && (checker.libraries & LIB_BIGINT) == 0 { continue; }
+        if missing_required || !shared_key {
+            failed = kind;
+            weak = !missing_required;
+            break;
+        }
+    }
+    if !unknown && failed == TYPE_UNKNOWN { return false; }
+    var target = Diagnostics {};
+    if !append_jsx_object_annotation(checker, source, checker.declarations, fields, target, 24) { return false; }
+    seek_diagnostic(checker, source, argument.token.start);
+    let union = (actual & (actual - 1)) != 0;
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append(if weak && !union { "TS2559: Type '" } else { "TS2344: Type '" });
+    if unknown { message.text.append("unknown"); }
+    else if weak && !union && argument.token.kind == TokenKind.String {
+        append_jsx_string_literal(source, argument.token, message);
+    } else { append_type(message, actual); }
+    message.text.append(if weak && !union { "' has no properties in common with type '" }
+                        else { "' does not satisfy the constraint '" });
+    message.text.append(target.text);
+    message.text.append("'.\n");
+    if union {
+        message.text.append("  Type '");
+        append_type(message, failed);
+        message.text.append(if weak { "' has no properties in common with type '" } else { "' is not assignable to type '" });
+        message.text.append(target.text);
+        message.text.append("'.\n");
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_object_constraint(checker: Checker&, source: const u8[:], path: const u8[:],
                            first: i64, last: i64, argument: const TypeSyntax&) -> bool {
-    if last != first + 1 || argument.kind != TypeSyntaxKind.Name || argument.keyof || argument.base_end != argument.end { return false; }
+    if first >= last || argument.kind != TypeSyntaxKind.Name || argument.keyof || argument.base_end != argument.end { return false; }
     let bound .= checker.type_members[first];
-    let empty = bound.kind == TypeSyntaxKind.Object && bound.end == last && !bound.keyof;
-    if !empty && (bound.kind != TypeSyntaxKind.Name || bound.keyof || !spells(source, bound.token, "object")) { return false; }
+    let object = bound.kind == TypeSyntaxKind.Object && bound.end == last && bound.base_end == last && !bound.keyof;
+    let empty = object && last == first + 1;
+    if !object && (last != first + 1 || bound.kind != TypeSyntaxKind.Name || bound.keyof || !spells(source, bound.token, "object")) { return false; }
     var actual = primitive_type(source, argument.token);
     if actual == TYPE_UNKNOWN { actual = literal_type(source, argument.token); }
     var at = argument.end;
@@ -17127,6 +17189,9 @@ fn check_object_constraint(checker: Checker&, source: const u8[:], path: const u
         at += 1;
     }
     if !checker.strict_null_checks { actual &= ~TYPE_NULLISH; }
+    if object && !empty {
+        return check_structural_constraint(checker, source, path, Span { start: first + 1, end: last }, argument, actual);
+    }
     if actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (empty && (actual & (TYPE_NULLISH | TYPE_VOID)) == 0) { return false; }
     seek_diagnostic(checker, source, argument.token.start);
     report_primitive_alias_constraint(checker.diagnostics, path, checker.position, actual, TYPE_UNKNOWN,
@@ -24626,7 +24691,8 @@ fn jsx_union_is_any(checker: Checker&, source: const u8[:], span: Span) -> bool 
 }
 
 recursive fn append_jsx_prop_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                                        annotation: Span, add_undefined: bool, display: Diagnostics&, depth: i64 = 24) -> bool {
+                                        annotation: Span, add_undefined: bool, display: Diagnostics&, depth: i64 = 24,
+                                        method: bool = false) -> bool {
     if annotation.start >= annotation.end || depth == 0 { return false; }
     var reference = jsx_type_reference(checker, source, annotation, true);
     if reference.name.kind == TokenKind.End && annotation.start + 1 == annotation.end {
@@ -24742,7 +24808,7 @@ recursive fn append_jsx_prop_annotation(checker: Checker&, source: const u8[:], 
                                            display, depth - 1) { return false; }
             parameter = item.end;
         }
-        display.text.append(") => ");
+        display.text.append(if method { "): " } else { ") => " });
         if !append_jsx_prop_annotation(checker, source, declarations, Span { start: parameter, end: last },
                                         false, display, depth - 1) { return false; }
         if include_undefined { display.text.push(')'); }
@@ -24875,9 +24941,11 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
         if member.readonly_property { display.text.append("readonly "); }
         append_token(source, member.token, display.text);
         if member.optional { display.text.push('?'); }
-        display.text.append(": ");
         let annotation = Span { start: property + 1, end: member.end };
-        let optional = member.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
+        let method = checker.type_members[annotation.start].kind == TypeSyntaxKind.Function &&
+                     scan_spells(source, if member.optional { scan(source, member.token.end).end } else { member.token.end }, "(");
+        if !method { display.text.append(": "); }
+        let optional = member.optional && !method && checker.strict_null_checks && !checker.exact_optional_property_types;
         width += object_member_name(source, member.token).len + 1;
         let start = display.text.len;
         let syntax .= checker.type_members[annotation.start];
@@ -24896,7 +24964,7 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
             }
             width = max(width, JSX_TYPE_DISPLAY_LIMIT + 1);
         } else {
-            if !append_jsx_prop_annotation(checker, source, declarations, annotation, optional, display, depth - 1) { return false; }
+            if !append_jsx_prop_annotation(checker, source, declarations, annotation, optional, display, depth - 1, method) { return false; }
             if exact_width {
                 let cost = flat_jsx_type_width(checker, display.text[start..]);
                 exact_width = cost >= 0;
