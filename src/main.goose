@@ -26349,6 +26349,10 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             seek_diagnostic(checker, source, token.start);
             if standard_type(checker.libraries, name) {
                 report_invalid_import_value(checker.diagnostics, path, checker.position, name, false, false);
+            } else if name == "await" && (scan_spells(source, token.end, "(") ||
+                      (scan_spells(source, token.end, "?.") && scan_spells(source, scan(source, token.end).end, "("))) {
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2311: Cannot find name 'await'. Did you mean to write this in an async function?\n");
             } else {
                 unresolved_name(checker, source, path, owner, name, false, shorthand);
             }

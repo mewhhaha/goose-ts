@@ -13,6 +13,17 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "await_in_sync_functions": strict_project("""\
+function read(p: Promise<number>) { return await p; }
+function literal() { let x: number = await "text"; }
+const f = () => await missing;
+class C { field = await 1; method() { await null; } }
+function named(await: number) { return await + 1; }
+function call(p: Promise<string>) { return await(p); }
+function parameter(p = await missing) { return p; }
+function bound(await: () => void) { await(); }
+async function allowed() { return await Promise.resolve(1); }
+"""),
     "throw_end_of_file": strict_project("throw"),
     "throw_line_break": strict_project("""\
 function fail() {

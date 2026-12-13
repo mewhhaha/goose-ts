@@ -872,6 +872,16 @@ fn unary_operator(source: const u8[:], token: const Token&) -> bool {
     return byte == '+' || byte == '-' || byte == '!' || byte == '~';
 }
 
+// Outside an async context, a call or index may refer to an identifier
+// named await. Recover an await expression only for an adjacent operand.
+fn unambiguous_await_operand(source: const u8[:], token: Token, allow_in: bool) -> bool {
+    if token.line_break { return false; }
+    if token.kind == TokenKind.Identifier {
+        return allow_in || (!spells(source, token, "in") && !spells(source, token, "of"));
+    }
+    return token.kind == TokenKind.Number || token.kind == TokenKind.String || token.kind == TokenKind.BigInt;
+}
+
 fn await_operand_follows(source: const u8[:], token: Token) -> bool {
     if token.kind == TokenKind.Identifier || token.kind == TokenKind.Number ||
        token.kind == TokenKind.BigInt || token.kind == TokenKind.String { return true; }
@@ -1329,7 +1339,7 @@ fn parse_parameter_initializer(parser: Parser&, source: const u8[:], async_funct
     let enclosing = parser.await_allowed;
     let parameter = parser.await_parameter;
     parser.await_allowed = async_function;
-    parser.await_parameter = async_function;
+    parser.await_parameter = true;
     let value = parse_expression(parser, source, 1);
     parser.await_allowed = enclosing;
     parser.await_parameter = parameter;
@@ -1961,8 +1971,17 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             kind: ExpressionKind.Update, token: first, left: operand, prefix_update: true,
         });
     } else if unary_operator(source, first) || (spells(source, first, "await") &&
-              (parser.await_allowed || ((parser.top_level_await || parser.class_static_block) &&
-                                       await_operand_follows(source, parser.current)))) {
+              (parser.await_allowed || unambiguous_await_operand(source, parser.current, allow_in) ||
+               (((parser.top_level_await && !parser.namespace_body) || parser.class_static_block) &&
+                await_operand_follows(source, parser.current)))) {
+        if !parser.await_allowed && (!parser.top_level_await || parser.namespace_body) &&
+           !parser.class_static_block && spells(source, first, "await") {
+            if spells(source, parser.current, "in") || spells(source, parser.current, "instanceof") {
+                recover_syntax(parser, "TS1109: Expression expected.");
+                advance(parser, source);
+            }
+            parser.grammar.push(GrammarIssue { start: first.start, code: 1308 });
+        }
         if parser.await_parameter && spells(source, first, "await") {
             parser.grammar.push(GrammarIssue { start: first.start, code: 2524 });
         }
@@ -1974,7 +1993,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if operand < 0 { return -1; }
         left = add_expression(parser, Expression {
             kind: ExpressionKind.Unary, token: first, left: operand,
-            top_level_await: parser.top_level_await && spells(source, first, "await"),
+            top_level_await: parser.top_level_await && !parser.namespace_body && spells(source, first, "await"),
         });
     } else if first.kind == TokenKind.Identifier || first.kind == TokenKind.String ||
               first.kind == TokenKind.Number || first.kind == TokenKind.BigInt || first.kind == TokenKind.RegExp {
@@ -4061,8 +4080,13 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     if statement < 0 { return -1; }
     if !finish_statement(parser, source) {
         // Resume at the next block or expression after a misplaced colon.
-        if spells(source, parser.current, "{") ||
-           (parser.recovered.len > 0 && parser.current.kind == TokenKind.Identifier) {
+        if spells(source, token, "await") && (spells(source, parser.current, "{") || spells(source, parser.current, "~")) {
+            parser.recovered.push(ParseIssue { start: token.start, message: "TS1434: Unexpected keyword or identifier." });
+        } else if spells(source, token, "await") && spells(source, parser.current, "=>") {
+            recover_syntax(parser, "TS1005: ';' expected.");
+            advance(parser, source);
+        } else if spells(source, parser.current, "{") ||
+           ((parser.recovered.len > 0 || spells(source, token, "await")) && parser.current.kind == TokenKind.Identifier) {
             recover_syntax(parser, "TS1005: ';' expected.");
         } else if spells(source, parser.current, ":") {
             recover_syntax(parser, "TS1005: ';' expected.");
@@ -5247,7 +5271,13 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     advance(parser, source);
                     let new_target_allowed = parser.new_target_allowed;
                     parser.new_target_allowed = false;
+                    let outer_top_level = parser.top_level_await;
+                    let outer_await = parser.await_allowed;
+                    parser.top_level_await = false;
+                    parser.await_allowed = false;
                     member.initializer = parse_expression(parser, source, 1);
+                    parser.top_level_await = outer_top_level;
+                    parser.await_allowed = outer_await;
                     parser.new_target_allowed = new_target_allowed;
                     if member.initializer < 0 { return false; }
                 }
