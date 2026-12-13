@@ -78,7 +78,9 @@ fn scan_declared_origin(checker: Checker&, file: i64, name: const u8[:], qualifi
     let parsed .= checker.parsed_files[file];
     let source = declared_type_source(checker, file);
     for &declaration, local in checker.all_declarations[parsed.declarations.start..parsed.declarations.end] {
-        let matches = if type_name { declaration.alias || declaration.class_declaration } else { declaration.function_declaration };
+        let matches = if type_name { declaration.alias || declaration.class_declaration }
+                      else { !declaration.class_member && (declaration.function_declaration ||
+                             (declaration.type_start < declaration.type_end && module_variable_declaration(source, declaration))) };
         if declaration.namespace_owner >= 0 {
             if qualifier.len > 0 && matches && spells(source, declaration.name, qualifier) {
                 let scope .= checker.all_declarations[parsed.declarations.start + declaration.namespace_owner];
@@ -91,11 +93,20 @@ fn scan_declared_origin(checker: Checker&, file: i64, name: const u8[:], qualifi
         if !declaration.named_import || declaration.dependency < 0 { continue; }
         for &specifier in checker.all_specifiers[parsed.specifiers.start + declaration.export_start..parsed.specifiers.start + declaration.export_end] {
             if !spells(source, specifier.public_name, name) { continue; }
+            let imported = if specifier.default_import { "default" } else { object_member_name(source, specifier.local) };
             if qualifier.len > 0 {
-                return if specifier.namespace_specifier { declared_export_origin(checker, declaration.dependency, qualifier, type_name) } else { -1 };
+                var file = declaration.dependency;
+                if !specifier.namespace_specifier {
+                    // A named import can refer to an export * as namespace.
+                    let slot = get(checker.module_export_indices, ScopedMemberName { owner: file, name: imported });
+                    if slot == null || slot >= checker.published_exports.len { return -1; }
+                    let exported .= checker.published_exports[slot].member;
+                    if exported.namespace_file < 0 || exported.namespace_exports.start >= 0 { return -1; }
+                    file = exported.namespace_file;
+                }
+                return declared_export_origin(checker, file, qualifier, type_name);
             }
             if specifier.namespace_specifier { return -1; }
-            let imported = if specifier.default_import { "default" } else { object_member_name(source, specifier.local) };
             return declared_export_origin(checker, declaration.dependency, imported, type_name);
         }
     }
@@ -1309,6 +1320,17 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         }
         return DeclaredType {};
     }
+    if node.kind == ExpressionKind.Binary && (spells(source, node.token, "??") || spells(source, node.token, "||")) {
+        let fallback .= expressions[ungroup(expressions, node.right)];
+        if fallback.kind == ExpressionKind.Array && fallback.left < 0 {
+            // An empty fallback adds no element types. Follow it here so
+            // const aliases and subsequent method calls see the same array.
+            let left = declared_value_type(checker, source, owner, node.left, remaining - 1);
+            let array = nonnull_declared_type(checker, resolve_declared_type(checker, left));
+            if declared_array_annotation(checker, array).file >= 0 { return array; }
+        }
+        return DeclaredType {};
+    }
     if node.kind == ExpressionKind.Conditional {
         // Nullish alternatives contribute no members to optional chains.
         if nullish_array_alternative(checker, source, owner, ungroup(expressions, node.right)) {
@@ -1401,6 +1423,11 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         if key.kind == TokenKind.End { return DeclaredType {}; }
         let receiver = declared_value_type(checker, source, owner, callee.left, remaining - 1);
         let method_name = object_member_name(source, key);
+        if node.type_arguments == 0 && (method_name == "slice" || method_name == "filter" ||
+           method_name == "sort" || method_name == "toSorted" || method_name == "reverse" || method_name == "toReversed") {
+            let array = nonnull_declared_type(checker, resolve_declared_type(checker, receiver));
+            if declared_array_annotation(checker, array).file >= 0 { return array; }
+        }
         if (method_name == "find" || method_name == "findLast" || method_name == "at") && node.alternate > 0 {
             let item = declared_array_annotation(checker, nonnull_declared_type(checker, receiver));
             if item.file >= 0 { return item; }
@@ -1477,16 +1504,7 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
 }
 
 fn declared_array_element(checker: Checker&, source: const u8[:], owner: i64, expression: i64) -> DeclaredType {
-    let expressions = checker.expressions;
-    var receiver = ungroup(expressions, expression);
-    while expressions[receiver].kind == ExpressionKind.Binary {
-        let branch .= expressions[receiver];
-        if !spells(source, branch.token, "??") && !spells(source, branch.token, "||") { break; }
-        let fallback .= expressions[ungroup(expressions, branch.right)];
-        if fallback.kind != ExpressionKind.Array || fallback.left >= 0 { break; }
-        receiver = ungroup(expressions, branch.left);
-    }
-    let declared = resolve_declared_type(checker, declared_value_type(checker, source, owner, receiver, 12));
+    let declared = resolve_declared_type(checker, declared_value_type(checker, source, owner, expression, 12));
     return declared_array_annotation(checker, nonnull_declared_type(checker, declared));
 }
 

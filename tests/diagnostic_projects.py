@@ -13,6 +13,42 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "namespace_factory_parameter_array": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "index.ts": 'export * as Factory from "./factory";\n',
+            "factory.ts": """\
+export interface Provider<S, K, A> { new (_: never): Provider.Value<K, A> }
+export declare namespace Provider { interface Value<K, A> { key: K; service: A; } }
+export declare const create: {
+  <A>(id: string): A;
+  <S, A>(): <K extends string>(key: K) => Provider<S, K, A>;
+};
+""",
+            "main.ts": """\
+import { Factory } from "./index";
+interface Shape { send: (input: { entries: ReadonlyArray<{ id: string }> }) => void }
+class Channel extends Factory.create<Channel, Shape>()("channel") {}
+function collect(input: Parameters<Channel["service"]["send"]>[0] | null) {
+  const entries = input?.entries ?? [];
+  entries.map(entry => { const wrong: number = entry.id; });
+}
+""",
+        },
+    ),
+    "indexed_parameter_array_fallback": strict_project("""\
+interface Input { events: ReadonlyArray<{ type: string }> }
+interface Shape { commit: (input: Input) => void }
+declare function make<A>(): (key: string) => new () => { Service: A };
+class Sink extends make<Shape>()("sink") {}
+function read(input: Parameters<Sink["Service"]["commit"]>[0] | null) {
+  const events = input?.events ?? [];
+  const filtered = events.filter(event => event.type !== "");
+  filtered.slice(0, 2).map(event => { const wrong: number = event.type; });
+}
+"""),
     "nullable_result_member_write": strict_project("""\
 interface Mode { current: string; previous?: string; }
 declare function read(): Mode | undefined;
