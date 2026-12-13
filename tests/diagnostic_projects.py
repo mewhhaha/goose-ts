@@ -13,6 +13,34 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "circular_type_queries": strict_project(
+        """\
+declare const first: typeof second;
+declare const second: typeof third;
+declare const third: typeof second;
+declare let items: Array<typeof items>;
+declare function query(x: typeof y, y: typeof x): void;
+const identity = (item: typeof item) => item;
+function local() { let nested: typeof nested; }
+function repeated() { var x: number; var x: typeof x; }
+const own: typeof own = own;
+class Uninitialized { field: typeof this.field; }
+declare const tree: { child: typeof tree };
+declare const recurse: () => typeof recurse;
+declare const values: { get value(): typeof values.value };
+type Indexed = { get item(): Indexed["item"]; };
+interface Container { item: Container["item"]; }
+declare class Example {
+    get current(): typeof this.current;
+    get left(): typeof this.right;
+    get right(): typeof this.left;
+    static version: typeof Example.version;
+    get valid(): number;
+    set valid(value: typeof this.valid);
+    factory: () => typeof this.factory;
+}
+"""
+    ),
     "spread_call_arity_and_types": strict_project(
         """\
 declare function pair(left: number, right: number): void;

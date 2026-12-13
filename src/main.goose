@@ -1,6 +1,7 @@
 import json;
 import os;
 import diagnostics;
+import annotation_cycles;
 import regexp;
 import dynamic_imports;
 import comparisons;
@@ -28944,7 +28945,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
            runs_in_current_flow(checker, checker.local_states[local].function_expression) {
             let assignment_type = if annotation != TYPE_UNKNOWN { annotation } else { types };
             let unassigned = !asserted && (before || pending) &&
-                             requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type);
+                             requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type) &&
+                             !has_query_cycle(checker, source, binding.name, binding.type_start, binding.type_end, owner, local);
             if before || unassigned {
                 seek_diagnostic(checker, source, token.start);
                 report_early_reference(checker.diagnostics, path, checker.position, name, before, unassigned, binding.class_binding);
@@ -29114,7 +29116,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                          (checker.is_module || !spells(source, declaration.keyword, "var") ||
                           !standard_value(checker.libraries, name)) &&
                          requires_assignment(checker, source, declaration.type_start, declaration.type_end,
-                                             checker.values[target].types);
+                                             checker.values[target].types) &&
+                         !has_query_cycle(checker, source, declaration.name, declaration.type_start, declaration.type_end);
         if block_scoped || unassigned {
             seek_diagnostic(checker, source, token.start);
             report_early_reference(checker.diagnostics, path, checker.position, name, block_scoped, unassigned);
@@ -29678,7 +29681,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             if context && !checker.type_members[contextual].rest { contextual = checker.type_members[contextual].end; }
             // Accessor signatures in a type are checked with their containing declaration.
-            if !expression.type_accessor { check_type_names(checker, source, path, parameter.left, parameter.alternate); }
+            if !expression.type_accessor {
+                check_type_names(checker, source, path, parameter.left, parameter.alternate);
+                if parameter.binding < 0 && parameter.left >= 0 && parameter.left < parameter.alternate {
+                    check_query_cycle(checker, source, path, parameter.token, parameter.left, parameter.alternate, -2);
+                }
+            }
             if parameter.rest {
                 check_rest_annotation(checker, source, path, parameter.parameter_start, parameter.left,
                                       parameter.alternate, parameter.optional);
@@ -31306,6 +31314,10 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
         seek_diagnostic(checker, source, name.start);
         report_circular_value(checker.diagnostics, path, checker.position, text, false);
         checker.failed = true;
+    }
+    if declaration.type_start < declaration.type_end && declaration.binding_pattern < 0 && !declaration.parameter_binding &&
+       state.merged_variable < 0 && state.merged_parameter == -1 && state.merged_module < 0 {
+        check_query_cycle(checker, source, path, name, declaration.type_start, declaration.type_end, owner, index);
     }
     check_type_names(checker, source, path, declaration.type_start, declaration.type_end);
     if declaration.binding_pattern >= 0 {
@@ -36030,7 +36042,8 @@ fn mark_inference_cycle(checker: Checker&, start: i64) {
             if declaration.type_start == declaration.type_end && checker.local_states[local].annotation == TYPE_UNKNOWN {
                 checker.local_states[local].circular = true;
             }
-        } else if checker.values[target].annotation == TYPE_UNKNOWN {
+        } else if checker.values[target].annotation == TYPE_UNKNOWN &&
+                  checker.declarations[target].type_start == checker.declarations[target].type_end {
             checker.values[target].circular = true;
         }
     }
@@ -59557,7 +59570,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             let parent = declarations[current_class];
             let class_members = declarations[current_class + 1..current_class + 1 + parent.class_member_count];
             if declaration.computed_key < 0 {
-                check_field_initialization(checker, source, input_path, current_class, expressions, declaration, class_members);
+                if !check_class_annotation_cycle(checker, source, input_path, current_class, declaration) {
+                    check_field_initialization(checker, source, input_path, current_class, expressions, declaration, class_members);
+                }
             }
             if declaration.static_member && declaration.computed_key < 0 && declaration.initializer >= 0 &&
                !declaration.function_declaration && object_member_name(source, declaration.name) == "prototype" {
@@ -59691,6 +59706,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                   source[name.start..name.end], declaration.function_declaration);
             checker.failed = true;
         }
+        if declaration.alias || (!declaration.class_member && module_variable_declaration(source, declaration)) {
+            check_object_annotation_cycles(checker, source, input_path, declaration);
+        }
+        if declaration.type_start < declaration.type_end && declaration.namespace_owner < 0 && !declaration.class_member &&
+           declaration.binding_pattern < 0 && module_variable_declaration(source, declaration) {
+            let symbol = get(checker.symbols, source[declaration.name.start..declaration.name.end]);
+            if symbol != null && symbol == index {
+                check_query_cycle(checker, source, input_path, declaration.name, declaration.type_start, declaration.type_end);
+            }
+        }
         if declaration.function_declaration && declaration.exported && !declaration.default_export {
             check_declared_export(checker, source, input_path, declaration.name);
         }
@@ -59723,6 +59748,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             for parameter_index in declaration.parameter_start..declaration.parameter_end {
                 let parameter = parameters[parameter_index];
                 if parameter.binding < 0 { check_strict_identifier(checker, source, input_path, index, parameter.name, true); }
+                if parameter.binding < 0 && parameter.type_start < parameter.type_end {
+                    check_query_cycle(checker, source, input_path, parameter.name, parameter.type_start, parameter.type_end, index);
+                }
                 if parameter.binding >= 0 && declaration.body < 0 {
                     check_signature_elements(checker, source, input_path, expressions, parameter.binding, members, false);
                 }
