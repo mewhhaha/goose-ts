@@ -1926,6 +1926,9 @@ root struct Checker {
     generator_method_static: bool = false,
     type_owner: i64 = -1,
     asserted_context: Span = Span { start: 0, end: 0 },
+    const_literal: i64 = -1,
+    const_receiver: i64 = -1,
+    const_method: i64 = -1,
     union_site: UnionAssignmentSite = UnionAssignmentSite {},
     generic_start: i64 = 0,
     generic_end: i64 = 0,
@@ -25807,7 +25810,8 @@ fn prior_variable_initializer(checker: Checker&, source: const u8[:], expression
                 // Reassignment changes the value but the inferred class type remains.
                 let init = ungroup(expressions, declaration.initializer);
                 if (inferred_instance && expressions[init].kind == ExpressionKind.Call && expressions[init].construct) ||
-                   (inferred_object && expressions[init].kind == ExpressionKind.Object) { initializer = init; }
+                   (inferred_object && (expressions[init].kind == ExpressionKind.Object ||
+                                        expressions[init].kind == ExpressionKind.ConstAssertion)) { initializer = init; }
             }
         }
     }
@@ -26581,6 +26585,22 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                (value.kind == ExpressionKind.Arrow || value.kind == ExpressionKind.ObjectMethod) {
                 checker.asserted_context = property_context;
             }
+            let frozen = checker.const_literal;
+            let receiver = checker.const_receiver;
+            let method = checker.const_method;
+            if frozen >= 0 && expressions[frozen].left == expression.left {
+                let child = ungroup(expressions, member.left);
+                let item .= expressions[child];
+                if item.kind == ExpressionKind.Array || item.kind == ExpressionKind.Object {
+                    checker.const_literal = child;
+                } else if expression.kind == ExpressionKind.Object &&
+                          (item.kind == ExpressionKind.ObjectMethod || item.kind == ExpressionKind.Arrow) {
+                    checker.const_receiver = frozen;
+                    checker.const_method = if item.kind == ExpressionKind.ObjectMethod {
+                        checker.local_classes[item.alternate].method_body
+                    } else { child };
+                }
+            }
             let actual = if shorthand {
                 check_leaf_expression(checker, source, path, declarations, expressions, owner, member.left, report, true)
             } else if declared_object || (expression.kind == ExpressionKind.Object && contextual_types.declared_object >= 0) {
@@ -26593,6 +26613,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                  contextual_types, expression.kind == ExpressionKind.Object, nested_array)
             };
             checker.asserted_context = assertion;
+            checker.const_literal = frozen;
+            checker.const_receiver = receiver;
+            checker.const_method = method;
             if report {
                 if spread && expression.kind == ExpressionKind.Array {
                     check_iterator_operand(checker, source, path, expressions, owner, member.left, actual, IterationKind.Spread);
@@ -29849,7 +29872,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_type_names(checker, source, path, parameter.type_start, parameter.type_end);
             }
             check_type_names(checker, source, path, method.type_start, method.type_end);
-        } else if report && method.method_body >= 0 && (checker.track_reads || method.generator ||
+        } else if report && method.method_body >= 0 && (checker.track_reads || method.generator || checker.const_method == method.method_body ||
            checker.no_implicit_returns || checker.report_unreachable || checker.report_unused_labels || checker.no_fallthrough_cases ||
            contextual_signature_start(checker, source, context.start, context.end) >= 0 ||
            contextual_types.declared_callback || (contextual_types.overload_context && imported_context.start >= 0)) {
@@ -30373,6 +30396,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         checker.function_test_root = ungroup(expressions, expression.left);
     }
     if expression.kind == ExpressionKind.TypeAssertion { checker.asserted_context = asserted_context; }
+    let previous_literal = checker.const_literal;
+    if report && expression.kind == ExpressionKind.ConstAssertion {
+        checker.const_literal = ungroup(expressions, expression.left);
+    }
     let discarded = checker.discarded_result;
     if report && ((expression.kind == ExpressionKind.Unary && spells(source, token, "void")) ||
                   (expression.kind == ExpressionKind.Binary && spells(source, token, ","))) {
@@ -30389,12 +30416,30 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, asserted_context)
     };
     checker.asserted_context = previous_assertion;
+    checker.const_literal = previous_literal;
     checker.discarded_result = discarded;
     if expression.kind == ExpressionKind.Conditional {
         checker.function_test_root = previous_test;
         finish_function_tests(checker, source, path, expressions, pending_tests);
     }
-    if expression.kind == ExpressionKind.Group || expression.kind == ExpressionKind.ConstAssertion { return left; }
+    if expression.kind == ExpressionKind.Group { return left; }
+    if expression.kind == ExpressionKind.ConstAssertion {
+        if report && !valid_const_assertion(checker, source, expressions, owner, expression.left) {
+            var operand = expression.left;
+            while expressions[operand].kind == ExpressionKind.TypeAssertion && spells(source, expressions[operand].token, "as") {
+                operand = expressions[operand].left;
+            }
+            seek_diagnostic(checker, source, expression_start(expressions, operand));
+            let message = checker.diagnostics;
+            append_diagnostic_position(message, path, checker.position);
+            message.text.append("TS1355: A 'const' assertion can only be applied to references to enum members, or string, number, boolean, array, or object literals.\n");
+            if message.track_entries && expressions[expression.left].kind != ExpressionKind.Leaf {
+                message.entries[message.entries.len - 1].extended_span = true;
+            }
+            checker.failed = true;
+        }
+        return left;
+    }
     if expression.kind == ExpressionKind.Instantiation {
         if report { check_type_names(checker, source, path, expression.type_start, expression.type_end); }
         return left;
@@ -32307,6 +32352,43 @@ fn delete_operand_error(checker: Checker&, source: const u8[:], declarations: co
     return 0;
 }
 
+// A const assertion freezes literal children, but does not freeze an object
+// referenced from the literal or override a variable's explicit annotation.
+recursive fn const_object_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                   owner: i64, input: i64, depth: i64 = 16) -> i64 {
+    if depth == 0 { return -1; }
+    let receiver = ungroup(expressions, input);
+    let base .= expressions[receiver];
+    if base.kind == ExpressionKind.ConstAssertion {
+        let literal = ungroup(expressions, base.left);
+        return if expressions[literal].kind == ExpressionKind.Object { literal } else { -1 };
+    }
+    if base.kind == ExpressionKind.Leaf {
+        if spells(source, base.token, "this") {
+            if checker.const_receiver < 0 { return -1; }
+            let scope = this_function_scope(checker, source, expressions, owner);
+            if scope >= 0 && checker.arrow_scopes[scope].expression == checker.const_method &&
+               checker.arrow_scopes[scope].receiver_parameter < 0 { return checker.const_receiver; }
+            return -1;
+        }
+        let init = prior_variable_initializer(checker, source, expressions, owner, receiver, base.token.start,
+                                              true, false, false, true);
+        return if init < 0 { -1 } else { const_object_receiver(checker, source, expressions, owner, init, depth - 1) };
+    }
+    if base.kind == ExpressionKind.Property || base.kind == ExpressionKind.Element {
+        let key = member_key(expressions, receiver);
+        if key.kind == TokenKind.End { return -1; }
+        let object = const_object_receiver(checker, source, expressions, owner, base.left, depth - 1);
+        if object < 0 { return -1; }
+        let property = object_literal_property(source, expressions, expressions[object].left, object_member_name(source, key));
+        if property < 0 { return -1; }
+        let child = ungroup(expressions, property);
+        if expressions[child].kind == ExpressionKind.Object { return child; }
+        return const_object_receiver(checker, source, expressions, owner, child, depth - 1);
+    }
+    return -1;
+}
+
 fn assignment_target(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                      expressions: const Expression[:], owner: i64, target: i64,
                      accessor_target: bool&, exact_optional: bool&) -> u8, i64 {
@@ -32318,6 +32400,21 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                       (expressions[ungroup(expressions, expression.right)].kind == ExpressionKind.Leaf &&
                        (key.kind == TokenKind.String || key.kind == TokenKind.Number));
         if literal {
+            let frozen = const_object_receiver(checker, source, expressions, owner, expression.left);
+            if frozen >= 0 {
+                let name = object_member_name(source, key);
+                let writer = spread_property_writer(checker, source, declarations, expressions, owner, frozen, name);
+                if writer >= 0 {
+                    let member .= expressions[writer];
+                    let value .= expressions[member.left];
+                    if spells(source, member.token, "...") {
+                        let presence = spread_field_presence(checker, source, declarations, expressions, owner, member.left, name);
+                        if presence != SpreadField.Missing && presence != SpreadField.Untyped { return TYPE_UNKNOWN, 2540; }
+                    } else if value.kind != ExpressionKind.ObjectMethod || checker.local_classes[value.alternate].accessor != 's' {
+                        return TYPE_UNKNOWN, 2540;
+                    }
+                }
+            }
             if checker.has_enum_bindings {
                 let member = enum_member_reference(checker, source, expressions, owner, target);
                 if member.found { return member.value.types, if member.reverse { 2542 } else { 2540 }; }

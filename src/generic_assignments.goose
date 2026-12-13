@@ -927,6 +927,26 @@ fn append_record_field_difference(message: Diagnostics&, key: const u8[:], actua
     }
 }
 
+fn valid_const_assertion(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                         owner: i64, input: i64) -> bool {
+    let value .= expressions[ungroup(expressions, input)];
+    if value.kind == ExpressionKind.Leaf {
+        let types = literal_type(source, value.token);
+        return types != TYPE_UNKNOWN && types != TYPE_NULL;
+    }
+    if value.kind == ExpressionKind.Unary {
+        let operand .= expressions[value.left];
+        if operand.kind != ExpressionKind.Leaf { return false; }
+        let negative = spells(source, value.token, "-");
+        return (negative && operand.token.kind == TokenKind.BigInt) ||
+               ((negative || spells(source, value.token, "+")) && operand.token.kind == TokenKind.Number);
+    }
+    if value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element {
+        return checker.has_enum_bindings && enum_value_origin(checker, source, expressions, owner, value.left) >= 0;
+    }
+    return value.kind == ExpressionKind.Array || value.kind == ExpressionKind.Object || value.kind == ExpressionKind.Template;
+}
+
 fn scalar_assertion_type(source: const u8[:], members: const TypeSyntax[:], span: Span) -> u8 {
     var types = TYPE_UNKNOWN;
     for index in span.start..span.end {

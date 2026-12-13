@@ -13,6 +13,39 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "const_object_writes": strict_project(
+        """\
+let config = {
+    x: 1,
+    change() { this.x = 2; },
+    inner: { x: 1, change() { this.x++; } }
+} as const;
+config["x"] = 1;
+config.inner.x = 2;
+const unfrozen = { x: 1, change() { this.x = 2; } };
+unfrozen.x = 2;
+let annotated: { x: number } = { x: 1 } as const;
+annotated.x = 2;
+const copy = { ...unfrozen } as const;
+const alias = copy;
+alias.x = 2;
+const holder = { unfrozen } as const;
+holder.unfrozen.x = 2;
+"""
+    ),
+    "const_assertion_operands": strict_project(
+        """\
+enum Color { Red }
+const value = 1, props = { x: 1 };
+const member = Color.Red as const, indexed = Color["Red"] as const;
+const literal = (-1) as const, signed = +1 as const;
+const text = `value ${value}` as const;
+const bad = props.x as const, variable = <const>value;
+const conditional = (true ? "a" : "b") as const;
+const call = String(1) as const;
+const unknownName = missing.prop as const;
+"""
+    ),
     "enum_constant_conditions": strict_project(
         """\
 enum State { Off, On, Label = "on", Empty = "" }
