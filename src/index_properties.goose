@@ -313,7 +313,52 @@ fn index_method_type(checker: Checker&, source: const u8[:], field: const Declar
     return true;
 }
 
-fn named_index_mismatch(checker: Checker&, source: const u8[:], value: Span, target: Span) -> bool {
+recursive fn index_value_mismatch(checker: Checker&, source: const u8[:], value: Span, target: Span, depth: i64) -> bool {
+    if depth <= 0 || value.start >= value.end || target.start >= target.end { return false; }
+    let nodes = checker.type_members;
+    let left .= nodes[value.start];
+    let right .= nodes[target.start];
+    if left.base_end != value.end || right.base_end != target.end || left.keyof || right.keyof { return false; }
+    if (left.kind != TypeSyntaxKind.Name && left.kind != TypeSyntaxKind.Object) ||
+       (right.kind != TypeSyntaxKind.Name && right.kind != TypeSyntaxKind.Object) { return false; }
+    if left.kind == TypeSyntaxKind.Name && spells(source, left.token, "any") { return false; }
+    if right.kind == TypeSyntaxKind.Name && (spells(source, right.token, "any") || spells(source, right.token, "unknown")) {
+        return false;
+    }
+    let actual = ambient_primitive_type(source, nodes, value.start, value.end);
+    let expected = ambient_primitive_type(source, nodes, target.start, target.end);
+    if expected != TYPE_UNKNOWN {
+        if actual != TYPE_UNKNOWN { return !assignable(actual, expected, checker.strict_null_checks); }
+        return index_object_type(checker, source, value, false);
+    }
+    if left.kind == TypeSyntaxKind.Name && spells(source, left.token, "unknown") {
+        return checker.strict_null_checks || target.start + 1 < target.end;
+    }
+    if actual != TYPE_UNKNOWN {
+        if actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & ~TYPE_NULLISH) == 0) { return false; }
+        let first, last = object_member_span(checker, source, checker.declarations, target.start, target.end);
+        var index = first;
+        while index < last {
+            let member .= nodes[index];
+            if member.kind == TypeSyntaxKind.IndexSignature {
+                let keys = broad_index_keys(source, nodes, index + 1, member.base_end);
+                if (keys & TYPE_STRING) != 0 { return true; }
+                if (keys & TYPE_NUMBER) != 0 {
+                    if actual != TYPE_STRING { return true; }
+                    let element = ambient_primitive_type(source, nodes, member.base_end, member.end);
+                    if element != TYPE_UNKNOWN && (element & TYPE_STRING) == 0 { return true; }
+                }
+            }
+            index = member.end;
+        }
+        if first >= last { return index_object_type(checker, source, target, true); }
+        let failed, _ = incompatible_primitive_fields(checker, source, Span { start: first, end: last }, actual);
+        return failed != TYPE_UNKNOWN;
+    }
+    return named_index_mismatch(checker, source, value, target, depth - 1);
+}
+
+recursive fn named_index_mismatch(checker: Checker&, source: const u8[:], value: Span, target: Span, depth: i64 = 8) -> bool {
     let members = checker.type_members;
     let instance, many, _ = assignment_class(checker, source, value);
     let required, array, _ = assignment_class(checker, source, target);
@@ -331,14 +376,44 @@ fn named_index_mismatch(checker: Checker&, source: const u8[:], value: Span, tar
     var at = first;
     while at < last {
         let field .= members[at];
+        let index = at;
         at = field.end;
+        if field.kind == TypeSyntaxKind.IndexSignature && depth > 0 {
+            let start, end = object_member_span(checker, source, checker.declarations, value.start, value.end);
+            let keys = broad_index_keys(source, members, index + 1, field.base_end);
+            let wanted = Span { start: field.base_end, end: field.end };
+            for key in [TYPE_NUMBER, TYPE_STRING] {
+                if (keys & key) == 0 { continue; }
+                let found = select_object_index(checker, source, checker.declarations, members, key, false, "", start, end);
+                if found < 0 {
+                    // Object literals have implicit index signatures. Interfaces
+                    // require a declaration, except for a string-to-any target.
+                    if key == TYPE_STRING && wanted.start + 1 == wanted.end && spells(source, members[wanted.start].token, "any") {
+                        continue;
+                    }
+                    let declaration = local_record_declaration(checker, source, value, checker.type_owner);
+                    if declaration >= 0 && checker.declarations[declaration].interface_type { return true; }
+                    continue;
+                }
+                if found == index { continue; }
+                let entry .= members[found];
+                let supplied = Span { start: entry.base_end, end: entry.end };
+                if index_value_mismatch(checker, source, supplied, wanted, depth) { return true; }
+            }
+        }
         if field.kind != TypeSyntaxKind.ObjectProperty || field.optional { continue; }
         let name = object_member_name(source, field.token);
         if object_prototype_property(name) { continue; }
         let presence, _ = object_property_presence(checker, source, checker.declarations, value, name, 12);
         if presence == PropertyPresence.Missing { return true; }
         let start, end = property_annotation_named(checker, source, checker.declarations, name, value.start, value.end);
-        if start >= end { continue; }
+        if start >= end {
+            // An index signature permits a key without guaranteeing its presence.
+            let begin, limit = object_member_span(checker, source, checker.declarations, value.start, value.end);
+            if begin < limit && members[begin].kind == TypeSyntaxKind.IndexSignature { return true; }
+            continue;
+        }
+        if members[start - 1].optional { return true; }
         let actual = ambient_primitive_type(source, members, start, end);
         let expected = ambient_primitive_type(source, members, field.base_end, field.end);
         if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {

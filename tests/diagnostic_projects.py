@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nested_index_value_constraints": strict_project(
+        """\
+interface Numbers { [key: number]: number }
+interface Strings { [key: number]: string }
+interface Items { [key: number]: { id: string } }
+interface Valid { [key: number]: Numbers; [key: string]: Numbers }
+interface WrongValue { [key: number]: Numbers; [key: string]: Strings }
+interface WrongShape { [key: number]: Strings; [key: string]: Items }
+interface ByName { [key: string]: string }
+interface Dictionaries { [key: number]: ByName }
+interface MissingID { [key: number]: Dictionaries; [key: string]: Items }
+interface Recursive { [key: number]: Recursive; [key: string]: Recursive }
+"""
+    ),
     "merged_and_inherited_index_constraints": strict_project(
         """\
 interface A { id: number }
