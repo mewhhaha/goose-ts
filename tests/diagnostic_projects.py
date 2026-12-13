@@ -13,6 +13,22 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "class_object_literal_callbacks": strict_project("""\
+declare class Widget<T> {
+    render(value: T): string;
+    update: (value: T) => number;
+}
+const a = <Widget<number>>({
+    render: function(value) { return value.toFixed(); },
+    update: value => value.invalid
+});
+const b: Widget<string> = {
+    render(value) { return value.invalid; },
+    update: value => value.toLowerCase()
+};
+declare class Single { run(input: string): void; }
+const c = { run(input, extra) {} } satisfies Single;
+"""),
     "factory_object_property_tuples": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

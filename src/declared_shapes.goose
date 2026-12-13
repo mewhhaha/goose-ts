@@ -2815,6 +2815,22 @@ fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, 
     } else {
         view = resolve_declared_type(checker, declared_value_type(checker, source, owner, base, 12));
     }
+    return declared_member_callback(checker, view, name, expected, required);
+}
+
+fn check_member_callback_arity(checker: Checker&, parameters: Span, arity: CallbackArityError&, required: i64) -> Span {
+    if parameters.start >= 0 && required > parameters.end - parameters.start &&
+       (parameters.start == parameters.end || !checker.imported_context_types[parameters.end - 1].rest) {
+        arity.minimum = required;
+        arity.maximum = parameters.end - parameters.start;
+        return Span { start: -1, end: -1 };
+    }
+    return parameters;
+}
+
+fn declared_member_callback(checker: Checker&, view: DeclaredType, name: const u8[:],
+                            expected: CallbackArityError&, required: i64) -> Span {
+    let empty = Span { start: -1, end: -1 };
     if view.file < 0 { return empty; }
     if view.nominal && checker.all_declarations[view.owner].class_declaration {
         let text = declared_type_source(checker, view.file);
@@ -3279,10 +3295,33 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
     var parameters = callback;
     if report && name.len > 0 && context.start == context.end && callback.start < 0 &&
        imported_object.start == imported_object.end {
-        let kind = checker.expressions[ungroup(checker.expressions, child)].kind;
-        if kind == ExpressionKind.Arrow || kind == ExpressionKind.Object {
+        let value = ungroup(checker.expressions, child);
+        let kind = checker.expressions[value].kind;
+        if kind == ExpressionKind.Arrow || kind == ExpressionKind.Object || kind == ExpressionKind.ObjectMethod {
             let view = if contextual_types.declared_object >= 0 { checker.declared_types[contextual_types.declared_object] }
                        else { DeclaredType { file: checker.file_id, syntax: object, owner: checker.declaration_base + owner } };
+            if kind != ExpressionKind.Object {
+                let instance = resolve_declared_type(checker, view);
+                let index = if kind == ExpressionKind.ObjectMethod {
+                    checker.local_classes[checker.expressions[value].alternate].method_body
+                } else { value };
+                if index >= 0 && instance.file >= 0 && instance.nominal && checker.all_declarations[instance.owner].class_declaration {
+                    let supplied = arrow_call_signature(checker, source, checker.declarations, checker.expressions, checker.expressions[index]);
+                    var arity = CallbackArityError {};
+                    let required = if supplied.known { supplied.minimum } else { 0 };
+                    parameters = declared_member_callback(checker, instance, name, arity, required);
+                    parameters = check_member_callback_arity(checker, parameters, arity, required);
+                    types.declared_callback = parameters.start >= 0 || arity.minimum > arity.maximum;
+                    let actual = check_expression(checker, source, path, checker.declarations, checker.expressions, owner, child,
+                                                  report, context, array, parameters, imported_object, types, true, nested_array);
+                    // Assertions are checked for overlap at the enclosing expression.
+                    if types.declared_callback && (object.start < checker.asserted_context.start ||
+                                                   object.start >= checker.asserted_context.end) {
+                        check_assigned_member_result(checker, source, path, index, offset, arity, parameters);
+                    }
+                    return actual;
+                }
+            }
             let property = contextual_declared_member(checker, view, name);
             if kind == ExpressionKind.Arrow {
                 let callable, signature = declared_callable_type(checker, contextual_callback_member(checker, property));
@@ -3303,7 +3342,7 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                 }
                 parameters = contextual_declared_signature_callback(checker, callable, signature);
                 types.declared_callback = parameters.start >= 0;
-            } else { types.declared_object = remember_declared_type(checker, property); }
+            } else if kind == ExpressionKind.Object { types.declared_object = remember_declared_type(checker, property); }
         }
     }
     return check_expression(checker, source, path, checker.declarations, checker.expressions, owner, child, report,

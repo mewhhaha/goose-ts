@@ -25929,7 +25929,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                   property_context.start == property_context.end && callback_context.start < 0 &&
                                   object_context.start == object_context.end &&
                                   (value.kind == ExpressionKind.Arrow || value.kind == ExpressionKind.Object ||
-                                   value.kind == ExpressionKind.Group);
+                                   value.kind == ExpressionKind.ObjectMethod || value.kind == ExpressionKind.Group);
             let shorthand = expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Leaf &&
                             member.token.start == value.token.start;
             let actual = if shorthand {
@@ -29120,7 +29120,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         } else if report && method.method_body >= 0 && (checker.track_reads || method.generator ||
            checker.no_implicit_returns || checker.report_unreachable || checker.report_unused_labels || checker.no_fallthrough_cases ||
            contextual_signature_start(checker, source, context.start, context.end) >= 0 ||
-           (contextual_types.overload_context && imported_context.start >= 0)) {
+           contextual_types.declared_callback || (contextual_types.overload_context && imported_context.start >= 0)) {
             check_method_function(checker, source, path, declarations, expressions, owner, method, -1,
                                   context, imported_context, contextual_types);
         } else if report && method.method_body >= 0 {
@@ -32975,15 +32975,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         var arity = CallbackArityError {};
         if property && code != 2540 && operator == '=' && rhs.kind == ExpressionKind.Arrow && context.start == context.end {
             let supplied = arrow_call_signature(checker, source, declarations, expressions, rhs);
-            callback = assigned_member_callback(checker, source, owner, target_index, arity, if supplied.known { supplied.minimum } else { 0 });
-            if callback.start >= 0 {
-                if supplied.known && supplied.minimum > callback.end - callback.start &&
-                   (callback.start == callback.end || !checker.imported_context_types[callback.end - 1].rest) {
-                    arity.minimum = supplied.minimum;
-                    arity.maximum = callback.end - callback.start;
-                    callback = Span { start: -1, end: -1 };
-                } else { types.declared_callback = true; }
-            }
+            let required = if supplied.known { supplied.minimum } else { 0 };
+            callback = assigned_member_callback(checker, source, owner, target_index, arity, required);
+            callback = check_member_callback_arity(checker, callback, arity, required);
+            types.declared_callback = callback.start >= 0;
         }
         check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true, context,
                          EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types);
