@@ -1261,10 +1261,22 @@ fn assignment_array_type(checker: Checker&, source: const u8[:], start: i64, end
     return AssignmentArray { types: types, array: true, frozen: frozen, alias: alias };
 }
 
-fn primitive_array_input(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> AssignmentArray {
+recursive fn primitive_array_input(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> AssignmentArray {
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
     let node .= expressions[index];
+    if node.kind == ExpressionKind.Assignment {
+        let op = assignment_operator(source, node.token);
+        if !logical_assignment(op) { return AssignmentArray {}; }
+        // The truthy branch of &&= produces the right operand. In
+        // particular, an empty array there retains its never element type.
+        if op == '&' { return primitive_array_input(checker, source, owner, node.right); }
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, node.left);
+        let span = contextual_type_span(checker, source, start, end);
+        let part = nonnull_union_constituent(checker, source, span);
+        if part.start < part.end { return assignment_array_type(checker, source, part.start, part.end); }
+        return primitive_array_input(checker, source, owner, node.left);
+    }
     var literal = index;
     if node.kind != ExpressionKind.Array {
         let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);

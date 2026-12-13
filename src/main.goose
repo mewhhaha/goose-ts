@@ -13093,6 +13093,15 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
     let root = ungroup(expressions, index);
     let expression .= expressions[root];
     let token = expression.token;
+    if expression.kind == ExpressionKind.Assignment && logical_assignment(assignment_operator(source, token)) {
+        let operator = assignment_operator(source, token);
+        narrow_condition(checker, source, function, expressions, expression.left, truthy);
+        // Only these outcomes prove that the right hand side ran.
+        if (operator == '&' && truthy) || (operator == '|' && !truthy) {
+            narrow_condition(checker, source, function, expressions, expression.right, truthy);
+        }
+        return;
+    }
     if expression.kind == ExpressionKind.Unary && spells(source, token, "!") {
         narrow_condition(checker, source, function, expressions, expression.left, !truthy);
         return;
@@ -13679,7 +13688,28 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
        assignment_assertion(target.kind) {
         save_expression_flow(checker, source, function, expressions, destination);
     }
-    if !projected { save_expression_flow(checker, source, function, expressions, right); }
+    if !projected && logical_assignment(operator) {
+        let checkpoint = checker.flow_changes.len;
+        let start = checker.branch_facts.len;
+        let writes = checker.expression_writes;
+        let op = if operator == '&' { LogicalOperator.And } else if operator == '|' { LogicalOperator.Or }
+                 else { LogicalOperator.Coalesce };
+        narrow_rhs(checker, source, function, expressions, left, op);
+        save_expression_flow(checker, source, function, expressions, right);
+        if writes == checker.expression_writes {
+            restore_flow(checker, checkpoint);
+        } else {
+            capture_branch(checker, checkpoint);
+            let middle = checker.branch_facts.len;
+            if operator == '?' {
+                narrow_reference(checker, source, function, expressions, left, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
+            } else {
+                narrow_condition(checker, source, function, expressions, left, operator == '|');
+            }
+            capture_branch(checker, checkpoint);
+            merge_branches(checker, start, middle, true, true);
+        }
+    } else if !projected { save_expression_flow(checker, source, function, expressions, right); }
     if simple && right >= 0 && checker.no_implicit_any && target.kind == ExpressionKind.Element && target.right >= 0 {
         let key = ungroup(expressions, target.right);
         let node .= expressions[key];
@@ -18701,6 +18731,26 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let single = single_object_call_signature(checker, source, Span { start: begin, end: end });
             if single.start < single.end && checker.type_members[single.start].kind == TypeSyntaxKind.Function {
                 signature = single;
+            }
+        }
+        if report && checker.strict_null_checks && !call.optional && callee.kind == ExpressionKind.Leaf &&
+           callee_index == ungroup(expressions, call.left) {
+            var callable = signature.start < signature.end;
+            if !callable && first == last && initializer >= 0 {
+                let alias = ungroup(expressions, initializer);
+                if expressions[alias].kind == ExpressionKind.Leaf {
+                    let from, to, _ = expression_annotation(checker, source, declarations, expressions, owner, alias);
+                    let span = contextual_callable_span(checker, source, from, to);
+                    callable = span.start < span.end;
+                }
+            }
+            if callable {
+                let nullish = expression_nullish_type(checker, source, declarations, expressions, owner, callee_index);
+                if nullish != 0 {
+                    seek_diagnostic(checker, source, expression_start(expressions, call.left));
+                    report_nullish_invocation(checker.diagnostics, path, checker.position, nullish);
+                    checker.failed = true;
+                }
             }
         }
         if constructor.marker >= 0 && signature.start >= signature.end {
@@ -26792,6 +26842,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_nullish_access(checker, source, path, declarations, expressions, owner, expression.left, root, left,
                                      receiver_annotation);
             }
+            if expression.kind == ExpressionKind.Property && checker.strict_null_checks && left == TYPE_UNKNOWN &&
+               nullish_only_object(checker, source, owner, root) &&
+               (expression.optional || expression_nullish_type(checker, source, declarations, expressions, owner, root) == 0) {
+                check_primitive_member(checker, source, path, owner, root, TYPE_NEVER, token);
+                return TYPE_UNKNOWN;
+            }
             if expression.kind == ExpressionKind.Property && left != TYPE_UNKNOWN {
                 let defined = left & ~TYPE_NULLISH;
                 let types = if defined == TYPE_NEVER || (checker.strict_null_checks && expression.optional && defined == TYPE_UNKNOWN) {
@@ -28534,6 +28590,9 @@ recursive fn narrow_nullish_type(checker: Checker&, source: const u8[:], owner: 
         return narrow_nullish_type(checker, source, owner, flow.left, types, remaining - 1) |
                narrow_nullish_type(checker, source, owner, flow.right, types, remaining - 1);
     }
+    if flow.kind == FlowValueKind.Assignment && logical_assignment(flow.operator) && flow.left >= 0 {
+        return types & logical_assignment_nullish(checker, source, owner, flow.operator, flow.right, flow.left, remaining);
+    }
     if flow.kind == FlowValueKind.Assignment && flow.operator == '=' && flow.left >= 0 {
         let index = ungroup(checker.expressions, flow.left);
         let expression .= checker.expressions[index];
@@ -28836,12 +28895,61 @@ fn unchecked_record_nullish_type(checker: Checker&, source: const u8[:], declara
     return 0;
 }
 
+fn nullish_only_object(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+    let expressions = checker.expressions;
+    if expressions[index].kind != ExpressionKind.Leaf || checker.flow_facts.len == 0 { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    if slot < 0 { return false; }
+    let fact = flow_at(checker, slot, index);
+    if fact.boolean_values != BOOLEAN_FALSE {
+        if fact.value < 0 { return false; }
+        let flow .= checker.flow_values[fact.value];
+        if flow.kind != FlowValueKind.Narrow || (flow.mask & ~(TYPE_NULLISH | TYPE_VOID)) != 0 { return false; }
+    }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    let span = contextual_type_span(checker, source, first, last);
+    let part = nonnull_union_constituent(checker, source, span);
+    return object_receiver_nullish(checker, source, if part.start < part.end { part } else { span }) == 0;
+}
+
+recursive fn logical_assignment_nullish(checker: Checker&, source: const u8[:], owner: i64, operator: u8,
+                                        left: i64, right: i64, remaining: i64, result: bool = false) -> u8 {
+    if remaining <= 1 { return 0; }
+    let expressions = checker.expressions;
+    var retained: u8 = 0;
+    if operator == '&' {
+        // The expression uses the declared write type. The binding after the
+        // statement retains only the short-circuit paths that were reachable.
+        retained = expression_nullish_type(checker, source, checker.declarations, expressions, owner, left, true, remaining - 1, result);
+        if retained == TYPE_NULLISH { return retained; }
+        let target .= expressions[ungroup(expressions, left)];
+        let value .= expressions[ungroup(expressions, right)];
+        if target.kind == ExpressionKind.Leaf && value.kind == ExpressionKind.Leaf &&
+           spells(source, target.token, source[value.token.start..value.token.end]) { return retained; }
+    } else {
+        let value .= expressions[ungroup(expressions, right)];
+        if value.kind == ExpressionKind.Property && nullish_only_object(checker, source, owner, ungroup(expressions, value.left)) {
+            // A failed property lookup yields an error type. It cannot refine
+            // the target, and the expression itself needs no secondary error.
+            if result { return 0; }
+            return expression_nullish_type(checker, source, checker.declarations, expressions, owner, left, true, remaining - 1, true);
+        }
+    }
+    return retained | expression_nullish_type(checker, source, checker.declarations, expressions, owner, right, true, remaining - 1);
+}
+
 recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                      expressions: const Expression[:], owner: i64, receiver: i64,
-                                     unchecked_lookup: bool = false, remaining: i64 = 16) -> u8 {
+                                     unchecked_lookup: bool = false, remaining: i64 = 16, declared: bool = false) -> u8 {
     if remaining == 0 { return 0; }
     let index = ungroup(expressions, receiver);
     let expression .= expressions[index];
+    if expression.kind == ExpressionKind.Assignment {
+        let operator = assignment_operator(source, expression.token);
+        if logical_assignment(operator) {
+            return logical_assignment_nullish(checker, source, owner, operator, expression.left, expression.right, remaining, true);
+        }
+    }
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         if expression.kind == ExpressionKind.Element && checker.no_unchecked_indexed_access && unchecked_lookup {
             let types = unchecked_record_nullish_type(checker, source, declarations, expressions, owner, expression);
@@ -28925,9 +29033,9 @@ recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], dec
                expression_start(expressions, initializer) < expression.token.start {
                 types = expression_nullish_type(checker, source, declarations, expressions, owner, initializer, true, remaining - 1);
             }
-            if slot >= 0 && types != 0 {
+            if !declared && slot >= 0 && types != 0 {
                 let fact = flow_at(checker, slot, index);
-                return if fact.array { 0 } else { narrow_nullish_type(checker, source, owner, fact.value, types) };
+                return if fact.array { 0 } else { narrow_nullish_type(checker, source, owner, fact.value, types, remaining) };
             }
         }
         return types;
@@ -28964,6 +29072,7 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
                         owner: i64, receiver: i64, index: i64, known: u8, annotation: Span&) {
     let root .= expressions[index];
     if root.kind != ExpressionKind.Leaf && root.kind != ExpressionKind.TypeAssertion &&
+       root.kind != ExpressionKind.Assignment &&
        root.kind != ExpressionKind.Property && root.kind != ExpressionKind.Element &&
        (root.kind != ExpressionKind.Call || optional_chain_receiver(expressions, index) >= 0) { return; }
     let literal = root.kind == ExpressionKind.Leaf &&
@@ -29449,7 +29558,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         }
         var context = Span { start: 0, end: 0 };
         let rhs = expressions[ungroup(expressions, statement.expression)];
-        if operator == '=' && (rhs.kind == ExpressionKind.Arrow || rhs.kind == ExpressionKind.Conditional ||
+        if (operator == '=' || logical) && (rhs.kind == ExpressionKind.Arrow || rhs.kind == ExpressionKind.Conditional ||
                               (rhs.kind == ExpressionKind.Binary && (spells(source, rhs.token, ",") ||
                                logical_operator(source, rhs.token) != LogicalOperator.None)) ||
                               rhs.kind == ExpressionKind.Object || rhs.kind == ExpressionKind.Array) {

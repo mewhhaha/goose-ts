@@ -2041,6 +2041,13 @@ fn report_nullish_operand(message: Diagnostics&, path: const u8[:], position: Di
     message.text.append(".\n");
 }
 
+fn report_nullish_invocation(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, types: u8) {
+    append_diagnostic_position(message, path, position);
+    if types == TYPE_NULL { message.text.append("TS2721: Cannot invoke an object which is possibly 'null'.\n"); }
+    else if types == TYPE_UNDEFINED { message.text.append("TS2722: Cannot invoke an object which is possibly 'undefined'.\n"); }
+    else { message.text.append("TS2723: Cannot invoke an object which is possibly 'null' or 'undefined'.\n"); }
+}
+
 fn report_nullish_object(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, types: u8) {
     append_diagnostic_position(message, path, position);
     if types == TYPE_NULL { message.text.append("TS2531: Object is possibly 'null'.\n"); }

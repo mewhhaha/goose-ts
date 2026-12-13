@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "logical_assignment_call_and_array_flow": strict_project("""\
+interface Thing { value: number; next?: Thing; }
+function update(a?: Thing, b?: Thing) {
+  if (a) { (a &&= { value: 1 }).value; a.value; }
+  if (a &&= a.next) a.value;
+  if (a &&= b) b.value;
+  if (a ||= b) b.value;
+}
+function fallback(a?: Thing) { (a ||= a.next).value; (a ??= a?.next).value; }
+function calls(f?: (n: number) => void) {
+  f &&= n => n;
+  f(1);
+  f ??= n => { const wrong: boolean = n; };
+  f(1);
+}
+function lists(a: number[] | undefined, b: number[] | undefined) {
+  (a &&= b &&= []).push(100);
+  (a ??= []).push("bad");
+}
+function both(f: (() => number) | null | undefined) { f(); f?.(); }
+"""),
     "arrow_return_nullish_and_const_tuple": strict_project("""\
 const missing = () => null;
 const read = (input?: string) => input ?? "fallback";
