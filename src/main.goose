@@ -966,6 +966,7 @@ struct ArrayCallbackContext {
     merged_array: MergedSpreadArray = MergedSpreadArray {},
     literal_source: i32 = -1,
     spread_literal_rows: bool = false,
+    nested_literal_rows: bool = false,
     declared_element: i32 = -1,
 }
 
@@ -3136,6 +3137,9 @@ recursive fn contextual_row_property(checker: Checker&, source: const u8[:], exp
             return types;
         }
         let rows = iteration_expression(expressions, context.literal_rows);
+        if context.nested_literal_rows {
+            return nested_literal_property(checker, source, expressions, owner, rows, key);
+        }
         if rows.kind == ExpressionKind.Array || rows.kind == ExpressionKind.Object {
             return literal_row_property(source, expressions, rows, key);
         }
@@ -5293,6 +5297,15 @@ recursive fn array_factory_result_annotation(checker: Checker&, source: const u8
     return result;
 }
 
+fn matching_array_annotation(checker: Checker&, source: const u8[:], a: Span, b: Span) -> bool {
+    if a.start == a.end || a.start == b.start && a.end == b.end { return true; }
+    if a.end != a.start + 1 || b.end != b.start + 1 { return false; }
+    let left .= checker.type_members[a.start];
+    let right .= checker.type_members[b.start];
+    return left.kind == TypeSyntaxKind.Name && right.kind == TypeSyntaxKind.Name &&
+           spells(source, left.token, source[right.token.start..right.token.end]);
+}
+
 recursive fn array_callback_element_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                                expressions: const Expression[:], owner: i64, receiver: i64,
                                                limit: i64 = 9223372036854775807) -> Span {
@@ -5429,7 +5442,7 @@ recursive fn array_callback_element_annotation(checker: Checker&, source: const 
                 if collection.second.start == collection.second.end { element = collection.first; }
             }
             if element.start >= element.end { return empty; }
-            if common.start < common.end && (common.start != element.start || common.end != element.end) { return empty; }
+            if !matching_array_annotation(checker, source, common, element) { return empty; }
             common = element;
             next = item.right;
         }
@@ -8713,6 +8726,21 @@ fn contextual_nested_array(checker: Checker&, source: const u8[:], expressions: 
 
 fn nested_array_iteration_element(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                   expressions: const Expression[:], owner: i64, iterable: i64) -> bool, u8 {
+    let rows = iteration_expression(expressions, iterable);
+    if rows.kind == ExpressionKind.Array && rows.left >= 0 {
+        var next = rows.left;
+        var types = TYPE_NEVER;
+        while next >= 0 {
+            let item .= expressions[next];
+            if item.left < 0 || spells(source, item.token, "...") ||
+               iteration_expression(expressions, item.left).kind != ExpressionKind.Array { return false, TYPE_UNKNOWN; }
+            let known, element = array_callback_receiver(checker, source, declarations, expressions, owner, item.left);
+            if !known { return false, TYPE_UNKNOWN; }
+            types = union_types(types, element);
+            next = item.right;
+        }
+        return true, types;
+    }
     let element = nested_array_receiver_shape(checker, source, declarations, expressions, owner, iterable);
     return element.kind != InferenceShapeKind.Unknown, element.types;
 }
@@ -10409,6 +10437,30 @@ recursive fn entry_value_annotation(checker: Checker&, source: const u8[:], decl
 fn set_iteration_context(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                          expressions: const Expression[:], owner: i64, input: i64, context: ArrayCallbackContext&) {
     context.enumeration = iteration_element(checker, source, declarations, expressions, owner, input);
+    let local = local_reference(checker, ungroup(expressions, input));
+    if local >= 0 && checker.locals[local].iteration_source >= 0 && !checker.locals[local].property_iteration &&
+       checker.locals[local].binding_root < 0 && context.element_annotation.start == context.element_annotation.end {
+        let rows = iteration_expression(expressions, checker.locals[local].iteration_source);
+        if rows.kind == ExpressionKind.Array && rows.left >= 0 {
+            context.literal_rows = checker.locals[local].iteration_source;
+            context.nested_literal_rows = true;
+            var common = Span { start: 0, end: 0 };
+            var next = rows.left;
+            while next >= 0 {
+                let item .= expressions[next];
+                if item.left < 0 || spells(source, item.token, "...") { return; }
+                let row = iteration_expression(expressions, item.left);
+                if row.kind != ExpressionKind.Array { return; }
+                if row.left >= 0 {
+                    let t = array_callback_element_annotation(checker, source, declarations, expressions, owner, item.left);
+                    if t.start >= t.end || !matching_array_annotation(checker, source, common, t) { return; }
+                    common = t;
+                }
+                next = item.right;
+            }
+            context.element_annotation = common;
+        }
+    }
     if context.enumeration.kind == IterationElementKind.Entries {
         context.second_annotation = entry_value_annotation(checker, source, declarations, expressions,
                                                             owner, input, 9223372036854775807);

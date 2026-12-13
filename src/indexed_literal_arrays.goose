@@ -229,6 +229,33 @@ recursive fn selected_array_type(checker: Checker&, source: const u8[:], express
     return true, types;
 }
 
+fn nested_literal_property(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                           owner: i64, rows: const Expression&, key: const u8[:]) -> u8 {
+    var result = TYPE_NEVER;
+    var next = rows.left;
+    while next >= 0 {
+        let entry .= expressions[next];
+        if entry.left < 0 || spells(source, entry.token, "...") { return TYPE_UNKNOWN; }
+        let row = iteration_expression(expressions, entry.left);
+        if row.kind != ExpressionKind.Array { return TYPE_UNKNOWN; }
+        var item = row.left;
+        while item >= 0 {
+            let cell .= expressions[item];
+            if cell.left < 0 || spells(source, cell.token, "...") { return TYPE_UNKNOWN; }
+            let index = ungroup(expressions, cell.left);
+            let init = prior_const_initializer(checker, source, expressions, owner, index, expressions[index].token.start);
+            let object = iteration_expression(expressions, if init >= 0 { init } else { index });
+            if object.kind != ExpressionKind.Object { return TYPE_UNKNOWN; }
+            let types = literal_row_property(source, expressions, object, key);
+            if types == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+            result = union_types(result, types);
+            item = cell.right;
+        }
+        next = entry.right;
+    }
+    return if result == TYPE_NEVER { TYPE_UNKNOWN } else { result };
+}
+
 fn literal_row_property(source: const u8[:], expressions: const Expression[:], rows: const Expression&, key: const u8[:]) -> u8 {
     if rows.kind == ExpressionKind.Object {
         let property = object_literal_property(source, expressions, rows.left, key);

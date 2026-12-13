@@ -2392,6 +2392,26 @@ function local(s: Exclude<Local, { kind: "y" }>): number {
 """,
         },
     ),
+    "for_of_literal_array_callbacks": strict_project("""\
+interface Row { key: string }
+function make(key: string): Row { return { key }; }
+const a = make("a"), b = make("b");
+for (const items of [[a, b], [b, a]]) {
+    items.map(({ key }) => { const wrong: number = key; return key; });
+    items.filter(item => { const ok: string = item.key; return true; });
+}
+declare const left: Row, right: Row;
+for (const items of [[], [left, right]]) {
+    items.forEach(({ key }) => { const wrong: boolean = key; });
+}
+const one = { key: 1 }, two = { key: 2 };
+for (const items of [[one], [two]]) {
+    items.forEach(({ key }) => { const wrong: string = key; });
+}
+for (const items of [[1, 2], [3]]) {
+    items.map(n => { const wrong: string = n; });
+}
+"""),
     "nested_literal_array_callbacks": strict_project("""\
 const users = [{ name: "one" }];
 const rows = [{ users, ids: [1] }, { users: [{ name: 2 }], ids: [2] }];
