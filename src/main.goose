@@ -31623,6 +31623,7 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
                                context: Span = Span { start: 0, end: 0 }) {
     let declaration .= checker.local_classes[index];
     let members = local_class_members(checker, index);
+    check_contract_types(checker, source, path, declaration, declaration.implements_start, declaration.type_end);
     if checker.has_decorator_syntax {
         check_declaration_decorators(checker, source, path, declarations, expressions, owner, declaration, class_expression);
     }
@@ -34615,7 +34616,10 @@ struct InheritedProperty {
 fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
     let members = checker.type_members;
     let root = declaration_type_shape(members, checker.declarations[owner]);
-    if root.start >= root.end || interface_heritage_end(members, root.start, root.end) == root.start { return; }
+    if root.start >= root.end { return; }
+    let heritage_end = interface_heritage_end(members, root.start, root.end);
+    if heritage_end == root.start { return; }
+    check_contract_types(checker, source, path, checker.declarations[owner], root.start, heritage_end);
     let merged = checker.declarations[owner].member_start;
     if merged >= 0 {
         for prior in 0..owner {
@@ -54852,6 +54856,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 }
             }
             check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end);
+            check_contract_types(checker, source, input_path, declaration, declaration.implements_start, declaration.type_end);
             var signature = declaration.class_index_start;
             while signature >= 0 {
                 let item = checker.type_members[signature];

@@ -2339,7 +2339,7 @@ recursive fn parse_declared_type(parser: Parser&, source: const u8[:], name: Tok
 }
 
 recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_conditional: bool = true,
-                               context: TypeContext = TypeContext.Other) -> bool {
+                               context: TypeContext = TypeContext.Other, heritage: bool = false) -> bool {
     if spells(source, parser.current, "|") || spells(source, parser.current, "&") {
         advance(parser, source);
     }
@@ -2557,7 +2557,8 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             if member.kind != TokenKind.Identifier &&
                annotation_member_type(source, member) == TYPE_UNKNOWN { return false; }
             var qualified = false;
-            while member.kind == TokenKind.Identifier && spells(source, parser.current, ".") {
+            while member.kind == TokenKind.Identifier && (spells(source, parser.current, ".") ||
+                  (heritage && spells(source, parser.current, "?."))) {
                 if !parse_type_property(parser, source) { return false; }
                 qualified = true;
             }
@@ -3244,14 +3245,28 @@ fn parse_heritage_types(parser: Parser&, source: const u8[:], separator: Token, 
     let grammar = parser.grammar.len;
     var before = separator;
     while !heritage_separator(parser, source, before) {
-        let start = parser.current.start;
+        let initial = parser.current;
+        let start = initial.start;
         let member = parser.type_members.len;
-        if !parse_type_members(parser, source, false) { return false; }
-        if spells(source, parser.current, "(") {
-            parser.type_members.resize(member, TypeSyntax { kind: TypeSyntaxKind.Name, token: separator });
-            parser.grammar.push(GrammarIssue { start: start, code: if spells(source, separator, "implements") { 2500 } else { 2499 } });
+        if spells(source, initial, "void") { recover_syntax(parser, "TS1109: Expression expected."); }
+        if !parse_type_members(parser, source, false, TypeContext.Other, true) { return false; }
+        let called = spells(source, parser.current, "(");
+        var optional = false;
+        var end = initial.end;
+        for &part in parser.type_members[member + 1..parser.type_members.len] {
+            if part.kind != TypeSyntaxKind.QueryProperty { break; }
+            if scan_spells(source, end, "?.") { optional = true; break; }
+            end = part.token.end;
+        }
+        if called {
             advance(parser, source);
             parser.current = token_after_parentheses(source, parser.current);
+        }
+        let invalid = called || literal_type(source, initial) != TYPE_UNKNOWN || spells(source, initial, "this");
+        if invalid || optional {
+            // A qualified optional access still resolves its namespace.
+            if invalid { parser.type_members.resize(member, TypeSyntax { kind: TypeSyntaxKind.Name, token: separator }); }
+            parser.grammar.push(GrammarIssue { start: start, code: if spells(source, separator, "implements") { 2500 } else { 2499 } });
         }
         if !spells(source, parser.current, ",") { break; }
         before = advance(parser, source);

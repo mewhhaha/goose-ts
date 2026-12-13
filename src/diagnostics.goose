@@ -2158,9 +2158,10 @@ fn diagnostic_sort_key(text: const u8[:], entry: const DiagnosticEntry&) -> i64 
         at += 1;
     }
     // At a shared start, TypeScript puts the shorter span first, then
-    // orders by code. A binary expression extends beyond its left operand.
-    let binary = code == 2365 || code == 2367 || code == 1171;
-    return if binary || entry.extended_span { (1 << 32) + code } else { code };
+    // orders by code. Binary expressions and invalid heritage clauses
+    // extend beyond the first operand or namespace identifier.
+    let extended = code == 2365 || code == 2367 || code == 1171 || code == 2499 || code == 2500;
+    return if extended || entry.extended_span { (1 << 32) + code } else { code };
 }
 
 fn finish_directive_diagnostics(diagnostics: Diagnostics&, path: const u8[:], source: const u8[:],

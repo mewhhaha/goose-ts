@@ -465,6 +465,65 @@ fn append_static_difference(checker: Checker&, source: const u8[:], difference: 
     }
 }
 
+// A named alias or parameter can hide a primitive or a union. Intersections
+// of object types still have statically known members.
+fn invalid_contract_type(checker: Checker&, source: const u8[:], start: i64, end: i64) -> bool {
+    if start >= end { return true; }
+    let span = contextual_type_span(checker, source, start, end);
+    if span.start >= span.end { return false; }
+    let first .= checker.type_members[span.start];
+    if first.end < span.end {
+        return !checker.type_members[first.end].intersection && !jsx_union_is_any(checker, source, span);
+    }
+    if first.kind != TypeSyntaxKind.Name || first.base_end != span.end { return false; }
+    return annotation_member_type(source, first.token) != TYPE_UNKNOWN ||
+           spells(source, first.token, "unknown") || spells(source, first.token, "symbol");
+}
+
+fn check_contract_types(checker: Checker&, source: const u8[:], path: const u8[:],
+                        declaration: const Declaration&, start: i64, end: i64) {
+    let members = checker.type_members;
+    let contract = declaration.interface_type;
+    var next = start;
+    while next >= 0 && next < end {
+        let index = next;
+        let part .= members[index];
+        next = part.end;
+        if part.kind != TypeSyntaxKind.Name || part.base_end != next { continue; }
+        let token = part.token;
+        let name = source[token.start..token.end];
+        let parameter = find_type_parameter(members, source, name, declaration.generic_start, declaration.generic_end);
+        let primitive = name == "string" || name == "number" || name == "boolean" ||
+                        name == "any" || name == "unknown" || name == "never";
+        if primitive {
+            seek_diagnostic(checker, source, token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append(if contract { "TS2840: An interface cannot extend a primitive type like '" }
+                                            else { "TS2864: A class cannot implement a primitive type like '" });
+            checker.diagnostics.text.append(name);
+            checker.diagnostics.text.append(if contract { "'. It can only extend other named object types.\n" }
+                                            else { "'. It can only implement other named object types.\n" });
+        } else if name == "undefined" {
+            seek_diagnostic(checker, source, token.start);
+            report_value_as_type(checker.diagnostics, path, checker.position, name);
+        } else if name == "object" || name == "bigint" || name == "symbol" {
+            seek_diagnostic(checker, source, token.start);
+            unresolved_name(checker, source, path, -1, name, true);
+        } else {
+            if parameter >= 0 {
+                let last = members[parameter].base_end;
+                if !invalid_contract_type(checker, source, parameter + 1, last) &&
+                   !(parameter + 2 == last && spells(source, members[parameter + 1].token, "any")) { continue; }
+            } else if !invalid_contract_type(checker, source, index, next) { continue; }
+            seek_diagnostic(checker, source, token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append(if contract { "TS2312: An interface can only extend" } else { "TS2422: A class can only implement" });
+            checker.diagnostics.text.append(" an object type or intersection of object types with statically known members.\n");
+        }
+        checker.failed = true;
+    }
+}
+
 // An extends clause parses its base as an expression. Its type arguments
 // still need the same count and constraint checks as a type reference.
 fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],

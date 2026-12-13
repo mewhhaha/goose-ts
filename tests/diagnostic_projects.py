@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "heritage_contract_types": strict_project("""\
+class Primitive implements string {}
+const Example = class implements boolean {};
+interface Bad extends number {}
+class Generic<T> implements T {}
+interface Parent<T> extends T {}
+type Choice = { a: string } | { b: number };
+interface Invalid extends Choice {}
+type Both = { a: string } & { b: number };
+interface Valid extends Both {}
+"""),
+    "heritage_optional_access": strict_project("""\
+namespace Library { export class Base {} }
+class Derived extends Library?.Base {}
+class Example implements Library?.Base {}
+interface Contract extends Library?.Base {}
+interface Invalid extends null {}
+class Other implements false {}
+"""),
     "type_names_no_library": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
