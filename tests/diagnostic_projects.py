@@ -1264,6 +1264,26 @@ fixed.splice(1);
 fixed.toSpliced(1, 0, "ok");
 fixed.with(0, 1);
 """),
+    "nullable_factory_array_members": strict_project("""\
+function parts(path: string) {
+    if (!path) return undefined;
+    const segments: string[] = [];
+    segments.push(path);
+    return { segments };
+}
+const load = () => {
+    if (Math.random()) return null;
+    return { counts: [1, 2] };
+};
+function compare(path?: string) {
+    const target = parts("root");
+    const base = path ? parts(path) : undefined;
+    if (!target || !base || !base.segments.every((part, i) => part === target.segments[i])) return;
+    base.segments.map(part => { const wrong: number = part; });
+    const row = path ? null : load();
+    row?.counts.map(count => { const wrong: string = count; });
+}
+"""),
     "inferred_generic_array_returns": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

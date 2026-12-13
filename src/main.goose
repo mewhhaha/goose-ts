@@ -4314,6 +4314,17 @@ recursive fn inferred_result_member(checker: Checker&, source: const u8[:], expr
     let scope, receiver = inferred_result_expression(checker, source, expressions, owner, value, depth - 1);
     if receiver < 0 { return scope, -1; }
     let object .= expressions[receiver];
+    if object.kind == ExpressionKind.Conditional || (object.kind == ExpressionKind.Binary &&
+       (spells(source, object.token, "??") || spells(source, object.token, "||"))) {
+        let first = if object.kind == ExpressionKind.Conditional { object.right } else { object.left };
+        let second = if object.kind == ExpressionKind.Conditional { object.alternate } else { object.right };
+        let branch = defined_property_branch(checker, source, scope, first, second);
+        if branch >= 0 { return inferred_result_member(checker, source, expressions, scope, branch, name, depth - 1); }
+    }
+    if object.kind == ExpressionKind.Satisfies &&
+       return_end_annotation(checker, source, object.type_start, object.type_end) == ReturnEndType.Unresolved {
+        return scope, -1;
+    }
     if object.kind == ExpressionKind.ConstAssertion || object.kind == ExpressionKind.Satisfies {
         return inferred_result_member(checker, source, expressions, scope, object.left, name, depth - 1);
     }
@@ -4348,7 +4359,7 @@ recursive fn inferred_result_member(checker: Checker&, source: const u8[:], expr
 fn returned_array_annotation(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                              owner: i64, property: const Expression&) -> Span {
     let empty = Span { start: 0, end: 0 };
-    if property.kind != ExpressionKind.Property || property.optional { return empty; }
+    if property.kind != ExpressionKind.Property { return empty; }
     let name = object_member_name(source, property.token);
     let _, field = inferred_result_member(checker, source, expressions, owner, property.left, name, 20);
     if field < 0 || expressions[field].kind != ExpressionKind.Leaf { return empty; }
@@ -10707,6 +10718,17 @@ recursive fn array_property_receiver(checker: Checker&, source: const u8[:], dec
         let conditional = expression.kind == ExpressionKind.Conditional;
         let first = if conditional { expression.right } else { expression.left };
         let second = if conditional { expression.alternate } else { expression.right };
+        // A missing alternative adds no members. Keep the other branch's
+        // inferred return shape, including fields without an annotation.
+        let branch = defined_property_branch(checker, source, owner, first, second);
+        if branch >= 0 {
+            let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, branch);
+            if start < end {
+                return array_union_property(checker, source, declarations, property, Span { start: start, end: end });
+            }
+            return array_property_receiver(checker, source, declarations, expressions, owner, branch,
+                                           property, min(limit, expression.token.start), merged_array);
+        }
         var element = TYPE_NEVER;
         for branch in [first, second] {
             let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, branch);
@@ -10849,6 +10871,13 @@ fn promise_array_result(checker: Checker&, source: const u8[:], declarations: co
         next = item.right;
     }
     return true, types;
+}
+
+fn defined_property_branch(checker: Checker&, source: const u8[:], owner: i64, first: i64, second: i64) -> i64 {
+    let absent_left = nullish_array_alternative(checker, source, owner, ungroup(checker.expressions, first));
+    let absent_right = nullish_array_alternative(checker, source, owner, ungroup(checker.expressions, second));
+    if absent_left == absent_right { return -1; }
+    return if absent_left { second } else { first };
 }
 
 fn nullish_array_alternative(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
