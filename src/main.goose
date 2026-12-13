@@ -17035,7 +17035,25 @@ fn returned_arrow_input(checker: Checker&, source: const u8[:], target: i64, exp
     return empty;
 }
 
-// Instantiate callback inputs for a generic arrow when ordinary contextual
+fn annotated_callback_input(checker: Checker&, source: const u8[:], first: i64, end: i64, argument: i64,
+                             generics: Span, ordinal: i64) -> Span {
+    var index = first;
+    var input = checker.expressions[argument].right;
+    while index < end && input >= 0 {
+        let parameter .= checker.type_members[index];
+        let actual .= checker.expressions[input];
+        let annotation = Span { start: index + 1, end: parameter.end };
+        if actual.left < actual.alternate && !actual.rest &&
+           type_parameter_index(source, checker.type_members, generics, annotation) == ordinal {
+            return Span { start: actual.left, end: actual.alternate };
+        }
+        index = parameter.end;
+        input = actual.right;
+    }
+    return Span { start: 0, end: 0 };
+}
+
+// Instantiate callback inputs for a generic call when ordinary contextual
 // typing would expose the callee's type parameters in the caller's scope.
 fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: const Expression&,
                               generics: Span, formal: Span, argument: i64, target: i64, expected: Span) -> Span {
@@ -17069,7 +17087,10 @@ fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: cons
             var variable = generics.start;
             for previous in ordinal { variable = nodes[variable].end; }
             let entry .= nodes[variable];
-            let inferred = returned_arrow_input(checker, source, target, expected, generics, ordinal);
+            var inferred = annotated_callback_input(checker, source, first, next, argument, generics, ordinal);
+            if inferred.start == inferred.end {
+                inferred = returned_arrow_input(checker, source, target, expected, generics, ordinal);
+            }
             annotation = if call.type_arguments == 0 && inferred.start < inferred.end { inferred }
             else if call.type_arguments == 0 && entry.base_end < entry.end {
                 Span { start: entry.base_end, end: entry.end }
@@ -19098,9 +19119,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         let predicate = if signature.start >= signature.end && checker.has_annotated_predicates {
             callable_predicate(checker, source, first, last)
         } else { CallablePredicate {} };
-        let start = if signature.start < signature.end { signature.start + 1 } else { predicate.first_parameter };
-        let end = if predicate.marker >= 0 { predicate.end } else { signature.end };
+        var start = if signature.start < signature.end { signature.start + 1 } else { predicate.first_parameter };
+        var end = if predicate.marker >= 0 { predicate.end } else { signature.end };
         if predicate.marker >= 0 { generic_count = predicate.generic_count; }
+        // A property lookup may only expose the first signature of an overload set.
+        if start < 0 && first < last && constructor.marker < 0 && callee.kind == ExpressionKind.Leaf {
+            let callable = callable_annotation(checker, source, first, last);
+            if callable.generic_count > 0 {
+                start = callable.parameters.start;
+                end = callable.returns.end;
+                local_generics = callable.generics;
+                generic_count = callable.generic_count;
+            }
+        }
         if start >= 0 {
             var next = start;
             if next < end && checker.type_members[next].kind == TypeSyntaxKind.SignatureParameter &&
@@ -19783,8 +19814,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if bound.start < bound.end {
                         input_context = bound;
                         if call.type_arguments == 0 { input_types.constraint = bound; }
-                    } else if arrow_signature_known && kind == ExpressionKind.Arrow &&
-                              context.start == context.end && imported_context.start < 0 && array_context.parameters == 0 {
+                    } else if kind == ExpressionKind.Arrow && imported_context.start < 0 && array_context.parameters == 0 &&
+                              ((arrow_signature_known && context.start == context.end) ||
+                               (local_generic && !call.construct && !local_overload && expected_result.start == expected_result.end)) {
                         imported_context = instantiate_arrow_callback(checker, source, call, arrow_generic, parameter,
                                                                       ungroup(expressions, argument.left), arrow_target, expected_result);
                         if imported_context.start >= 0 { input_types.declared_callback = true; }

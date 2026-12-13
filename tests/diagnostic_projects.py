@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "generic_function_type_callbacks": strict_project("""\
+declare const run: <T>(cb: (item: T) => void) => void;
+run<string>(item => { const bad: boolean = item; });
+run(item => item.key);
+run();
+declare function apply<T extends { key: string }>(fn: (item: T) => void): void;
+apply(item => { const bad: boolean = item.key; });
+declare function pair<T>(fn: (a: T, b: T) => void): void;
+pair((a: { key: number }, b) => { const wrong: string = b.key; });
+declare const nest: <R>(fn: <S>(obj: { init(): S }) => R) => R;
+const result = nest(obj => obj.init());
+"""),
     "nullable_member_alias_guards": strict_project("""\
 const empty: null = null;
 function read(x: { value: string | null }, y: { field?: number }) {
