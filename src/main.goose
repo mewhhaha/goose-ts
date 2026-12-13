@@ -24012,7 +24012,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                 // Private names are lexical. A derived instance can carry two
                 // different fields with the same spelling, one from each class.
                 for other in members {
-                    if other.name != name || other.static_member != static { continue; }
+                    if other.static_member != static || (other.name != name && !escaped_member_match(other.name, name)) { continue; }
                     let local = other.declaring_class - checker.declaration_base;
                     if local < 0 || local >= checker.declarations.len { continue; }
                     let scope .= checker.declarations[local];

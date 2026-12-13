@@ -5298,6 +5298,41 @@ type Mixed = { x: number; [K in "x" | "y"]: boolean };
     "computed_membership_keyof_recovery": strict_project("""\
 interface I { [P in keyof K]?: K[P] }
 """),
+    "empty_private_identifiers": strict_project("""\
+#
+class C {
+    #
+    read() { return this.#; }
+}
+"""),
+    "escaped_private_identifiers": strict_project("""\
+class C {
+    #\\u0078 = 1;
+    #y = 2;
+    read() { return this.#x + this.#\\u0079; }
+}
+"""),
+    "misplaced_field_decorators": strict_project("""\
+declare const decor: any;
+class C {
+    private p @decor
+    method() {}
+    q: string @decor r = 1;
+}
+"""),
+    "class_missing_body_before_parentheses": strict_project("""\
+declare class Foo();
+function Foo() {}
+class Bar(x: number) {}
+"""),
+    "unfinished_qualified_type": strict_project("""\
+var x: Types.
+namespace Next {}
+"""),
+    "missing_function_name_before_arrow": strict_project("function =>"),
+    "misplaced_parameter_arrow": strict_project("function (a => b;"),
+    "misplaced_constructor_arguments": strict_project("class C {}\nvar b = new C 1, '';"),
+    "decorated_invalid_resource": strict_project("@dec\nusing 1\n@dec\nusing value"),
     "mapped_type_extra_members": strict_project("""\
 type Key = "a" | "b";
 type Before = { enabled: boolean; [P in Key]: number };

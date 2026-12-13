@@ -301,13 +301,19 @@ fn scan(source: const u8[:], offset: i64) -> Token {
         else if next >= 128 {
             let width = unicode_identifier_width(source, at, false);
             if width > 0 { initial_width = width + 1; }
+        } else if next == '\\' {
+            let width = identifier_escape_width(source, at, false);
+            if width > 0 { initial_width = width + 1; }
         }
     }
     if initial_width != 0 {
         token.kind = TokenKind.Identifier;
         let end, escaped = identifier_tail(source, start + initial_width);
         at = end;
-        token.escaped = byte == '\\' || escaped;
+        token.escaped = byte == '\\' || escaped || (byte == '#' && source[start + 1] == '\\');
+    } else if byte == '#' && byte_at(source, at) != '!' {
+        // Keep the empty private identifier as a token for parser recovery.
+        token.kind = TokenKind.Identifier;
     } else if decimal_digit(byte) || (byte == 46 && decimal_digit(byte_at(source, at))) {
         token.kind = TokenKind.Number;
         let radix = numeric_radix(source, start);
