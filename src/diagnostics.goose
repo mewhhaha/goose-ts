@@ -2191,6 +2191,18 @@ fn report_invalid_labeled_jump(message: Diagnostics&, path: const u8[:], positio
     }
 }
 
+fn report_static_suggestion(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                            class: const u8[:], name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2662: Cannot find name '");
+    message.text.append(name);
+    message.text.append("'. Did you mean the static member '");
+    message.text.append(class);
+    message.text.push('.');
+    message.text.append(name);
+    message.text.append("'?\n");
+}
+
 fn report_instance_suggestion(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, name: const u8[:]) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2663: Cannot find name '");

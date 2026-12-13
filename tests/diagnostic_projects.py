@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "class_member_name_suggestions": strict_project(
+        """\
+class Base {
+    static version = 1;
+    private id = 0;
+}
+class Derived extends Base {
+    static create = () => create();
+    read() {
+        version = 1;
+        id = 2;
+        const get = () => id;
+        function nested() { id; version; }
+    }
+    static check() { id; version; }
+    valid(version: number) { return version; }
+}
+"""
+    ),
     "class_function_overload_conflicts": strict_project(
         """\
 function A(): A;

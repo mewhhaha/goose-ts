@@ -28602,6 +28602,28 @@ fn check_early_class_or_enum(checker: Checker&, source: const u8[:], path: const
     checker.failed = true;
 }
 
+fn suggest_class_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, name: const u8[:]) -> bool {
+    let parent = query_class_owner(checker, owner);
+    if parent < 0 || checker.class_key_member >= 0 || name.len == 0 || name[0] == '#' { return false; }
+    let class .= checker.declarations[parent];
+    collect_class_members(checker, checker.declaration_base + parent);
+    var instance = false;
+    for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+        if member.name != name { continue; }
+        if member.static_member && !class.anonymous {
+            report_static_suggestion(checker.diagnostics, path, checker.position, source[class.name.start..class.name.end], name);
+            return true;
+        }
+        if !member.static_member { instance = true; }
+    }
+    if instance && !checker.declarations[owner].static_member && !checker.declarations[owner].static_block &&
+       class_this_owner(checker, source, checker.expressions, owner) == parent {
+        report_instance_suggestion(checker.diagnostics, path, checker.position, name);
+        return true;
+    }
+    return false;
+}
+
 fn constructor_property_named(checker: Checker&, source: const u8[:], parent: i64, name: const u8[:]) -> bool {
     if parent < 0 { return false; }
     for index in parent + 1..parent + 1 + checker.declarations[parent].class_member_count {
@@ -28862,10 +28884,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                       (scan_spells(source, token.end, "?.") && scan_spells(source, scan(source, token.end).end, "("))) {
                 append_diagnostic_position(checker.diagnostics, path, checker.position);
                 checker.diagnostics.text.append("TS2311: Cannot find name 'await'. Did you mean to write this in an async function?\n");
-            } else if owner >= 0 && declarations[owner].class_member && !declarations[owner].static_member &&
-                      constructor_property_named(checker, source, query_class_owner(checker, owner), name) {
-                report_instance_suggestion(checker.diagnostics, path, checker.position, name);
-            } else {
+            } else if !suggest_class_member(checker, source, path, owner, name) {
                 unresolved_name(checker, source, path, owner, name, false, shorthand);
             }
             checker.failed = true;
@@ -33055,7 +33074,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             let name = source[token.start..token.end];
             if !standard_value(checker.libraries, name) && type_only_name(checker, source, owner, name) {
                 unresolved_name(checker, source, path, owner, name, false);
-            } else { report_unknown_name(checker.diagnostics, path, checker.position, name); }
+            } else if !suggest_class_member(checker, source, path, owner, name) {
+                report_unknown_name(checker.diagnostics, path, checker.position, name);
+            }
         } else if code == 2448 {
             report_early_reference(checker.diagnostics, path, checker.position,
                                    source[token.start..token.end], true, false);
