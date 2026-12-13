@@ -144,19 +144,6 @@ fn append_identity_type(checker: Checker&, source: const u8[:], view: TypeView, 
     if append_assignment_reference(checker, source, view, display) { return true; }
     let signature = callable_annotation(checker, source, view.syntax.start, view.syntax.end);
     if signature.returns.start >= signature.returns.end { return false; }
-    var i = signature.generics.start;
-    for ordinal in signature.generic_count {
-        let generic .= checker.type_members[i];
-        if generic.base_end != generic.end { return false; }
-        display.text.append(if ordinal == 0 { "<" } else { ", " });
-        append_token(source, generic.token, display.text);
-        if i + 1 < generic.base_end {
-            display.text.append(" extends ");
-            if !append_signature_atom(checker, source, Span { start: i + 1, end: generic.base_end }, display) { return false; }
-        }
-        i = generic.end;
-    }
-    if signature.generic_count > 0 { display.text.push('>'); }
     let _, count = append_simple_signature(checker, source, signature, display);
     return count >= 0;
 }

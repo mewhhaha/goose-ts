@@ -13,6 +13,42 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "primitive_and_callable_overloads": strict_project("""\
+enum Mode { Read, Write }
+declare function choose(fn: <T>(x: T) => T): string;
+declare function choose(mode: Mode): number;
+const value: number = choose(Mode.Read);
+const wrong: string = choose(Mode.Write);
+const bad: <T>(x: T) => T = Mode.Read;
+declare function run(mode: string): void;
+declare function run(fn: (x: number) => void): void;
+run(1);
+run(x => {});
+run(x => { const wrong: boolean = x; });
+run((x: boolean) => {});
+run((x, y) => {});
+declare function reversed(fn: (x: number) => void): void;
+declare function reversed(mode: string): void;
+reversed((x: boolean) => {});
+declare function primitive(value: number): void;
+declare function primitive(value: string): void;
+primitive(x => {});
+"""),
+    "generic_signature_returns": strict_project("""\
+interface Base {
+    copy: <T>(value: T) => T;
+    make: new <T>(value: T) => T;
+    open: new (mode?: number) => string;
+}
+interface BadCopy extends Base { copy: <R>(value: R) => string; }
+interface BadMaker extends Base { make: new <R>(value: R) => number; }
+interface BadOpen extends Base { open: new (mode: number) => string; }
+interface OtherName extends Base { copy: <U>(value: U) => U; }
+declare let copy: <T>(value: T) => T;
+declare let text: <S>(value: S) => string;
+copy = text;
+text = copy;
+"""),
     "loose_overload_record_types": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

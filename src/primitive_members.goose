@@ -216,7 +216,7 @@ fn primitive_suggestion(name: const u8[:], members: const u8[:]) -> const u8[:] 
 }
 
 fn primitive_enum_display(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,
-                          annotation: Span, display: Diagnostics&) -> bool {
+                          annotation: Span, display: Diagnostics&, widen: bool = false) -> bool {
     let expressions = checker.expressions;
     let node .= expressions[receiver];
     let init = if node.kind == ExpressionKind.Leaf {
@@ -228,6 +228,7 @@ fn primitive_enum_display(checker: Checker&, source: const u8[:], owner: i64, re
             let definition = get(checker.enum_definitions, member.origin);
             if definition == null { return false; }
             append_enum_display(checker, definition, false, display.text, member.origin);
+            if widen { return true; }
             display.text.push('.');
             let key = member_key(expressions, init);
             display.text.append(object_member_name(source, key));

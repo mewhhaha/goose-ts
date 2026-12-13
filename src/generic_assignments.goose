@@ -857,11 +857,13 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
 
 fn inherited_signature_difference(checker: Checker&, source: const u8[:], supplied: TypeSyntax, expected: TypeSyntax,
                                   detail: Diagnostics&) -> bool {
-    let signature = callable_annotation(checker, source, supplied.base_end, supplied.end);
-    let target = callable_annotation(checker, source, expected.base_end, expected.end);
+    let signature, creates, abstract_input = assignment_signature(checker, source, Span { start: supplied.base_end, end: supplied.end });
+    let target, construct, abstract_target = assignment_signature(checker, source, Span { start: expected.base_end, end: expected.end });
+    if creates != construct || abstract_input || abstract_target { return false; }
     if signature.returns.start >= signature.returns.end || target.returns.start >= target.returns.end { return false; }
     var left = Diagnostics {};
     var right = Diagnostics {};
+    if construct { left.text.append("new "); right.text.append("new "); }
     let minimum, total = append_simple_signature(checker, source, signature, left);
     let _, count = append_simple_signature(checker, source, target, right);
     if minimum < 0 || count < 0 { return false; }
@@ -879,9 +881,9 @@ fn inherited_signature_difference(checker: Checker&, source: const u8[:], suppli
         detail.text.append(right.text);
         detail.text.append("'.\n");
     } else {
-        if !signature_atom_difference(checker, source, signature.returns.start, target.returns.start,
-                                      false, false, false, explanation) { return false; }
+        if !signature_result_difference(checker, source, signature, target, explanation) { return false; }
         detail.text.append("The types returned by '");
+        if construct { detail.text.append("new "); }
         detail.text.append(name);
         detail.text.append(if total == 0 && count == 0 { "()" } else { "(...)" });
         detail.text.append("' are incompatible between these types.\n");
@@ -906,7 +908,8 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
     var signature = Diagnostics {};
     if previous.branch < 0 && key.len == 0 && !previous.overloaded && !supplied.optional && !expected.optional &&
        supplied.base_end < supplied.end && expected.base_end < expected.end &&
-       members[supplied.base_end].kind == TypeSyntaxKind.Function && members[expected.base_end].kind == TypeSyntaxKind.Function {
+       (members[supplied.base_end].kind == TypeSyntaxKind.Function || members[supplied.base_end].kind == TypeSyntaxKind.GenericFunction) &&
+       (members[expected.base_end].kind == TypeSyntaxKind.Function || members[expected.base_end].kind == TypeSyntaxKind.GenericFunction) {
         if !inherited_signature_difference(checker, source, supplied, expected, signature) { return false; }
     }
     var nested = -1;

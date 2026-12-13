@@ -18,6 +18,20 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
     var required = 0;
     var count = 0;
     var index = signature.parameters.start;
+    var at = signature.generics.start;
+    for ordinal in signature.generic_count {
+        let item .= nodes[at];
+        if item.kind != TypeSyntaxKind.TypeParameter || item.base_end != item.end { return -1, -1; }
+        display.text.append(if ordinal == 0 { "<" } else { ", " });
+        if item.const_parameter { display.text.append("const "); }
+        append_token(source, item.token, display.text);
+        if at + 1 < item.base_end {
+            display.text.append(" extends ");
+            if !append_signature_atom(checker, source, Span { start: at + 1, end: item.base_end }, display) { return -1, -1; }
+        }
+        at = item.end;
+    }
+    if signature.generic_count > 0 { display.text.push('>'); }
     display.text.push('(');
     while index < signature.parameters.end {
         let param .= nodes[index];
@@ -112,6 +126,53 @@ fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, 
         detail.text.append(indent);
         detail.text.append("  ");
         append_signature_mismatch(checker, source, a, b, union_left, union_right, detail, true);
+    }
+    return true;
+}
+
+fn signature_result_difference(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                               target: CallableAnnotation, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let a = signature.returns;
+    let b = target.returns;
+    let input = type_parameter_index(source, nodes, signature.generics, a);
+    let expected = type_parameter_index(source, nodes, target.generics, b);
+    if input < 0 && expected < 0 {
+        return signature_atom_difference(checker, source, a.start, b.start, false, false, false, detail);
+    }
+    if input == expected || signature.generic_count != target.generic_count { return false; }
+    if signature.generics.end - signature.generics.start != signature.generic_count ||
+       target.generics.end - target.generics.start != target.generic_count { return false; }
+    // Match type variables by the parameter positions they occupy. A
+    // different arrangement requires inference before comparing returns.
+    var left = signature.parameters.start;
+    var right = target.parameters.start;
+    while left < signature.parameters.end && right < target.parameters.end {
+        let l = Span { start: left + 1, end: nodes[left].end };
+        let r = Span { start: right + 1, end: nodes[right].end };
+        if type_parameter_index(source, nodes, signature.generics, l) !=
+           type_parameter_index(source, nodes, target.generics, r) { return false; }
+        left = l.end;
+        right = r.end;
+    }
+    if left != signature.parameters.end || right != target.parameters.end { return false; }
+    let from = annotation_member_type(source, nodes[a.start].token);
+    let to = annotation_member_type(source, nodes[b.start].token);
+    if (input < 0 && (from == TYPE_UNKNOWN || from == TYPE_NEVER)) ||
+       (expected < 0 && (to == TYPE_UNKNOWN || to == TYPE_VOID)) { return false; }
+    detail.text.append("  Type '");
+    if input >= 0 { append_token(source, nodes[target.generics.start + input].token, detail.text); }
+    else { append_type(detail, from); }
+    detail.text.append("' is not assignable to type '");
+    append_signature_atom(checker, source, b, detail);
+    detail.text.append("'.\n");
+    if expected >= 0 {
+        detail.text.append("    '");
+        append_signature_atom(checker, source, b, detail);
+        detail.text.append("' could be instantiated with an arbitrary type which could be unrelated to '");
+        if input >= 0 { append_token(source, nodes[target.generics.start + input].token, detail.text); }
+        else { append_type(detail, from); }
+        detail.text.append("'.\n");
     }
     return true;
 }
@@ -623,8 +684,16 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
                    callback_literal_union(checker, source, arrow.body, actual, literals);
     if distinct { supplied.text.append(literals.text); }
     else { supplied.text.append(returned.text); }
-    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
     let message = checker.diagnostics;
+    let overloaded = argument && context.local_overload;
+    if overloaded {
+        begin_last_overload_error(checker, source, path, offset);
+        message.text.append("Argument of type '");
+        message.text.append(supplied.text);
+        message.text.append("' is not assignable to parameter of type '");
+        message.text.append(wanted.text);
+        message.text.append("'.\n    ");
+    } else { report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument); }
     if arity {
         message.text.append("  Target signature provides too few arguments. Expected ");
         format(message.text, count);
@@ -637,7 +706,7 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
         append_token(source, parameter.token, message.text);
         message.text.append("' and '");
         append_token(source, nodes[formal].token, message.text);
-        message.text.append("' are incompatible.\n    Type '");
+        message.text.append(if overloaded { "' are incompatible.\n        Type '" } else { "' are incompatible.\n    Type '" });
         append_token(source, nodes[formal + 1].token, message.text);
         message.text.append("' is not assignable to type '");
         append_token(source, nodes[parameter.left].token, message.text);
@@ -648,7 +717,7 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
         message.text.append("' is not assignable to type '");
         message.text.append(primitive_name(result));
         message.text.append("'.\n");
-        if !arrow.async_function { append_union_mismatch(message, actual, result, distinct, "", "  "); }
+        if !arrow.async_function { append_union_mismatch(message, actual, result, distinct, "", if overloaded { "      " } else { "  " }); }
     }
 }
 
@@ -665,10 +734,12 @@ fn assignment_signature(checker: Checker&, source: const u8[:], annotation: Span
         span = Span { start: first, end: last };
     }
     let marker .= checker.type_members[span.start];
-    if marker.kind != TypeSyntaxKind.Function || marker.end != span.end { return CallableAnnotation {}, false, false; }
+    if (marker.kind != TypeSyntaxKind.Function && marker.kind != TypeSyntaxKind.GenericFunction) ||
+       marker.end != span.end { return CallableAnnotation {}, false, false; }
     if spells(source, marker.token, "new") {
         let constructor = construct_signature_at(checker, source, span.start);
-        return CallableAnnotation { parameters: constructor.parameters, returns: constructor.returned },
+        return CallableAnnotation { parameters: constructor.parameters, returns: constructor.returned,
+                                    generics: constructor.generics, generic_count: constructor.generic_count },
                true, constructor.abstract;
     }
     return callable_annotation(checker, source, span.start, span.end), false, false;
@@ -770,6 +841,10 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         constructor = creates;
         abstract_source = abstract_input;
     }
+    if checker.has_enum_bindings && value >= 0 && (actual == TYPE_NUMBER || actual == TYPE_STRING) {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+        input = Span { start: first, end: last };
+    }
     var wanted = Diagnostics {};
     if construct { wanted.text.append(if abstract_target { "abstract new " } else { "new " }); }
     let _, count = append_simple_signature(checker, source, expected, wanted);
@@ -778,7 +853,10 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
     var detail = Diagnostics {};
     if actual != TYPE_UNKNOWN {
         if actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & ~TYPE_NULLISH) == 0) { return false; }
-        append_type(supplied, actual);
+        if !checker.has_enum_bindings || value < 0 || (actual != TYPE_NUMBER && actual != TYPE_STRING) ||
+           !primitive_enum_display(checker, source, owner, ungroup(checker.expressions, value), input, supplied, true) {
+            append_type(supplied, actual);
+        }
     } else {
         if constructor { supplied.text.append(if abstract_source { "abstract new " } else { "new " }); }
         var minimum = 0;
@@ -803,8 +881,7 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         } else if abstract_source && !abstract_target {
             detail.text.append("  Cannot assign an abstract constructor type to a non-abstract constructor type.\n");
         } else if !signature_parameter_difference(checker, source, signature, expected, minimum, total, count, detail) &&
-           !signature_atom_difference(checker, source, signature.returns.start, expected.returns.start,
-                                      false, false, false, detail) { return false; }
+                  !signature_result_difference(checker, source, signature, expected, detail) { return false; }
     }
     if signature_atom(checker, target) {
         wanted.text.clear();
