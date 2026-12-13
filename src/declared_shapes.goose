@@ -1736,7 +1736,7 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
             return DeclaredType { file: checker.file_id, syntax: Span { start: start, end: end },
                                   owner: checker.declaration_base + owner };
         }
-        let initializer = prior_const_initializer(checker, source, expressions, owner, index, node.token.start);
+        let initializer = prior_variable_initializer(checker, source, expressions, owner, index, node.token.start, true, false, true);
         if initializer >= 0 { return declared_value_type(checker, source, owner, initializer, remaining - 1); }
         let binding = local_reference(checker, index);
         if binding >= 0 {

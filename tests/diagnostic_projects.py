@@ -6566,6 +6566,19 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "mutable_instance_method_context": strict_project("""\
+namespace Library {
+    export class C<T> {
+        visit(fn: { (x: T): void }, value: T): void { fn(value); }
+    }
+}
+var numbers = new Library.C<number>();
+let strings = new Library.C<string>();
+numbers.visit(function (x) { const bad: string = x; }, 18);
+strings.visit(x => x.missing(), "a");
+let untyped: any = new Library.C<number>();
+untyped.visit(x => x, 1);
+"""),
     "factory_method_return_type": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

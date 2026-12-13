@@ -23892,7 +23892,7 @@ inline fn prior_const_initializer(checker: Checker&, source: const u8[:], expres
 
 fn prior_variable_initializer(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                               owner: i64, index: i64, limit: i64, inferred_const: bool,
-                              allow_captured_function: bool = false) -> i64 {
+                              allow_captured_function: bool = false, inferred_instance: bool = false) -> i64 {
     let value .= expressions[index];
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return -1; }
     let name = source[value.token.start..value.token.end];
@@ -23913,6 +23913,11 @@ fn prior_variable_initializer(checker: Checker&, source: const u8[:], expression
             if !declaration.binding_leaf && ((keyword == "const" && (!inferred_const || declaration.type_start == declaration.type_end)) ||
                (!inferred_const && (keyword == "var" || keyword == "let"))) {
                 initializer = declaration.initializer;
+            } else if inferred_instance && !declaration.binding_leaf && declaration.type_start == declaration.type_end &&
+                      declaration.initializer >= 0 && (keyword == "var" || keyword == "let") {
+                // Reassignment changes the value but the inferred class type remains.
+                let init = ungroup(expressions, declaration.initializer);
+                if expressions[init].kind == ExpressionKind.Call && expressions[init].construct { initializer = init; }
             }
         }
     }
