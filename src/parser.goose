@@ -586,6 +586,11 @@ fn check_leading_zero(parser: Parser&, source: const u8[:], number: Token) {
     while end < number.end && source[end] >= '0' && source[end] <= '7' { end += 1; }
     if end < number.end && decimal_digit(source[end]) {
         parser.recovered.push(ParseIssue { start: start, message: "TS1489: Decimals with leading zeros are not allowed." });
+        while end < number.end && decimal_digit(source[end]) { end += 1; }
+        if end < number.end && source[end] == '_' {
+            parser.recovered.push(ParseIssue { start: end,
+                message: if parser.previous_equals { "TS1005: ',' expected." } else { "TS1005: ';' expected." } });
+        }
         return;
     }
     var first = start + 1;
@@ -604,13 +609,144 @@ fn check_leading_zero(parser: Parser&, source: const u8[:], number: Token) {
     }
 }
 
+// A malformed digit sequence can continue past a separator. Keep the
+// scanner's normal token boundaries for lookahead and recover on consumption.
+fn recover_digits(parser: Parser&, source: const u8[:], start: i64, radix: i64, has_digit: bool) -> i64, bool {
+    var at = start;
+    var seen = has_digit;
+    while at < source.len {
+        if radix_digit(source[at]) < radix {
+            seen = true;
+        } else if source[at] == '_' {
+            if seen && at > start && source[at - 1] == '_' {
+                parser.recovered.push(ParseIssue { start: at, message: "TS6189: Multiple consecutive numeric separators are not permitted." });
+            } else if !seen || (byte_at(source, at + 1) != '_' && radix_digit(byte_at(source, at + 1)) >= radix) {
+                parser.recovered.push(ParseIssue { start: at, message: "TS6188: Numeric separators are not allowed here." });
+            }
+        } else { break; }
+        at += 1;
+    }
+    return at, seen;
+}
+
+fn recover_numeric_identifier(parser: Parser&, source: const u8[:], next: Token) -> i64 {
+    parser.recovered.push(ParseIssue { start: next.start,
+        message: "TS1351: An identifier or keyword cannot immediately follow a numeric literal." });
+    if spells(source, next, "in") || spells(source, next, "instanceof") || spells(source, next, "as") ||
+       spells(source, next, "satisfies") { return next.start; }
+    let tail = scan(source, next.end);
+    if parser.previous_equals && !tail.line_break &&
+       (spells(source, tail, "(") || spells(source, tail, "[") || spells(source, tail, ".")) {
+        parser.recovered.push(ParseIssue { start: tail.start, message: "TS1005: ',' expected." });
+        if spells(source, tail, "(") {
+            let argument = scan(source, tail.end);
+            if spells(source, argument, ")") {
+                parser.recovered.push(ParseIssue { start: argument.start, message: "TS1109: Expression expected." });
+            }
+        }
+    }
+    if spells(source, tail, "[") {
+        let element = scan(source, tail.end);
+        if spells(source, element, "]") {
+            if !parser.previous_equals {
+                parser.recovered.push(ParseIssue { start: element.start, message: "TS1011: An element access expression should take an argument." });
+            }
+            return element.end;
+        }
+        if parser.previous_equals && (element.kind == TokenKind.Number || element.kind == TokenKind.String ||
+           reserved_binding_name(source[element.start..element.end])) {
+            parser.recovered.push(ParseIssue { start: element.start, message: "TS1181: Array element destructuring pattern expected." });
+            let close = scan(source, element.end);
+            if spells(source, close, "]") {
+                parser.recovered.push(ParseIssue { start: close.start, message: "TS1005: ';' expected." });
+            }
+        }
+    }
+    return next.end;
+}
+
+fn recover_numeric_tail(parser: Parser&, source: const u8[:], number: Token) -> i64 {
+    let start = number.start;
+    let radix = numeric_radix(source, start);
+    let legacy = source[start] == '0' && decimal_digit(byte_at(source, start + 1));
+    var at = number.end;
+    let initial = parser.recovered.len;
+    if number.kind != TokenKind.BigInt && !legacy {
+        let integer = if radix == 10 { decimal_digits_end(source, start) } else { at };
+        var fractional = integer < at && source[integer] == '.';
+        var exponential = false;
+        if radix == 10 {
+            for i in integer..at {
+                if source[i] == 'e' || source[i] == 'E' { exponential = true; break; }
+            }
+        }
+        if byte_at(source, at) == '_' {
+            if source[start] == '0' && at == start + 1 && byte_at(source, at + 1) == '_' {
+                parser.recovered.push(ParseIssue { start: at, message: "TS6188: Numeric separators are not allowed here." });
+            }
+            let end, _ = recover_digits(parser, source, at, radix, source[at - 1] != '.');
+            at = end;
+        }
+        if radix == 10 && !fractional && !exponential && byte_at(source, at) == '.' {
+            fractional = true;
+            let end, _ = recover_digits(parser, source, at + 1, 10, false);
+            at = end;
+        }
+        if radix == 10 && !exponential && (byte_at(source, at) == 'e' || byte_at(source, at) == 'E') {
+            exponential = true;
+            at += 1;
+            if byte_at(source, at) == '+' || byte_at(source, at) == '-' { at += 1; }
+            let end, seen = recover_digits(parser, source, at, 10, false);
+            at = end;
+            if !seen { parser.recovered.push(ParseIssue { start: at, message: "TS1124: Digit expected." }); }
+        }
+        if byte_at(source, at) == 'n' {
+            if fractional || exponential {
+                if identifier_tail_end(source, at + 1) == at + 1 {
+                    // This diagnostic belongs before any errors within the literal.
+                    parser.recovered.push(ParseIssue { start: start, message: if exponential {
+                        "TS1352: A bigint literal cannot use exponential notation."
+                    } else { "TS1353: A bigint literal must be an integer." } });
+                    var i = parser.recovered.len - 1;
+                    while i > initial {
+                        let previous = parser.recovered[i - 1];
+                        parser.recovered[i - 1] = parser.recovered[i];
+                        parser.recovered[i] = previous;
+                        i -= 1;
+                    }
+                    return at + 1;
+                }
+            } else { at += 1; }
+        }
+    }
+    let suffix = byte_at(source, at);
+    if decimal_digit(suffix) || identifier_start(suffix) || (suffix >= 128 && unicode_identifier_width(source, at, false) > 0) {
+        let next = scan(source, at);
+        if parser.recovered.len > initial && parser.recovered[parser.recovered.len - 1].start == at { return next.end; }
+        if decimal_digit(suffix) || radix != 10 || legacy {
+            parser.recovered.push(ParseIssue { start: at, message: if parser.previous_equals {
+                "TS1005: ',' expected."
+            } else { "TS1005: ';' expected." } });
+        } else { return recover_numeric_identifier(parser, source, next); }
+        return next.end;
+    }
+    return at;
+}
+
 inline fn advance(parser: Parser&, source: const u8[:]) -> Token {
     let previous = parser.current;
+    var following = previous.end;
     if previous.kind == TokenKind.String && previous.end > previous.start + 1 &&
        source[previous.end - 1] == source[previous.start] {
         check_literal_escapes(parser, source, previous.start + 1, previous.end - 1);
-    } else if previous.kind == TokenKind.Number && previous.end > previous.start + 1 && source[previous.start] == '0' {
-        check_leading_zero(parser, source, previous);
+    } else if previous.kind == TokenKind.Number || previous.kind == TokenKind.BigInt {
+        if previous.kind == TokenKind.Number && previous.end > previous.start + 1 && source[previous.start] == '0' {
+            check_leading_zero(parser, source, previous);
+        }
+        let tail = byte_at(source, previous.end);
+        if identifier_start(tail) || decimal_digit(tail) || tail >= 128 {
+            following = recover_numeric_tail(parser, source, previous);
+        }
     }
     parser.previous_minus = spells(source, previous, "-");
     parser.previous_equals = spells(source, previous, "=");
@@ -618,7 +754,7 @@ inline fn advance(parser: Parser&, source: const u8[:]) -> Token {
     if spells(source, previous, "`") {
         parser.current = scan(source, previous.end);
     } else {
-        scan_next(parser, source, previous.end);
+        scan_next(parser, source, following);
     }
     return previous;
 }
@@ -1360,12 +1496,18 @@ fn recover_literal(parser: Parser&, source: const u8[:]) {
         parser.current.kind = TokenKind.String;
     } else if first == '0' {
         let radix = numeric_radix(source, token.start);
-        parser.recovered.push(ParseIssue { start: token.end, message:
-            if radix == 2 { "TS1177: Binary digit expected." }
-            else if radix == 8 { "TS1178: Octal digit expected." }
-            else { "TS1125: Hexadecimal digit expected." } });
+        let end, seen = recover_digits(parser, source, token.end, radix, false);
         parser.current.kind = TokenKind.Number;
-        parser.current.end = decimal_digits_end(source, token.end);
+        parser.current.end = end;
+        if !seen {
+            parser.recovered.push(ParseIssue { start: end, message:
+                if radix == 2 { "TS1177: Binary digit expected." }
+                else if radix == 8 { "TS1178: Octal digit expected." }
+                else { "TS1125: Hexadecimal digit expected." } });
+            if identifier_start(byte_at(source, end)) || decimal_digit(byte_at(source, end)) {
+                parser.current.end = identifier_tail_end(source, end);
+            }
+        }
     }
 }
 

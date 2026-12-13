@@ -13,6 +13,28 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "numeric_literal_recovery": strict_project("""\
+const valid = 1_000.1_2e+2;
+const binary = 0b110211;
+const octal = 0o7738;
+const empty = 0xn;
+const exponent = 1e+;
+const decimal = 1.0n;
+const scientific = 1e3n;
+const repeated = 123__45;
+const leading = 0__1;
+const trailing = 123_n;
+"""),
+    "numeric_literal_identifier_boundary": strict_project("""\
+1..toString();
+1.toString();
+const bad = 1.toString();
+const adjacent = 3in[null];
+const broken = 1abc[123];
+3en[null];
+123n2;
+123nabc;
+"""),
     "namespace_value_collisions": strict_project("""\
 var Box = 1;
 namespace Box { export const tag = 1; }
