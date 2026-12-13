@@ -170,6 +170,41 @@ const unknownName = missing.prop as const;
 (({x}) => x)({ x: 1, y: 2 });
 """
     ),
+    "iterator_function_signatures": strict_project(
+        """\
+const items = { *[Symbol.iterator](seed: number) { yield seed; } };
+const normal = { *[Symbol.iterator]() { yield 1; } };
+declare function consume(...args: any): void;
+function* values() { yield "abc"; }
+function* loop() { yield* loop; }
+function* check() {
+    for (const value of items) {}
+    for (const value of normal) {}
+    yield* items;
+    yield* values;
+    yield* values();
+    [...items];
+    consume(...items);
+}
+"""
+    ),
+    "iterator_protocol_annotations": strict_project(
+        """\
+declare const optional: { [Symbol.iterator]?(): Iterator<string> };
+declare const required: { [Symbol.iterator](seed: number): Iterator<number> };
+declare const valid: { [Symbol.iterator](seed?: number): Iterator<number> };
+declare const asyncItems: AsyncIterable<number>;
+for (const value of optional) {}
+for (const value of required) {}
+for (const value of valid) {}
+const [head] = optional;
+function read([item]: Iterator<number>) {}
+async function consume() {
+    for (const value of asyncItems) {}
+    for await (const value of asyncItems) {}
+}
+"""
+    ),
     "array_binding_sources": strict_project(
         """\
 function invalid([item]: number, []: void, [head]: { value: string }) {}

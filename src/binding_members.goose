@@ -183,6 +183,43 @@ fn check_empty_binding(checker: Checker&, source: const u8[:], path: const u8[:]
     }
 }
 
+// Async iteration also accepts a synchronous iterator. A plain Iterator
+// promises a next method, but need not itself be iterable.
+fn non_iterable_annotation(checker: Checker&, source: const u8[:], annotation: Span, asynchronous: bool) -> bool {
+    if annotation.start >= annotation.end { return false; }
+    let nodes = checker.type_members;
+    let head .= nodes[annotation.start];
+    if head.keyof || head.end != annotation.end || head.base_end != head.end { return false; }
+    if head.kind == TypeSyntaxKind.Generic {
+        let name = source[head.token.start..head.token.end];
+        return (contains_sorted_name("AsyncIterator Iterator Promise PromiseLike", name) ||
+                (!asynchronous && contains_sorted_name("AsyncGenerator AsyncIterable AsyncIterableIterator", name))) &&
+               unshadowed_standard_type(checker, source, head.token);
+    }
+    if head.kind != TypeSyntaxKind.Object { return false; }
+    var index = annotation.start + 1;
+    while index < annotation.end {
+        let field .= nodes[index];
+        if iterator_member(checker, source, field) || (asynchronous && iterator_member(checker, source, field, true)) {
+            if !field.optional {
+                let method = callable_annotation(checker, source, index + 1, field.end);
+                if method.returns.start >= method.returns.end { return false; }
+                var required = false;
+                var parameter = method.parameters.start;
+                while parameter < method.parameters.end {
+                    let item .= nodes[parameter];
+                    if !item.optional && !item.rest && !spells(source, item.token, "this") { required = true; }
+                    parameter = item.end;
+                }
+                if !required && resolve_annotation(checker, source, checker.declarations, nodes,
+                                                   method.returns.start, method.returns.end) == TYPE_UNKNOWN { return false; }
+            }
+        }
+        index = field.end;
+    }
+    return true;
+}
+
 fn check_array_binding_annotation(checker: Checker&, source: const u8[:], path: const u8[:],
                                   offset: i64, annotation: Span, ambient: bool = false) {
     if (checker.libraries & LIB_ITERABLE) == 0 || annotation.start >= annotation.end { return; }
@@ -195,12 +232,7 @@ fn check_array_binding_annotation(checker: Checker&, source: const u8[:], path: 
     }
     var invalid = (types & ~(TYPE_STRING | TYPE_NULLISH)) != 0 ||
                   (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
-    if head.kind == TypeSyntaxKind.Object && head.end == annotation.end && head.base_end == head.end {
-        var index = annotation.start + 1;
-        while index < annotation.end {
-            if iterator_member(checker, source, nodes[index]) { return; }
-            index = nodes[index].end;
-        }
+    if non_iterable_annotation(checker, source, annotation, false) {
         invalid = true;
     } else if annotation.start + 1 == annotation.end && head.kind == TypeSyntaxKind.Name {
         let name = source[head.token.start..head.token.end];

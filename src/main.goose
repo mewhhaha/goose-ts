@@ -25072,10 +25072,8 @@ struct IteratorUnion {
     nullish: u8 = TYPE_UNKNOWN,
 }
 
-fn iterator_union(checker: Checker&, source: const u8[:], owner: i64, target: i64) -> IteratorUnion {
+fn iterator_union(checker: Checker&, source: const u8[:], owner: i64, target: i64, start: i64, end: i64) -> IteratorUnion {
     let expressions = checker.expressions;
-    if expressions[target].kind != ExpressionKind.Leaf { return IteratorUnion {}; }
-    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
     if start >= end || checker.type_members[start].end >= end { return IteratorUnion {}; }
     let slot = discriminant_flow_slot(checker, source, checker.declarations[owner], expressions, target);
     let fact = if slot >= 0 { flow_at(checker, slot, target) } else { FlowFact {} };
@@ -25147,6 +25145,92 @@ fn append_iterator_union(checker: Checker&, source: const u8[:], value: Iterator
     }
 }
 
+// Distinguish a generator function from the iterable returned by calling it.
+// Only infer a signature here for straight-line bodies with known values.
+fn append_iteration_signature(checker: Checker&, source: const u8[:], declaration: const Declaration&,
+                              method: bool, display: Diagnostics&) -> bool {
+    if declaration.generic_count != 0 || declaration.async_function || declaration.body < 0 { return false; }
+    display.text.push('(');
+    for i in declaration.parameter_start..declaration.parameter_end {
+        let parameter .= checker.parameters[i];
+        if parameter.binding >= 0 || parameter.default_value >= 0 { return false; }
+        if i > declaration.parameter_start { display.text.append(", "); }
+        if parameter.rest { display.text.append("..."); }
+        append_token(source, parameter.name, display.text);
+        display.text.append(if parameter.optional { "?: " } else { ": " });
+        let annotation = Span { start: parameter.type_start, end: parameter.type_end };
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, annotation,
+                                       parameter.optional && checker.strict_null_checks, display) { return false; }
+    }
+    display.text.append(if method { "): " } else { ") => " });
+    if declaration.type_start < declaration.type_end {
+        let result = Span { start: declaration.type_start, end: declaration.type_end };
+        return append_jsx_prop_annotation(checker, source, checker.declarations, result, false, display);
+    }
+    let expressions = checker.expressions;
+    let body .= checker.statements[declaration.body];
+    if body.kind != StatementKind.Block { return false; }
+    var returned = TYPE_VOID;
+    var yielded = TYPE_NEVER;
+    var next = body.child;
+    while next >= 0 {
+        let statement .= checker.statements[next];
+        next = statement.next;
+        var index = statement.expression;
+        if statement.kind == StatementKind.Return {
+            if next >= 0 { return false; }
+            if index < 0 { break; }
+        } else if declaration.generator && statement.kind == StatementKind.Expression && index >= 0 {
+            let value .= expressions[index];
+            if value.kind != ExpressionKind.Yield || yielded != TYPE_NEVER { return false; }
+            index = value.left;
+            if index < 0 { yielded = TYPE_UNDEFINED; continue; }
+            if value.delegated_yield {
+                if method || expressions[index].kind != ExpressionKind.Leaf ||
+                   !spells(source, expressions[index].token, source[declaration.name.start..declaration.name.end]) { return false; }
+                yielded = TYPE_UNKNOWN;
+                continue;
+            }
+        } else { return false; }
+        let value .= expressions[ungroup(expressions, index)];
+        if value.kind != ExpressionKind.Leaf { return false; }
+        var types = literal_type(source, value.token);
+        if types == TYPE_UNKNOWN {
+            let name = source[value.token.start..value.token.end];
+            let parameter = find_parameter(checker, source, declaration, name);
+            if parameter >= 0 {
+                let arg .= checker.parameters[parameter];
+                types = resolve_annotation(checker, source, checker.declarations, checker.type_members, arg.type_start, arg.type_end);
+            } else if name == "undefined" { types = TYPE_UNDEFINED; }
+        }
+        if types == TYPE_UNKNOWN { return false; }
+        if statement.kind == StatementKind.Return { returned = types; } else { yielded = types; }
+    }
+    if declaration.generator {
+        display.text.append("Generator<");
+        if yielded == TYPE_UNKNOWN { display.text.append("any"); } else { append_type(display, yielded); }
+        display.text.append(", ");
+    }
+    append_type(display, returned);
+    if declaration.generator { display.text.append(", unknown>"); }
+    return true;
+}
+
+fn required_iterator_method(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64 {
+    if input < 0 { return -1; }
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, input)];
+    if object.kind != ExpressionKind.Object || object.left < 0 { return -1; }
+    let field .= expressions[object.left];
+    if field.right >= 0 || field.alternate < 0 || field.left < 0 { return -1; }
+    let value .= expressions[field.left];
+    if value.kind != ExpressionKind.ObjectMethod || checker.local_classes[value.alternate].minimum_arguments == 0 { return -1; }
+    let key .= expressions[ungroup(expressions, field.alternate)];
+    if key.kind != ExpressionKind.Property || key.optional || !spells(source, key.token, "iterator") ||
+       !standard_static_receiver(checker, source, checker.declarations, expressions, owner, key.left, "Symbol") { return -1; }
+    return value.alternate;
+}
+
 fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8[:],
                           expressions: const Expression[:], owner: i64, index: i64, types: u8,
                           kind: IterationKind, pattern: i64 = -1) {
@@ -25188,16 +25272,40 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
                 else if class.origin < 0 { iterator_operand_type_name(checker, source, expressions, owner, index, types) }
                 else { "" };
     var union = IteratorUnion {};
+    var annotation = Span { start: 0, end: 0 };
+    var function = -1;
+    var method = -1;
+    let asynchronous = kind == IterationKind.AsyncYield || kind == IterationKind.ForAwait;
     if types == TYPE_UNKNOWN && class.origin < 0 && label.len == 0 && target.kind == ExpressionKind.Leaf {
-        union = iterator_union(checker, source, owner, ungroup(expressions, index));
+        let leaf = ungroup(expressions, index);
+        let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, leaf);
+        if first == last {
+            let symbol = module_value_reference(checker, source, expressions, owner, leaf);
+            if symbol >= 0 && checker.declarations[symbol].function_declaration &&
+               !checker.declarations[symbol].overload_signature { function = symbol; }
+            else { method = required_iterator_method(checker, source, owner, initializer); }
+        }
+        union = iterator_union(checker, source, owner, leaf, first, last);
+        if first < last && checker.type_members[first].end == last {
+            annotation = contextual_type_span(checker, source, first, last);
+            if !non_iterable_annotation(checker, source, annotation, asynchronous) ||
+               !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, leaf) { return; }
+        }
         if union.nullish != 0 && (kind == IterationKind.ForOf || kind == IterationKind.ForAwait) {
             report_nullish_access(checker, source, path, expressions, index, union.nullish);
             return;
         }
     }
+    if target.kind == ExpressionKind.Object { method = required_iterator_method(checker, source, owner, index); }
     var inferred = Diagnostics {};
     if class.origin < 0 && label.len == 0 {
-        if target.kind == ExpressionKind.Object {
+        if function >= 0 {
+            if !append_iteration_signature(checker, source, checker.declarations[function], false, inferred) { return; }
+        } else if method >= 0 {
+            inferred.text.append("{ [Symbol.iterator]");
+            if !append_iteration_signature(checker, source, checker.local_classes[method], true, inferred) { return; }
+            inferred.text.append("; }");
+        } else if target.kind == ExpressionKind.Object {
             let record = AssignmentRecord { literal: target.left, contextual_literal: kind == IterationKind.Assignment };
             var item = target.left;
             while item >= 0 {
@@ -25210,10 +25318,10 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
             append_type(inferred, types);
         } else {
             append_iterator_union(checker, source, union, inferred);
-            if inferred.text.len == 0 { return; }
+            if inferred.text.len == 0 &&
+               !append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, inferred) { return; }
         }
     }
-    let asynchronous = kind == IterationKind.AsyncYield || kind == IterationKind.ForAwait;
     let input .= expressions[index];
     let offset = if pattern >= 0 { expressions[pattern].token.start }
                  else if input.kind == ExpressionKind.Call && input.construct { input.token.start }
@@ -27373,7 +27481,9 @@ fn jsx_generic_reference(checker: Checker&, source: const u8[:], syntax: const T
     }
     return (name == "Promise" || name == "PromiseLike" || name == "Map" || name == "ReadonlyMap" ||
             name == "Set" || name == "ReadonlySet" || name == "Record" || name == "Readonly" ||
-            name == "Pick" || name == "Omit") && standard_type(checker.libraries, name);
+            name == "Pick" || name == "Omit" ||
+            contains_sorted_name("AsyncGenerator AsyncIterable AsyncIterableIterator AsyncIterator Generator Iterable IterableIterator Iterator", name)) &&
+           standard_type(checker.libraries, name);
 }
 
 recursive fn append_jsx_generic_reference(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -27381,11 +27491,14 @@ recursive fn append_jsx_generic_reference(checker: Checker&, source: const u8[:]
     let syntax .= checker.type_members[first];
     if !jsx_generic_reference(checker, source, syntax) { return false; }
     append_token(source, syntax.token, display.text);
-    return append_jsx_type_arguments(checker, source, declarations, first + 1, last, display, depth);
+    let name = source[syntax.token.start..syntax.token.end];
+    let defaults = if syntax.arguments < 3 && contains_sorted_name("AsyncGenerator AsyncIterator Generator Iterator", name) &&
+                      unshadowed_standard_type(checker, source, syntax.token) { 3 - syntax.arguments } else { 0 };
+    return append_jsx_type_arguments(checker, source, declarations, first + 1, last, display, depth, defaults);
 }
 
 recursive fn append_jsx_type_arguments(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                                       first: i64, last: i64, display: Diagnostics&, depth: i64) -> bool {
+                                       first: i64, last: i64, display: Diagnostics&, depth: i64, defaults: i64 = 0) -> bool {
     if first >= last { return false; }
     display.text.push('<');
     var index = first;
@@ -27397,6 +27510,7 @@ recursive fn append_jsx_type_arguments(checker: Checker&, source: const u8[:], d
                                         false, display, depth - 1) { return false; }
         index = finish;
     }
+    for _ in defaults { display.text.append(", any"); }
     display.text.push('>');
     return true;
 }
@@ -27878,14 +27992,20 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
             property = member.end;
             continue;
         }
-        if member.kind != TypeSyntaxKind.ObjectProperty { return false; }
+        let iterator = iterator_member(checker, source, member);
+        let async_iterator = iterator_member(checker, source, member, true);
+        if member.kind != TypeSyntaxKind.ObjectProperty && !iterator && !async_iterator { return false; }
         display.text.push(' ');
         if member.readonly_property { display.text.append("readonly "); }
-        append_token(source, member.token, display.text);
+        var key_end = member.token.end;
+        if iterator || async_iterator {
+            display.text.append(if iterator { "[Symbol.iterator]" } else { "[Symbol.asyncIterator]" });
+            key_end = scan(source, scan(source, scan(source, key_end).end).end).end;
+        } else { append_token(source, member.token, display.text); }
         if member.optional { display.text.push('?'); }
         let annotation = Span { start: property + 1, end: member.end };
         let method = checker.type_members[annotation.start].kind == TypeSyntaxKind.Function &&
-                     scan_spells(source, if member.optional { scan(source, member.token.end).end } else { member.token.end }, "(");
+                     scan_spells(source, if member.optional { scan(source, key_end).end } else { key_end }, "(");
         if !method { display.text.append(": "); }
         let optional = member.optional && !method && checker.strict_null_checks && !checker.exact_optional_property_types;
         width += object_member_name(source, member.token).len + 1;
@@ -54139,14 +54259,14 @@ fn conditional_type_projection(checker: Checker&, source: const u8[:], view: Typ
     return type_argument_view(checker, subject, selected);
 }
 
-fn iterator_member(checker: Checker&, source: const u8[:], member: const TypeSyntax&) -> bool {
+fn iterator_member(checker: Checker&, source: const u8[:], member: const TypeSyntax&, asynchronous: bool = false) -> bool {
     if member.kind != TypeSyntaxKind.ComputedProperty || !spells(source, member.token, "Symbol") ||
        contains(checker.symbols, "Symbol") || contains(checker.imports, "Symbol") { return false; }
     let dot = scan(source, member.token.end);
     if !spells(source, dot, ".") { return false; }
     let name = scan(source, dot.end);
     let close = scan(source, name.end);
-    return spells(source, name, "iterator") && spells(source, close, "]");
+    return spells(source, name, if asynchronous { "asyncIterator" } else { "iterator" }) && spells(source, close, "]");
 }
 
 struct IteratorNextProjection {
