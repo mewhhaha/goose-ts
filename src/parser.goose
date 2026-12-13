@@ -5447,9 +5447,6 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
         if member.computed_key >= 0 && property_name_token(source, member.name.start).end != member.name.end { continue; }
         let name, symbol = property_binding_key(source, member.name);
         names.push(member.name);
-        if declaration.local_class && static_side && name == "prototype" {
-            parser.grammar.push(GrammarIssue { start: member.name.start, code: 2699, first_name: declaration.name.start });
-        }
         let group: ClassBinding& = if symbol { get_or_insert(symbols, name, ClassBinding { first: member.name.start }) }
                                    else { get_or_insert(seen, name, ClassBinding { first: member.name.start }) };
         if member.accessor != 0 && group.field_origin >= 0 {

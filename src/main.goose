@@ -32887,6 +32887,43 @@ fn check_class_cycle(checker: Checker&, source: const u8[:], path: const u8[:], 
     checker.failed = true;
 }
 
+fn static_constructor_name(checker: Checker&, source: const u8[:], owner: i64, parent: const Declaration&) -> const u8[:] {
+    if !parent.anonymous || parent.default_export { return source[parent.name.start..parent.name.end]; }
+    let declaration .= checker.declarations[owner];
+    if declaration.initializer >= 0 {
+        let value .= checker.expressions[ungroup(checker.expressions, declaration.initializer)];
+        if value.kind == ExpressionKind.Class && value.token.start == parent.keyword.start {
+            return source[declaration.name.start..declaration.name.end];
+        }
+    }
+    for &local in checker.locals[declaration.local_start..declaration.local_end] {
+        if local.initializer < 0 { continue; }
+        let value .= checker.expressions[ungroup(checker.expressions, local.initializer)];
+        if value.kind == ExpressionKind.Class && value.token.start == parent.keyword.start {
+            return source[local.name.start..local.name.end];
+        }
+    }
+    return "(Anonymous class)";
+}
+
+fn check_static_conflict(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         parent: const Declaration&, member: const Declaration&) {
+    if !member.static_member || member.static_block { return; }
+    let name = if member.computed_key >= 0 {
+        computed_context_name(checker, source, checker.expressions, owner, member.computed_key)
+    } else { object_member_name(source, member.name) };
+    if name != "prototype" && (checker.define_class_fields ||
+       (name != "name" && name != "length" && name != "caller" && name != "arguments")) { return; }
+    seek_diagnostic(checker, source, member.name.start);
+    // Literal keys are already bound by the parser. Const references need type information.
+    if name == "prototype" && member.function_declaration && member.accessor == 0 && member.computed_key >= 0 &&
+       property_name_token(source, member.name.start).end != member.name.end {
+        report_name_error(checker.diagnostics, path, checker.position, source[member.name.start..member.name.end], 2300);
+    }
+    report_static_conflict(checker.diagnostics, path, checker.position, name, static_constructor_name(checker, source, owner, parent));
+    checker.failed = true;
+}
+
 recursive fn check_local_class(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], expressions: const Expression[:],
                                owner: i64, index: i64, class_expression: bool = false,
@@ -32945,6 +32982,7 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
     let previous_static = checker.static_class_generics;
     for offset in members.len {
         let member .= members[offset];
+        check_static_conflict(checker, source, path, owner, declaration, member);
         if member.static_member && declaration.generic_count > 0 {
             checker.static_class_generics = Span { start: declaration.generic_start, end: declaration.generic_end };
             if !member.function_declaration { check_type_names(checker, source, path, member.type_start, member.type_end); }
@@ -39147,6 +39185,11 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
         parser.error_start = -1;
         var declaration = parsed;
         declaration.namespace_owner = namespace_index;
+        if namespace_index >= 0 && declaration.default_export {
+            let named = declaration.class_declaration || declaration.function_declaration || declaration.interface_type;
+            let start = if named { scan(source, scan(source, offset).end).start } else { offset };
+            parser.grammar.push(GrammarIssue { start: start, code: 1319 });
+        }
         if namespace_index >= 0 && declaration.export_list {
             declarations[first + namespace_index].namespace_explicit_exports = true;
         }
@@ -56852,16 +56895,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if declaration.computed_key < 0 {
                 check_field_initialization(checker, source, input_path, current_class, expressions, declaration, class_members);
             }
-            if declaration.static_member && declaration.computed_key < 0 && object_member_name(source, declaration.name) == "prototype" {
-                if declaration.initializer >= 0 && !declaration.function_declaration {
-                    check_primitive_instance(checker, source, input_path, declaration.name.start,
-                                             checker.values[index].inferred, parent, class_members, false);
-                }
-                seek_diagnostic(checker, source, declaration.name.start);
-                report_grammar_issue(checker.diagnostics, input_path, checker.position, source,
-                    GrammarIssue { start: declaration.name.start, code: 2699, first_name: parent.name.start });
-                checker.failed = true;
+            if declaration.static_member && declaration.computed_key < 0 && declaration.initializer >= 0 &&
+               !declaration.function_declaration && object_member_name(source, declaration.name) == "prototype" {
+                check_primitive_instance(checker, source, input_path, declaration.name.start,
+                                         checker.values[index].inferred, parent, class_members, false);
             }
+            check_static_conflict(checker, source, input_path, current_class, parent, declaration);
             if parent.class_index_start >= 0 || class_base >= 0 {
                 check_class_index_member(checker, source, input_path, checker.declaration_base + current_class, index);
             }

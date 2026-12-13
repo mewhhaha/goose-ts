@@ -5417,6 +5417,29 @@ function custom(URL: {createObjectURL(): number}): number {
   return URL.createObjectURL();
 }
 """),
+    "static_class_conflicts": strict_project("""\
+const names = { proto: "prototype" } as const;
+const Inferred = class { static [names.proto]() {} };
+class Allowed { static name() {} static length = 0; }
+namespace Invalid { export default class Inside { static prototype() {} } }
+"""),
+    "static_class_conflicts_legacy": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"useDefineForClassFields":false},"files":["main.ts"]}',
+            "main.ts": """\
+const key = "length";
+class Legacy {
+    static name() {}
+    static [key] = 0;
+    static caller() {}
+    static arguments = 0;
+    name() {}
+}
+""",
+        },
+    ),
     "duplicate_class_and_parameter_bindings": strict_project("""\
 class Duplicate {
     x = 1;

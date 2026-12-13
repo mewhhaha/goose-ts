@@ -614,15 +614,22 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             append_token(source, scan(source, issue.start), message.text);
             message.text.append("'. Static and instance elements cannot share the same private name.\n");
         },
-        2699 => {
-            let name = scan(source, issue.first_name);
-            message.text.append("TS2699: Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor function '");
-            append_token(source, name, message.text);
-            message.text.append("'.\n");
-        },
+        1319 => { message.text.append("TS1319: A default export can only be used in an ECMAScript-style module.\n"); },
         2378 => { message.text.append("TS2378: A 'get' accessor must return a value.\n"); },
         _ => { abort("unknown grammar diagnostic"); },
     }
+}
+
+fn report_static_conflict(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                          name: const u8[:], constructor: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2699: Static property '");
+    message.text.append(name);
+    message.text.append("' conflicts with built-in property 'Function.");
+    message.text.append(name);
+    message.text.append("' of constructor function '");
+    message.text.append(constructor);
+    message.text.append("'.\n");
 }
 
 fn report_excess_property(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
