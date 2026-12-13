@@ -16474,6 +16474,11 @@ struct OverloadMismatch {
     literal_end: i64 = -1,
     array_owner: i64 = -1,
     remaining_elements: i64 = -1,
+    literal_array: i64 = -1,
+    array_context: Span = Span { start: 0, end: 0 },
+    record_fields: Span = Span { start: 0, end: 0 },
+    excess_field: i64 = -1,
+    weak: bool = false,
 }
 
 fn overload_function_input(checker: Checker&, source: const u8[:], owner: i64, item: i64,
@@ -16505,14 +16510,24 @@ fn overload_function_input(checker: Checker&, source: const u8[:], owner: i64, i
 // Reject a candidate only when the argument gives us definite evidence.
 // In particular, avoid contextually checking a callback against each overload.
 recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], input: i64, context: Span,
-                                       offset: i64, depth: i64 = 0) -> OverloadMismatch {
+                                       offset: i64, depth: i64 = 0, report_path: const u8[:] = "") -> OverloadMismatch {
     if context.start >= context.end || depth >= 16 { return OverloadMismatch {}; }
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
     let value .= expressions[index];
+    let head .= checker.type_members[context.start];
+    let record = depth > 0 && head.kind == TypeSyntaxKind.Object && !head.keyof &&
+                 head.base_end == context.end && context.start + 1 < context.end;
+    let fields = Span { start: context.start + 1, end: context.end };
     if value.kind == ExpressionKind.Leaf {
         let actual = literal_type(source, value.token);
         if actual == TYPE_UNKNOWN { return OverloadMismatch {}; }
+        if record && (checker.strict_null_checks || (actual & TYPE_NULLISH) == 0) {
+            let rejected, weak = incompatible_primitive_fields(checker, source, fields, actual);
+            if rejected != TYPE_UNKNOWN {
+                return OverloadMismatch { offset: offset, actual: actual, nested: true, record_fields: fields, weak: weak };
+            }
+        }
         if discriminant_literals(checker, source, context) &&
            plain_discriminant_literal(source, value.token) {
             for candidate in context.start..context.end {
@@ -16523,7 +16538,10 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
             return OverloadMismatch { offset: offset, nested: depth > 0, literal: context.start, argument: index };
         }
         if depth > 0 {
-            let expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, context.start, context.end);
+            var expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, context.start, context.end);
+            if expected != TYPE_UNKNOWN && context.start > 0 && checker.strict_null_checks && !checker.exact_optional_property_types &&
+               checker.type_members[context.start - 1].kind == TypeSyntaxKind.ObjectProperty &&
+               checker.type_members[context.start - 1].optional { expected |= TYPE_UNDEFINED; }
             if expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                 return OverloadMismatch { offset: offset, actual: actual, expected: expected, nested: true };
             }
@@ -16537,18 +16555,40 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
         child = array_element_annotation(checker, source, context.start, context.end);
         if child.start >= child.end { return OverloadMismatch {}; }
     }
+    var extra = -1;
+    var simple = record && !array;
     var item = value.left;
     while item >= 0 {
+        let current = item;
         let field .= expressions[item];
         item = field.right;
-        if field.left < 0 || spells(source, field.token, "...") || field.alternate >= 0 { continue; }
+        if field.left < 0 || spells(source, field.token, "...") || field.alternate >= 0 { simple = false; continue; }
         if !array {
             let first, last = property_annotation(checker, source, checker.declarations, field.token, context.start, context.end);
+            if first == last && extra < 0 { extra = current; }
             child = Span { start: first, end: last };
         }
         let position = if array { expression_start(expressions, field.left) } else { field.token.start };
-        let mismatch = literal_overload_mismatch(checker, source, field.left, child, position, depth + 1);
-        if mismatch.offset >= 0 { return mismatch; }
+        let mismatch = literal_overload_mismatch(checker, source, field.left, child, position, depth + 1, report_path);
+        if mismatch.offset >= 0 {
+            if report_path.len == 0 { return mismatch; }
+            write_overload_mismatch(checker, source, report_path, mismatch);
+            simple = false;
+        }
+    }
+    if simple {
+        if extra >= 0 {
+            var target = Diagnostics {};
+            if append_jsx_object_annotation(checker, source, checker.declarations, fields, target, 8) {
+                return OverloadMismatch { offset: expressions[extra].token.start, excess_field: extra, record_fields: fields };
+            }
+        } else {
+            let given = AssignmentRecord { literal: value.left, empty_literal: value.left < 0, contextual_literal: true };
+            let wanted = AssignmentRecord { fields: fields, site: context.start };
+            if check_missing_record_fields(checker, source, "", given, wanted, offset, Span { start: 0, end: 0 }, false, true, false) {
+                return OverloadMismatch { offset: offset, argument: index, record_fields: fields };
+            }
+        }
     }
     return OverloadMismatch {};
 }
@@ -16656,6 +16696,12 @@ recursive fn next_array_mismatch(checker: Checker&, source: const u8[:], owner: 
 }
 
 recursive fn report_overload_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], mismatch: OverloadMismatch) {
+    // Candidate selection short-circuits. Once all signatures have failed,
+    // report each incompatible element of the last array parameter.
+    if mismatch.literal_array >= 0 && path.len > 0 {
+        literal_overload_mismatch(checker, source, mismatch.literal_array, mismatch.array_context, mismatch.offset, 0, path);
+        return;
+    }
     var current = mismatch;
     while current.offset >= 0 {
         write_overload_mismatch(checker, source, path, current);
@@ -16665,6 +16711,30 @@ recursive fn report_overload_mismatch(checker: Checker&, source: const u8[:], pa
 }
 
 fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], mismatch: OverloadMismatch) {
+    let fields = mismatch.record_fields;
+    if fields.start < fields.end {
+        if mismatch.argument >= 0 {
+            let first = checker.expressions[mismatch.argument].left;
+            let given = AssignmentRecord { literal: first, empty_literal: first < 0, contextual_literal: true };
+            let wanted = AssignmentRecord { fields: fields, site: fields.start - 1 };
+            check_missing_record_fields(checker, source, path, given, wanted, mismatch.offset, Span { start: 0, end: 0 }, false, true);
+            return;
+        }
+        begin_last_overload_error(checker, source, path, mismatch.offset);
+        let message .= checker.diagnostics;
+        if mismatch.excess_field >= 0 {
+            message.text.append("Object literal may only specify known properties, and '");
+            message.text.append(object_member_name(source, checker.expressions[mismatch.excess_field].token));
+            message.text.append("' does not exist in type '");
+        } else {
+            message.text.append("Type '");
+            append_type(message, mismatch.actual);
+            message.text.append(if mismatch.weak { "' has no properties in common with type '" } else { "' is not assignable to type '" });
+        }
+        append_jsx_object_annotation(checker, source, checker.declarations, fields, message, 8);
+        message.text.append("'.\n");
+        return;
+    }
     begin_last_overload_error(checker, source, path, mismatch.offset);
     if mismatch.function_owner >= 0 && mismatch.argument >= 0 && checker.diagnostics.track_entries &&
        checker.expressions[ungroup(checker.expressions, mismatch.argument)].kind == ExpressionKind.Arrow {
@@ -16922,7 +16992,13 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 }
                 mismatch = literal_overload_mismatch(checker, source, overload_literal_input(checker, source, owner, input),
                     Span { start: param.type_start, end: param.type_end }, expression_start(expressions, input));
-                if mismatch.offset >= 0 { break; }
+                if mismatch.offset >= 0 {
+                    if expressions[item].kind == ExpressionKind.Array {
+                        mismatch.literal_array = item;
+                        mismatch.array_context = target;
+                    }
+                    break;
+                }
             }
             if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                 mismatch = OverloadMismatch { offset: expression_start(expressions, input), actual: actual, expected: expected };
@@ -25331,8 +25407,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             // yield* compares the iterator's element type once at the operand.
             let unknown_element = report && expression.kind == ExpressionKind.Array && actual == TYPE_UNKNOWN &&
                                   property_context.start < property_context.end && unknown_array_element(checker, source, owner, member.left);
+            let nested_literal = expression.kind == ExpressionKind.Array && actual == TYPE_UNKNOWN &&
+                                 (value.kind == ExpressionKind.Array || value.kind == ExpressionKind.Object);
             if report && !asserted_array && !any_elements && !(delegated && expression.kind == ExpressionKind.Array) &&
-               (actual != TYPE_UNKNOWN || nested_union_object || unknown_element) && property_context.start < property_context.end {
+               (actual != TYPE_UNKNOWN || nested_union_object || unknown_element || nested_literal) && property_context.start < property_context.end {
                 // In T[] the element and the array share a syntax node. Resolve
                 // only the prefix belonging to the current level of the literal.
                 var part = checker.type_members[property_context.start];
@@ -25352,6 +25430,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                    check_shared_union_field(checker, source, path, owner, expression, member, selected_union,
                                             object_annotation, property_context, context, site, actual, expected) {
                     incompatible = true;
+                } else if nested_literal {
+                    if check_nested_literal_element(checker, source, path, value, property_context, expected,
+                                                    member.token.start, element.start < element.end) { incompatible = true; }
                 } else if unknown_element && expected != TYPE_UNKNOWN {
                     incompatible = true;
                     seek_diagnostic(checker, source, member.token.start);
@@ -25366,6 +25447,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                         checker.failed = true;
                     }
+                } else if expression.kind == ExpressionKind.Array && !(optional && actual == TYPE_UNDEFINED) &&
+                          check_primitive_structure(checker, source, path, owner, property_context, member.left,
+                                                    actual, member.token.start, false, true) {
+                    incompatible = true;
                 } else if check_nullish_structure(checker, source, path, owner, property_context, actual, member.token.start, optional) {
                     incompatible = true;
                 } else if actual != TYPE_UNDEFINED &&

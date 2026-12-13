@@ -55,6 +55,27 @@ options<null>();
 declare const run: <T extends { key: string }>(cb: (x: T) => void) => void;
 run<number>(x => { const wrong: boolean = x; });
 """),
+    "nested_array_assignment_errors": strict_project("""\
+let mixed: { id: number }[] = [{ id: 1 }, 1, null];
+let weak: { label?: string }[] = [false, "bad"];
+let missing: Array<{ a: number, b: string }> = [{ a: 1 }, {}];
+let nested: number[][] = [true, [1, 2], { wrong: 2 }];
+let pairs: [string, number][] = [["ok", 1], [""], 1];
+let scalar: string[] = [[1, true], { value: 1 }];
+let empty: unknown[][] = [[], {}];
+let bad: { id: number }[] = [[1, 2]];
+"""),
+    "record_array_overload_errors": strict_project("""\
+declare function choose(x: { a: number }[]): number;
+declare function choose(x: { a: boolean }[]): boolean;
+choose([{ a: true }]);
+choose([{}]);
+choose([{ a: 1 }]);
+choose([{ b: false }]);
+choose([2]);
+choose([{ a: false }, {}]);
+choose([{}, { a: 1 }, { b: true }]);
+"""),
     "primitive_inputs_to_structural_types": strict_project("""\
 interface RequiredField { label: string }
 interface OptionalField { label?: string }

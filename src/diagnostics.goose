@@ -214,11 +214,11 @@ fn report_jsx_excess_attribute(message: Diagnostics&, path: const u8[:], positio
 fn report_missing_required_properties(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                       supplied: const u8[:], expected: const u8[:],
                                       names: const u8[:], missing: const Span[:], remaining: i64 = 0,
-                                      nested: bool = false) {
-    if !nested { append_diagnostic_position(message, path, position); }
+                                      nested: bool = false, overload: bool = false) {
+    if !nested && !overload { append_diagnostic_position(message, path, position); }
     if missing.len == 1 {
         let name = missing[0];
-        message.text.append(if nested { "  Property '" } else { "TS2741: Property '" });
+        message.text.append(if overload { "Property '" } else if nested { "  Property '" } else { "TS2741: Property '" });
         message.text.append(names[name.start..name.end]);
         message.text.append("' is missing in type '");
         message.text.append(supplied);
@@ -227,7 +227,7 @@ fn report_missing_required_properties(message: Diagnostics&, path: const u8[:], 
         message.text.append("'.\n");
         return;
     }
-    message.text.append(if nested { "  Type '" } else if remaining > 0 { "TS2740: Type '" } else { "TS2739: Type '" });
+    message.text.append(if overload { "Type '" } else if nested { "  Type '" } else if remaining > 0 { "TS2740: Type '" } else { "TS2739: Type '" });
     message.text.append(supplied);
     message.text.append("' is missing the following properties from type '");
     message.text.append(expected);
