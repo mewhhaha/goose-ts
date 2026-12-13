@@ -187,18 +187,223 @@ fn local_identity(checker: Checker&, source: const u8[:], owner: i64, local: i64
     return span, types, "";
 }
 
+enum VariableKind { Unresolved, Primitive, Literal, Array, Record, Function, Instance, Constructor, Enum }
+
+struct VariableIdentity {
+    view: TypeView,
+    initializer: i64,
+    types: u8,
+    label: const u8[:],
+}
+
+// Classify inferred values separately from their display. In particular,
+// different class names or signature parameter names do not prove a conflict.
+fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIdentity, display: Diagnostics&)
+    -> VariableKind, i64 {
+    let span = input.view.syntax;
+    let owner = input.view.owner;
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    if span.start < span.end {
+        let head .= nodes[span.start];
+        if span.start + 1 == span.end && head.kind == TypeSyntaxKind.Name &&
+           append_assignment_literal(source, head.token, display) { return VariableKind.Literal, -1; }
+        let reference = enum_annotation_reference(checker, source, span);
+        let definition = get(checker.enum_definitions, reference.origin);
+        if definition != null && !reference.found {
+            append_enum_display(checker, definition, false, display.text, reference.origin);
+            return VariableKind.Enum, reference.origin;
+        }
+        if head.base_end + 1 == span.end && nodes[head.base_end].kind == TypeSyntaxKind.ArraySuffix &&
+           head.kind == TypeSyntaxKind.Name && head.base_end == span.start + 1 {
+            let element = primitive_type(source, head.token);
+            if element != TYPE_UNKNOWN {
+                append_type(display, element);
+                display.text.append("[]");
+                return VariableKind.Array, element as i64;
+            }
+        }
+        if head.kind == TypeSyntaxKind.Function && head.end == span.end &&
+           append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) {
+            return VariableKind.Function, -1;
+        }
+        if head.kind == TypeSyntaxKind.Name && span.start + 1 == span.end && input.types == TYPE_UNKNOWN {
+            let origin, _ = class_annotation_origin(checker, source, span.start, span.end);
+            if origin >= 0 && (checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].interface_type) {
+                append_token(source, head.token, display.text);
+                return VariableKind.Instance, origin;
+            }
+            if standard_assignment_annotation(checker, source, span).len > 0 {
+                append_token(source, head.token, display.text);
+                return VariableKind.Instance, -1;
+            }
+        }
+    } else if input.initializer >= 0 {
+        let index = ungroup(expressions, input.initializer);
+        let value .= expressions[index];
+        if value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element {
+            let member = enum_member_reference(checker, source, expressions, owner, index);
+            if member.found && !member.reverse {
+                let definition = get(checker.enum_definitions, member.origin);
+                if definition != null {
+                    append_enum_display(checker, definition, false, display.text, member.origin);
+                    return VariableKind.Enum, member.origin;
+                }
+            }
+        }
+        if value.kind == ExpressionKind.Array {
+            var array = literal_assignment_field(checker, source, index);
+            if array.array && !checker.strict_null_checks && (array.types & ~TYPE_NULLISH) == 0 {
+                array.types = TYPE_UNKNOWN;
+            }
+            if array.array || value.left < 0 {
+                if array.array { append_assignment_field(display, array); } else { display.text.append("any[]"); }
+                return VariableKind.Array, array.types as i64;
+            }
+        }
+        if value.kind == ExpressionKind.Object {
+            let record = AssignmentRecord { literal: value.left, empty_literal: value.left < 0 };
+            if append_assignment_record(checker, source, record, display) { return VariableKind.Record, -1; }
+            return VariableKind.Unresolved, -1;
+        }
+        if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier {
+            let origin = enum_value_origin(checker, source, expressions, owner, index);
+            let definition = get(checker.enum_definitions, origin);
+            if definition != null {
+                display.text.append("typeof ");
+                append_enum_display(checker, definition, false, display.text, origin);
+                return VariableKind.Constructor, origin;
+            }
+        }
+        if value.construct || value.kind == ExpressionKind.Leaf {
+            let target = if value.construct { value.left } else { index };
+            let symbol = module_value_reference(checker, source, expressions, owner, target);
+            if symbol >= 0 && checker.declarations[symbol].class_declaration && checker.declarations[symbol].generic_count == 0 {
+                if !value.construct { display.text.append("typeof "); }
+                append_token(source, expressions[target].token, display.text);
+                return if value.construct { VariableKind.Instance } else { VariableKind.Constructor }, checker.declaration_base + symbol;
+            }
+            if value.construct && standard_static_receiver(checker, source, checker.declarations, expressions, owner, target, "Date") {
+                display.text.append("Date");
+                return VariableKind.Instance, -1;
+            }
+        }
+        if value.kind == ExpressionKind.Arrow || (value.kind == ExpressionKind.Leaf && input.types == TYPE_UNKNOWN &&
+           value.token.kind == TokenKind.Identifier && result_function_target(checker, source, expressions, owner, index) >= 0) {
+            if append_function_value(checker, source, owner, index, display) { return VariableKind.Function, -1; }
+            return VariableKind.Unresolved, -1;
+        }
+    }
+    if input.label.len > 0 { display.text.append(input.label); }
+    else if input.types != TYPE_UNKNOWN { append_type(display, input.types); }
+    else { return VariableKind.Unresolved, -1; }
+    return VariableKind.Primitive, -1;
+}
+
+// A primitive mask on a call, property read or narrowed variable may be
+// the underlying representation of an enum or the result of a signature.
+fn definite_primitive(checker: Checker&, source: const u8[:], input: VariableIdentity) -> bool {
+    let span = input.view.syntax;
+    if input.label.len > 0 { return true; }
+    if span.start < span.end {
+        for index in span.start..span.end {
+            let part .= checker.type_members[index];
+            if part.intersection || part.end != index + 1 || part.kind != TypeSyntaxKind.Name ||
+               primitive_type(source, part.token) == TYPE_UNKNOWN { return false; }
+        }
+        return true;
+    }
+    if input.initializer < 0 { return false; }
+    let value .= checker.expressions[ungroup(checker.expressions, input.initializer)];
+    return value.kind == ExpressionKind.Leaf && literal_type(source, value.token) != TYPE_UNKNOWN;
+}
+
+fn distinct_instances(checker: Checker&, source: const u8[:], first: i64, second: i64) -> bool {
+    let start = checker.declaration_base;
+    let end = start + checker.declarations.len;
+    if first == second || first < start || second < start || first >= end || second >= end { return false; }
+    let a .= checker.all_declarations[first];
+    let b .= checker.all_declarations[second];
+    if a.class_declaration && b.class_declaration {
+        let forward = compare_class_fields(checker, source, first, second);
+        let reverse = compare_class_fields(checker, source, second, first);
+        return forward.count > 0 || reverse.count > 0 || forward.incompatible >= 0 || reverse.incompatible >= 0 ||
+               forward.restriction.supplied >= 0 || reverse.restriction.supplied >= 0;
+    }
+    if a.class_declaration == b.class_declaration { return false; }
+    let origin = if a.class_declaration { first } else { second };
+    let parent = if a.class_declaration { b } else { a };
+    if !parent.interface_type || parent.generic_count != 0 { return false; }
+    let fields = declaration_type_shape(checker.type_members, parent);
+    if interface_heritage_end(checker.type_members, fields.start, fields.end) != fields.start { return false; }
+    collect_class_members(checker, origin);
+    if !checker.class_members_complete { return false; }
+    var at = fields.start;
+    while at < fields.end {
+        let item .= checker.type_members[at];
+        if item.kind != TypeSyntaxKind.ObjectProperty { return false; }
+        let name = object_member_name(source, item.token);
+        var found = false;
+        for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if member.static_member || member.name != name { continue; }
+            found = true;
+            if member.declaration < start || member.declaration >= end { break; }
+            let field .= checker.all_declarations[member.declaration];
+            if scan_spells(source, field.name.end, "?") != item.optional { return true; }
+            let expected = ambient_primitive_type(source, checker.type_members, item.base_end, item.end);
+            let actual = class_field_primitive(checker, source, member.declaration);
+            if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && actual != expected { return true; }
+            break;
+        }
+        if !found { return true; }
+        at = item.end;
+    }
+    for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+        if member.static_member { continue; }
+        let first_type, last_type = own_property_annotation(checker, source, member.name, fields.start, fields.end);
+        if first_type == last_type { return true; }
+    }
+    return false;
+}
+
+fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                     name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
+    var before = Diagnostics {};
+    var after = Diagnostics {};
+    let a, x = describe_variable(checker, source, left, before);
+    let b, y = describe_variable(checker, source, right, after);
+    if a != b && ((a == VariableKind.Primitive && !definite_primitive(checker, source, left)) ||
+                   (b == VariableKind.Primitive && !definite_primitive(checker, source, right))) {
+        if (left.types != TYPE_UNKNOWN || left.label.len > 0) && (right.types != TYPE_UNKNOWN || right.label.len > 0) &&
+           (left.types != right.types || left.label != right.label) {
+            report_redeclared_variable_type(checker, source, path, token, name, left.types, right.types, left.label, right.label);
+        }
+        return;
+    }
+    if (a == VariableKind.Instance && b == VariableKind.Record) || (b == VariableKind.Instance && a == VariableKind.Record) { return; }
+    if a == VariableKind.Unresolved || b == VariableKind.Unresolved ||
+       (a == b && (a == VariableKind.Function || a == VariableKind.Record ||
+        (a == VariableKind.Instance && !distinct_instances(checker, source, x, y)))) {
+        check_redeclared_structure(checker, source, path, left.view, right.view, token, name);
+        return;
+    }
+    if a == b && x == y && before.text[..] == after.text[..] { return; }
+    report_redeclared_variable_type(checker, source, path, token, name, left.types, right.types, before.text, after.text);
+}
+
 fn check_redeclared_local(checker: Checker&, source: const u8[:], path: const u8[:],
                           owner: i64, index: i64, token: Token, name: const u8[:]) {
     let state .= checker.local_states[index];
     let a, before, first = local_identity(checker, source, owner, state.merged_variable, state.merged_parameter);
     let b, after, second = local_identity(checker, source, owner, index);
-    if before == TYPE_UNKNOWN && after == TYPE_UNKNOWN && first.len == 0 && second.len == 0 {
-        check_redeclared_structure(checker, source, path, TypeView { syntax: a, owner: owner },
-                                   TypeView { syntax: b, owner: owner }, token, name);
-    } else if (before != TYPE_UNKNOWN || first.len > 0) && (after != TYPE_UNKNOWN || second.len > 0) &&
-              (before != after || first != second) {
-        report_redeclared_variable_type(checker, source, path, token, name, before, after, first, second);
-    }
+    let initial = if state.merged_variable >= 0 && checker.locals[state.merged_variable].binding_root < 0 {
+        checker.locals[state.merged_variable].initializer
+    } else { -1 };
+    let current = if checker.locals[index].binding_root < 0 { checker.locals[index].initializer } else { -1 };
+    compare_variables(checker, source, path, token, name,
+        VariableIdentity { view: TypeView { syntax: a, owner: owner }, initializer: initial, types: before, label: first },
+        VariableIdentity { view: TypeView { syntax: b, owner: owner }, initializer: current,
+                           types: after, label: second });
 }
 
 fn check_redeclared_structure(checker: Checker&, source: const u8[:], path: const u8[:],

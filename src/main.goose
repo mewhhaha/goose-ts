@@ -54166,14 +54166,13 @@ fn check_redeclared_variable_type(checker: Checker&, source: const u8[:], path: 
                                   index: i64, first: i64, token: Token, name: const u8[:]) {
     let before, label_before = declared_variable_primitive(checker, source, first);
     let after, label_after = declared_variable_primitive(checker, source, index);
-    if before == TYPE_UNKNOWN && after == TYPE_UNKNOWN && label_before.len == 0 && label_after.len == 0 {
-        check_redeclared_structure(checker, source, path, redeclared_type_view(checker, first),
-                                   redeclared_type_view(checker, index), token, name);
-        return;
-    }
-    if (before == TYPE_UNKNOWN && label_before.len == 0) || (after == TYPE_UNKNOWN && label_after.len == 0) ||
-       (before == after && label_before == label_after) { return; }
-    report_redeclared_variable_type(checker, source, path, token, name, before, after, label_before, label_after);
+    let initial = if checker.declarations[first].binding_leaf { -1 } else { checker.declarations[first].initializer };
+    let current = if checker.declarations[index].binding_leaf { -1 } else { checker.declarations[index].initializer };
+    compare_variables(checker, source, path, token, name,
+        VariableIdentity { view: redeclared_type_view(checker, first), initializer: initial,
+                           types: before, label: label_before },
+        VariableIdentity { view: redeclared_type_view(checker, index), initializer: current,
+                           types: after, label: label_after });
 }
 
 fn report_redeclared_variable_type(checker: Checker&, source: const u8[:], path: const u8[:],

@@ -3889,6 +3889,47 @@ function inferred() {
 }
 function signature(f: (x: number) => string) { var f: (y: string) => string; }
 """),
+    "redeclared_variable_initializers": strict_project("""\
+enum Direction { East, West }
+var object = Direction;
+var object = Direction.East;
+var direction: Direction;
+var direction = Direction.West;
+var callback = 1;
+var callback = () => {};
+var items: string[];
+var items = [1, 2];
+var literal: 1;
+var literal: 2;
+var count = 1;
+var { count } = { count: 2 };
+function narrow(value: Direction | string) {
+    if (typeof value === "number") {
+        var selected = value;
+        var selected: Direction;
+    }
+    var local: any;
+    var local = { value: true };
+    var other = () => 1;
+    var other = 2;
+}
+"""),
+    "redeclared_variable_instances": strict_project("""\
+interface Shape { x: number; }
+class Point { x = 1; }
+class Pair extends Point { y = 2; }
+class Other { x = ""; }
+var first: Shape;
+var first = new Point();
+var first = new Pair();
+var first = new Other();
+function inner() {
+    var value = new Point();
+    var value = new Other();
+    var valid: Shape;
+    var valid = new Point();
+}
+"""),
     "redeclared_generic_signatures": strict_project("""\
 var same: <T>(x: T) => T;
 var same: <U>(arg: U) => U;
