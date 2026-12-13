@@ -3475,6 +3475,152 @@ fn check_iterator_array(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+struct AssignmentTuple {
+    syntax: Span = Span { start: 0, end: 0 },
+    required: i64 = 0,
+    fixed: i64 = 0,
+    rest: u8 = TYPE_UNKNOWN,
+    frozen: bool = false,
+}
+
+fn assignment_tuple(checker: Checker&, source: const u8[:], span: Span, array: AssignmentArray) -> AssignmentTuple {
+    if array.array { return AssignmentTuple { syntax: span, rest: array.types, frozen: array.frozen }; }
+    if span.start >= span.end { return AssignmentTuple {}; }
+    let members = checker.type_members;
+    let node .= members[span.start];
+    if node.kind != TypeSyntaxKind.Tuple || node.base_end != span.end || node.end != span.end || node.keyof {
+        return AssignmentTuple {};
+    }
+    var shape = AssignmentTuple { syntax: span, frozen: spells(source, node.token, "readonly") };
+    var at = span.start + 1;
+    while at < span.end {
+        let part .= members[at];
+        let field = assignment_field_type(checker, source, Span { start: at + 1, end: part.end });
+        if field.types == TYPE_UNKNOWN || part.rest != field.array { return AssignmentTuple {}; }
+        if part.rest {
+            if part.end != span.end { return AssignmentTuple {}; }
+            shape.rest = field.types;
+        } else {
+            if !part.optional { shape.required += 1; }
+            shape.fixed += 1;
+        }
+        at = part.end;
+    }
+    return shape;
+}
+
+fn append_assignment_tuple(checker: Checker&, source: const u8[:], shape: AssignmentTuple, display: Diagnostics&) -> bool {
+    if shape.fixed == 0 && shape.rest != TYPE_UNKNOWN {
+        append_assignment_array(checker, source, display, AssignmentArray { types: shape.rest, array: true, frozen: shape.frozen });
+        return true;
+    }
+    return append_tuple_diagnostic(checker, source, shape.syntax, display);
+}
+
+fn tuple_assignment_difference(checker: Checker&, source: const u8[:], from: AssignmentTuple, to: AssignmentTuple,
+                               detail: Diagnostics&) -> bool {
+    let bounded = to.rest == TYPE_UNKNOWN;
+    if from.rest == TYPE_UNKNOWN && from.fixed < to.required {
+        append_tuple_length_difference(detail, from.fixed, to.required, to.fixed);
+        return true;
+    }
+    if bounded && from.required > to.fixed {
+        append_tuple_length_difference(detail, from.required, to.required, to.fixed);
+        return true;
+    }
+    if bounded && (from.rest != TYPE_UNKNOWN || from.fixed > to.fixed) {
+        if from.required < to.required {
+            detail.text.append("  Target requires ");
+            format(detail.text, to.required);
+            detail.text.append(" element(s) but source may have fewer.\n");
+        } else {
+            detail.text.append("  Target allows only ");
+            format(detail.text, to.fixed);
+            detail.text.append(" element(s) but source may have more.\n");
+        }
+        return true;
+    }
+    var left = from.syntax.start + 1;
+    var right = to.syntax.start + 1;
+    let members = checker.type_members;
+    let count = if bounded { to.fixed } else { to.fixed + 1 };
+    for pos in count {
+        if pos >= from.required && pos < to.required {
+            detail.text.append("  Source provides no match for required element at position ");
+            format(detail.text, pos);
+            detail.text.append(" in target.\n");
+            return true;
+        }
+        let tail = pos == to.fixed;
+        var target = to.rest;
+        if !tail {
+            target = primitive_type(source, members[right + 1].token);
+            right = members[right].end;
+        }
+        var supplied = TYPE_NEVER;
+        var end = pos;
+        while end < from.fixed {
+            let part .= members[left];
+            supplied = union_types(supplied, primitive_type(source, members[left + 1].token));
+            if tail && part.optional && checker.strict_null_checks { supplied = union_types(supplied, TYPE_UNDEFINED); }
+            left = part.end;
+            end += 1;
+            if !tail { break; }
+        }
+        if (tail || pos >= from.fixed) && from.rest != TYPE_UNKNOWN {
+            supplied = union_types(supplied, from.rest);
+            end += 1;
+        }
+        if supplied == TYPE_NEVER || assignable(supplied, target, checker.strict_null_checks) { continue; }
+        if count > 1 && end > pos + 1 {
+            detail.text.append("  Type at positions ");
+            format(detail.text, pos);
+            detail.text.append(" through ");
+            format(detail.text, end - 1);
+            detail.text.append(" in source is not compatible with type at position ");
+            format(detail.text, pos);
+            detail.text.append(" in target.\n  ");
+        } else { append_tuple_assertion_position(detail, count, pos); }
+        detail.text.append("  Type '");
+        append_type(detail, supplied);
+        detail.text.append("' is not assignable to type '");
+        append_type(detail, target);
+        detail.text.append("'.\n");
+        append_union_mismatch(detail, supplied, target, false, "", if count > 1 { "    " } else { "  " });
+        return true;
+    }
+    return false;
+}
+
+fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, context: Span,
+                          array: AssignmentArray, input: i64, offset: i64, argument: bool) -> bool {
+    let to = assignment_tuple(checker, source, context, array);
+    if to.syntax.start >= to.syntax.end { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+    if first >= last || (array.array && checker.type_members[first].kind != TypeSyntaxKind.Tuple) { return false; }
+    let from = assignment_tuple(checker, source, Span { start: first, end: last }, assignment_array_type(checker, source, first, last));
+    if from.syntax.start >= from.syntax.end { return false; }
+    let immutable = from.frozen && !to.frozen;
+    var detail = Diagnostics {};
+    if !immutable && !tuple_assignment_difference(checker, source, from, to, detail) { return false; }
+    var supplied = Diagnostics {};
+    var target = Diagnostics {};
+    if !append_assignment_tuple(checker, source, from, supplied) || !append_assignment_tuple(checker, source, to, target) { return false; }
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append(if immutable { "TS4104: The type '" }
+                        else if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
+    message.text.append(supplied.text);
+    message.text.append(if immutable { "' is 'readonly' and cannot be assigned to the mutable type '" }
+                        else if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
+    message.text.append(target.text);
+    message.text.append("'.\n");
+    message.text.append(detail.text);
+    checker.failed = true;
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
@@ -3484,6 +3630,9 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     if actual == TYPE_UNKNOWN && checker.type_members[context.start].kind == TypeSyntaxKind.Generic &&
        check_collection_instance(checker, source, path, owner, context, value, offset, argument) { return true; }
     let target = assignment_array_type(checker, source, context.start, context.end);
+    if array.kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN &&
+       check_tuple_assignment(checker, source, path, owner, context, target,
+                              ungroup(checker.expressions, value), offset, argument) { return true; }
     if target.types == TYPE_UNKNOWN {
         if actual != TYPE_UNKNOWN {
             return check_primitive_structure(checker, source, path, owner, context, value, actual, offset, argument);

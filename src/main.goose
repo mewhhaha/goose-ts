@@ -6881,7 +6881,7 @@ fn append_readonly_array_type(checker: Checker&, source: const u8[:], annotation
     }
     if head.kind == TypeSyntaxKind.Tuple && head.base_end == inner.end {
         if !spells(source, head.token, "readonly") { display.text.append("readonly "); }
-        return append_simple_tuple_type(checker, source, inner, display.text);
+        return append_tuple_diagnostic(checker, source, inner, display);
     }
     if mapped && head.readonly_start < 0 && !spells(source, head.token, "ReadonlyArray") {
         display.text.append("readonly ");
@@ -30864,7 +30864,17 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     grammar_error_at(checker, source, path, direct.token.start, 1102);
                 }
                 let operand = ungroup(expressions, expression.left);
-                let code = if expressions[operand].kind == ExpressionKind.Property &&
+                let collection = if expressions[operand].kind == ExpressionKind.Element {
+                    collection_assignment(checker, source, declarations, expressions, owner, operand)
+                } else { CollectionAssignment {} };
+                if collection.readonly && !collection.positional {
+                    report_collection_write(checker, source, path, expressions, owner, operand, collection);
+                    return TYPE_BOOLEAN;
+                }
+                let code = if collection.readonly { 2704 }
+                           else if collection.positional && checker.strict_null_checks && collection.types != TYPE_UNKNOWN &&
+                                   (collection.types & TYPE_UNDEFINED) == 0 { 2790 }
+                           else if expressions[operand].kind == ExpressionKind.Property &&
                               symbol_source(checker, source, owner, operand) == SymbolSource.WellKnown { 2704 }
                            else { delete_operand_error(checker, source, declarations, expressions, owner, operand) };
                 if code != 0 {
@@ -31680,8 +31690,16 @@ fn collection_assignment(checker: Checker&, source: const u8[:], declarations: c
     if span.start >= span.end { return CollectionAssignment {}; }
     let syntax = checker.type_members[span.start];
     if syntax.kind == TypeSyntaxKind.Tuple && syntax.end == span.end && syntax.base_end == span.end && !syntax.keyof {
-        let length = if positional { fixed_tuple_length(checker.type_members, span) } else { -1 };
-        let out_of_bounds = length >= 0 && tuple_index_position(source, key.token) >= length;
+        // Only the fixed prefix has individual property symbols. The rest
+        // of a variadic tuple is accessed through its numeric index signature.
+        var at = span.start + 1;
+        var prefix = 0;
+        let position = if positional { tuple_index_position(source, key.token) } else { -1 };
+        while prefix <= position && at < span.end && !checker.type_members[at].rest {
+            prefix += 1;
+            at = checker.type_members[at].end;
+        }
+        let out_of_bounds = position >= prefix && at == span.end;
         let types = if negative || out_of_bounds { TYPE_UNDEFINED } else {
             tuple_element_type(checker, source, declarations, checker.type_members,
                                span.start + 1, span.end, key.token, !positional)
@@ -31689,7 +31707,7 @@ fn collection_assignment(checker: Checker&, source: const u8[:], declarations: c
         return CollectionAssignment {
             types: types, annotation: first,
             readonly: !negative && (span.start != annotation.start || spells(source, syntax.token, "readonly")),
-            positional: positional && !out_of_bounds, negative: negative, out_of_bounds: out_of_bounds,
+            positional: positional && position < prefix, negative: negative, out_of_bounds: out_of_bounds,
         };
     }
     let array = array_annotation_shape(checker, source, declarations, annotation.start, annotation.end);

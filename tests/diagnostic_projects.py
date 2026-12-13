@@ -13,6 +13,38 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "tuple_assignment_lengths_and_rest": strict_project(
+        """\
+function assign(pair: [number, number], ro: readonly [number, number], list: number[],
+                maybe: [number?, number?], tail: [number, ...number[]], mixed: [string, number]) {
+    list = pair;
+    list = ro;
+    list = maybe;
+    pair = list;
+    pair = tail;
+    pair = maybe;
+    pair = mixed;
+    tail = pair;
+    ro = pair;
+    ro = list;
+}
+declare function consume(pair: [number, number]): void;
+declare const one: [number];
+consume(one);
+"""
+    ),
+    "readonly_tuple_rest_mutations": strict_project(
+        """\
+declare const values: readonly [string, ...string[]], index: number;
+values[0] = "fixed";
+values[1] = "rest";
+delete values[0];
+delete values[index];
+declare const mutable: [number, number?];
+delete mutable[0];
+delete mutable[1];
+"""
+    ),
     "nested_type_operators": strict_project(
         """\
 type Keys = keyof keyof keyof Object;
