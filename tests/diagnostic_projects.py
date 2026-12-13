@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "recover_invalid_array_bindings": strict_project("""\
+var let: any;
+let[0] = 100;
+let[1] += 2;
+const [x, 1, y] = [];
+for (let of [1, 2, 3]) {}
+"""),
+    "recover_variable_list_brackets": strict_project("""\
+var pattern = /[^]/]/
+"""),
+    "recover_block_arrow_operators": strict_project("""\
+a = () => {} || other;
+const b = () => {} && other;
+"""),
     "heritage_contract_types": strict_project("""\
 class Primitive implements string {}
 const Example = class implements boolean {};

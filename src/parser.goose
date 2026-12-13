@@ -1382,6 +1382,7 @@ recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Tok
                                 local: bool, mutable: bool, binding_owner: i64 = -1) -> i64 {
     var first = -1;
     var tail = -1;
+    var invalid_element = false;
     var trailing_comma = false;
     let multiline = parser.current.line_break;
     while !spells(source, parser.current, "]") {
@@ -1390,6 +1391,14 @@ recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Tok
         var value = -1;
         if !spells(source, token, ",") {
             if rest { advance(parser, source); }
+            if literal_type(source, parser.current) != TYPE_UNKNOWN {
+                recover_syntax(parser, "TS1181: Array element destructuring pattern expected.");
+                if parse_sequence(parser, source) < 0 || !spells(source, parser.current, "]") { return -1; }
+                invalid_element = true;
+                let parameter = binding_owner == open.start;
+                recover_syntax(parser, if parameter { "TS1005: ')' expected." } else { "TS1005: ';' expected." });
+                break;
+            }
             let item = advance(parser, source);
             if spells(source, item, "[") {
                 value = parse_array_binding(parser, source, item, local, mutable, binding_owner);
@@ -1421,6 +1430,25 @@ recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Tok
     }
     if !spells(source, parser.current, "]") { return -1; }
     let close = advance(parser, source);
+    if invalid_element {
+        // The stray closing bracket ends the declaration. Resume at the
+        // following expression unless the caller consumes the initializer.
+        let next = parser.current;
+        let assignment = assignment_operator(source, next) != 0;
+        if assignment || spells(source, next, ".") || (binding_owner == open.start && spells(source, next, ")")) {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+        }
+        if (assignment && !spells(source, next, "=")) || spells(source, next, ".") {
+            advance(parser, source);
+            parse_expression(parser, source, 1);
+        } else if unary_operator(source, next) || spells(source, next, "[") {
+            parse_expression(parser, source, 1);
+        } else if binary_precedence(source, next) > 0 {
+            recover_syntax(parser, "TS1109: Expression expected.");
+            advance(parser, source);
+            parse_expression(parser, source, 1);
+        }
+    }
     return add_expression(parser, Expression {
         kind: ExpressionKind.Array, token: open, left: first,
         multiline: multiline || close.line_break, trailing_comma: trailing_comma,
@@ -1748,6 +1776,13 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             hoisted_function: minimum == PRECEDENCE_FUNCTION_DECLARATION, generator: generator,
             generic_start: generic_start, generic_end: generic_end,
         });
+        if !function_expression && block_body && logical_operator(source, parser.current) != LogicalOperator.None {
+            recover_syntax(parser, if terminator == ExpressionEnd.List { "TS1005: ',' expected." }
+                           else if terminator == ExpressionEnd.Group { "TS1005: ')' expected." }
+                           else { "TS1005: ';' expected." });
+            advance(parser, source);
+            if parse_expression(parser, source, 1, allow_in, terminator) < 0 { return -1; }
+        }
         if !function_expression || minimum == PRECEDENCE_FUNCTION_DECLARATION { return left; }
     } else if spells(source, first, "class") {
         let start = parser.class_members.len;
@@ -3460,6 +3495,21 @@ fn resource_declaration_kind(source: const u8[:], first: Token, for_initializer:
 
 fn variable_list_continues(parser: Parser&, source: const u8[:], for_initializer: bool = false) -> bool {
     let next = parser.current;
+    if !next.line_break && spells(source, next, "[") {
+        recover_syntax(parser, "TS1005: ',' expected.");
+        return true;
+    }
+    if !for_initializer && !next.line_break && spells(source, next, "]") {
+        recover_syntax(parser, "TS1005: ',' expected.");
+        advance(parser, source);
+        if spells(source, parser.current, "/") {
+            recover_syntax(parser, "TS1134: Variable declaration expected.");
+            advance(parser, source);
+            if parser.current.kind != TokenKind.End && !parser.current.line_break &&
+               !spells(source, parser.current, ";") { parse_expression(parser, source, 1); }
+        }
+        return parser.current.kind == TokenKind.Identifier && !parser.current.line_break;
+    }
     if !for_initializer && !next.line_break && unary_operator(source, next) {
         recover_syntax(parser, "TS1005: ',' expected.");
         parse_expression(parser, source, 1);
@@ -4508,8 +4558,14 @@ recursive fn parse_for(parser: Parser&, source: const u8[:]) -> i64 {
     advance(parser, source);
     var initializer = -1;
     if !spells(source, parser.current, ";") {
+        let errors = parser.recovered.len;
         initializer = parse_for_clause(parser, source, true);
         if initializer < 0 { return -1; }
+        if parser.recovered.len > errors && spells(source, parser.current, ")") {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            advance(parser, source);
+            return parse_statement(parser, source);
+        }
     }
     let kind = variable_iteration_kind(source, parser.current);
     if initializer >= 0 && kind != StatementKind.For {
