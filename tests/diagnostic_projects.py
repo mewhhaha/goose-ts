@@ -6597,6 +6597,28 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "interface_predicate_union_arrays": strict_project("""\
+interface Ok<T> { readonly _tag: 'Ok'; readonly rows: T[] }
+interface Bad<T> { readonly _tag: 'Bad'; readonly issues: { readonly reasons: T[] } }
+type Result<T> = Ok<T> | Bad<T>;
+declare const success: <T>(result:Result<T>)=> result is Ok<T>;
+declare function isOk<T>(result:Result<T>): result is Ok<T>;
+function read(r:Result<number>) {
+    if (success(r)) {
+        r.rows.map(x => { const bad: string = x; });
+        return;
+    }
+    r.issues.reasons.map(x => { const wrong: string = x; });
+}
+function second(r:Result<string>) {
+    if (!isOk(r)) return;
+    r.rows.map(x => { const bad: number = x; });
+}
+function opaque(r:any) {
+    if (success(r)) return;
+    r.issues.reasons.map(x => x);
+}
+"""),
     "tuple_index_types": strict_project("""\
 type Pair = [string, number];
 type Valid = Pair[0 | 1];

@@ -835,6 +835,8 @@ fn declared_call_predicate(checker: Checker&, origin: i64, arity: i64) -> Publis
         }
         return result;
     }
+    let origin = predicate_interface_origin(checker, declared_type_slice(view, start + 1, marker.end));
+    if origin >= 0 { return PublishedPredicate { parameter: marker.arguments - 1, interface_origin: origin }; }
     if asserted.kind != TypeSyntaxKind.Name { return empty; }
     let types = primitive_type(text, asserted.token);
     if types == TYPE_UNKNOWN || types == TYPE_NEVER { return empty; }
@@ -1371,13 +1373,60 @@ fn declared_factory_result(checker: Checker&, owner: i64, origin: i64, call: con
     return bind_declared_type(checker, caller, origin, Span { start: call.type_start, end: call.type_end });
 }
 
+fn predicate_interface_origin(checker: Checker&, target: DeclaredType) -> i32 {
+    let node .= declared_type_members(checker, target.file)[target.syntax.start];
+    if node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Generic && node.kind != TypeSyntaxKind.Qualified {
+        return -1;
+    }
+    let view = resolve_declared_type(checker, target);
+    if !view.nominal || !checker.all_declarations[view.owner].interface_type { return -1; }
+    return view.owner as i32;
+}
+
+fn guarded_interface_arm(checker: Checker&, expression: i64, receiver: DeclaredType) -> DeclaredType {
+    let index = ungroup(checker.expressions, expression);
+    if index >= checker.saved_facts.len || checker.expressions[index].kind != ExpressionKind.Leaf { return receiver; }
+    var flow = checker.saved_facts[index].fact.value;
+    for depth in 24 {
+        if flow < 0 { break; }
+        let value .= checker.flow_values[flow];
+        if value.kind != FlowValueKind.Narrow && value.kind != FlowValueKind.MemberNarrow { break; }
+        flow = value.left;
+        let tested = value.interface_guard;
+        if tested == -1 { continue; }
+        let origin = if tested >= 0 { tested } else { -2 - tested };
+        let union = resolve_declared_type(checker, receiver);
+        if union.file < 0 || union.nominal || union.distributed || union.syntax.start >= union.syntax.end { break; }
+        let nodes = declared_type_members(checker, union.file);
+        if nodes[union.syntax.start].end >= union.syntax.end { break; }
+        var selected = DeclaredType {};
+        var matched = false;
+        var at = union.syntax.start;
+        while at < union.syntax.end {
+            let node .= nodes[at];
+            if node.intersection || node.end <= at || node.end > union.syntax.end { return receiver; }
+            let arm = resolve_declared_type(checker, declared_type_slice(union, at, node.end));
+            if !arm.nominal { return receiver; }
+            let same = arm.owner == origin;
+            matched = matched || same;
+            if same == (tested >= 0) {
+                if selected.file >= 0 { return receiver; }
+                selected = arm;
+            }
+            at = node.end;
+        }
+        if matched && selected.file >= 0 { return selected; }
+    }
+    return receiver;
+}
+
 // Preserve the declaration's generic bindings when a guard selects one
 // alternative. A property available on just one arm is insufficient evidence.
 fn narrowed_declared_receiver(checker: Checker&, source: const u8[:], owner: i64,
                               expression: i64, receiver: DeclaredType, remaining: i64) -> DeclaredType {
-    if receiver.file < 0 || receiver.nominal || owner < 0 || remaining <= 1 || checker.flow_discriminants.len == 0 {
-        return receiver;
-    }
+    if receiver.file < 0 || receiver.nominal || owner < 0 || remaining <= 1 { return receiver; }
+    let guarded = guarded_interface_arm(checker, expression, receiver);
+    if guarded.nominal || checker.flow_discriminants.len == 0 { return guarded; }
     let fact = flow_discriminant_for_expression(checker, source, checker.declarations[owner], checker.expressions, expression);
     if fact < 0 { return receiver; }
     let filter = checker.flow_discriminants[fact];

@@ -680,6 +680,7 @@ struct ModuleExport {
 
 struct PublishedPredicate {
     parameter: i64 = -1,
+    interface_origin: i32 = -1,
     key_parameter: i32 = -1,
     typed_guard: bool = false,
     record_marker: i64 = -1,
@@ -863,6 +864,8 @@ enum FlowValueKind { Assignment, Join, Narrow, Loop, MemberNarrow, MemberWrite }
 struct FlowValue {
     kind: FlowValueKind,
     left: i64,
+    // Interface declaration selected by a predicate, or -2 - origin for its complement.
+    interface_guard: i32 = -1,
     iteration_binding: i32 = -1,
     excluded_literal: i32 = -1,
     included_literal: i32 = -1,
@@ -12327,7 +12330,7 @@ fn exclude_index_literal(checker: Checker&, source: const u8[:], function: const
 fn narrow_reference(checker: Checker&, source: const u8[:], function: const Declaration&,
                     expressions: const Expression[:], index: i64, mask: u8, structural: bool = false,
                     predicate: i64 = -1, asserts_type: bool = false, class_origin: i32 = -1, included_literal: i32 = -1,
-                    guarded_key: i32 = -1, instance_constructor: i32 = -1) {
+                    guarded_key: i32 = -1, instance_constructor: i32 = -1, interface_guard: i32 = -1) {
     if checker.flow_facts.len == 0 { return; }
     var target = ungroup(expressions, index);
     while expressions[target].kind == ExpressionKind.NonNullAssertion {
@@ -12346,12 +12349,13 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
            (!structural || value.structural) && (predicate == -1 || value.right == predicate) &&
            (guarded_key < 0 || value.guarded_key == guarded_key) &&
            (instance_constructor < 0 || value.instance_constructor == instance_constructor) &&
+           (interface_guard == -1 || value.interface_guard == interface_guard) &&
            (class_origin < 0 || fact.class_origin == class_origin) &&
            (!asserts_type || value.asserts_type) && (included_literal < 0 || value.included_literal == included_literal) { return; }
     }
     let value = checker.flow_values.len;
-    checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, included_literal: included_literal,
-                                       guarded_key: guarded_key, instance_constructor: instance_constructor,
+    checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, interface_guard: interface_guard,
+                                       included_literal: included_literal, guarded_key: guarded_key, instance_constructor: instance_constructor,
                                        right: predicate, mask: mask, structural: structural, asserts_type: asserts_type });
     var narrowed = fact;
     narrowed.value = value;
@@ -13170,18 +13174,25 @@ fn excludes_boolean_type(checker: Checker&, source: const u8[:], function: const
 fn narrow_call_predicate(checker: Checker&, source: const u8[:], function: const Declaration&,
                           expressions: const Expression[:], call: const Expression&, predicate: PublishedPredicate,
                           truthy: bool, marker: i64 = -1) {
-    if predicate.parameter < 0 || (!truthy && !predicate.exact && !predicate.nullish_complement) ||
-       call.spread_arguments { return; }
+    if predicate.parameter < 0 || call.spread_arguments { return; }
     if (predicate.excluded != TYPE_UNKNOWN || predicate.projected_shape >= 0) && call.type_arguments > 0 { return; }
     let types = predicate.types;
-    if types == TYPE_UNKNOWN && predicate.excluded == TYPE_UNKNOWN && !predicate.nonnull &&
-       predicate.projected_shape < 0 && marker < 0 { return; }
     var argument = call.right;
     for position in predicate.parameter {
         if argument < 0 { return; }
         argument = expressions[argument].right;
     }
     if argument < 0 { return; }
+    let origin = predicate.interface_origin;
+    if !truthy && !predicate.exact && !predicate.nullish_complement {
+        if origin >= 0 {
+            narrow_reference(checker, source, function, expressions, expressions[argument].left, TYPE_ALL,
+                             false, -1, false, -1, -1, -1, -1, -2 - origin);
+        }
+        return;
+    }
+    if types == TYPE_UNKNOWN && predicate.excluded == TYPE_UNKNOWN && !predicate.nonnull &&
+       predicate.projected_shape < 0 && marker < 0 && origin < 0 { return; }
     if marker >= 0 && marker == predicate.record_marker { checker.has_record_predicates = true; }
     let mask = if predicate.excluded != TYPE_UNKNOWN {
                    if truthy { TYPE_ALL & ~predicate.excluded } else { predicate.excluded }
@@ -13205,7 +13216,7 @@ fn narrow_call_predicate(checker: Checker&, source: const u8[:], function: const
     narrow_reference(checker, source, function, expressions, expressions[argument].left, mask,
                      truthy && types == TYPE_UNKNOWN && predicate.structural, annotation,
                      (predicate.assertion || projected || (truthy && predicate.typed_guard)) && types != TYPE_UNKNOWN,
-                     if truthy { predicate.class_origin } else { -1 }, -1, key);
+                     if truthy { predicate.class_origin } else { -1 }, -1, key, -1, origin);
 }
 
 fn assertion_from_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -13558,7 +13569,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
         let published = get(checker.published_predicates, checker.declaration_base + binding);
         if published != null && published.assertion { return; }
         if published != null && (published.projected_shape >= 0 || published.class_origin >= 0 ||
-                                 published.excluded != TYPE_UNKNOWN) {
+                                 published.excluded != TYPE_UNKNOWN || published.interface_origin >= 0) {
             narrow_call_predicate(checker, source, function, expressions, expression, published, truthy);
             return;
         }
@@ -37073,6 +37084,11 @@ fn store_type_predicate(program: Program&, checker: Checker&, source: const u8[:
     let declarations = checker.declarations;
     var predicate = make_predicate(checker, source, declarations, parameter, start, end, formal);
     let declaration .= declarations[index];
+    if !predicate.assertion && start < end && predicate.types == TYPE_UNKNOWN {
+        let asserted = DeclaredType { file: checker.file_id, syntax: Span { start: start, end: end },
+                                      owner: checker.declaration_base + index };
+        predicate.interface_origin = predicate_interface_origin(checker, asserted);
+    }
     if declaration.function_declaration && declaration.parameter_start + 1 == declaration.parameter_end &&
        parameter == 0 && predicate.types == TYPE_UNKNOWN {
         predicate.excluded = predicate_nullish_exclusion(source, checker.type_members, declaration,
@@ -37117,7 +37133,8 @@ fn store_type_predicate(program: Program&, checker: Checker&, source: const u8[:
     checker.values[index].predicate_types = predicate.types;
     checker.values[index].predicate_structural = predicate.structural;
     checker.values[index].predicate_exact = predicate.exact;
-    if predicate.types != TYPE_UNKNOWN || predicate.nonnull || predicate.assertion || predicate.excluded != TYPE_UNKNOWN {
+    if predicate.types != TYPE_UNKNOWN || predicate.nonnull || predicate.assertion || predicate.excluded != TYPE_UNKNOWN ||
+       predicate.interface_origin >= 0 {
         checker.import_features[checker.declaration_base + index] |= IMPORT_PREDICATE;
         insert(checker.published_predicates, checker.declaration_base + index, predicate);
         if static_predicate && (predicate.nonnull || predicate.class_origin >= 0) {
