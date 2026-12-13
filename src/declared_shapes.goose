@@ -279,6 +279,14 @@ recursive fn resolve_declared_type(checker: Checker&, input: DeclaredType, depth
             view.syntax.start += 1;
             continue;
         }
+        if node.kind == TypeSyntaxKind.ImportType && view.file == checker.file_id {
+            let origin = inline_imported_type(checker, node, view.syntax, true, false).origin;
+            if origin < 0 { return view; }
+            var first = view.syntax.start + 2;
+            while first < view.syntax.end && members[first].kind == TypeSyntaxKind.QueryProperty { first += 1; }
+            view = bind_declared_type(checker, view, origin, Span { start: first, end: view.syntax.end });
+            continue;
+        }
         if node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Generic && node.kind != TypeSyntaxKind.Qualified {
             return view;
         }

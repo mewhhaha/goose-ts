@@ -33,6 +33,9 @@ function guarded(input: { result: Result<Payload> }) {
 function nested(r: Result<Payload> | { kind: "pending" }) {
   if (r.kind === "ok") r.value.items.map(item => { const bad: number = item.id; });
 }
+function inline(r: import("./result").Result<Payload>) {
+  if (r.kind === "ok") r.value.items.map(item => { const bad: number = item.id; });
+}
 """,
         },
     ),
