@@ -6566,6 +6566,25 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "missing_library_methods": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": """\
+[1, "x"].at(0);
+[1].findLast(value => value === 1);
+new Uint8Array(2).findLastIndex(value => value === 0);
+Object.entries({});
+const label = "start";
+label.padEnd(10);
+const fixed = [1, 2] as const;
+fixed.at(0);
+class Local { at(index: number) { return index; } }
+new Local().at(1);
+""",
+        },
+    ),
     "generic_string_receivers": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

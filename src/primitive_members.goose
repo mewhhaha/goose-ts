@@ -5,6 +5,100 @@ let NUMBER_MEMBERS = "toExponential toFixed toPrecision";
 let ARRAY_MEMBERS = "at concat copyWithin entries every fill filter find findIndex findLast findLastIndex flat flatMap forEach includes indexOf join keys lastIndexOf length map pop push reduce reduceRight reverse shift slice some sort splice toReversed toSorted toSpliced unshift values with";
 let DATE_MEMBERS = "getDate getDay getFullYear getHours getMilliseconds getMinutes getMonth getSeconds getTime getTimezoneOffset getUTCDate getUTCDay getUTCFullYear getUTCHours getUTCMilliseconds getUTCMinutes getUTCMonth getUTCSeconds setDate setFullYear setHours setMilliseconds setMinutes setMonth setSeconds setTime setUTCDate setUTCFullYear setUTCHours setUTCMilliseconds setUTCMinutes setUTCMonth setUTCSeconds toDateString toISOString toJSON toLocaleDateString toLocaleTimeString toTimeString toUTCString";
 
+fn report_library_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                         name: const u8[:], receiver: const u8[:], library: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2550: Property '");
+    message.text.append(name);
+    message.text.append("' does not exist on type '");
+    message.text.append(receiver);
+    message.text.append("'. Do you need to change your target library? Try changing the 'lib' compiler option to '");
+    message.text.append(library);
+    message.text.append("' or later.\n");
+}
+
+fn array_member_library(name: const u8[:]) -> i64, const u8[:] {
+    if name == "includes" { return LIB_ARRAY_INCLUDES, "es2016"; }
+    if name == "flat" || name == "flatMap" { return LIB_ARRAY_FLAT, "es2019"; }
+    if name == "at" { return LIB_ARRAY_AT, "es2022"; }
+    if name == "findLast" || name == "findLastIndex" || name == "toSorted" ||
+       name == "toReversed" || name == "with" || name == "toSpliced" { return LIB_ARRAY_COPY, "es2023"; }
+    return 0, "";
+}
+
+fn string_member_library(name: const u8[:]) -> i64, const u8[:] {
+    if name == "padStart" || name == "padEnd" { return LIB_STRING_PAD, "es2017"; }
+    if name == "trimStart" || name == "trimEnd" || name == "trimLeft" || name == "trimRight" { return LIB_STRING_TRIM, "es2019"; }
+    if name == "matchAll" { return LIB_STRING_MATCH_ALL, "es2020"; }
+    if name == "replaceAll" { return LIB_STRING_REPLACE_ALL, "es2021"; }
+    if name == "at" { return LIB_STRING_AT, "es2022"; }
+    if name == "isWellFormed" || name == "toWellFormed" { return LIB_STRING_WELL_FORMED, "es2024"; }
+    return 0, "";
+}
+
+fn check_library_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        input: i64, token: Token) {
+    let libraries = checker.libraries;
+    if (libraries & LIB_ES5) == 0 { return; }
+    let name = source[token.start..token.end];
+    let expressions = checker.expressions;
+    let receiver = ungroup(expressions, input);
+    let text_flag, text_year = string_member_library(name);
+    let array_flag, array_year = array_member_library(name);
+    let string = text_flag != 0 && (libraries & text_flag) == 0 &&
+                 string_receiver(checker, source, checker.declarations, expressions, owner, receiver);
+    var typed = TypedArraySource {};
+    var array = AssignmentArray {};
+    if !string && array_flag != 0 && (libraries & array_flag) == 0 {
+        if typed_array_receiver(checker, source, expressions, owner, receiver, typed) == TYPE_UNKNOWN {
+            typed = TypedArraySource {};
+            array = primitive_array_input(checker, source, owner, receiver);
+        }
+    }
+    var display = Diagnostics {};
+    var year = "";
+    if name == "values" || name == "entries" || name == "getOwnPropertyDescriptors" || name == "groupBy" {
+        let group = name == "groupBy";
+        if (libraries & (if group { LIB_OBJECT_GROUP_BY } else { LIB_OBJECT_ENUMERATION })) != 0 ||
+           !standard_static_receiver(checker, source, checker.declarations, expressions, owner, receiver, "Object") ||
+           global_binding(checker, "ObjectConstructor").has_type || contains(checker.interface_heads, "ObjectConstructor") { return; }
+        year = if group { "es2024" } else { "es2017" };
+        display.text.append("ObjectConstructor");
+    } else if string {
+        if global_binding(checker, "String").has_type || contains(checker.interface_heads, "String") { return; }
+        let literal, _, _ = const_literal_source(checker, source, expressions, owner, receiver);
+        let value .= expressions[literal];
+        if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.String {
+            if !append_assignment_literal(source, value.token, display) { return; }
+        } else { display.text.append("string"); }
+        year = text_year;
+    } else if array_flag != 0 && (libraries & array_flag) == 0 {
+        year = array_year;
+        if typed.name.end > typed.name.start {
+            if array_flag == LIB_ARRAY_FLAT || name == "toSpliced" { return; }
+            let type_name = source[typed.name.start..typed.name.end];
+            if global_binding(checker, type_name).has_type || contains(checker.interface_heads, type_name) { return; }
+            append_typed_array_type(checker, source, display, typed);
+        } else {
+            let literal, _, frozen = const_literal_source(checker, source, expressions, owner, receiver);
+            if frozen && expressions[literal].kind == ExpressionKind.Array {
+                if !append_frozen_tuple(source, expressions, expressions[literal], display) { return; }
+                year = "";
+            } else {
+                if !array.array || array.types == TYPE_UNKNOWN { return; }
+                if array.frozen { year = ""; }
+                let type_name = if array.frozen { "ReadonlyArray" } else { "Array" };
+                if global_binding(checker, type_name).has_type || contains(checker.interface_heads, type_name) { return; }
+                append_assignment_array(checker, source, display, array);
+            }
+        }
+    } else { return; }
+    seek_diagnostic(checker, source, token.start);
+    if year.len == 0 { report_missing_property(checker.diagnostics, path, checker.position, name, display.text); }
+    else { report_library_member(checker.diagnostics, path, checker.position, name, display.text, year); }
+    checker.failed = true;
+}
+
 fn check_symbol_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
     let name = source[token.start..token.end];
     if name == "for" || name == "keyFor" || function_object_property(name) || object_prototype_property(name) { return; }
@@ -27,12 +121,7 @@ fn check_symbol_member(checker: Checker&, source: const u8[:], path: const u8[:]
     } else if global_binding(checker, "SymbolConstructor").has_type { return; }
     seek_diagnostic(checker, source, token.start);
     if library.len > 0 {
-        append_diagnostic_position(checker.diagnostics, path, checker.position);
-        checker.diagnostics.text.append("TS2550: Property '");
-        checker.diagnostics.text.append(name);
-        checker.diagnostics.text.append("' does not exist on type 'SymbolConstructor'. Do you need to change your target library? Try changing the 'lib' compiler option to '");
-        checker.diagnostics.text.append(library);
-        checker.diagnostics.text.append("' or later.\n");
+        report_library_member(checker.diagnostics, path, checker.position, name, "SymbolConstructor", library);
     } else {
         var suggestion = primitive_suggestion(name, WELL_KNOWN_SYMBOLS);
         if suggestion == name || suggestion.len == 0 { suggestion = primitive_suggestion(name, "for keyFor prototype"); }

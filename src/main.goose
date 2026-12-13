@@ -18689,6 +18689,8 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
                                       declarations: const Declaration[:], expressions: const Expression[:], owner: i64,
                                       call: const Expression&, callee: const Expression&, argument: const Expression&,
                                       array_context: ArrayCallbackContext&) {
+    let required, _ = array_member_library(source[callee.token.start..callee.token.end]);
+    if required != 0 && (checker.libraries & required) == 0 { return; }
     if checker.strict_null_checks {
         let base = optional_chain_receiver(expressions, callee.left);
         if base >= 0 && expressions[base].kind == ExpressionKind.Leaf &&
@@ -27721,6 +27723,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     if expression.kind == ExpressionKind.Property {
         if report { check_class_property(checker, source, path, expressions, owner, expression, receiver_annotation); }
+        if report { check_library_member(checker, source, path, owner, expression.left, token); }
         let receiver .= expressions[expression.left];
         if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "import") {
             if report && !spells(source, token, "meta") {
