@@ -636,8 +636,16 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
             if inherited.present { return inherited; }
         }
         let heritage = get(checker.class_heritage, view.owner);
-        if heritage == null || heritage.base < 0 || checker.all_declarations[heritage.base].generic_count > 0 { return member; }
-        let base = bind_declared_type(checker, view, heritage.base, Span { start: 0, end: 0 });
+        if heritage == null || heritage.base < 0 { return member; }
+        // The extends arguments live in the derived class's file and can
+        // reference parameters already bound by a more derived class.
+        var arguments = Span { start: 0, end: 0 };
+        let init = checker.all_declarations[view.owner].initializer;
+        if init >= 0 && checker.all_declarations[heritage.base].generic_count > 0 {
+            let target .= checker.all_expressions[checker.parsed_files[view.file].expressions.start + init];
+            arguments = Span { start: target.type_start, end: target.type_end };
+        }
+        let base = bind_declared_type(checker, view, heritage.base, arguments);
         return declared_member(checker, base, name, arity, remaining - 1, key);
     }
     if view.syntax.start >= view.syntax.end { return DeclaredMember {}; }

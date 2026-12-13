@@ -832,6 +832,8 @@ struct LocalState {
     file_variable: bool = false,
     merged_module: i32 = -1,
     immediate_write: i64 = -1,
+    last_immediate_write: i64 = -1,
+    deferred_write: bool = false,
     merged_variable: i32 = -1,
     next_variable: i32 = -1,
     merged_parameter: i32 = -1,
@@ -7965,6 +7967,15 @@ recursive fn promise_callback_receiver(checker: Checker&, source: const u8[:], d
                                        initializer_limit: i64 = 9223372036854775807) -> bool, u8 {
     if (checker.libraries & LIB_PROMISE) == 0 { return false, TYPE_UNKNOWN; }
     let expression .= expressions[ungroup(expressions, index)];
+    if expression.kind == ExpressionKind.NonNullAssertion {
+        return promise_callback_receiver(checker, source, declarations, expressions, owner, expression.left, initializer_limit);
+    }
+    if expression.kind == ExpressionKind.Binary && logical_operator(source, expression.token) == LogicalOperator.Coalesce {
+        let left, a = promise_callback_receiver(checker, source, declarations, expressions, owner, expression.left, initializer_limit);
+        if !left { return false, TYPE_UNKNOWN; }
+        let right, b = promise_callback_receiver(checker, source, declarations, expressions, owner, expression.right, initializer_limit);
+        return right, union_types(a, b);
+    }
     if (checker.libraries & LIB_PROMISE_RESOLVERS) != 0 && expression.kind == ExpressionKind.Property &&
        spells(source, expression.token, "promise") {
         var receiver = ungroup(expressions, expression.left);
@@ -8103,6 +8114,26 @@ recursive fn promise_callback_receiver(checker: Checker&, source: const u8[:], d
     if first < last {
         let result = promise_annotation(checker, source, declarations, first, last);
         if result.known { return true, result.types; }
+        // Nullish access is diagnosed on the receiver. The callback still
+        // gets the fulfilled type of every viable Promise constituent.
+        if checker.type_members[first].end < last &&
+           !(expression.kind == ExpressionKind.Leaf && unchanged_nullish_initializer(checker, source, ungroup(expressions, index))) {
+            var next = first;
+            var known = false;
+            var types = TYPE_UNKNOWN;
+            while next < last {
+                let part .= checker.type_members[next];
+                if part.end <= next || part.end > last || part.intersection { break; }
+                if !nullish_type_member(checker, source, next, part.end) {
+                    let value = promise_annotation(checker, source, declarations, next, part.end);
+                    if !value.known { break; }
+                    types = if known { union_types(types, value.types) } else { value.types };
+                    known = true;
+                }
+                next = part.end;
+            }
+            if known && next == last { return true, types; }
+        }
     }
     // Method returns and properties can refer to type parameters bound by
     // the receiver, including declarations from another source file.
@@ -11968,9 +11999,11 @@ recursive fn record_guard_binding_write(checker: Checker&, source: const u8[:], 
             insert(checker.guard_binding_writes, checker.locals[local].name.start, true);
             let scope = checker.local_states[local].function_expression;
             let first = checker.local_states[local].immediate_write;
-            if (first < 0 || first > target.token.start) && runs_in_current_flow(checker, scope) {
-                checker.local_states[local].immediate_write = target.token.start;
-            }
+            if runs_in_current_flow(checker, scope) {
+                if first < 0 || first > target.token.start { checker.local_states[local].immediate_write = target.token.start; }
+                let last = checker.local_states[local].last_immediate_write;
+                checker.local_states[local].last_immediate_write = max(last, target.token.start);
+            } else { checker.local_states[local].deferred_write = true; }
         } else if arrow < 0 {
             let parameter = find_parameter(checker, source, function, name);
             if parameter >= 0 { insert(checker.guard_binding_writes, checker.parameters[parameter].name.start, true); }
@@ -14184,7 +14217,10 @@ fn save_captured_arrow_facts(checker: Checker&, expression: i64, immediate: bool
         let arrow = slot - checker.module_flow_slots.end;
         let parameter = slot - checker.locals.len;
         let captured = immediate || (is_module_flow_slot(checker, slot) && !mutable_module_slot(checker, slot)) ||
-                       (slot < checker.locals.len && !checker.locals[slot].mutable) ||
+                       (slot < checker.locals.len && (!checker.locals[slot].mutable ||
+                        (!checker.locals[slot].function_scoped && !checker.local_states[slot].deferred_write &&
+                         !checker.expressions[expression].hoisted_function &&
+                         checker.local_states[slot].last_immediate_write < checker.expressions[expression].token.start))) ||
                        (parameter >= 0 && parameter < checker.parameters.len &&
                         !checker.expressions[expression].hoisted_function &&
                         !contains(checker.guard_binding_writes, checker.parameters[parameter].name.start)) ||
@@ -14622,6 +14658,13 @@ fn flow_baseline(checker: Checker&, source: const u8[:],
         return infer_value(checker, source, declarations, expressions, target);
     }
     if slot >= checker.locals.len { return checker.parameter_types[slot - checker.locals.len]; }
+    // A closure may observe writes made after its creation, including writes
+    // made by another closure. The initializer only narrows the enclosing flow.
+    let local .= checker.locals[slot];
+    let state .= checker.local_states[slot];
+    if local.mutable && local.type_start < local.type_end &&
+       (state.deferred_write || state.last_immediate_write >= 0) &&
+       !runs_in_current_flow(checker, state.function_expression) { return state.annotation; }
     return infer_local(checker, source, declarations, expressions, owner, slot);
 }
 
@@ -24868,12 +24911,13 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
     return resolve_annotation(checker, source, declarations, checker.type_members, incoming.start, incoming.end);
 }
 
-// Primitive masks alone cannot represent an array or symbol constituent.
+// Primitive masks alone cannot represent an iterable object or symbol constituent.
 // Retain those branches in the diagnostic and account for guards on the binding.
 struct IteratorUnion {
     primitives: u8 = TYPE_UNKNOWN,
     symbol: bool = false,
     array: i64 = -1,
+    collection: i64 = -1,
     nullish: u8 = TYPE_UNKNOWN,
 }
 
@@ -24888,6 +24932,7 @@ fn iterator_union(checker: Checker&, source: const u8[:], owner: i64, target: i6
     var primitives = TYPE_UNKNOWN;
     var symbol = false;
     var array = -1;
+    var collection = -1;
     var next = start;
     while next < end {
         let part .= checker.type_members[next];
@@ -24898,8 +24943,17 @@ fn iterator_union(checker: Checker&, source: const u8[:], owner: i64, target: i6
             else if types == TYPE_UNKNOWN { return IteratorUnion {}; }
             else { primitives |= types; }
         } else {
-            if array >= 0 || !assignment_array_type(checker, source, next, part.end).array { return IteratorUnion {}; }
-            array = next;
+            if array >= 0 || collection >= 0 { return IteratorUnion {}; }
+            if assignment_array_type(checker, source, next, part.end).array { array = next; }
+            else {
+                let kind = standard_collection_annotation(checker, source, Span { start: next, end: part.end }).kind;
+                if kind != CollectionKind.Map && kind != CollectionKind.Set &&
+                   !(part.kind == TypeSyntaxKind.Generic && !part.keyof && part.base_end == part.end &&
+                     spells(source, part.token, "Iterable") && unshadowed_standard_type(checker, source, part.token)) {
+                    return IteratorUnion {};
+                }
+                collection = next;
+            }
         }
         next = part.end;
     }
@@ -24909,7 +24963,7 @@ fn iterator_union(checker: Checker&, source: const u8[:], owner: i64, target: i6
     primitives &= ~(TYPE_NULLISH | TYPE_NEVER);
     if ((primitives & ~TYPE_STRING) == 0 && !symbol && nullish == 0) ||
        (fact.value >= 0 && ((primitives & ~TYPE_STRING) != 0 || symbol)) { return IteratorUnion {}; }
-    return IteratorUnion { primitives: primitives, symbol: symbol, array: array, nullish: nullish };
+    return IteratorUnion { primitives: primitives, symbol: symbol, array: array, collection: collection, nullish: nullish };
 }
 
 fn append_iterator_union(checker: Checker&, source: const u8[:], value: IteratorUnion, display: Diagnostics&) {
@@ -24926,6 +24980,15 @@ fn append_iterator_union(checker: Checker&, source: const u8[:], value: Iterator
         if display.text.len > 0 { display.text.append(" | "); }
         let member = assignment_array_type(checker, source, array, checker.type_members[array].end);
         append_assignment_array(checker, source, display, member);
+    }
+    if value.collection >= 0 {
+        let part .= checker.type_members[value.collection];
+        if display.text.len > 0 { display.text.append(" | "); }
+        append_token(source, part.token, display.text);
+        if !append_jsx_type_arguments(checker, source, checker.declarations, value.collection + 1, part.end, display, 8) {
+            display.text.clear();
+            return;
+        }
     }
     if nullish != 0 {
         if display.text.len > 0 { display.text.append(" | "); }
@@ -29874,6 +29937,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             check_type_names(checker, source, path, method.type_start, method.type_end);
         } else if report && method.method_body >= 0 && (checker.track_reads || method.generator || checker.const_method == method.method_body ||
            checker.no_implicit_returns || checker.report_unreachable || checker.report_unused_labels || checker.no_fallthrough_cases ||
+           inferred_literal_method(checker, owner, index, method) ||
            contextual_signature_start(checker, source, context.start, context.end) >= 0 ||
            contextual_types.declared_callback || (contextual_types.overload_context && imported_context.start >= 0)) {
             check_method_function(checker, source, path, declarations, expressions, owner, method, -1,
@@ -29893,15 +29957,17 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_type_names(checker, source, path, parameter.type_start, parameter.type_end);
             }
             check_type_names(checker, source, path, method.type_start, method.type_end);
-            // Retain the resolved value for a subsequent .then call even
-            // when this method has no contextual signature.
-            if method.async_function && !method.generator && method.type_start == method.type_end && body.body >= 0 {
+            // Even when the parameter context is unresolved, check the body
+            // and keep its inferred return type for subsequent calls.
+            if body.body >= 0 {
                 let checkpoint = checker.flow_changes.len;
                 prepare_statement(checker, source, declarations[owner], expressions, body.body, true);
                 restore_flow(checker, checkpoint);
-                let flow = check_statement(checker, source, path, declarations, expressions, owner, body.body, false);
+                let flow = check_statement(checker, source, path, declarations, expressions, owner, body.body, true);
                 restore_flow(checker, checkpoint);
-                checker.arrow_return_types[method.method_body] = ArrowReturnType { checked: true, types: inferred_arrow_return(flow) };
+                if method.type_start == method.type_end {
+                    checker.arrow_return_types[method.method_body] = ArrowReturnType { checked: true, types: inferred_arrow_return(flow) };
+                }
             }
             checker.arrow_scopes.pop();
         }
@@ -35049,6 +35115,36 @@ recursive fn check_static_block(checker: Checker&, source: const u8[:], path: co
     check_statement(checker, source, path, declarations, expressions, owner, member.body, true);
     checker.static_block_depth = previous_depth;
     checker.static_local_class = previous_class;
+}
+
+fn literal_declares_method(expressions: const Expression[:], init: i64, method: i64) -> bool {
+    if init < 0 { return false; }
+    let literal .= expressions[ungroup(expressions, init)];
+    if literal.kind != ExpressionKind.Object { return false; }
+    var field = literal.left;
+    while field >= 0 {
+        if expressions[field].left == method { return true; }
+        field = expressions[field].right;
+    }
+    return false;
+}
+
+// A plain variable initializer has no contextual type for its methods.
+// Arguments and return values can acquire a signature from their use site.
+fn inferred_literal_method(checker: Checker&, owner: i64, index: i64, method: const Declaration&) -> bool {
+    var needs_context = false;
+    for &parameter in checker.parameters[method.parameter_start..method.parameter_end] {
+        if parameter.type_start == parameter.type_end && parameter.default_value < 0 { needs_context = true; break; }
+    }
+    if !needs_context { return true; }
+    if method.accessor == 's' || owner < 0 { return false; }
+    let declaration .= checker.declarations[owner];
+    if declaration.type_start == declaration.type_end &&
+       literal_declares_method(checker.expressions, declaration.initializer, index) { return true; }
+    for &local in checker.locals[declaration.local_start..declaration.local_end] {
+        if local.type_start == local.type_end && literal_declares_method(checker.expressions, local.initializer, index) { return true; }
+    }
+    return false;
 }
 
 recursive fn check_method_function(checker: Checker&, source: const u8[:], path: const u8[:],

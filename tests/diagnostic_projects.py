@@ -13,6 +13,71 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inherited_callback_parameters": strict_project(
+        """\
+declare class Parent<T = number> {
+    walk(callback: (value: T) => void): void;
+}
+declare class Intermediate<V> extends Parent<V> {}
+declare class Child extends Intermediate<string> {}
+declare class Defaulted extends Parent {}
+const child = new Child();
+child.walk(text => text.toUpperCase());
+child.walk(text => text.toFixed());
+function create() {
+    const root = new Defaulted();
+    return { run() { root.walk(value => value.toUpperCase()); } };
+}
+"""
+    ),
+    "nullable_promise_callbacks": strict_project(
+        """\
+function load(value: Promise<number> | null) {
+    value?.then(n => n.toUpperCase());
+    value!.then(n => n.toFixed());
+    value.then(n => n.toUpperCase());
+    (value ?? Promise.resolve(0)).then(n => n.toFixed());
+}
+function either(value: Promise<number> | Promise<string>) {
+    value.then(result => result.toFixed());
+}
+"""
+    ),
+    "captured_method_flow": strict_project(
+        """\
+function create() {
+    let values: string[] | null = null;
+    let scores: Map<string, number> | null = null;
+    let current: string | null = null;
+    let finalValue: string | null = null;
+    finalValue = "ready";
+    return {
+        update() { values = []; current = "ready"; scores = new Map(); },
+        read() {
+            if (values !== null) { for (const value of values) {} }
+            if (scores !== null) { for (const item of scores) {} }
+            for (const item of scores) {}
+            const copy = [...scores];
+            const invalid: string = current;
+            const valid: string = finalValue;
+        }
+    };
+}
+"""
+    ),
+    "object_method_bodies": strict_project(
+        """\
+const implementations = {
+    read() { return missing; },
+    get text() { return unknownText; },
+    async load() { return missingValue; },
+    set count(value: number) { let text: string = value; },
+    invalid() { const n: number = "wrong"; },
+    echo(value) { return value; },
+};
+const contextual: { read(n: number): number } = { read(n) { return n; } };
+"""
+    ),
     "const_object_writes": strict_project(
         """\
 let config = {
