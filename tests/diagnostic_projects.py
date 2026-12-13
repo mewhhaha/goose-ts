@@ -4676,6 +4676,38 @@ const handlers: Methods = {
 """,
         },
     ),
+    "wrapped_iterable_callback": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Task<A> { [Symbol.iterator](): Generator<never, A, unknown> }
+type Body = { <A, Args extends any[]>(fn: (...args: Args) => Generator<never, A, unknown> | Task<A>): (...args: Args) => Task<A> };
+export declare const trace: Body & { (name: string): Body };
+export declare const collect: {
+    <T>(fn: () => Task<T>, options?: { skip?: boolean }): () => Task<T[]>;
+    <A, B>(items: Iterable<A>, fn: (x: A, i: number) => Task<B>, options?: { skip?: boolean }): Task<B[]>;
+};
+""",
+            "main.ts": """\
+import * as Api from "./api";
+const rows = new Map<string, number[]>();
+Api.collect(rows, Api.trace("each")(function* ([key, values]) {
+    const bad: number = key;
+    values.map(v => { const wrong: string = v; });
+    return key;
+}), { skip: false });
+Api.collect([1, 2], Api.trace(function* (item, index) {
+    const bad: string = item;
+    const wrong: boolean = index;
+    return item;
+}));
+declare const unrelated: (fn: any) => (x: number) => Api.Task<number>;
+Api.collect([1], unrelated(function* (item) { return item; }));
+""",
+        },
+    ),
     "service_factory_callback_result": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

@@ -18903,7 +18903,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         pipeline_input: const PipelineInput& = EMPTY_PIPELINE_INPUT,
                         forwarded_annotation: Span = Span { start: 0, end: 0 },
                         forwarded_callback: Span = Span { start: -1, end: -1 },
-                        expected_result: Span = Span { start: 0, end: 0 }) -> u8 {
+                        expected_result: Span = Span { start: 0, end: 0 },
+                        forwarded_array: const ArrayCallbackContext& = EMPTY_ARRAY_CALLBACK_CONTEXT) -> u8 {
     var callee_index = call.left;
     var callee .= expressions[callee_index];
     while callee.kind == ExpressionKind.Group || callee.kind == ExpressionKind.NonNullAssertion {
@@ -20004,7 +20005,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         if report && (index == 1 || index == 2) && imported_origin >= 0 && checker.container_callbacks.count > 0 &&
            !call.construct && !call.spread_arguments && call.alternate >= 2 &&
-           expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
+           (expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow ||
+            (expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Call &&
+             forwards_contextual_callback(checker, source, expressions, owner, expressions[ungroup(expressions, argument.left)]))) {
             let selected = if overload >= 0 { overload } else { context_overload };
             let key = if selected >= 0 { -1 - selected } else { imported_origin };
             let projection = get(checker.container_callbacks, key);
@@ -20022,7 +20025,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 set_container_parameter(checker, source, imported_context.start + 1, right);
             } else if projection != null && projection.second_generic < 0 && index == 1 {
                 array_context = container_callback_context(checker, source, declarations, expressions, owner, call, projection);
-            } else if index == 1 && overload == -2 && context_overload >= 0 {
+            } else if index == 1 && overload == -2 {
                 let context = overloaded_iterable_callback(checker, source, declarations, expressions, owner,
                                                             call, imported_origin);
                 if context.parameters > 0 { array_context = context; }
@@ -20062,6 +20065,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             }
         }
+        if index == 0 && forwarded_array.parameters > 0 { array_context = forwarded_array; }
         if index == 0 && !(callee.kind == ExpressionKind.Arrow && callee.generator) &&
            (forwarded_annotation.start < forwarded_annotation.end || forwarded_callback.start >= 0) {
             context = forwarded_annotation;
@@ -27233,6 +27237,13 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
     if expression.kind == ExpressionKind.Call {
         if report && context.start < context.end && checker.result_factories.count > 0 {
             expect_result_annotation(checker, source, owner, expression, context);
+        }
+        if report && array_context.parameters > 0 &&
+           forwards_contextual_callback(checker, source, expressions, owner, expression) {
+            // Preserve iterable element and entry-pair types through a wrapper
+            // whose output callable forwards the input parameter tuple.
+            return check_call(checker, source, path, declarations, expressions, owner, expression, report, false,
+                              EMPTY_PIPELINE_INPUT, context, imported_context, Span { start: 0, end: 0 }, array_context);
         }
         if report && (context.start < context.end || imported_context.start >= 0) &&
            (expressions[ungroup(expressions, expression.left)].generator ||
