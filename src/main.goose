@@ -34167,12 +34167,13 @@ fn numeric_index_property(source: const u8[:], token: Token) -> bool {
 
 // Compare members introduced on different branches of an interface's
 // heritage. Pairs from a single branch are checked at their common base.
-struct IndexBase { declaration: i64, branch: i64, reference: i64 = -1 }
+struct IndexBase { declaration: i64, branch: i64, reference: i64 = -1, view: TypeView }
 
 struct InheritedProperty {
     index: i64,
     branch: i64,
     reference: i64 = -1,
+    view: TypeView = TypeView { syntax: Span { start: 0, end: 0 }, owner: -1 },
     overloaded: bool = false,
     class_field: bool = false,
 }
@@ -34188,7 +34189,16 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
         }
     }
     var bases: IndexBase[>..<] = [];
-    bases.push(IndexBase { declaration: owner, branch: -1 });
+    var comparison = IdentityComparison {};
+    var parameter = checker.declarations[owner].generic_start;
+    for ordinal in checker.declarations[owner].generic_count {
+        let node .= members[parameter];
+        let value = TypeView { syntax: Span { start: parameter, end: node.end }, owner: owner, generic: ordinal as i32 };
+        comparison.bindings.push(TypeViewBinding { name: node.token, value: value });
+        parameter = node.end;
+    }
+    let initial = TypeView { syntax: root, bindings: Span { start: 0, end: comparison.bindings.len }, owner: owner };
+    bases.push(IndexBase { declaration: owner, branch: -1, view: initial });
     var signatures: i64[2] = [-1, -1];
     var branches: i64[2] = [-1, -1];
     var properties = HashTable<const u8[:], InheritedProperty> {};
@@ -34206,13 +34216,13 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
                 let name = object_member_name(source, part.name);
                 if name.len == 0 || name[0] == '#' || name == "constructor" { continue; }
                 let property = InheritedProperty { index: field, branch: current.branch,
-                                                   reference: current.reference, class_field: true };
+                                                   reference: current.reference, view: current.view, class_field: true };
                 let previous = get(properties, name);
                 if previous == null {
                     insert(properties, name, property);
                 } else if previous.reference != current.reference &&
                           (previous.branch >= 0 || !contains(reported, current.reference)) &&
-                          compare_base_members(checker, source, path, owner, name, previous, property) {
+                          compare_base_members(checker, source, path, owner, name, previous, property, comparison) {
                     insert(reported, current.reference, true);
                 }
             }
@@ -34235,22 +34245,23 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
                 }
             }
             if base >= 0 && (checker.declarations[base].interface_type || checker.declarations[base].class_declaration) {
-                var seen = false;
-                for prior in bases { if prior.declaration == base { seen = true; break; } }
-                if !seen || (current.branch < 0 && base != owner && members[index].arguments > 0) {
+                let reference = if current.branch < 0 { index } else { current.reference };
+                var seen = base == owner;
+                for prior in bases {
+                    if prior.declaration == base && prior.reference == reference { seen = true; break; }
+                }
+                if !seen {
                     let branch = if current.branch < 0 { base } else { current.branch };
-                    let reference = if current.branch < 0 { index } else { current.reference };
-                    let entry = IndexBase { declaration: base, branch: branch, reference: reference };
+                    let view = bind_type_view(checker, type_view_slice(current.view, index, next), base, comparison.bindings);
+                    let entry = IndexBase { declaration: base, branch: branch, reference: reference, view: view };
                     var at = bases.len;
                     bases.push(entry);
-                    // Merging stores the newest declaration first. Report bases in source order.
-                    if current.branch < 0 && merged >= 0 {
-                        while at > 1 && members[bases[at - 1].reference].token.start > members[index].token.start {
-                            bases[at] = bases[at - 1];
-                            at -= 1;
-                        }
-                        bases[at] = entry;
+                    // Finish one direct base's ancestors before moving to the next base.
+                    while at > pending && members[bases[at - 1].reference].token.start > members[reference].token.start {
+                        bases[at] = bases[at - 1];
+                        at -= 1;
                     }
+                    bases[at] = entry;
                 }
             }
             index = next;
@@ -34259,19 +34270,25 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
             let item .= members[index];
             let compare = simple && current.branch >= 0 && checker.declarations[current.branch].generic_count == 0 &&
                           !contains(reported, current.reference);
-            if item.kind == TypeSyntaxKind.ObjectProperty {
-                let name = object_member_name(source, item.token);
+            if item.kind == TypeSyntaxKind.ObjectProperty || item.kind == TypeSyntaxKind.ComputedProperty {
+                var name = object_member_name(source, item.token);
+                if item.kind == TypeSyntaxKind.ComputedProperty {
+                    var close = scan(source, item.token.end);
+                    while spells(source, close, ".") { close = scan(source, scan(source, close.end).end); }
+                    if !spells(source, close, "]") { index = item.end; continue; }
+                    name = source[item.token.start - item.arguments..close.end];
+                }
                 let previous = get(properties, name);
-                let property = InheritedProperty { index: index, branch: current.branch, reference: current.reference };
+                let property = InheritedProperty { index: index, branch: current.branch, reference: current.reference, view: current.view };
                 if previous == null {
                     insert(properties, name, property);
                 } else if previous.branch < 0 && current.branch < 0 {
-                    insert(properties, name, InheritedProperty { index: index, branch: -1, overloaded: true });
+                    insert(properties, name, InheritedProperty { index: index, branch: -1, view: current.view, overloaded: true });
                 } else if previous.branch >= 0 && previous.reference != current.reference {
-                    compare_base_members(checker, source, path, owner, name, previous, property);
-                } else if previous.branch < 0 && current.branch >= 0 && current.branch == current.declaration &&
-                          checker.declarations[current.branch].generic_count > 0 && !contains(reported, current.reference) &&
-                          compare_base_members(checker, source, path, owner, name, previous, property) {
+                    compare_base_members(checker, source, path, owner, name, previous, property, comparison);
+                } else if previous.branch < 0 && current.branch >= 0 &&
+                          checker.declarations[current.declaration].generic_count > 0 && !contains(reported, current.reference) &&
+                          compare_base_members(checker, source, path, owner, name, previous, property, comparison) {
                     insert(reported, current.reference, true);
                 } else if previous.branch < 0 && compare &&
                           check_inherited_property(checker, source, path, owner, current.branch, previous, index, "") {

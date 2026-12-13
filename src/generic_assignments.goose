@@ -1099,13 +1099,8 @@ fn heritage_reference(checker: Checker&, owner: i64, reference: i64) -> TypeView
     return TypeView { syntax: Span { start: reference, end: checker.type_members[reference].end }, owner: owner };
 }
 
-fn inherited_view(checker: Checker&, source: const u8[:], owner: i64, property: InheritedProperty,
-                  comparison: IdentityComparison&) -> TypeView, u8, bool {
-    var view = TypeView { syntax: Span { start: 0, end: 0 }, owner: owner };
-    if property.branch >= 0 {
-        let reference = heritage_reference(checker, owner, property.reference);
-        view = bind_type_view(checker, reference, property.branch, comparison.bindings);
-    }
+fn inherited_view(checker: Checker&, source: const u8[:], property: InheritedProperty) -> TypeView, u8, bool {
+    var view = property.view;
     if property.class_field {
         let field .= checker.declarations[property.index];
         let visibility, _ = member_modifiers(source, field.statement_start, field.name.start);
@@ -1121,12 +1116,14 @@ fn inherited_view(checker: Checker&, source: const u8[:], owner: i64, property: 
 // that introduced a private or protected member. An explicit override only
 // needs to be assignable to each inherited property.
 fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                        name: const u8[:], previous: InheritedProperty, property: InheritedProperty) -> bool {
-    var comparison = IdentityComparison {};
-    let left, access, optional = inherited_view(checker, source, owner, previous, comparison);
-    let right, visibility, accepts_optional = inherited_view(checker, source, owner, property, comparison);
+                        name: const u8[:], previous: InheritedProperty, property: InheritedProperty,
+                        comparison: IdentityComparison&) -> bool {
+    comparison.remaining = 256;
+    let left, access, optional = inherited_view(checker, source, previous);
+    let right, visibility, accepts_optional = inherited_view(checker, source, property);
     var from = TYPE_UNKNOWN;
     var to = TYPE_UNKNOWN;
+    var parameter_target = -1;
     if previous.branch >= 0 {
         let hidden = (visibility != 0 || access != 0) && (!previous.class_field || !property.class_field ||
                       previous.index != property.index);
@@ -1135,14 +1132,25 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
             let b = resolve_type_view(checker, source, right, comparison.bindings);
             from = ambient_primitive_type(source, checker.type_members, a.syntax.start, a.syntax.end);
             to = ambient_primitive_type(source, checker.type_members, b.syntax.start, b.syntax.end);
-            if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN || from == to { return false; }
+            if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN { return false; }
+            if from == to {
+                if a.syntax.end != a.syntax.start + 1 || b.syntax.end != b.syntax.start + 1 { return false; }
+                let x = checker.type_members[a.syntax.start].token;
+                let y = checker.type_members[b.syntax.start].token;
+                if (literal_type(source, x) == TYPE_UNKNOWN && literal_type(source, y) == TYPE_UNKNOWN) ||
+                   discriminant_literal_equal(source, x, y) { return false; }
+            }
         }
     } else if visibility == 0 {
         let a = resolve_type_view(checker, source, left, comparison.bindings);
         let b = resolve_type_view(checker, source, right, comparison.bindings);
         from = ambient_primitive_type(source, checker.type_members, a.syntax.start, a.syntax.end);
         to = ambient_primitive_type(source, checker.type_members, b.syntax.start, b.syntax.end);
-        if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN || assignable(from, to, checker.strict_null_checks) { return false; }
+        if from == TYPE_UNKNOWN || from == TYPE_NEVER { return false; }
+        if b.generic >= 0 && checker.type_members[b.syntax.start].base_end == b.syntax.start + 1 &&
+           (from & (from - 1)) == 0 {
+            parameter_target = b.syntax.start;
+        } else if to == TYPE_UNKNOWN || assignable(from, to, checker.strict_null_checks) { return false; }
     }
     let derived .= checker.declarations[owner];
     var label = Diagnostics {};
@@ -1189,13 +1197,22 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
         message.text.append("' are incompatible.\n    Type '");
         append_type(message, from);
         message.text.append("' is not assignable to type '");
+        if parameter_target >= 0 {
+            let token = checker.type_members[parameter_target].token;
+            append_token(source, token, message.text);
+            message.text.append("'.\n    ");
+            append_parameter_mismatch(message, primitive_name(from), source[token.start..token.end], "");
+            return true;
+        }
         append_type(message, to);
     } else {
         message.text.append("'.\n  Property '");
         message.text.append(name);
         if visibility == 1 {
             message.text.append("' is private in type '");
-            message.text.append(parent.text);
+            if property.view.owner != property.branch {
+                append_token(source, checker.declarations[property.view.owner].name, message.text);
+            } else { message.text.append(parent.text); }
             message.text.append("' but not in type '");
             message.text.append(label.text);
         } else {

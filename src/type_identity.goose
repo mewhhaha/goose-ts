@@ -72,6 +72,11 @@ recursive fn distinct_interfaces(checker: Checker&, source: const u8[:], left: T
     if !checker.declarations[a].interface_type || !checker.declarations[b].interface_type { return false; }
     let l = bind_type_view(checker, left, a, comparison.bindings);
     let r = bind_type_view(checker, right, b, comparison.bindings);
+    return distinct_fields(checker, source, l, r, comparison, depth);
+}
+
+recursive fn distinct_fields(checker: Checker&, source: const u8[:], l: TypeView, r: TypeView,
+                             comparison: IdentityComparison&, depth: i64) -> bool {
     var i = l.syntax.start;
     while i < l.syntax.end {
         let x .= checker.type_members[i];
@@ -115,6 +120,10 @@ recursive fn distinct_types(checker: Checker&, source: const u8[:], left: TypeVi
        x.keyof || y.keyof { return false; }
     if x.kind == TypeSyntaxKind.Function || x.kind == TypeSyntaxKind.GenericFunction {
         return distinct_signatures(checker, source, a, b, comparison, depth);
+    }
+    if x.kind == TypeSyntaxKind.Object && y.kind == TypeSyntaxKind.Object {
+        return distinct_fields(checker, source, type_view_slice(a, a.syntax.start + 1, x.end),
+                                type_view_slice(b, b.syntax.start + 1, y.end), comparison, depth);
     }
     if (x.kind != TypeSyntaxKind.Name && x.kind != TypeSyntaxKind.Generic) ||
        (y.kind != TypeSyntaxKind.Name && y.kind != TypeSyntaxKind.Generic) { return false; }

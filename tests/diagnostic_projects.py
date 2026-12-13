@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inherited_type_substitutions": strict_project("""\
+interface A<T> { value: T; }
+interface B<S> extends A<S> {}
+interface Compatible extends B<string>, A<string> {}
+interface Different extends B<string>, B<number> {}
+interface Generic<T, U> extends A<T>, B<U> {}
+interface Override extends B<string> { value: number }
+interface Invalid<T> extends A<T> { value: string }
+interface First { [Symbol.toStringTag](): { data: string } }
+interface Second { [Symbol.toStringTag](): { data: number } }
+interface Mixed extends First, Second {}
+"""),
     "inherited_member_visibility": strict_project("""\
 class Base<T> { private value!: T; }
 class Other { private value!: number; }
