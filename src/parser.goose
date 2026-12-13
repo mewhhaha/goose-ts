@@ -5030,7 +5030,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             member.generic_start = declaration.generic_start;
             member.generic_end = declaration.generic_end;
         }
-        if generator && declaration.local_class && member.body >= 0 {
+        if declaration.local_class && member.function_declaration && member.body >= 0 {
             member.method_body = method_function_expression(parser, member);
         }
         parser.class_members.push(member);

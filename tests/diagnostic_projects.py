@@ -13,6 +13,64 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nullable_result_member_write": strict_project("""\
+interface Mode { current: string; previous?: string; }
+declare function read(): Mode | undefined;
+function select() {
+  let id: string | undefined;
+  const result = read();
+  const events: Array<{ id: string }> = [];
+  if (result) {
+    id = result.current;
+    events.push({ id });
+    id = result.previous;
+    events.push({ id });
+  }
+}
+"""),
+    "local_class_constructor_callback_context": strict_project("""\
+const observers: Array<{ notify: (visible: boolean) => void }> = [];
+class Base {}
+const Observer = class Local extends Base {
+  constructor(public value: number) {
+    super();
+    observers.push({ notify: visible => { const check: string = visible; } });
+  }
+  self(other: Local) { return other; }
+  static child = class { parent() { return new Local(1); } };
+};
+"""),
+    "nested_class_receiver_scope": strict_project("""\
+class Outer {
+  static key = "name";
+  static inner = class Inner {
+    [this.key] = 1;
+    field = this.key;
+    method() { return this.key; }
+    arrow = () => this.field;
+  };
+  static another = class { field = super.key; };
+}
+"""),
+    "decorated_static_initializer_this": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"experimentalDecorators":true,"strict":true,"target":"ES2022"},"files":["main.ts"]}',
+            "main.ts": """\
+declare const decorate: any;
+@decorate
+class Example {
+  static value = 1;
+  static direct = this.value;
+  static arrow = () => this.value;
+  static regular = function() { return this.value; };
+  static method() { return this.value; }
+  static { this.value; }
+}
+""",
+        },
+    ),
     "nullable_object_assignment": strict_project("""\
 interface Thing { value: number; next?: Thing; }
 function use(input: Thing | null) {}
