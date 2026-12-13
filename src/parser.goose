@@ -2131,6 +2131,16 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         parser.class_static_block = previous_static_block;
         parser.new_target_allowed = previous_new_target;
         if body < 0 && !signature { return -1; }
+        if !signature {
+            var next = head;
+            while next >= 0 {
+                let parameter .= parser.expressions[next];
+                if parameter.binding >= 0 && parameter.optional && parameter.default_value < 0 {
+                    parser.grammar.push(GrammarIssue { start: parameter.parameter_start, code: 2463 });
+                }
+                next = parameter.right;
+            }
+        }
         left = add_expression(parser, Expression {
             kind: ExpressionKind.Arrow, token: first, left: if block_body { -1 } else { body },
             right: head, alternate: self_name, body: if block_body { body } else { -1 },
@@ -6234,8 +6244,15 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     let previous_yield = parser.yield_allowed;
     parser.await_allowed = declaration.async_function;
     parser.yield_allowed = declaration.generator;
-    if rest_comma >= 0 && !declaration.ambient {
-        parser.grammar.push(GrammarIssue { start: rest_comma, code: 1013 });
+    if !declaration.ambient {
+        if rest_comma >= 0 { parser.grammar.push(GrammarIssue { start: rest_comma, code: 1013 }); }
+        for parameter in parser.parameters[declaration.parameter_start..declaration.parameter_end] {
+            if parameter.binding >= 0 && parameter.optional && parameter.default_value < 0 {
+                let start = if parameter.rest { parameter.rest_start }
+                            else if parameter.property_start >= 0 { parameter.property_start } else { parameter.name.start };
+                parser.grammar.push(GrammarIssue { start: start, code: 2463 });
+            }
+        }
     }
     declaration.body = parse_function_body(parser, source, declaration.class_member && !object_method);
     if arrow_body && spells(source, parser.current, "}") { recover_syntax(parser, "TS1128: Declaration or statement expected."); }

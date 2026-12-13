@@ -15202,6 +15202,31 @@ function read(flag: boolean): number {
                        'const wrong: string = Count;\n',
         },
     ),
+    "optional_binding_pattern_implementation_parameters": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2022","noEmit":true,"strict":true},"files":["input.ts"]}',
+            "input.ts": (
+                'function declared([x]?: [number], {y}?: {y: boolean}) {}\n'
+                'function nested() { function inner([x]?: [number]) {} }\n'
+                'const arrow = ([x]?: [number]) => x;\n'
+                'const expression = function ({x}?: {x: number}) {};\n'
+                'const object = { method([x]?: [number]) {} };\n'
+                'class C { constructor([x]?: [number]) {} method({x}?: {x: number}) {} }\n'
+                'function required([x]?: [number], later: string) {}\n'
+                'function initialized([x]?: [number] = [1]) {}\n'
+                'function untyped([x]?) {}\n'
+                'declare function ambient([x]?: [number]): void;\n'
+                'function overloaded([x]?: [number]): void;\n'
+                'function overloaded([x]: [number] = [1]) {}\n'
+                'interface Shape { method([x]?: [number]): void }\n'
+                'type Handler = ([x]?: [number]) => void;\n'
+                'const valid = ([x]: [number] = [1], y?: number) => x;\n'
+            ),
+        },
+    ),
     "duplicate_active_statement_labels": (
         ["-p", "tsconfig.json"],
         "dist",

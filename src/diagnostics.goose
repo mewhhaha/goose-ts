@@ -635,6 +635,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1186 => { message.text.append("TS1186: A rest element cannot have an initializer.\n"); },
         2370 => { message.text.append("TS2370: A rest parameter must be of an array type.\n"); },
         2462 => { message.text.append("TS2462: A rest element must be last in a destructuring pattern.\n"); },
+        2463 => { message.text.append("TS2463: A binding pattern parameter cannot be optional in an implementation signature.\n"); },
         2566 => { message.text.append("TS2566: A rest element cannot have a property name.\n"); },
         5085 => { message.text.append("TS5085: A tuple member cannot be both optional and rest.\n"); },
         5086 => { message.text.append("TS5086: A labeled tuple element is declared as optional with a question mark after the name and before the colon, rather than after the type.\n"); },
