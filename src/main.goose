@@ -1,6 +1,7 @@
 import json;
 import os;
 import diagnostics;
+import regexp;
 import dynamic_imports;
 import comparisons;
 import index_keys;
@@ -1699,6 +1700,7 @@ root struct Checker {
     typescript: bool = false,
     define_class_fields: bool = true,
     native_class_fields: bool = true,
+    target_year: i64 = 2025,
     strict_property_initialization: bool = true,
     unknown_catch: bool = true,
     strict_null_checks: bool = true,
@@ -28634,7 +28636,10 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                                    shorthand: bool = false, asserted: bool = false) -> u8 {
     let expression .= expressions[index];
     let token = expression.token;
-    if token.kind == TokenKind.RegExp { return TYPE_UNKNOWN; }
+    if token.kind == TokenKind.RegExp {
+        if report { check_regexp_literal(checker, source, path, token); }
+        return TYPE_UNKNOWN;
+    }
     if report { check_strict_identifier(checker, source, path, owner, token); }
     if spells(source, token, "this") {
         if report && before_super(checker, source, owner, index) { grammar_error_at(checker, source, path, token.start, 17009); }
@@ -57789,6 +57794,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         typescript: program.typescript,
         define_class_fields: program.define_class_fields,
         native_class_fields: program.define_class_fields && (program.target_year < 0 || program.target_year >= 2022),
+        target_year: if program.target_year < 0 { 2025 } else { program.target_year },
         strict_property_initialization: program.strict_property_initialization,
         unknown_catch: program.unknown_catch,
         strict_null_checks: program.strict_null_checks,

@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "regexp_flags_and_escape_diagnostics": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": r"""
+const valid = [/[[]/u, /\\u{123}/, /\u{10ffff}/gu, /\x41\u0042/];
+const flags = [/x/mmggqqa, /x/dyus, /x/vu, /x/𝘨𝘮𝘶];
+const groups = [/(?i:yes)/, /(?<test>x)\k<test>/, /(?𝘴𝘪-𝘮:test)/];
+const escapes = [/\u{110000}\u{}\u{zz}\u{0aZ}\xzz\u3g/gu, /\u{123}/];
+const classes = [/[[]/, /[[]/v];
+""",
+        },
+    ),
     "unchecked_side_effect_imports_disabled": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
