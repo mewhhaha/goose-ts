@@ -63,6 +63,7 @@ fn type_only_name(checker: Checker&, source: const u8[:], owner: i64, name: cons
 
 fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                    name: const u8[:], type_name: bool, shorthand: bool = false) {
+    if resolve_namespace_import(checker, source, path, owner, name) { return; }
     if !type_name && type_only_name(checker, source, owner, name) {
         if name == "Promise" || name == "Symbol" || name == "Map" || name == "Set" ||
            name == "WeakMap" || name == "WeakSet" {

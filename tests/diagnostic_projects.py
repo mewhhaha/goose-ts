@@ -13,6 +13,49 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "invalid_namespace_imports_and_dependencies": strict_project(
+        """\
+declare module "ambient" {
+    import used = require("./used");
+    import Hidden = require("./unused");
+    export interface Container<Hidden> { item: Hidden }
+    export interface Data { entry: used.Entry; }
+    export * from "./other";
+}
+namespace Scope {
+    import { A } from "unused";
+    import { B } from "missing";
+    export type T = B;
+    export type U = B;
+    export interface Data { A: string; }
+}
+"""
+    ),
+    "ambient_module_paths_and_namespace_exports": strict_project(
+        """\
+declare module "./relative" {}
+declare module "..\\\\windows" {}
+declare module "b:/root" {}
+declare module "b:bare" {}
+declare module "pkg" { export const a: number }
+namespace Local { const a = 0; export { a }; }
+declare namespace Ambient { const a: number; export { a }; }
+declare namespace Invalid { export { a } from "pkg"; }
+"""
+    ),
+    "namespace_values_in_type_positions": strict_project(
+        """\
+namespace N {
+    export function make<T>(x: T) { return x; }
+    export namespace make { export const id = 1 }
+    export namespace nested { export let n: number; }
+}
+let fn: N.make;
+let count: N.nested.n;
+let ns: N.nested;
+let valid: typeof N.make;
+"""
+    ),
     "namespace_runtime_receivers": strict_project(
         """\
 namespace Types { export interface Factory { (): void } }

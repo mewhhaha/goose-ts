@@ -56,6 +56,7 @@ struct Declaration {
     export_assignment: bool = false,
     namespace_global_export: bool = false,
     reexport: bool = false,
+    invalid_module_name: bool = false,
     star_export: bool = false,
     statement_start: i64 = 0,
     type_only_reference: bool = false,
@@ -6510,7 +6511,7 @@ fn parse_ambient_import_equals(parser: Parser&, source: const u8[:], binding: To
     let index = parser.type_members.len;
     parser.type_members.push(TypeSyntax {
         kind: TypeSyntaxKind.AmbientImportEquals, token: binding, base_end: index + 2, end: index + 2,
-        arguments: if type_only { 1 } else { 0 }, ambient_exported: exported,
+        arguments: if type_only { 1 } else { 0 }, ambient_exported: exported, argument_end: statement,
     });
     parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.ImportSpecifier, token: module });
     return true;
@@ -7097,6 +7098,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             if declaration.name.kind != TokenKind.String {
                 if declaration.name.kind != TokenKind.Identifier && declaration.name.kind != TokenKind.Number { return declaration, false; }
                 parser.grammar.push(GrammarIssue { start: declaration.name.start, code: 1141 });
+                declaration.invalid_module_name = true;
                 declaration.reexport = false;
                 declaration.star_export = false;
                 declaration.export_end = declaration.export_start;

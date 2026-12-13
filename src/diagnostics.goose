@@ -394,11 +394,14 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1038 => { message.text.append("TS1038: A 'declare' modifier cannot be used in an already ambient context.\n"); },
         1540 => { message.text.append("TS1540: A 'namespace' declaration should not be declared using the 'module' keyword. Please use the 'namespace' keyword instead.\n"); },
         2435 => { message.text.append("TS2435: Ambient modules cannot be nested in other modules or namespaces.\n"); },
+        2436 => { message.text.append("TS2436: Ambient module declaration cannot specify relative module name.\n"); },
+        2439 => { message.text.append("TS2439: Import or export declaration in an ambient module declaration cannot reference module through relative module name.\n"); },
         2668 => { message.text.append("TS2668: 'export' modifier cannot be applied to ambient modules and module augmentations since they are always visible.\n"); },
         2670 => { message.text.append("TS2670: Augmentations for the global scope should have 'declare' modifier unless they appear in already ambient context.\n"); },
         1079 => { message.text.append("TS1079: A 'declare' modifier cannot be used with an import declaration.\n"); },
         1120 => { message.text.append("TS1120: An export assignment cannot have modifiers.\n"); },
         1193 => { message.text.append("TS1193: An export declaration cannot have modifiers.\n"); },
+        1194 => { message.text.append("TS1194: Export declarations are not permitted in a namespace.\n"); },
         1211 => { message.text.append("TS1211: A class declaration without the 'default' modifier must have a name.\n"); },
         1324 => { message.text.append("TS1324: Dynamic imports only support a second argument when the '--module' option is set to 'esnext', 'node16', 'node18', 'node20', 'nodenext', or 'preserve'.\n"); },
         1325 => { message.text.append("TS1325: Argument of dynamic import cannot be spread element.\n"); },
@@ -471,6 +474,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1099 => { message.text.append("TS1099: Type argument list cannot be empty.\n"); },
         1141 => { message.text.append("TS1141: String literal expected.\n"); },
         1142 => { message.text.append("TS1142: Line break not permitted here.\n"); },
+        1147 => { message.text.append("TS1147: Import declarations in a namespace cannot reference a module.\n"); },
         1169, 1170 => {
             message.text.append(if issue.code == 1169 { "TS1169: A computed property name in an interface" }
                                 else { "TS1170: A computed property name in a type literal" });
