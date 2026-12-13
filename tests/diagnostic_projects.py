@@ -3311,6 +3311,14 @@ const ops = {
     visit: input => { const shadowed: string = input; },
 } satisfies Operations<string>;
 """),
+    "generic_structural_returns": strict_project("""\
+interface NodeRef<T> { next: T }
+function callable<T extends (p: string) => number>(x: T): T { return undefined; }
+function elements<T extends string[]>(): T { return null; }
+function recursive<T extends NodeRef<T>>(): T { return null; }
+function valid<T extends string[]>(x: T): T { return x; }
+class Outer<T> { make(): NodeRef<T[]> { return null; } }
+"""),
     "generic_primitive_assignment_constraints": strict_project("""\
 function test<A extends boolean, B extends string | number, C extends Date>(a: A, b: B, c: C) {
     const invalid: number = a;
@@ -6695,6 +6703,15 @@ const invalid = { "text", 12, [key], false };
 const malformed = { get x, set y, a.b.c(1), a[0] };
 const indexer = { private [key: string]: number; };
 const { while } = { while: 1 };
+"""),
+    "namespace_spelling_suggestions": strict_project("""\
+namespace M { export interface P {} }
+namespace Container { namespace Inner {} let nested: inner.P; }
+let m = 1;
+let wrong: m.P;
+let inaccessible: inner.P;
+let unrelated: Missing.P;
+import Alias = container.P;
 """),
     "namespace_type_and_value_uses": strict_project("""\
 namespace Types { export interface Item { id: number } }

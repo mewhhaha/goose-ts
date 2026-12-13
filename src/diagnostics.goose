@@ -1006,11 +1006,16 @@ fn report_type_as_namespace(message: Diagnostics&, path: const u8[:], position: 
 }
 
 fn report_unknown_namespace(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                            name: const u8[:]) {
+                            name: const u8[:], suggestion: const u8[:]) {
     append_diagnostic_position(message, path, position);
-    message.text.append("TS2503: Cannot find namespace '");
+    message.text.append(if suggestion.len > 0 { "TS2833" } else { "TS2503" });
+    message.text.append(": Cannot find namespace '");
     message.text.append(name);
-    message.text.append("'.\n");
+    if suggestion.len > 0 {
+        message.text.append("'. Did you mean '");
+        message.text.append(suggestion);
+        message.text.append("'?\n");
+    } else { message.text.append("'.\n"); }
 }
 
 fn report_missing_namespace_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

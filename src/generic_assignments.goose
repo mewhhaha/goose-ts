@@ -937,6 +937,15 @@ recursive fn append_assignment_reference(checker: Checker&, source: const u8[:],
     if span.start >= span.end || depth == 0 { return false; }
     if append_signature_atom(checker, source, span, display) { return true; }
     let node .= checker.type_members[span.start];
+    if node.kind == TypeSyntaxKind.Name && node.end == span.end && node.base_end == span.start + 1 &&
+       node.base_end < node.end && !node.keyof && !node.intersection {
+        for suffix in checker.type_members[node.base_end..node.end] {
+            if suffix.kind != TypeSyntaxKind.ArraySuffix { return false; }
+        }
+        append_token(source, node.token, display.text);
+        for _ in node.end - node.base_end { display.text.append("[]"); }
+        return true;
+    }
     if node.end != span.end || node.keyof || node.intersection ||
        (node.kind != TypeSyntaxKind.Generic && node.kind != TypeSyntaxKind.Qualified) { return false; }
     let target = type_view_declaration(checker, source, view);
@@ -3319,7 +3328,12 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
             for part in start..formal.base_end {
                 let member .= checker.type_members[part];
                 if member.kind != TypeSyntaxKind.Name || member.end != part + 1 || member.intersection || member.keyof {
-                    if (actual & TYPE_NULLISH) != 0 && bound.kind == TypeSyntaxKind.Object { break; }
+                    // Single structural bounds reject nullish values. Callables,
+                    // tuples and arrays also reject the other primitive values.
+                    if !empty && part == start && structural_target(checker, source, Span { start: start, end: formal.base_end }) &&
+                       ((actual & TYPE_NULLISH) != 0 || bound.kind == TypeSyntaxKind.Function ||
+                        bound.kind == TypeSyntaxKind.GenericFunction || bound.kind == TypeSyntaxKind.Tuple ||
+                        bound.base_end < bound.end) { break; }
                     return false;
                 }
                 let primitive = primitive_type(source, member.token);

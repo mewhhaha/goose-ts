@@ -36851,6 +36851,19 @@ fn type_has_instance_member(checker: Checker&, source: const u8[:], name: const 
     return first < last;
 }
 
+fn unresolved_namespace(checker: Checker&, source: const u8[:], path: const u8[:], name: const u8[:]) {
+    var search = NameSuggestion { name: name, distance: (name.len * 2 / 5 + 1) * 10 };
+    for &declaration in checker.declarations {
+        if !declaration.namespace_declaration && !declaration.enum_declaration { continue; }
+        let candidate = source[declaration.name.start..declaration.name.end];
+        if declaration.namespace_owner >= 0 &&
+           lexical_namespace_member(checker, source, candidate, true, declaration.namespace_declaration) < 0 { continue; }
+        consider_name(search, candidate);
+    }
+    if (checker.libraries & LIB_INTL_NAMESPACE) != 0 { consider_name(search, "Intl"); }
+    report_unknown_namespace(checker.diagnostics, path, checker.position, name, search.best);
+}
+
 fn check_namespace_root(checker: Checker&, source: const u8[:], path: const u8[:], root: Token,
                         first: i64, end: i64, explicit_global: bool = false) {
     let name = source[root.start..root.end];
@@ -36862,7 +36875,7 @@ fn check_namespace_root(checker: Checker&, source: const u8[:], path: const u8[:
     if primitive {
         report_invalid_import_value(checker.diagnostics, path, checker.position, name, false, false);
     } else if !known || contains_sorted_name("bigint object symbol undefined void", name) {
-        report_unknown_namespace(checker.diagnostics, path, checker.position, name);
+        unresolved_namespace(checker, source, path, name);
     } else if first < end && (explicit_global || type_has_instance_member(checker, source, name, property)) {
         report_type_as_namespace(checker.diagnostics, path, checker.position, name, property);
     } else {
@@ -53349,7 +53362,7 @@ fn check_ambient_qualification(program: Program&, checker: Checker&, source: con
         } else {
             seek_diagnostic(checker, source, root.start);
             if !assignment && item.base_end + 1 < item.end {
-                report_unknown_namespace(checker.diagnostics, path, checker.position, root_name);
+                unresolved_namespace(checker, source, path, root_name);
             } else { report_unknown_name(checker.diagnostics, path, checker.position, root_name); }
             checker.failed = true;
         }
