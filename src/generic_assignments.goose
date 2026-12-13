@@ -1377,8 +1377,8 @@ fn inherited_signature_difference(checker: Checker&, source: const u8[:], suppli
     var left = Diagnostics {};
     var right = Diagnostics {};
     if construct { left.text.append("new "); right.text.append("new "); }
-    let minimum, total = append_simple_signature(checker, source, signature, left);
-    let _, count = append_simple_signature(checker, source, target, right);
+    let minimum, total = append_simple_signature(checker, source, signature, left, false, true);
+    let _, count = append_simple_signature(checker, source, target, right, false, true);
     if minimum < 0 || count < 0 { return false; }
     let method = scan_spells(source, expected.token.end, "(");
     let name = object_member_name(source, expected.token);

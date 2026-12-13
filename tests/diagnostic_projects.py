@@ -8769,6 +8769,17 @@ class Unrelated implements Optional { field = true }
 interface RequiredField { value: number }
 class Maybe implements RequiredField { value?: number }
 """),
+    "rest_signature_compatibility": strict_project("""\
+interface Base { apply: (x: number, ...tail: string[]) => number }
+interface Wider extends Base { apply: (n: number) => number }
+interface WrongTail extends Base { apply: (n: number, ...args: number[]) => number }
+interface Fixed extends Base { apply: (n: number, s: string, t: string) => number }
+interface WrongFixed extends Base { apply: (n: number, s: string, t: number) => number }
+declare let many: (...items: number[]) => void;
+declare let pair: (a: number, b: string) => void;
+many = pair;
+pair = many;
+"""),
     "inherited_interface_methods": strict_project("""\
 interface Root { run(s: string): number; size(): number }
 interface Narrow extends Root { run(s: "ok"): number }
