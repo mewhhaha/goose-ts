@@ -3386,9 +3386,93 @@ fn check_widened_array_length(checker: Checker&, source: const u8[:], path: cons
     return true;
 }
 
+fn only_iterator_spreads(checker: Checker&, source: const u8[:], first: i64) -> bool {
+    var next = first;
+    while next >= 0 {
+        let part .= checker.expressions[next];
+        if !spells(source, part.token, "...") || part.left < 0 { return false; }
+        let value .= checker.expressions[ungroup(checker.expressions, part.left)];
+        if value.kind != ExpressionKind.Call || !value.construct { return false; }
+        next = part.right;
+    }
+    return first >= 0;
+}
+
+fn spread_type_mismatch(checker: Checker&, item: SpreadElement, target: SpreadElement) -> bool {
+    if target.types == TYPE_UNKNOWN && !target.symbol { return false; }
+    if item.symbol && !target.symbol { return true; }
+    return item.types != TYPE_UNKNOWN && !assignable(item.types, target.types, checker.strict_null_checks);
+}
+
+// After an unbounded spread, indexing the inferred array yields a union
+// of the remaining element types, including the spread itself.
+fn iterator_array_tail(checker: Checker&, source: const u8[:], owner: i64, first: i64) -> SpreadElement {
+    var next = first;
+    var actual = SpreadElement {};
+    while next >= 0 {
+        let part .= checker.expressions[next];
+        if part.left < 0 { return SpreadElement {}; }
+        let item = spread_argument_element(checker, source, owner, ungroup(checker.expressions, part.left),
+                                           spells(source, part.token, "..."));
+        if !item.symbol && item.types == TYPE_UNKNOWN { return SpreadElement {}; }
+        actual.symbol = actual.symbol || item.symbol;
+        actual.types |= item.types;
+        next = part.right;
+    }
+    return actual;
+}
+
+fn append_spread_union_mismatch(checker: Checker&, actual: SpreadElement, target: SpreadElement,
+                                wanted: const u8[:], indent: const u8[:]) {
+    let message = checker.diagnostics;
+    append_union_mismatch(message, actual.types, target.types, true, wanted, indent);
+    if actual.symbol && !target.symbol && assignable(actual.types, target.types, checker.strict_null_checks) {
+        message.text.append(indent);
+        message.text.append("  Type 'symbol' is not assignable to type '");
+        message.text.append(wanted);
+        message.text.append("'.\n");
+    }
+}
+
+// A literal consisting entirely of unbounded spreads is checked as an
+// inferred array at the assignment. Mixed literals get element diagnostics.
+fn check_iterator_array(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        context: Span, first: i64, offset: i64, argument: bool) -> bool {
+    let element = array_element_annotation(checker, source, context.start, context.end);
+    let target = spread_element_annotation(checker, source, element);
+    let actual = iterator_array_tail(checker, source, owner, first);
+    if !spread_type_mismatch(checker, actual, target) { return false; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    append_spread_type(left, actual.types, actual.symbol);
+    append_spread_type(right, target.types, target.symbol);
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    let union_left = (actual.symbol && actual.types != TYPE_UNKNOWN) || (actual.types & (actual.types - 1)) != 0;
+    let union_right = (target.symbol && target.types != TYPE_UNKNOWN) || (target.types & (target.types - 1)) != 0;
+    if union_left { supplied.text.push('('); }
+    supplied.text.append(left.text);
+    supplied.text.append(if union_left { ")[]" } else { "[]" });
+    if union_right { wanted.text.push('('); }
+    wanted.text.append(right.text);
+    wanted.text.append(if union_right { ")[]" } else { "[]" });
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    let message = checker.diagnostics;
+    message.text.append("  Type '");
+    message.text.append(left.text);
+    message.text.append("' is not assignable to type '");
+    message.text.append(right.text);
+    message.text.append("'.\n");
+    if union_left { append_spread_union_mismatch(checker, actual, target, right.text, "  "); }
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
+    let array .= checker.expressions[ungroup(checker.expressions, value)];
+    if array.kind == ExpressionKind.Array && only_iterator_spreads(checker, source, array.left) &&
+       check_iterator_array(checker, source, path, owner, context, array.left, offset, argument) { return true; }
     if actual == TYPE_UNKNOWN && checker.type_members[context.start].kind == TypeSyntaxKind.Generic &&
        check_collection_instance(checker, source, path, owner, context, value, offset, argument) { return true; }
     let target = assignment_array_type(checker, source, context.start, context.end);

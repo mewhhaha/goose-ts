@@ -13,6 +13,24 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "iterator_array_assignments": strict_project(
+        """\
+class Identifiers {
+    next() { return { value: Symbol(), done: false }; }
+    [Symbol.iterator]() { return this; }
+}
+class Counts {
+    next() { return { value: 1, done: false }; }
+    [Symbol.iterator]() { return this; }
+}
+const invalid: number[] = [1, ...new Identifiers];
+const whole: string[] = [...new Counts];
+const combined: (symbol | number)[] = [...new Identifiers, ...new Counts];
+const mixed: symbol[] = ["", ...new Counts];
+const tail: string[] = [...new Counts, ""];
+const invalidSymbol: number[] = [Symbol()];
+"""
+    ),
     "inferred_iterator_spreads": strict_project(
         """\
 class Keys {

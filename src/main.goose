@@ -20166,6 +20166,13 @@ fn spread_element_target(checker: Checker&, source: const u8[:], parameter: cons
         if variable != 0 || call.type_arguments != 1 { return SpreadElement {}; }
         span = Span { start: call.type_start, end: call.type_end };
     }
+    return spread_element_annotation(checker, source, span);
+}
+
+fn spread_element_annotation(checker: Checker&, source: const u8[:], syntax: Span) -> SpreadElement {
+    let members = checker.type_members;
+    var span = syntax;
+    if span.start >= span.end { return SpreadElement {}; }
     if members[span.start].kind == TypeSyntaxKind.Group && members[span.start].base_end == span.end { span.start += 1; }
     var result = SpreadElement {};
     for i in span.start..span.end {
@@ -20205,12 +20212,9 @@ fn spread_argument_element(checker: Checker&, source: const u8[:], owner: i64, i
     return SpreadElement { types: result.types, symbol: result.symbol };
 }
 
-fn report_spread_element(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                         argument: const Expression&, item: SpreadElement, target: SpreadElement) {
-    var wanted = Diagnostics {};
-    let types = if target.symbol { target.types } else { argument_target(item.types, target.types) };
+fn append_spread_type(wanted: Diagnostics&, types: u8, symbol: bool) {
     append_type(wanted, types & ~TYPE_NULLISH);
-    if target.symbol {
+    if symbol {
         if wanted.text.len > 0 { wanted.text.append(" | "); }
         wanted.text.append("symbol");
     }
@@ -20218,6 +20222,13 @@ fn report_spread_element(checker: Checker&, source: const u8[:], path: const u8[
         if wanted.text.len > 0 { wanted.text.append(" | "); }
         append_type(wanted, types & TYPE_NULLISH);
     }
+}
+
+fn report_spread_element(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         argument: const Expression&, item: SpreadElement, target: SpreadElement) {
+    var wanted = Diagnostics {};
+    let types = if target.symbol { target.types } else { argument_target(item.types, target.types) };
+    append_spread_type(wanted, types, target.symbol);
     var actual = Diagnostics {};
     if !item.symbol && !spells(source, argument.token, "...") && (target.symbol || types != TYPE_BOOLEAN) &&
        (types & (TYPE_NULLISH | TYPE_BOOLEAN | TYPE_NEVER)) != 0 {
@@ -26120,6 +26131,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     if report && expression.object_spread && checker.strict_null_checks {
         check_spread_overwrites(checker, source, path, declarations, expressions, owner, expression.left);
     }
+    let iterator_array = element.start < element.end && only_iterator_spreads(checker, source, expression.left);
+    let scalar_target = spread_element_annotation(checker, source, element);
+    var iterator_tail = SpreadElement {};
+    var unbounded = false;
     var excess = -1;
     var incompatible = false;
     var position = 0;
@@ -26321,6 +26336,27 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             }
             let asserted_array = expression.kind == ExpressionKind.Array && context.start >= checker.asserted_context.start &&
                                  context.start < checker.asserted_context.end;
+            if report && !asserted_array && !delegated && !iterator_array &&
+               (scalar_target.symbol || scalar_target.types != TYPE_UNKNOWN) &&
+               (spread || unbounded || scalar_target.symbol || value.kind == ExpressionKind.Call) {
+                let item = spread_argument_element(checker, source, owner, ungroup(expressions, member.left), spread);
+                if spread && !unbounded && value.kind == ExpressionKind.Call && value.construct {
+                    iterator_tail = iterator_array_tail(checker, source, owner, next);
+                    unbounded = true;
+                }
+                let mismatch = spread_type_mismatch(checker, item, scalar_target);
+                let union = !mismatch && spread_type_mismatch(checker, iterator_tail, scalar_target);
+                if union || (mismatch && (spread || scalar_target.symbol || item.symbol)) {
+                    var supplied = Diagnostics {};
+                    var wanted = Diagnostics {};
+                    let from = if union { iterator_tail } else { item };
+                    append_spread_type(supplied, from.types, from.symbol);
+                    append_spread_type(wanted, scalar_target.types, scalar_target.symbol);
+                    report_assignment_difference(checker, source, path, member.token.start, supplied.text, wanted.text, false);
+                    if union { append_spread_union_mismatch(checker, from, scalar_target, wanted.text, ""); }
+                    incompatible = true;
+                }
+            }
             if unresolved_union.start < unresolved_union.end && simple && actual != TYPE_UNKNOWN {
                 check_union_tag(checker, source, path, owner, unresolved_union, member, actual);
             }
