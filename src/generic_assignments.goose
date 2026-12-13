@@ -2143,6 +2143,69 @@ fn inference_literal(checker: Checker&, source: const u8[:], owner: i64, item: I
     append_argument_literal(checker, source, owner, input, item.types, display);
 }
 
+struct PrimitiveProjection {
+    active: bool = false,
+    field: i64 = -1,
+    nullish: u8 = TYPE_UNKNOWN,
+}
+
+// A single inference site can supply T directly or through a required
+// property. Preserve null and undefined contributed by the return type.
+fn primitive_projection(checker: Checker&, source: const u8[:], generics: Span, input: Span, output: Span) -> PrimitiveProjection {
+    let empty = PrimitiveProjection {};
+    let members = checker.type_members;
+    if generics.start + 1 != generics.end || input.start >= input.end { return empty; }
+    var result = empty;
+    for index in output.start..output.end {
+        let item .= members[index];
+        if item.kind != TypeSyntaxKind.Name || item.end != index + 1 || item.keyof || item.intersection { return empty; }
+        if spells(source, item.token, "null") { result.nullish |= TYPE_NULL; }
+        else if spells(source, item.token, "undefined") { result.nullish |= TYPE_UNDEFINED; }
+        else if type_parameter_index(source, members, generics, Span { start: index, end: index + 1 }) == 0 { result.active = true; }
+        else { return empty; }
+    }
+    if !result.active || type_parameter_index(source, members, generics, input) == 0 { return result; }
+    let shape .= members[input.start];
+    if shape.kind != TypeSyntaxKind.Object || shape.base_end != input.end || shape.keyof || input.start + 3 != input.end { return empty; }
+    let field .= members[input.start + 1];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.end != input.end ||
+       type_parameter_index(source, members, generics, Span { start: input.start + 2, end: input.end }) != 0 { return empty; }
+    result.field = input.start + 1;
+    return result;
+}
+
+fn declaration_projection(checker: Checker&, source: const u8[:], function: const Declaration&) -> PrimitiveProjection {
+    let start = runtime_parameters(source, checker.parameters, function);
+    if function.generic_count != 1 || start + 1 != function.parameter_end || function.rest_parameter { return PrimitiveProjection {}; }
+    let param .= checker.parameters[start];
+    let generics = Span { start: function.generic_start, end: function.generic_end };
+    if function.type_start == function.type_end && function.body >= 0 {
+        return PrimitiveProjection { active: returned_type_parameter(checker, source, function, generics,
+                                                                     sole_block_return(checker, function.body), 16) == 0 };
+    }
+    return primitive_projection(checker, source, generics, Span { start: param.type_start, end: param.type_end },
+                                Span { start: function.type_start, end: function.type_end });
+}
+
+fn projected_argument_primitive(checker: Checker&, source: const u8[:], owner: i64, argument: i64,
+                                actual: u8, projection: PrimitiveProjection) -> u8 {
+    var types = actual;
+    if projection.field >= 0 {
+        let expressions = checker.expressions;
+        let key = object_member_name(source, checker.type_members[projection.field].token);
+        let literal = prior_const_initializer(checker, source, expressions, owner, argument, 9223372036854775807);
+        let object .= expressions[ungroup(expressions, if literal >= 0 { literal } else { argument })];
+        if object.kind != ExpressionKind.Object { return TYPE_UNKNOWN; }
+        let field = object_literal_property(source, expressions, object.left, key);
+        if field < 0 { return TYPE_UNKNOWN; }
+        let value = literal_assignment_field(checker, source, field);
+        if value.array { return TYPE_UNKNOWN; }
+        types = value.types;
+    }
+    if types == TYPE_UNKNOWN || types == TYPE_VOID { return TYPE_UNKNOWN; }
+    return if checker.strict_null_checks { types | projection.nullish } else { types };
+}
+
 fn inferred_primitive_result(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
                              generics: Span, ordinal: i64, base: i64) -> u8 {
     var count = 0;

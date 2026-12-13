@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "generic_primitive_return_inference": strict_project("""\
+declare function id<T>(value: T): T;
+declare function read<T>(input: { value: T }): T | undefined;
+declare const service: { get<T>(value: T): T | null };
+class Box { copy<T>(input: T) { return input; } }
+const valid: number = id(1);
+const invalid: string = id(1);
+const copy: boolean = new Box().copy("text");
+const result: string = read({ value: "a,b" });
+const missing: string = service.get("text");
+(read({ value: "a,b" }) ?? "").split(",").map(s => { const wrong: number = s; });
+"""),
     "string_lookup_callback_context": strict_project("""\
 declare function identity<T>(input: T): T;
 function read(headers: Headers, url: URL, request: Request, response: Response,

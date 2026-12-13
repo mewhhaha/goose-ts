@@ -8041,7 +8041,8 @@ recursive fn string_receiver(checker: Checker&, source: const u8[:], declaration
         if expression.kind != ExpressionKind.Call && expression.kind != ExpressionKind.Property &&
            expression.kind != ExpressionKind.Element { return false; }
         let view = declared_value_type(checker, source, owner, target, 10);
-        return !view.array && (declared_primitive_type(checker, view) & ~TYPE_NULLISH) == TYPE_STRING;
+        if (!view.array && (declared_primitive_type(checker, view) & ~TYPE_NULLISH) == TYPE_STRING) { return true; }
+        if expression.kind != ExpressionKind.Call { return false; }
     }
     if expression.kind == ExpressionKind.Leaf {
         let local = local_reference(checker, ungroup(expressions, index));
@@ -8100,6 +8101,10 @@ recursive fn string_receiver(checker: Checker&, source: const u8[:], declaration
     }
     if string_returning_method(name) {
         return string_receiver(checker, source, declarations, expressions, owner, callee.left, initializer_limit);
+    }
+    if expression.alternate <= 1 {
+        let result = check_call(checker, source, "", declarations, expressions, owner, expression, false, false);
+        return (result & ~TYPE_NULLISH) == TYPE_STRING;
     }
     return false;
 }
@@ -18144,7 +18149,7 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
             let method .= checker.declarations[index];
             if method.static_member != static || method.computed_key >= 0 || object_member_name(source, method.name) != name { continue; }
             if !method.function_declaration || method.accessor != 0 || method.overload_signature ||
-               method.generic_count > 0 { return -1; }
+               (method.generic_count > 0 && !declaration_projection(checker, source, method).active) { return -1; }
             if declaration.ambient {
                 for other in index + 1..class + 1 + declaration.class_member_count {
                     let sibling .= checker.declarations[other];
@@ -18239,6 +18244,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var explicit_function = -1;
     var local_generics = Span { start: 0, end: 0 };
     var returned_generic = -1;
+    var projection = PrimitiveProjection {};
+    let single_input = !call.construct && !call.spread_arguments && call.alternate == 1 && call.type_arguments == 0;
     var handled_callee = false;
     var async_function = false;
     var generator = false;
@@ -18365,6 +18372,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if mismatch.offset < 0 && ((call.construct && function.class_declaration) ||
                        (!call.construct && function.function_declaration)) && function.generic_count > 0 {
                         local_generics = Span { start: function.generic_start, end: function.generic_end };
+                        if single_input { projection = declaration_projection(checker, source, function); }
                         if !call.construct && call.alternate >= 2 && call.type_arguments == 0 {
                             returned_generic = type_parameter_index(source, checker.type_members, local_generics,
                                 Span { start: function.type_start, end: function.type_end });
@@ -18587,6 +18595,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         let target = local_method_target(checker, source, expressions, owner, callee, method_receiver);
         if target >= 0 {
             let method .= declarations[target];
+            if single_input && method.generic_count == 1 { projection = declaration_projection(checker, source, method); }
             if report { check_expression(checker, source, path, declarations, expressions, owner, call.left, true); }
             parameter_start = runtime_parameters(source, checker.parameters, method);
             parameter_count = method.parameter_end - parameter_start;
@@ -18613,6 +18622,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if parameter_start < 0 && !handled_callee && !call.construct {
         let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
+        if single_input && first < last {
+            let callable = callable_annotation(checker, source, first, last);
+            let parameter = callable.parameters.start;
+            if callable.generic_count == 1 && parameter < callable.parameters.end &&
+               checker.type_members[parameter].end == callable.parameters.end && !checker.type_members[parameter].rest {
+                projection = primitive_projection(checker, source, callable.generics,
+                                                   Span { start: parameter + 1, end: callable.parameters.end }, callable.returns);
+            }
+        }
         let constructor = if checker.has_constructor_types {
             annotated_constructor(checker, source, declarations, first, last)
         } else { ConstructSignature {} };
@@ -18903,7 +18921,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     // A fixed return type is available before checking arguments. During
     // inference, reading an argument can otherwise follow a loop backedge into
     // the initializer whose type this call already supplies.
-    if !report && !construct_arrow && !call.spread_arguments && generic_count == 0 && return_argument < 0 &&
+    if !report && !construct_arrow && !call.spread_arguments && generic_count == 0 && return_argument < 0 && !projection.active &&
        (declared_return || result != TYPE_UNKNOWN ||
         (imported_parameter_start >= 0 && imported_declared_function_result(checker, imported_origin))) {
         return if generator || (async_function && !awaited) { TYPE_UNKNOWN } else { result };
@@ -19369,6 +19387,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     check_record_assignment(checker, source, path, owner, -1, argument.left, offset, context.start, context.end, true);
                 }
             }
+        }
+        if projection.active && result == TYPE_UNKNOWN {
+            result = projected_argument_primitive(checker, source, owner, argument.left, actual, projection);
         }
         if index == return_argument {
             result = if actual != TYPE_UNKNOWN && return_constraint != TYPE_UNKNOWN && !assignable(actual, return_constraint, checker.strict_null_checks) {
