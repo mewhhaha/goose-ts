@@ -109,6 +109,7 @@ struct ProjectOptions {
     no_unused_locals: i64 = -1,
     no_unused_parameters: i64 = -1,
     no_unchecked_indexed_access: i64 = -1,
+    no_unchecked_side_effect_imports: i64 = -1,
     no_implicit_override: i64 = -1,
     no_property_access_from_index_signature: i64 = -1,
 }
@@ -741,6 +742,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             no_unused_locals: read_config_bool(config, json::member(compiler, "noUnusedLocals"), path),
             no_unused_parameters: read_config_bool(config, json::member(compiler, "noUnusedParameters"), path),
             no_unchecked_indexed_access: no_unchecked_indexed_access,
+            no_unchecked_side_effect_imports: read_config_bool(config, json::member(compiler, "noUncheckedSideEffectImports"), path),
             no_implicit_override: read_config_bool(config, json::member(compiler, "noImplicitOverride"), path),
             no_property_access_from_index_signature:
                 read_config_bool(config, json::member(compiler, "noPropertyAccessFromIndexSignature"), path),
@@ -826,6 +828,9 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     }
     if override.no_unchecked_indexed_access >= 0 {
         base.no_unchecked_indexed_access = override.no_unchecked_indexed_access;
+    }
+    if override.no_unchecked_side_effect_imports >= 0 {
+        base.no_unchecked_side_effect_imports = override.no_unchecked_side_effect_imports;
     }
 }
 

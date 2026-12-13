@@ -40914,6 +40914,7 @@ root struct Program {
     no_implicit_any: bool = true,
     no_implicit_this: bool = true,
     no_unchecked_indexed_access: bool = false,
+    no_unchecked_side_effect_imports: bool = true,
     no_implicit_override: bool = false,
     no_property_access_from_index_signature: bool = false,
     allow_unreachable_code: bool = false,
@@ -56110,6 +56111,7 @@ fn check_file_reference(program: Program&, checker: Checker&, source: const u8[:
     let token = declaration.name;
     let module = source[token.start + 1..token.end - 1];
     if declaration.dependency == -1 {
+        if !program.no_unchecked_side_effect_imports && !declaration.named_import && !declaration.reexport { return; }
         seek_diagnostic(checker, source, token.start);
         if declaration.named_import || declaration.reexport {
             if !resolve_json_module && has_suffix(module, ".json") {
@@ -60214,6 +60216,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         else if argument == "--skipLibCheck" { program.skip_lib_check = flag; }
         else if argument == "--exactOptionalPropertyTypes" { program.exact_optional_property_types = flag; }
         else if argument == "--noUncheckedIndexedAccess" { program.no_unchecked_indexed_access = flag; }
+        else if argument == "--noUncheckedSideEffectImports" { program.no_unchecked_side_effect_imports = flag; }
         else if argument == "--allowUnreachableCode" { options.allow_unreachable_code = if flag { 1 } else { 0 }; }
         else if argument == "--allowUnusedLabels" { options.allow_unused_labels = if flag { 1 } else { 0 }; }
         else if argument == "--noFallthroughCasesInSwitch" { options.no_fallthrough_cases = if flag { 1 } else { 0 }; }
@@ -60610,6 +60613,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     resolver.resolve_json_module = config.options.resolve_json_module == 1 ||
                                    (config.options.resolve_json_module < 0 && config.options.bundler_resolution == 1);
     program.no_unchecked_indexed_access = config.options.no_unchecked_indexed_access == 1;
+    program.no_unchecked_side_effect_imports = config.options.no_unchecked_side_effect_imports != 0;
     program.no_implicit_override = config.options.no_implicit_override == 1;
     program.no_property_access_from_index_signature = config.options.no_property_access_from_index_signature == 1;
     apply_strict_options(program, config.options);

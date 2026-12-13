@@ -13,6 +13,24 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "unchecked_side_effect_imports_disabled": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "base.json": '{"compilerOptions":{"noUncheckedSideEffectImports":false}}',
+            "tsconfig.json": '{"extends":"./base.json","files":["main.ts"]}',
+            "main.ts": 'import "./side";\nimport { n } from "./missing";\nexport * from "./absent";\n',
+        },
+    ),
+    "unchecked_side_effect_imports_override": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "base.json": '{"compilerOptions":{"noUncheckedSideEffectImports":false}}',
+            "tsconfig.json": '{"extends":"./base.json","compilerOptions":{"noUncheckedSideEffectImports":true},"files":["main.ts"]}',
+            "main.ts": 'import "./side";\n',
+        },
+    ),
     "iterator_helper_callbacks": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
