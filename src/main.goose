@@ -389,6 +389,7 @@ struct AliasState {
     circular: bool = false,
     types: u8 = TYPE_UNKNOWN,
     duplicate_name: bool = false,
+    inconsistent_export: bool = false,
     merge_error: i32 = 0,
     parameter_source: i32 = -1,
     merged_required: i32 = -1,
@@ -40425,7 +40426,12 @@ fn check_namespace_export_merge(checker: Checker&, source: const u8[:], path: co
     if declaration.namespace_declaration {
         let value = get(checker.symbols, name);
         let type_alias = get(checker.aliases, name);
-        if value != null { counterpart = value; }
+        if value != null {
+            counterpart = value;
+            // Namespace order depends on the first runtime declaration.
+            let paired = checker.values[value].paired_class_function;
+            if paired >= 0 && paired < counterpart && !checker.declarations[paired].ambient { counterpart = paired; }
+        }
         else if type_alias != null { counterpart = type_alias; }
     } else if declaration.function_declaration || declaration.class_declaration || declaration.alias ||
               module_variable_declaration(source, declaration) {
@@ -56905,6 +56911,31 @@ fn compile_json_module(program: Program&, file_id: i64, no_emit: bool, output: u
     program.parsed[file_id].checked = true;
 }
 
+// A class contributes the construct signature and a same-named function
+// contributes call signatures, even when the class cannot implement them.
+fn pair_class_function(checker: Checker&, class: i64, function: i64) {
+    let declarations = checker.declarations;
+    let constructor .= declarations[class];
+    let callable .= declarations[function];
+    if !constructor.ambient {
+        checker.alias_states[class].merge_error = 2813;
+        checker.alias_states[function].merge_error = 2814;
+    }
+    if constructor.exported != callable.exported {
+        checker.alias_states[class].inconsistent_export = true;
+        checker.alias_states[function].inconsistent_export = true;
+        return;
+    }
+    let previous = checker.values[class].paired_class_function;
+    if previous >= 0 {
+        if callable.overload_signature && !declarations[previous].overload_signature { return; }
+        let first = checker.values[previous].first_overload;
+        checker.values[function].first_overload = if first >= 0 { first } else { previous };
+    }
+    checker.values[class].paired_class_function = function as i32;
+    checker.values[function].paired_class_function = class as i32;
+}
+
 fn bind_type_declaration(checker: Checker&, source: const u8[:], name: const u8[:], index: i64) -> bool {
     let previous = get(checker.aliases, name);
     if previous == null {
@@ -58203,25 +58234,6 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     bind_repeated_module_variable(checker, source, previous_index, index, variable_groups, repeated_variables);
                     continue;
                 }
-                if (declaration.ambient && declaration.class_declaration) ||
-                   (earlier.ambient && earlier.class_declaration) {
-                    if declaration.function_declaration && earlier.class_declaration {
-                        let prior = checker.values[previous_index].paired_class_function;
-                        if prior >= 0 {
-                            let first = checker.values[prior].first_overload;
-                            checker.values[index].first_overload = if first >= 0 { first } else { prior };
-                        }
-                        checker.values[previous_index].paired_class_function = index as i32;
-                        checker.values[index].paired_class_function = previous_index as i32;
-                        continue;
-                    }
-                    if declaration.class_declaration && earlier.function_declaration {
-                        checker.values[previous_index].paired_class_function = index as i32;
-                        checker.values[index].paired_class_function = previous_index as i32;
-                        insert(checker.symbols, text, index);
-                        continue;
-                    }
-                }
                 if earlier.enum_declaration || declaration.enum_declaration {
                     if !earlier.enum_declaration || !declaration.enum_declaration || earlier.const_enum != declaration.const_enum {
                         checker.alias_states[previous_index].merge_error = 2567;
@@ -58229,10 +58241,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     }
                     continue;
                 }
-                if (earlier.class_declaration && declaration.function_declaration) ||
-                   (declaration.class_declaration && earlier.function_declaration) {
-                    checker.alias_states[previous_index].merge_error = if earlier.class_declaration { 2813 } else { 2814 };
-                    checker.alias_states[index].merge_error = if declaration.class_declaration { 2813 } else { 2814 };
+                if earlier.class_declaration && declaration.function_declaration {
+                    pair_class_function(checker, previous_index, index);
+                    continue;
+                }
+                if declaration.class_declaration && earlier.function_declaration {
+                    pair_class_function(checker, index, previous_index);
+                    insert(checker.symbols, text, index);
                     continue;
                 }
                 if !declaration.function_declaration || !earlier.function_declaration {
@@ -58472,6 +58487,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     first -= 1;
                 }
                 if first < index { checker.values[index].first_overload = first; }
+            } else if declaration.overload_signature && !declaration.class_member && declaration.namespace_owner < 0 &&
+                      !declaration.default_export {
+                let symbol = get(checker.symbols, source[declaration.name.start..declaration.name.end]);
+                if symbol != null && declarations[symbol].class_declaration {
+                    pair_class_function(checker, symbol, index);
+                }
             }
             checker.values[index].async_function = declaration.async_function;
             checker.values[index].generator = declaration.generator;
@@ -59060,6 +59081,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if parsed.check_diagnostics && checker.alias_states[index].duplicate_name {
             let name = declaration.name;
             export_error(checker, source, input_path, name.start, source[name.start..name.end], 2300);
+        }
+        if parsed.check_diagnostics && checker.alias_states[index].inconsistent_export {
+            let name = declaration.name;
+            seek_diagnostic(checker, source, name.start);
+            report_namespace_merge_export(checker.diagnostics, input_path, checker.position, source[name.start..name.end]);
+            checker.failed = true;
         }
         if parsed.check_diagnostics && checker.alias_states[index].merge_error != 0 {
             let code = checker.alias_states[index].merge_error;

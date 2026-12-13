@@ -13,6 +13,29 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "class_function_overload_conflicts": strict_project(
+        """\
+function A(): A;
+function A(s: string): A;
+class A { constructor(n: number) {} }
+A();
+A("text");
+new A(1);
+new A("text");
+class B {}
+function B(n: number): string;
+B();
+B(1);
+declare class Factory {}
+declare function Factory(input: string): number;
+const value: number = Factory("ok");
+Factory(false);
+new Factory();
+function Merged() {}
+namespace Merged { export const flag = true; }
+class Merged {}
+"""
+    ),
     "default_export_conflict_locations": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
