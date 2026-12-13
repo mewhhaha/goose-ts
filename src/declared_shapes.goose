@@ -8,6 +8,9 @@ struct DeclaredType {
     bindings: i64 = -1,
     signature: i64 = -1,
     nominal: bool = false,
+    distributed: bool = false,
+    combined: u8 = TYPE_UNKNOWN,
+    array: bool = false,
     callback_expression: i64 = -1,
 }
 
@@ -33,6 +36,7 @@ fn declared_type_slice(view: DeclaredType, start: i64, end: i64) -> DeclaredType
     var result = view;
     result.syntax = Span { start: start, end: end };
     result.nominal = false;
+    result.distributed = false;
     return result;
 }
 
@@ -194,13 +198,71 @@ fn bind_declared_type(checker: Checker&, parent: DeclaredType, origin: i64, argu
                           nominal: declaration.class_declaration || declaration.interface_type };
 }
 
-fn resolve_declared_type(checker: Checker&, input: DeclaredType) -> DeclaredType {
+// A naked type parameter distributes over its argument. Return 2 if both
+// branches contribute, and -1 when the condition is still unresolved.
+fn primitive_condition(checker: Checker&, subject: DeclaredType, bound: u8) -> i64 {
+    if subject.file < 0 { return -1; }
+    if subject.nominal { return 0; }
+    let nodes = declared_type_members(checker, subject.file);
+    let source = declared_type_source(checker, subject.file);
+    var index = subject.syntax.start;
+    var result = -1;
+    while index < subject.syntax.end {
+        let node .= nodes[index];
+        if node.end <= index || node.end > subject.syntax.end || node.keyof || node.intersection { return -1; }
+        var matches = false;
+        if node.kind == TypeSyntaxKind.Name && node.base_end == node.end {
+            let types = annotation_member_type(source, node.token);
+            if types == TYPE_NEVER { return -1; }
+            if types == TYPE_UNKNOWN {
+                let name = source[node.token.start..node.token.end];
+                if name == "any" { return 2; }
+                if name != "object" && name != "unknown" &&
+                   !(standard_assignment_object(name) && standard_type(checker.libraries, name)) { return -1; }
+            } else { matches = assignable(types, bound, checker.strict_null_checks); }
+        } else if node.kind != TypeSyntaxKind.Object && node.kind != TypeSyntaxKind.Function &&
+                  node.kind != TypeSyntaxKind.Tuple && nodes[node.end - 1].kind != TypeSyntaxKind.ArraySuffix {
+            return -1;
+        }
+        let branch = if matches { 1 } else { 0 };
+        result = if result >= 0 && result != branch { 2 } else { branch };
+        index = node.end;
+    }
+    return result;
+}
+
+recursive fn resolve_declared_type(checker: Checker&, input: DeclaredType, depth: i64 = 4) -> DeclaredType {
+    var conditions = depth;
     var view = input;
     for step in 20 {
-        if view.file < 0 || view.nominal || view.syntax.start >= view.syntax.end { return view; }
+        if view.file < 0 || view.nominal || view.distributed || view.syntax.start >= view.syntax.end { return view; }
         let members = declared_type_members(checker, view.file);
         let source = declared_type_source(checker, view.file);
         let node .= members[view.syntax.start];
+        if conditions > 0 && node.kind == TypeSyntaxKind.Name && node.end == view.syntax.start + 1 &&
+           node.end < view.syntax.end && members[node.end].kind == TypeSyntaxKind.Conditional {
+            let test .= members[node.end];
+            if test.end != view.syntax.end || node.keyof { return view; }
+            var bound = TYPE_UNKNOWN;
+            for index in node.end + 1..test.base_end {
+                let part .= members[index];
+                if part.kind != TypeSyntaxKind.Name || part.end != index + 1 || part.intersection || part.keyof { return view; }
+                let item = primitive_type(source, part.token);
+                if item == TYPE_UNKNOWN || item == TYPE_NEVER { return view; }
+                bound |= item;
+            }
+            if bound == TYPE_UNKNOWN { return view; }
+            let argument, parameter = declared_generic_argument(checker, view, source[node.token.start..node.token.end]);
+            if !parameter || argument.file < 0 { return view; }
+            conditions -= 1;
+            let subject = resolve_declared_type(checker, argument, conditions);
+            let branch = primitive_condition(checker, subject, bound);
+            if branch < 0 { return view; }
+            if branch == 2 { view.distributed = true; return view; }
+            view = if branch == 1 { declared_type_slice(view, test.base_end, test.arguments) }
+                   else { declared_type_slice(view, test.arguments, test.end) };
+            continue;
+        }
         if node.base_end != view.syntax.end || node.keyof { return view; }
         if node.kind == TypeSyntaxKind.Group {
             view.syntax.start += 1;
@@ -491,10 +553,34 @@ recursive fn declared_index_target(checker: Checker&, view: DeclaredType, remain
     return target;
 }
 
+fn combine_declared_types(checker: Checker&, left: DeclaredType, right: DeclaredType) -> DeclaredType {
+    if left.file < 0 || right.file < 0 { return DeclaredType {}; }
+    let a = declared_primitive_type(checker, left);
+    let b = declared_primitive_type(checker, right);
+    if a != TYPE_UNKNOWN && b != TYPE_UNKNOWN {
+        return DeclaredType { file: left.file, combined: union_types(a, b) };
+    }
+    let x = declared_primitive_type(checker, declared_array_annotation(checker, left));
+    let y = declared_primitive_type(checker, declared_array_annotation(checker, right));
+    if x == TYPE_UNKNOWN || y == TYPE_UNKNOWN { return DeclaredType {}; }
+    return DeclaredType { file: left.file, combined: union_types(x, y), array: true };
+}
+
 recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const u8[:], arity: i64,
                              remaining: i64, key: i64 = -1) -> DeclaredMember {
     if remaining <= 0 { return DeclaredMember {}; }
     var view = resolve_declared_type(checker, input);
+    if view.distributed && arity < 0 {
+        let test .= declared_type_members(checker, view.file)[view.syntax.start + 1];
+        let yes = declared_type_slice(view, test.base_end, test.arguments);
+        let no = declared_type_slice(view, test.arguments, test.end);
+        let a = declared_member(checker, yes, name, arity, remaining - 1, key);
+        if !a.present { return DeclaredMember {}; }
+        let b = declared_member(checker, no, name, arity, remaining - 1, key);
+        if !b.present { return DeclaredMember {}; }
+        return DeclaredMember { annotation: combine_declared_types(checker, a.annotation, b.annotation),
+                                optional: a.optional || b.optional, present: true };
+    }
     let nonnull = nonnull_declared_type(checker, view);
     if nonnull.file != view.file || nonnull.syntax.start != view.syntax.start || nonnull.syntax.end != view.syntax.end {
         view = resolve_declared_type(checker, nonnull);
@@ -1439,6 +1525,7 @@ fn declared_tuple_element(checker: Checker&, view: DeclaredType) -> DeclaredType
 
 fn declared_array_annotation(checker: Checker&, input: DeclaredType) -> DeclaredType {
     let view = resolve_declared_type(checker, input);
+    if view.array { return DeclaredType { file: view.file, combined: view.combined }; }
     if view.file < 0 || view.syntax.start >= view.syntax.end { return DeclaredType {}; }
     let syntax = declared_type_members(checker, view.file);
     let node .= syntax[view.syntax.start];
@@ -1479,6 +1566,7 @@ fn awaited_class_instance(checker: Checker&, source: const u8[:], owner: i64, in
 
 fn declared_primitive_type(checker: Checker&, input: DeclaredType) -> u8 {
     let view = resolve_declared_type(checker, input);
+    if !view.array && view.combined != TYPE_UNKNOWN { return view.combined; }
     // A class's syntax span may contain only the type argument of its base.
     // That argument describes the heritage, not the instance.
     if view.file < 0 || view.nominal || view.syntax.start >= view.syntax.end { return TYPE_UNKNOWN; }

@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "conditional_generic_callback_members": strict_project("""\
+interface Group { entries: string[] }
+type Metadata<T> = T extends undefined ? { metadata?: undefined } : { metadata: T };
+type Row<T> = { line: number } & Metadata<T>;
+declare const rows: ReadonlyArray<Row<Group>>;
+rows.map(row => row.metadata.entries.map(entry => { const bad: number = entry; }));
+type Choices<T> = T extends number ? { items: string[] } : { items: number[] };
+declare const mixed: Choices<number | string>;
+mixed.items.map(item => { const bad: string = item; });
+declare const numbers: Choices<null>;
+numbers.items.map(item => { const ok: number = item; });
+"""),
     "data_view_buffer_and_array_assignments": strict_project("""\
 const view = new DataView(new ArrayBuffer(8));
 const bytes = new Uint8Array(8);
