@@ -88,6 +88,7 @@ struct ProjectOptions {
     preserve_const_enums: i64 = -1,
     isolated_modules: i64 = -1,
     verbatim_module_syntax: i64 = -1,
+    erasable_syntax_only: i64 = -1,
     force_modules: i64 = -1,
     libraries: i64 = -1,
     disposable_library: i64 = -1,
@@ -745,6 +746,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             preserve_const_enums: read_config_bool(config, preserve_enums, path),
             isolated_modules: read_config_bool(config, isolated, path),
             verbatim_module_syntax: read_config_bool(config, verbatim, path),
+            erasable_syntax_only: read_config_bool(config, json::member(compiler, "erasableSyntaxOnly"), path),
             force_modules: force_modules,
             libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
             skip_lib_check: read_config_bool(config, json::member(compiler, "skipLibCheck"), path),
@@ -823,6 +825,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.preserve_const_enums >= 0 { base.preserve_const_enums = override.preserve_const_enums; }
     if override.isolated_modules >= 0 { base.isolated_modules = override.isolated_modules; }
     if override.verbatim_module_syntax >= 0 { base.verbatim_module_syntax = override.verbatim_module_syntax; }
+    if override.erasable_syntax_only >= 0 { base.erasable_syntax_only = override.erasable_syntax_only; }
     if override.force_modules >= 0 { base.force_modules = override.force_modules; }
     if override.libraries >= 0 { base.libraries = override.libraries; }
     if override.disposable_library >= 0 { base.disposable_library = override.disposable_library; }

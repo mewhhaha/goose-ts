@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "erasable_syntax_only": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "base.json": '{"compilerOptions":{"strict":true,"erasableSyntaxOnly":true}}',
+            "tsconfig.json": '{"extends":"./base.json","files":["main.ts"]}',
+            "main.ts": """\
+declare enum Ambient { A }
+enum Order { First = Second, Second = 2 }
+function local() { const enum State { Ready } return State.Ready; }
+namespace Types { export interface Data { id: string } }
+namespace Values { export const id = 1; }
+import id = Values.id;
+class Box { constructor(public key: string, private readonly data: number) {} }
+const invalid = <number>1, literal = <const>2;
+const allowed = 1 as number;
+""",
+        },
+    ),
     "inherited_callback_parameters": strict_project(
         """\
 declare class Parent<T = number> {

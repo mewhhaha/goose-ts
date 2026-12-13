@@ -579,6 +579,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1234 => { message.text.append("TS1234: An ambient module declaration is only allowed at the top level in a file.\n"); },
         1235 => { message.text.append("TS1235: A namespace declaration is only allowed at the top level of a namespace or module.\n"); },
         1258 => { message.text.append("TS1258: A default export must be at the top level of a file or module declaration.\n"); },
+        1294 => { message.text.append("TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.\n"); },
         1344 => { message.text.append("TS1344: A label is not allowed here.\n"); },
         7027 => { message.text.append("TS7027: Unreachable code detected.\n"); },
         7028 => { message.text.append("TS7028: Unused label.\n"); },

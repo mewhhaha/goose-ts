@@ -29120,6 +29120,44 @@ fn grammar_error_at(checker: Checker&, source: const u8[:], path: const u8[:], s
     checker.failed = true;
 }
 
+// Instantiation is determined separately for each namespace declaration,
+// including private statements. A const-enum-only namespace can be erased.
+fn namespace_requires_emit(declarations: const Declaration[:], parent: i64) -> bool {
+    for &child in declarations[parent + 1..declarations[parent].namespace_end] {
+        if child.namespace_declaration || child.alias || child.export_list ||
+           child.class_member || child.const_enum { continue; }
+        if child.module_import || child.qualified_import {
+            if !child.exported || child.type_only_reference { continue; }
+        }
+        return true;
+    }
+    return false;
+}
+
+fn check_erasable_syntax(checker: Checker&, source: const u8[:], path: const u8[:]) {
+    for &declaration, index in checker.declarations {
+        if declaration.ambient { continue; }
+        if declaration.enum_declaration ||
+           (declaration.namespace_declaration && namespace_requires_emit(checker.declarations, index)) {
+            grammar_error_at(checker, source, path, declaration.name.start, 1294);
+        } else if declaration.import_equals || declaration.qualified_import || declaration.export_assignment {
+            grammar_error_at(checker, source, path, declaration.statement_start, 1294);
+        }
+    }
+    for &declaration in checker.local_classes {
+        if declaration.enum_declaration && !declaration.ambient {
+            grammar_error_at(checker, source, path, declaration.name.start, 1294);
+        }
+    }
+    for &parameter in checker.parameters {
+        if parameter.property_start >= 0 { grammar_error_at(checker, source, path, parameter.property_start, 1294); }
+    }
+    for &expression in checker.expressions {
+        if (expression.kind == ExpressionKind.TypeAssertion || expression.kind == ExpressionKind.ConstAssertion) &&
+           spells(source, expression.token, "<") { grammar_error_at(checker, source, path, expression.token.start, 1294); }
+    }
+}
+
 fn check_local_await_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, name: Token) {
     if !spells(source, name, "await") { return; }
     let arrow = checker.arrow_scopes.len > 0;
@@ -41940,6 +41978,7 @@ root struct Program {
     preserve_const_enums: bool = false,
     isolated_modules: bool = false,
     verbatim_module_syntax: bool = false,
+    erasable_syntax_only: bool = false,
     interface_augmentations: InterfaceAugmentation[>..] = [],
     augmentation_heads: HashTable<i64, i64>&,
     module_assignment: ModuleAssignmentMode = ModuleAssignmentMode.ESM,
@@ -60196,6 +60235,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         return;
     }
     if parsed.check_diagnostics && !declaration_file {
+        if program.erasable_syntax_only && !checker.javascript { check_erasable_syntax(checker, source, input_path); }
         publish_extracted_queries(program, checker, source, parsed.source.start);
         publish_referenced_query_properties(program, checker, source, parsed.source.start);
         publish_local_method_objects(program, checker, file_id, source);
@@ -61591,6 +61631,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         if argument == "--strict" { options.strict = if flag { 1 } else { 0 }; }
         else if argument == "--isolatedModules" { options.isolated_modules = if flag { 1 } else { 0 }; }
         else if argument == "--verbatimModuleSyntax" { options.verbatim_module_syntax = if flag { 1 } else { 0 }; }
+        else if argument == "--erasableSyntaxOnly" { options.erasable_syntax_only = if flag { 1 } else { 0 }; }
         else if argument == "--preserveConstEnums" { options.preserve_const_enums = if flag { 1 } else { 0 }; }
         else if argument == "--noImplicitAny" { options.no_implicit_any = if flag { 1 } else { 0 }; }
         else if argument == "--strictPropertyInitialization" { options.strict_property_initialization = if flag { 1 } else { 0 }; }
@@ -61638,6 +61679,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
 }
 
 fn apply_strict_options(program: Program&, options: const ProjectOptions&) {
+    program.erasable_syntax_only = options.erasable_syntax_only == 1;
     program.verbatim_module_syntax = options.verbatim_module_syntax == 1;
     program.isolated_modules = options.isolated_modules == 1 || program.verbatim_module_syntax;
     program.preserve_const_enums = program.isolated_modules || options.preserve_const_enums == 1;
