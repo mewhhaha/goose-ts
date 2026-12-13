@@ -6597,6 +6597,20 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "tuple_index_types": strict_project("""\
+type Pair = [string, number];
+type Valid = Pair[0 | 1];
+type Widened = Pair[3 | number];
+type Invalid = Pair[3 | -1 | 2 | "3"];
+type Fraction = [string, number][1.5];
+type Missing = Pair["01"];
+type Negative = [string, number][-1];
+type Open = [number, ...string[]][4];
+enum A { One }
+enum B { Two }
+declare const values: [A, B];
+values[2];
+"""),
     "nested_tuple_bounds": strict_project("""\
 class C {}
 class D {}

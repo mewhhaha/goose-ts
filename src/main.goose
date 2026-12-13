@@ -36188,6 +36188,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         if (syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Qualified) && syntax.base_end < syntax.end {
             check_primitive_type_index(checker, source, path, start + index);
         }
+        if (syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Tuple) && syntax.base_end < syntax.end {
+            check_tuple_type_index(checker, source, path, start + index);
+        }
         if syntax.kind == TypeSyntaxKind.Tuple {
             check_tuple_members(checker, source, path, start + index, syntax.base_end);
         }

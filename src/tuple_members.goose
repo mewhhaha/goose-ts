@@ -4,7 +4,7 @@ recursive fn append_tuple_diagnostic(checker: Checker&, source: const u8[:], tup
                                       display: Diagnostics&, remaining: i64 = 20) -> bool {
     if remaining <= 0 { return false; }
     let nodes = checker.type_members;
-    if spells(source, nodes[tuple.start].token, "readonly") { display.text.append("readonly "); }
+    if nodes[tuple.start].end == tuple.end && spells(source, nodes[tuple.start].token, "readonly") { display.text.append("readonly "); }
     display.text.push('[');
     var at = tuple.start + 1;
     while at < tuple.end {
@@ -20,8 +20,14 @@ recursive fn append_tuple_diagnostic(checker: Checker&, source: const u8[:], tup
         let optional = item.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
         if !labeled && optional { display.text.push('('); }
         let span = Span { start: at + 1, end: item.end };
+        let named = if member.kind == TypeSyntaxKind.Name && member.end == item.end {
+            get(checker.aliases, source[member.token.start..member.token.end])
+        } else { null };
         if member.kind == TypeSyntaxKind.Tuple && member.base_end == item.end {
             if !append_tuple_diagnostic(checker, source, span, display, remaining - 1) { return false; }
+            if optional { display.text.append(" | undefined"); }
+        } else if named != null && checker.declarations[named].enum_declaration {
+            append_token(source, member.token, display.text);
             if optional { display.text.append(" | undefined"); }
         } else if primitive_constraint(source, nodes, span.start, span.end) {
             let types = resolve_annotation(checker, source, checker.declarations, nodes, span.start, span.end);
@@ -36,6 +42,77 @@ recursive fn append_tuple_diagnostic(checker: Checker&, source: const u8[:], tup
     }
     display.text.push(']');
     return true;
+}
+
+struct TupleKeyError { label: Span, missing: bool }
+
+fn check_tuple_type_index(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+    let members = checker.type_members;
+    let head .= members[index];
+    let suffix = head.base_end;
+    if head.keyof || suffix <= index || suffix + 2 > head.end || members[suffix].kind != TypeSyntaxKind.IndexSuffix { return; }
+    let keys = members[suffix].end;
+    var numeric = false;
+    var literal = false;
+    for at in suffix + 1..keys {
+        let item .= members[at];
+        if item.kind != TypeSyntaxKind.Name || item.end != at + 1 || item.intersection || spells(source, item.token, "any") { return; }
+        numeric = numeric || spells(source, item.token, "number");
+        literal = literal || item.token.kind == TokenKind.Number || item.token.kind == TokenKind.String;
+    }
+    if !literal { return; }
+    let tuple = contextual_type_span(checker, source, index, suffix);
+    if tuple.start >= tuple.end || members[tuple.start].kind != TypeSyntaxKind.Tuple ||
+       members[tuple.start].base_end != tuple.end { return; }
+    let length = fixed_tuple_length(members, tuple);
+    if length < 0 { return; }
+    var display = Diagnostics {};
+    if head.kind == TypeSyntaxKind.Name { append_token(source, head.token, display.text); }
+    else if !append_tuple_diagnostic(checker, source, tuple, display) { return; }
+    var labels: u8[>..] = [];
+    var errors: TupleKeyError[>..<] = [];
+    var negative = false;
+    for at in suffix + 1..keys {
+        var key = members[at].token;
+        let start = labels.len;
+        if key.kind == TokenKind.String {
+            let name = object_member_name(source, key);
+            if !decimal_index_name(name) {
+                if name == "-Infinity" { negative = true; continue; }
+                if object_prototype_property(name) || contains_sorted_name(ARRAY_MEMBERS, name) || augmented_array(checker) { continue; }
+                labels.append(name);
+                errors.push(TupleKeyError { label: Span { start: start, end: labels.len }, missing: name != "NaN" && name != "Infinity" });
+                continue;
+            }
+            key.start += 1;
+            key.end -= 1;
+        } else if key.kind != TokenKind.Number || numeric { continue; }
+        let minus = source[key.start] == '-';
+        if minus { key = scan(source, key.start + 1); }
+        let number = read_enum_number(source, key);
+        if !number.known { continue; }
+        if minus && number.number > 0 { negative = true; continue; }
+        if number.number < (length as f64) && number.number == ((number.number as i64) as f64) { continue; }
+        emit_enum_number(number.number, labels);
+        errors.push(TupleKeyError { label: Span { start: start, end: labels.len }, missing: false });
+    }
+    if !negative && errors.len == 0 { return; }
+    let text = labels[..];
+    sort(errors) { a, b =>
+        (a.missing && !b.missing) || (a.missing == b.missing &&
+            compare(text[a.label.start..a.label.end], text[b.label.start..b.label.end]) < 0)
+    }
+    seek_diagnostic(checker, source, members[suffix + 1].token.start);
+    var previous = Span { start: 0, end: 0 };
+    for error, ordinal in errors {
+        let label = text[error.label.start..error.label.end];
+        if ordinal > 0 && text[previous.start..previous.end] == label { continue; }
+        previous = error.label;
+        if error.missing { report_missing_property(checker.diagnostics, path, checker.position, label, display.text); }
+        else { report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, -1, label); }
+    }
+    if negative { report_negative_tuple_index(checker.diagnostics, path, checker.position); }
+    checker.failed = true;
 }
 
 // A tuple assertion on a mutable initializer still fixes the declared length.

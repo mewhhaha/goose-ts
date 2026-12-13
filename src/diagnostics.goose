@@ -1443,14 +1443,14 @@ fn report_tuple_write_literal(message: Diagnostics&, path: const u8[:], position
 }
 
 fn report_tuple_index_out_of_bounds(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                    name: const u8[:], length: i64, index: i64) {
+                                    name: const u8[:], length: i64, index: i64, label: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2493: Tuple type '");
     message.text.append(name);
     message.text.append("' of length '");
     format(message.text, length);
     message.text.append("' has no element at index '");
-    format(message.text, index);
+    if label.len > 0 { message.text.append(label); } else { format(message.text, index); }
     message.text.append("'.\n");
 }
 
