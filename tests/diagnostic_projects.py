@@ -6566,6 +6566,32 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "generic_callable_properties": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "service.ts": """\
+type Procedure = (...args: any[]) => any;
+type Constructor = new (...args: any[]) => any;
+export declare function wrap<T extends Procedure | Constructor = Procedure>(fn?: T): T;
+export interface Tools {
+    wrap: typeof wrap;
+    inline: <T extends Procedure = Procedure>(fn?: T) => T;
+    method<T extends Procedure = Procedure>(fn?: T): T;
+}
+export declare const tools: Tools;
+""",
+            "main.ts": """\
+import { tools, wrap } from "./service";
+wrap((a, b) => a + b);
+tools.wrap(a => a.foo());
+tools.wrap<(name: string) => string>(name => name.missing);
+tools.inline<(count: number) => number>(count => count.missing);
+tools.method<(done: boolean) => boolean>(done => done.missing);
+""",
+        },
+    ),
     "generator_resume_context": strict_project("""\
 declare function take<T>(v: T): void;
 function* build() {

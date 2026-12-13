@@ -2640,10 +2640,24 @@ fn contextual_callable_argument(checker: Checker&, source: const u8[:], owner: i
                                 call: const Expression&, position: i64) -> DeclaredType {
     var value = imported_declared_value(checker, source, owner, callee, false);
     if value.file < 0 { value = declared_value_type(checker, source, owner, callee, 12); }
-    return signature_argument(checker, value, call.alternate, position);
+    if value.file < 0 { return DeclaredType {}; }
+    if !value.nominal && value.syntax.start + 1 == value.syntax.end {
+        let query .= declared_type_members(checker, value.file)[value.syntax.start];
+        if query.kind == TypeSyntaxKind.Query && !query.keyof {
+            // Resolve typeof in the declaring module, where the queried
+            // function may itself be an import.
+            let text = declared_type_source(checker, value.file);
+            let origin = scan_declared_origin(checker, value.file, text[query.token.start..query.token.end], "", false);
+            return contextual_function_argument(checker, owner, origin, call, position);
+        }
+    }
+    let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
+    return signature_argument(checker, value, call.alternate, position, caller,
+                              Span { start: call.type_start, end: call.type_end });
 }
 
-fn signature_argument(checker: Checker&, value: DeclaredType, arity: i64, position: i64) -> DeclaredType {
+fn signature_argument(checker: Checker&, value: DeclaredType, arity: i64, position: i64,
+                      caller: DeclaredType = DeclaredType {}, arguments: Span = Span { start: 0, end: 0 }) -> DeclaredType {
     let view, signature = declared_callable_type(checker, value, arity);
     if view.file < 0 { return DeclaredType {}; }
     let nodes = declared_type_members(checker, view.file);
@@ -2657,6 +2671,11 @@ fn signature_argument(checker: Checker&, value: DeclaredType, arity: i64, positi
             if slot == position {
                 let argument = declared_type_slice(view, index + 1, parameter.end);
                 if signature.generic_count == 0 { return argument; }
+                if caller.file >= 0 && (arguments.start < arguments.end ||
+                   (index + 2 == parameter.end && nodes[index + 1].kind == TypeSyntaxKind.Name)) {
+                    let bound = instantiate_declared_signature(checker, view, caller, arguments);
+                    return declared_type_slice(bound, index + 1, parameter.end);
+                }
                 // A callback can have concrete inputs even when its result
                 // participates in inference for the enclosing signature.
                 if argument.file < 0 || nodes[index + 1].kind != TypeSyntaxKind.Function { return DeclaredType {}; }
@@ -2688,14 +2707,14 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
     let kind = node.kind;
     if kind != ExpressionKind.Object && kind != ExpressionKind.Arrow { return CallbackArityError {}; }
     var annotation = method_input;
-    if origin >= 0 && (call.type_arguments > 0 || kind == ExpressionKind.Object) {
+    if origin >= 0 {
         annotation = contextual_function_argument(checker, owner, origin, call, position);
     }
     if annotation.file < 0 && (position > 0 || checker.has_class_binding || checker.class_heritage.count > 0) &&
        (checker.expressions[callee].kind == ExpressionKind.Property || checker.expressions[callee].kind == ExpressionKind.Element) {
         annotation = contextual_method_argument(checker, source, owner, callee, call, position);
     }
-    if annotation.file < 0 && call.type_arguments == 0 {
+    if annotation.file < 0 {
         annotation = contextual_callable_argument(checker, source, owner, callee, call, position);
     }
     if kind == ExpressionKind.Object {
