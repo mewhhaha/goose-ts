@@ -639,6 +639,21 @@ fn array_member_count(libraries: i64, readonly: bool) -> i64 {
     return count;
 }
 
+fn append_missing_array_properties(checker: Checker&, message: Diagnostics&, actual: const u8[:],
+                                    wanted: const u8[:], readonly: bool, nested: bool, length: bool = false) {
+    message.text.append(if nested { "  Type '" } else { "TS2740: Type '" });
+    message.text.append(actual);
+    message.text.append("' is missing the following properties from type '");
+    message.text.append(wanted);
+    if length {
+        message.text.append(if readonly { "': concat, join, slice, indexOf, and " } else { "': pop, push, concat, join, and " });
+    } else {
+        message.text.append(if readonly { "': length, concat, join, slice, and " } else { "': length, pop, push, concat, and " });
+    }
+    format(message.text, array_member_count(checker.libraries, readonly) - (if length { 5 } else { 4 }));
+    message.text.append(" more.\n");
+}
+
 fn check_parameter_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              operand: i64, left: u8, target: i64, offset: i64) {
     let nodes = checker.type_members;
@@ -778,13 +793,7 @@ fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[
         append_type(message, array.types);
         message.text.append("'.\n");
     } else if array.array && value.kind == ExpressionKind.Object {
-        message.text.append("  Type '");
-        message.text.append(actual.text);
-        message.text.append("' is missing the following properties from type '");
-        message.text.append(wanted.text);
-        message.text.append(if array.frozen { "': length, concat, join, slice, and " } else { "': length, pop, push, concat, and " });
-        format(message.text, array_member_count(checker.libraries, array.frozen) - 4);
-        message.text.append(" more.\n");
+        append_missing_array_properties(checker, message, actual.text, wanted.text, array.frozen, true);
     } else if left != TYPE_UNKNOWN && (left & (left - 1)) != 0 {
         let order: u8[7] = [TYPE_BOOLEAN, TYPE_BIGINT, TYPE_NUMBER, TYPE_STRING, TYPE_VOID, TYPE_NULL, TYPE_UNDEFINED];
         message.text.append("  Type '");
@@ -1595,6 +1604,57 @@ fn inferred_literal_return(checker: Checker&, source: const u8[:], owner: i64, c
     return sole_return_expression(checker, arrow), arrow.async_function;
 }
 
+fn append_literal_result(checker: Checker&, source: const u8[:], returned: i64, async: bool, display: Diagnostics&) -> bool {
+    let result .= checker.expressions[ungroup(checker.expressions, returned)];
+    if async { display.text.append("Promise<"); }
+    if result.kind == ExpressionKind.Object {
+        if !append_closed_index_object(checker, source, checker.expressions, returned, false, display, 12) { return false; }
+    } else if async {
+        let literal = literal_assignment_field(checker, source, returned);
+        if literal.types == TYPE_UNKNOWN { return false; }
+        append_assignment_array(checker, source, display, AssignmentArray { types: literal.types, array: literal.array });
+    } else { return false; }
+    if async { display.text.push('>'); }
+    return true;
+}
+
+fn check_literal_result_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64, argument: bool,
+                                    returned: i64, async: bool, target: AssignmentArray) -> bool {
+    if (target.types & (TYPE_VOID | TYPE_NEVER)) != 0 { return false; }
+    var display = Diagnostics {};
+    if !append_literal_result(checker, source, returned, async, display) { return false; }
+    var length = false;
+    if target.array {
+        if augmented_array(checker) { return false; }
+        if !async {
+            var property = checker.expressions[ungroup(checker.expressions, returned)].left;
+            while property >= 0 {
+                let entry .= checker.expressions[property];
+                let name = object_member_name(source, entry.token);
+                if name == "length" { length = true; }
+                else if contains_sorted_name(ARRAY_MEMBERS, name) { return false; }
+                property = entry.right;
+            }
+        }
+    }
+    var wanted = Diagnostics {};
+    append_assignment_array(checker, source, wanted, target);
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    if target.array {
+        append_missing_array_properties(checker, message, display.text, wanted.text, target.frozen, false, length);
+    } else {
+        message.text.append(if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
+        message.text.append(display.text);
+        message.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
+        message.text.append(wanted.text);
+        message.text.append("'.\n");
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn array_call_assignment(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> AssignmentArray {
     let expressions = checker.expressions;
     let call .= expressions[index];
@@ -1950,25 +2010,8 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
                 if literal.array && !async {
                     supplied = AssignmentArray { types: literal.types, array: true, frozen: frozen };
                     if frozen { tuple = payload; }
-                } else if !target.array && (target.types & (TYPE_VOID | TYPE_NEVER)) == 0 {
-                    var display = Diagnostics {};
-                    if async { display.text.append("Promise<"); }
-                    if result.kind == ExpressionKind.Object {
-                        if !append_closed_index_object(checker, source, checker.expressions, returned, false, display, 12) { return false; }
-                    } else if async && !frozen && literal.types != TYPE_UNKNOWN {
-                        append_assignment_array(checker, source, display, AssignmentArray { types: literal.types, array: literal.array });
-                    } else { return false; }
-                    if async { display.text.push('>'); }
-                    seek_diagnostic(checker, source, offset);
-                    let message = checker.diagnostics;
-                    append_diagnostic_position(message, path, checker.position);
-                    message.text.append(if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
-                    message.text.append(display.text);
-                    message.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
-                    append_assignment_array(checker, source, message, target);
-                    message.text.append("'.\n");
-                    checker.failed = true;
-                    return true;
+                } else {
+                    return check_literal_result_assignment(checker, source, path, offset, argument, returned, async, target);
                 }
             }
         }

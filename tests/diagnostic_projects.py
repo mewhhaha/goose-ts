@@ -23,6 +23,14 @@ const api = {
 const names: string[] = rows();
 const ids: number[] = rows();
 const value: boolean = api.item();
+const list: number[] = api.item();
+declare function numbers(input: number[]): void;
+numbers(api.item());
+const bad: number = api.item().label;
+api.item().labl;
+api.fetch().split(",");
+const sized = () => ({ length: 1 });
+const readonlyList: readonly string[] = sized();
 const text: string = api.fetch();
 api.ids().map(id => { const bad: boolean = id; });
 declare function take(n: number): void;

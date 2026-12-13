@@ -77,6 +77,46 @@ fn check_literal_member(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+fn literal_result_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         call: const Expression&, token: Token, report: bool) -> u8 {
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) { return TYPE_UNKNOWN; }
+    let returned, async = inferred_literal_return(checker, source, owner, call);
+    if returned < 0 { return TYPE_UNKNOWN; }
+    let expressions = checker.expressions;
+    let result .= expressions[ungroup(expressions, returned)];
+    if !async && result.kind != ExpressionKind.Object { return TYPE_UNKNOWN; }
+    var display = Diagnostics {};
+    if !append_literal_result(checker, source, returned, async, display) { return TYPE_UNKNOWN; }
+    var closest = -1;
+    if async {
+        if global_binding(checker, "Promise").has_type ||
+           contains_sorted_name(standard_member_names("Promise"), name) { return TYPE_UNKNOWN; }
+    } else {
+        var member = result.left;
+        var distance = (name.len * 2 / 5 + 1) * 10;
+        while member >= 0 {
+            let field .= expressions[member];
+            let key = object_member_name(source, field.token);
+            if name == key {
+                let literal = literal_assignment_field(checker, source, field.left);
+                return if literal.array { TYPE_UNKNOWN } else { literal.types };
+            }
+            let score = property_spelling_distance(name, key, distance);
+            if score < distance { distance = score; closest = member; }
+            member = field.right;
+        }
+    }
+    if report {
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                                if async { primitive_suggestion(name, standard_member_names("Promise")) }
+                                else if closest >= 0 { object_member_name(source, expressions[closest].token) } else { "" });
+        checker.failed = true;
+    }
+    return TYPE_UNKNOWN;
+}
+
 fn direct_object_union(checker: Checker&, source: const u8[:], annotation: Span) -> bool {
     if annotation.start + 1 >= annotation.end { return false; }
     for index in annotation.start..annotation.end {

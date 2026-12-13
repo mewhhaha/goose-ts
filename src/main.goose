@@ -27095,6 +27095,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 }
             }
         }
+        if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
+            let call .= expressions[ungroup(expressions, expression.left)];
+            if call.kind == ExpressionKind.Call {
+                property = literal_result_member(checker, source, path, owner, call, token, report);
+            }
+        }
         if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && checker.has_generic_object_result &&
            expression.kind == ExpressionKind.Property &&
            unrefined_object_receiver(checker, source, declarations, expressions, owner, expression.left) {
