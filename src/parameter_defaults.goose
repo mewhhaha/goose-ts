@@ -31,29 +31,99 @@ fn later_parameter(checker: Checker&, source: const u8[:], active: ParameterDefa
     return false;
 }
 
-fn check_default_reference(checker: Checker&, source: const u8[:], path: const u8[:], token: Token, name: const u8[:]) {
+// Some downlevel transforms move the entire parameter list's initializers
+// into the body. Only then can a body variable hide an outer binding.
+fn lowered_parameter_expression(checker: Checker&, source: const u8[:], index: i64, pattern: bool) -> bool {
+    if index < 0 { return false; }
+    let expressions = checker.expressions;
+    var pending: i64[>..<] = [];
+    pending.push(index);
+    while pending.len > 0 {
+        let value .= expressions[pending.pop()];
+        if value.kind == ExpressionKind.Arrow || value.kind == ExpressionKind.ObjectMethod { continue; }
+        if value.kind == ExpressionKind.Class {
+            if !checker.native_class_fields {
+                for &member in local_class_members(checker, value.alternate) {
+                    if member.static_member && (member.initializer >= 0 || member.static_block) { return true; }
+                }
+            }
+            continue;
+        }
+        if checker.target_year < 2020 && (value.optional ||
+           (value.kind == ExpressionKind.Binary && spells(source, value.token, "??"))) { return true; }
+        if pattern && checker.target_year < 2018 && value.kind == ExpressionKind.ObjectMember &&
+           spells(source, value.token, "...") { return true; }
+        if value.left >= 0 { pending.push(value.left); }
+        if value.right >= 0 { pending.push(value.right); }
+        if value.alternate >= 0 && (value.kind == ExpressionKind.Conditional || value.kind == ExpressionKind.ObjectMember) {
+            pending.push(value.alternate);
+        }
+    }
+    return false;
+}
+
+fn lowered_body_variable(checker: Checker&, source: const u8[:], active: ParameterDefault, name: const u8[:]) -> i64 {
+    if checker.target_year >= 2020 && checker.native_class_fields { return -1; }
+    let declaration .= checker.declarations[active.owner];
+    let body = if active.arrow >= 0 { checker.expressions[active.arrow].body } else { declaration.body };
+    if body < 0 { return -1; }
+    var found = -1;
+    for i in declaration.local_start..declaration.local_end {
+        let local .= checker.locals[i];
+        if checker.local_states[i].scope == body && !local.class_binding && !local.parameter_binding &&
+           local.enum_binding < 0 && spells(source, local.name, name) {
+            found = i;
+            break;
+        }
+    }
+    if found < 0 { return -1; }
+    var lowered = false;
+    if active.arrow >= 0 {
+        var index = checker.expressions[active.arrow].right;
+        while index >= 0 {
+            let parameter .= checker.expressions[index];
+            if spells(source, parameter.token, name) || (parameter.binding >= 0 &&
+               binding_contains(source, checker.expressions, parameter.binding, name)) { return -1; }
+            lowered = lowered || lowered_parameter_expression(checker, source, parameter.binding, true) ||
+                      lowered_parameter_expression(checker, source, parameter.default_value, false);
+            index = parameter.right;
+        }
+    } else {
+        if find_parameter(checker, source, declaration, name) >= 0 ||
+           parameter_binding_contains(checker, source, declaration, name) { return -1; }
+        for &parameter in checker.parameters[declaration.parameter_start..declaration.parameter_end] {
+            lowered = lowered || lowered_parameter_expression(checker, source, parameter.binding, true) ||
+                      lowered_parameter_expression(checker, source, parameter.default_value, false);
+        }
+    }
+    return if lowered { found } else { -1 };
+}
+
+fn check_default_reference(checker: Checker&, source: const u8[:], path: const u8[:], token: Token, name: const u8[:]) -> i64 {
     let active = checker.parameter_default;
-    if !runs_in_current_flow(checker, active.arrow) { return; }
+    if !runs_in_current_flow(checker, active.arrow) { return -1; }
     let expressions = checker.expressions;
     var depth = checker.arrow_scopes.len;
     while depth > 0 {
         depth -= 1;
         let frame .= checker.arrow_scopes[depth];
         if frame.expression == active.arrow { break; }
-        if frame.async_function || expressions[frame.expression].generator { return; }
+        if frame.async_function || expressions[frame.expression].generator { return -1; }
         var next = frame.first_parameter;
         while next >= 0 {
             let parameter .= expressions[next];
             if spells(source, parameter.token, name) ||
-               (parameter.binding >= 0 && binding_contains(source, expressions, parameter.binding, name)) { return; }
+               (parameter.binding >= 0 && binding_contains(source, expressions, parameter.binding, name)) { return -1; }
             next = parameter.right;
         }
     }
     let binding = if active.arrow >= 0 { expressions[active.parameter].binding } else { checker.parameters[active.parameter].binding };
     let leaf = if binding >= 0 { binding_leaf_index(source, expressions, binding, name) } else { -1 };
     let same = source[active.name.start..active.name.end] == name;
-    if !same && !(leaf >= 0 && expressions[leaf].token.start > active.name.start) &&
-       !later_parameter(checker, source, active, name) { return; }
+    let body = !same && !(leaf >= 0 && expressions[leaf].token.start > active.name.start) &&
+               !later_parameter(checker, source, active, name);
+    let local = if body { lowered_body_variable(checker, source, active, name) } else { -1 };
+    if body && local < 0 { return -1; }
     var end = active.name.end;
     if binding >= 0 && active.name.start == expressions[binding].token.start {
         let open = source[active.name.start..end];
@@ -89,4 +159,8 @@ fn check_default_reference(checker: Checker&, source: const u8[:], path: const u
         checker.diagnostics.text.append("' declared after it.\n");
     }
     checker.failed = true;
+    if local >= 0 && !checker.locals[local].function_scoped && !checker.locals[local].function_binding {
+        report_early_reference(checker.diagnostics, path, checker.position, name, true, false);
+    }
+    return local;
 }

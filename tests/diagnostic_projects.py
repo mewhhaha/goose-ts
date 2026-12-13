@@ -144,6 +144,27 @@ const call = String(1) as const;
 const unknownName = missing.prop as const;
 """
     ),
+    "lowered_parameter_initializers": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": """\
+declare const source: any, other: string;
+class Base {}
+function simple(x = other) { var other; }
+function earlier(x: any, b = x?.p) { var x; }
+function local(x = source?.value) { let source; }
+function getSource(): any {}
+function hidden({ b = getSource(), ...rest } = getSource()) { var getSource; }
+function chain(x = source?.value, y = other) { var source, other; }
+function nested(x = () => source?.value, y = other) { var source, other; }
+function rest({a = source, ...rest} = source) { var source; }
+((value = source ?? 0) => { var source; })();
+((value = class extends Base { static field = 1 }) => { var Base; })();
+""",
+        },
+    ),
     "immediately_invoked_loose_nulls": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

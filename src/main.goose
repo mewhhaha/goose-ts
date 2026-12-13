@@ -20869,7 +20869,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         let name = source[token.start..token.end];
         if arrow_parameter(checker, source, expressions, owner, name) < 0 &&
            local_reference(checker, callee_index) < 0 &&
-           find_parameter(checker, source, declarations[owner], name) < 0 {
+           find_parameter(checker, source, declarations[owner], name) < 0 &&
+           (checker.parameter_default.owner != owner || lowered_body_variable(checker, source, checker.parameter_default, name) < 0) {
             let imported = get(checker.imports, name);
             if imported != null && imported.member.construct_only && imported.member.call_declaration < 0 &&
                imported.member.ambient_overloads.start < 0 && !call.construct {
@@ -29707,7 +29708,18 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     }
     let name = module_export_name(checker, source, token);
     if report && checker.parameter_default.owner == owner {
-        check_default_reference(checker, source, path, token, name);
+        let slot = check_default_reference(checker, source, path, token, name);
+        if slot >= 0 {
+            let local .= checker.locals[slot];
+            if local.type_start < local.type_end {
+                return resolve_annotation(checker, source, declarations, checker.type_members, local.type_start, local.type_end);
+            }
+            if local.initializer >= 0 {
+                let initial .= expressions[ungroup(expressions, local.initializer)];
+                if initial.kind == ExpressionKind.Leaf { return literal_type(source, initial.token); }
+            }
+            return TYPE_UNKNOWN;
+        }
     }
     if name.len > 0 && name[0] == '#' && checker.this_class >= 0 && scan_spells(source, token.end, "in") {
         let parent = checker.this_class;
@@ -31831,7 +31843,15 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
         while next >= 0 {
             let item = expressions[next];
             if item.alternate >= 0 {
+                let saved_default = checker.parameter_default;
+                if parameter >= 0 {
+                    checker.parameter_default = ParameterDefault {
+                        owner: owner, arrow: arrow, parameter: parameter, value: item.alternate,
+                        name: Span { start: pattern.token.start, end: pattern.token.end },
+                    };
+                }
                 check_binding_key(checker, source, path, owner, item, annotation, inferred_object);
+                checker.parameter_default = saved_default;
             }
             var child = Span { start: 0, end: 0 };
             if item.left >= 0 && annotation.start < annotation.end && !spells(source, item.token, "...") &&
@@ -36098,6 +36118,10 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
         if binding < 0 || checker.locals[binding].class_binding {
             if binding >= 0 && !declaration.anonymous { check_class_cycle(checker, source, path, index, true, declaration.name); }
             let handled = check_named_base(checker, source, path, expressions[target], base);
+            if base >= 0 && checker.parameter_default.owner == owner && expressions[target].kind == ExpressionKind.Leaf {
+                let token = expressions[target].token;
+                check_default_reference(checker, source, path, token, source[token.start..token.end]);
+            }
             if !handled && binding < 0 && base < 0 && (expressions[target].kind == ExpressionKind.Leaf ||
                (expressions[target].kind == ExpressionKind.Property && spells(source, expressions[expressions[target].left].token, "this"))) {
                 checker.local_class_scopes.push(index);
