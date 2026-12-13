@@ -23492,6 +23492,7 @@ fn class_receiver_shape(checker: Checker&, source: const u8[:], expressions: con
 struct ClassIteratorResult {
     types: u8 = TYPE_UNKNOWN,
     symbol: bool = false,
+    object_value: bool = false,
     invalid_class: i64 = -1,
     required_input: u8 = TYPE_UNKNOWN,
     missing_value: u8 = 0,
@@ -23603,6 +23604,7 @@ fn class_iterator_result(checker: Checker&, source: const u8[:], expressions: co
                 let item = iteration_expression(expressions, field);
                 if slot == 0 && methods[1] < 0 && methods[2] < 0 && item.kind == ExpressionKind.Call {
                     result.symbol = symbol_factory(checker, source, methods[slot], field);
+                    result.object_value = item.construct && class_value_origin(checker, source, expressions, methods[slot], item.left) >= 0;
                 }
                 types = union_types(types, if item.kind == ExpressionKind.Leaf { literal_type(source, item.token) } else { TYPE_UNKNOWN });
                 continue;
@@ -29825,8 +29827,11 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         if report && !(checker.local_states[local].file_variable && declarations[owner].function_declaration) &&
            runs_in_current_flow(checker, checker.local_states[local].function_expression) {
             let assignment_type = if annotation != TYPE_UNKNOWN { annotation } else { types };
+            let object_iteration = pending && !asserted && checker.strict_null_checks && assignment_type == TYPE_UNKNOWN &&
+                                   binding.iteration_source >= 0 && binding.binding_root < 0 && !binding.property_iteration &&
+                                   class_iterator_result(checker, source, expressions, owner, binding.iteration_source).object_value;
             let unassigned = !asserted && (before || pending) &&
-                             requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type) &&
+                             (object_iteration || requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type)) &&
                              !has_query_cycle(checker, source, binding.name, binding.type_start, binding.type_end, owner, local);
             if before || unassigned {
                 seek_diagnostic(checker, source, token.start);
@@ -36387,10 +36392,12 @@ fn check_for_in_operand(checker: Checker&, source: const u8[:], path: const u8[:
 }
 
 fn check_for_in_pattern(checker: Checker&, source: const u8[:], path: const u8[:],
-                         expressions: const Expression[:], pattern: i64) {
+                         expressions: const Expression[:], pattern: i64, report_pattern: bool) {
     let expression .= expressions[assignment_operand(expressions, pattern)];
-    seek_diagnostic(checker, source, expression.token.start);
-    report_iteration_head(checker.diagnostics, path, checker.position, 2491);
+    if report_pattern {
+        seek_diagnostic(checker, source, expression.token.start);
+        report_iteration_head(checker.diagnostics, path, checker.position, 2491);
+    }
     if expression.kind == ExpressionKind.Object {
         var next = expression.left;
         while next >= 0 {
@@ -36547,9 +36554,22 @@ recursive fn check_iteration_head(checker: Checker&, source: const u8[:], path: 
             report_resource_context(checker, source, path, binding.token, binding.iteration_await);
         }
     }
-    if property_iteration && binding.iteration_pattern >= 0 {
-        check_for_in_pattern(checker, source, path, expressions, binding.iteration_pattern);
-        return;
+    if binding.iteration_pattern >= 0 {
+        let token = expressions[binding.iteration_pattern].token;
+        let excess = binding.child < binding.alternate && checker.locals[binding.child].name.start < token.start;
+        if excess {
+            let offset = if binding.child + 1 < binding.alternate {
+                min(checker.locals[binding.child + 1].name.start, token.start)
+            } else { token.start };
+            seek_diagnostic(checker, source, offset);
+            report_iteration_head(checker.diagnostics, path, checker.position, 1091, property_iteration);
+            checker.failed = true;
+        }
+        if property_iteration {
+            if excess { check_pattern_expressions(checker, source, path, declarations, expressions, owner, binding.iteration_pattern); }
+            check_for_in_pattern(checker, source, path, expressions, binding.iteration_pattern, !excess);
+        }
+        if excess || property_iteration { return; }
     }
     if binding.child == binding.alternate {
         let pattern .= expressions[binding.iteration_pattern];
@@ -37015,7 +37035,17 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 }
                 if statement.for_initializer >= 0 {
                     let binding .= checker.statements[statement.for_initializer];
-                    check_pattern_expressions(checker, source, path, declarations, expressions, owner, binding.iteration_pattern);
+                    if binding.iteration_pattern >= 0 {
+                        let iterable = iteration_expression(expressions, statement.expression);
+                        var inferred_object = false;
+                        if iterable.kind == ExpressionKind.Array && iterable.left >= 0 && expressions[iterable.left].left >= 0 {
+                            let first .= expressions[ungroup(expressions, expressions[iterable.left].left)];
+                            inferred_object = first.kind == ExpressionKind.Object ||
+                                (first.kind == ExpressionKind.Leaf && (literal_type(source, first.token) & (TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT)) != 0);
+                        }
+                        check_pattern_expressions(checker, source, path, declarations, expressions, owner, binding.iteration_pattern,
+                                                  Span { start: 0, end: 0 }, inferred_object);
+                    }
                 }
             }
             if statement.kind == StatementKind.For {

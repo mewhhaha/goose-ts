@@ -344,6 +344,23 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
         }
         if value.kind == ExpressionKind.Array {
             var array = literal_assignment_field(checker, source, index);
+            if !array.array && value.left >= 0 {
+                var next = value.left;
+                var element = TYPE_NEVER;
+                while next >= 0 {
+                    let item .= expressions[next];
+                    if item.left < 0 || spells(source, item.token, "...") { break; }
+                    let leaf = ungroup(expressions, item.left);
+                    if expressions[leaf].kind != ExpressionKind.Leaf { break; }
+                    let slot = local_reference(checker, leaf);
+                    if slot < 0 || checker.locals[slot].iteration_source < 0 ||
+                       !checker.local_states[slot].resolved { break; }
+                    element = union_types(element, checker.local_states[slot].inferred);
+                    if element == TYPE_UNKNOWN || (element & (element - 1)) != 0 { break; }
+                    next = item.right;
+                }
+                if next < 0 { array = AssignmentField { array: true, types: element }; }
+            }
             if array.array && !checker.strict_null_checks && (array.types & ~TYPE_NULLISH) == 0 {
                 array.types = TYPE_UNKNOWN;
             }
@@ -395,7 +412,7 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
 // the underlying representation of an enum or the result of a signature.
 fn definite_primitive(checker: Checker&, source: const u8[:], input: VariableIdentity) -> bool {
     let span = input.view.syntax;
-    if input.label.len > 0 || input.property_source >= 0 { return true; }
+    if input.label.len > 0 || input.property_source >= 0 || input.types == TYPE_NEVER { return true; }
     if span.start < span.end {
         for index in span.start..span.end {
             let part .= checker.type_members[index];

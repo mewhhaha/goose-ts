@@ -191,6 +191,21 @@ function rest({a = source, ...rest} = source) { var source; }
 (({x}) => x)({ x: 1, y: 2 });
 """
     ),
+    "iteration_scope_and_patterns": strict_project(
+        """\
+class Item {}
+class Items {
+    next() { return { done: false, value: new Item() }; }
+    [Symbol.iterator]() { return this; }
+}
+early;
+for (var early of new Items()) {}
+for (const first, { [missing]: value } of [1]) {}
+for (const first, { length } in {}) {}
+for (var left of []) { var repeated = left; }
+for (var right of []) { var repeated = [left, right]; }
+"""
+    ),
     "iterated_primitive_unions": strict_project(
         """\
 declare const source: string | number[];
