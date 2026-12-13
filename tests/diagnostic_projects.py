@@ -141,6 +141,9 @@ const flags = [/x/mmggqqa, /x/dyus, /x/vu, /x/𝘨𝘮𝘶];
 const groups = [/(?i:yes)/, /(?<test>x)\k<test>/, /(?𝘴𝘪-𝘮:test)/];
 const escapes = [/\u{110000}\u{}\u{zz}\u{0aZ}\xzz\u3g/gu, /\u{123}/];
 const classes = [/[[]/, /[[]/v];
+const sets = [/[[a-z]--[b]]/v, /[a&&b--c]/v, /[a--b-c]/v, /[a&&]/v, /[!!]/v];
+const ranges = [/[a-z-]/, /[z-a]/, /[\d-a]/, /[\s-\w]/u, /[\u0041-\x20]/, /[\1\07\9]/];
+const pairs = [/[𝘈-𝘡]/, /[𝘈-𝘡]/u, /[\uD835\uDE21-\uD835\uDE08]/u, /[\u{10401}-a]/u];
 """,
         },
     ),

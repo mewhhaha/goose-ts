@@ -45,24 +45,29 @@ fn in_unicode_ranges(value: u32, ranges: const u32[:]) -> bool {
     return false;
 }
 
-fn unicode_identifier_width(source: const u8[:], at: i64, continuing: bool) -> i64 {
+fn decode_nonascii(source: const u8[:], at: i64) -> u32, i64 {
     let first = source[at];
     let width = if first >= 0xc2 && first <= 0xdf { 2 }
                 else if first >= 0xe0 && first <= 0xef { 3 }
                 else if first >= 0xf0 && first <= 0xf4 { 4 }
                 else { 0 };
-    if width == 0 || source.len - at < width { return 0; }
+    if width == 0 || source.len - at < width { return 0, 0; }
     let second = source[at + 1];
     // Reject overlong encodings, surrogate code points, and values beyond U+10FFFF.
     if (first == 0xe0 && second < 0xa0) || (first == 0xed && second >= 0xa0) ||
-       (first == 0xf0 && second < 0x90) || (first == 0xf4 && second >= 0x90) { return 0; }
+       (first == 0xf0 && second < 0x90) || (first == 0xf4 && second >= 0x90) { return 0, 0; }
     let mask: u8 = if width == 2 { 0x1f } else if width == 3 { 0x0f } else { 0x07 };
     var value = (first & mask) as u32;
     for index in at + 1..at + width {
         let byte = source[index];
-        if (byte & 0xc0) != 0x80 { return 0; }
+        if (byte & 0xc0) != 0x80 { return 0, 0; }
         value = (value << 6) | ((byte & 0x3f) as u32);
     }
+    return value, width;
+}
+
+fn unicode_identifier_width(source: const u8[:], at: i64, continuing: bool) -> i64 {
+    let value, width = decode_nonascii(source, at);
     if in_unicode_ranges(value, UNICODE_IDENTIFIER_START) ||
        (continuing && in_unicode_ranges(value, UNICODE_IDENTIFIER_PART_ONLY)) { return width; }
     return 0;

@@ -2345,9 +2345,9 @@ fn diagnostic_sort_key(text: const u8[:], entry: const DiagnosticEntry&) -> i64 
         at += 1;
     }
     // At a shared start, TypeScript puts the shorter span first, then
-    // orders by code. Binary expressions and invalid heritage clauses
-    // extend beyond the first operand or namespace identifier.
-    let extended = code == 2365 || code == 2367 || code == 1171 || code == 2499 || code == 2500;
+    // orders by code. Character ranges, binary expressions and invalid
+    // heritage clauses extend beyond the first atom or identifier.
+    let extended = code == 1517 || code == 2365 || code == 2367 || code == 1171 || code == 2499 || code == 2500;
     return if extended || entry.extended_span { (1 << 32) + code } else { code };
 }
 
