@@ -13,6 +13,15 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "decorated_expression_recovery": strict_project(
+        """\
+declare function dec<T>(target: T): T;
+const arrow = @dec (x: number) => x;
+const anonymous = @dec function () {};
+const named = @dec function named() {};
+const valid = @dec class {};
+"""
+    ),
     "try_statement_recovery": strict_project(
         """\
 function invalid() {

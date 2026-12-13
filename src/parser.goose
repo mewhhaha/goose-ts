@@ -1620,11 +1620,59 @@ fn recover_literal(parser: Parser&, source: const u8[:]) {
     }
 }
 
+// Decorator calls consume a following parenthesized parameter list. If no
+// class follows, report the missing expression at the end of the decorators
+// and resume parsing the body at the enclosing expression's boundary.
+fn recover_decorated_expression(parser: Parser&, source: const u8[:], terminator: ExpressionEnd) -> bool {
+    if spells(source, parser.current, "async") && scan_spells(source, parser.current.end, "function") {
+        advance(parser, source);
+    }
+    let end = parser.previous_end;
+    parser.recovered.push(ParseIssue { start: end, message: "TS1109: Expression expected." });
+    let token = parser.current;
+    if token.kind == TokenKind.End || spells(source, token, ";") || spells(source, token, "}") ||
+       spells(source, token, ")") || spells(source, token, ",") || spells(source, token, "]") { return false; }
+    let arrow = spells(source, token, "=>");
+    let grouped = terminator == ExpressionEnd.Group;
+    if !token.line_break && token.start != end {
+        recover_syntax(parser, if grouped { "TS1005: ')' expected." }
+                       else if !arrow && terminator == ExpressionEnd.List { "TS1005: ',' expected." }
+                       else { "TS1005: ';' expected." });
+    }
+    if arrow { advance(parser, source); }
+    else {
+        if spells(source, token, "function") {
+            var name = scan(source, token.end);
+            if spells(source, name, "*") { name = scan(source, name.end); }
+            if name.kind != TokenKind.Identifier {
+                parser.recovered.push(ParseIssue { start: name.start, message: "TS1003: Identifier expected." });
+            }
+        } else if terminator == ExpressionEnd.List && token.kind == TokenKind.Identifier {
+            let next = scan(source, token.end);
+            if spells(source, next, "=>") {
+                parser.recovered.push(ParseIssue { start: next.start, message: "TS1005: ';' expected." });
+            }
+        }
+    }
+    return true;
+}
+
 recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64, allow_in: bool = true,
                               terminator: ExpressionEnd = ExpressionEnd.Statement) -> i64 {
     let start_position = parser.current.start;
     let decorators = if spells(source, parser.current, "@") { parse_decorators(parser, source) } else { -1 };
-    if decorators == -2 || (decorators >= 0 && !spells(source, parser.current, "class")) { return -1; }
+    if decorators == -2 { return -1; }
+    if decorators >= 0 && !spells(source, parser.current, "class") {
+        if recover_decorated_expression(parser, source, terminator) {
+            if spells(source, parser.current, "{") {
+                if parse_function_body(parser, source) < 0 { return -1; }
+            } else if parse_expression(parser, source, 1, allow_in, terminator) < 0 { return -1; }
+            if terminator == ExpressionEnd.Group && spells(source, parser.current, ")") {
+                recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            }
+        }
+        return parser.expressions[decorators].left;
+    }
     if parser.current.kind == TokenKind.Punctuation && source[parser.current.start] == '/' {
         let end = regexp_end(source, parser.current.start);
         if end < 0 { return syntax_error(parser, parser.current.start, "TS1161: Unterminated regular expression literal."); }
@@ -2326,6 +2374,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 else { parser.expressions[tail].right = next; }
                 tail = next;
                 count += 1;
+                if minimum == PRECEDENCE_DECORATOR && spells(source, parser.current, ":") {
+                    recover_syntax(parser, "TS1005: ',' expected.");
+                    advance(parser, source);
+                    continue;
+                }
                 if !spells(source, parser.current, ",") { break; }
                 advance(parser, source);
             }
@@ -5183,7 +5236,7 @@ fn check_parameter_list(parser: Parser&, source: const u8[:], first: i64) {
     }
 }
 
-fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed: bool = false) -> i64 {
+recursive fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed: bool = false) -> i64 {
     if !opening_consumed { advance(parser, source); }
     if spells(source, parser.current, ">") {
         advance(parser, source);
