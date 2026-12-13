@@ -6597,6 +6597,20 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "optional_constructor_chain": strict_project("""\
+new Foo?.bar();
+new A.B<T>?.();
+new (C)?.[key]();
+new Foo()?.bar();
+new (Foo?.bar)();
+"""),
+    "recover_object_members": strict_project("""\
+const obj = { method() {}; a: 1; get value() { return 2; }; };
+const invalid = { "text", 12, [key], false };
+const malformed = { get x, set y, a.b.c(1), a[0] };
+const indexer = { private [key: string]: number; };
+const { while } = { while: 1 };
+"""),
     "namespace_type_and_value_uses": strict_project("""\
 namespace Types { export interface Item { id: number } }
 namespace Values { export const id = 1; }

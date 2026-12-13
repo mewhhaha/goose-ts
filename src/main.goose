@@ -39237,7 +39237,10 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             }
             append_diagnostic_position(message, path, position);
             message.text.append(issue.message);
-            if issue.reserved_end >= 0 {
+            if issue.constructor_target.len > 0 {
+                message.text.append(issue.constructor_target);
+                message.text.append("()'?");
+            } else if issue.reserved_end >= 0 {
                 append_escaped_export_name(source[issue.start..issue.reserved_end], message.text);
                 message.text.append("' is not allowed as a variable declaration name.");
             } else if issue.octal.len > 0 {
