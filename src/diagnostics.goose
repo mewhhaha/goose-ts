@@ -316,14 +316,15 @@ fn report_spread_overwrite(message: Diagnostics&, path: const u8[:], position: D
 }
 
 fn report_repeated_property(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                            name: const u8[:], previous: u8, current: u8) {
+                            name: const u8[:], previous: u8, current: u8,
+                            first_label: const u8[:] = "", next_label: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2717: Subsequent property declarations must have the same type.  Property '");
     message.text.append(name);
     message.text.append("' must be of type '");
-    append_type(message, previous);
+    if first_label.len > 0 { message.text.append(first_label); } else { append_type(message, previous); }
     message.text.append("', but here has type '");
-    append_type(message, current);
+    if next_label.len > 0 { message.text.append(next_label); } else { append_type(message, current); }
     message.text.append("'.\n");
 }
 

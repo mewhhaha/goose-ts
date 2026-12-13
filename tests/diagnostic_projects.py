@@ -852,6 +852,21 @@ class Methods {
 }
 class Fields { ["id"]: string; ["id"]: string; }
 """),
+    "repeated_field_types": strict_project("""\
+const key = Symbol();
+declare let dynamicKey: string;
+class Fields {
+    [key]!: string;
+    [key]!: number;
+    [dynamicKey]!: string;
+    [dynamicKey]!: number;
+    name: string;
+    readonly name?: number;
+    count = 1;
+    count = "many";
+}
+class Access { get size() { return 1; } size: string; }
+"""),
     "missing_literal_method_body": strict_project("""\
 const obj = { method(x = 1), method(x = 2) {} };
 """),

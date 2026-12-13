@@ -36,7 +36,12 @@ fn literal_binding_key(checker: Checker&, source: const u8[:], owner: i64,
     let expressions = checker.expressions;
     let token = object_literal_member_key(expressions, member);
     if token.kind != TokenKind.End { return object_member_name(source, token), false, true; }
-    let key, named, _ = const_literal_source(checker, source, expressions, owner, member.alternate);
+    return constant_property_key(checker, source, owner, member.alternate);
+}
+
+fn constant_property_key(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> const u8[:], bool, bool {
+    let expressions = checker.expressions;
+    let key, named, _ = const_literal_source(checker, source, expressions, owner, input);
     let value .= expressions[key];
     if value.kind == ExpressionKind.Template && value.left < 0 && value.right < 0 {
         let literal = presence_key(value);
@@ -60,7 +65,7 @@ fn literal_binding_key(checker: Checker&, source: const u8[:], owner: i64,
         return source[value.token.start..value.token.end], true, true;
     }
     if named && symbol_factory(checker, source, owner, key) {
-        let ref = expressions[ungroup(expressions, member.alternate)].token;
+        let ref = expressions[ungroup(expressions, input)].token;
         return source[ref.start..ref.end], true, true;
     }
     if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier {
@@ -68,8 +73,12 @@ fn literal_binding_key(checker: Checker&, source: const u8[:], owner: i64,
         let item = get(checker.symbols, name);
         if item != null && local_reference(checker, key) < 0 {
             let declaration .= checker.declarations[item];
-            if declaration.type_end == declaration.type_start + 1 && checker.type_members[declaration.type_start].unique_symbol {
-                return name, true, true;
+            if declaration.type_end == declaration.type_start + 1 {
+                let annotation .= checker.type_members[declaration.type_start];
+                if annotation.unique_symbol { return name, true, true; }
+                if annotation.token.kind == TokenKind.String || annotation.token.kind == TokenKind.Number {
+                    return object_member_name(source, annotation.token), false, true;
+                }
             }
         }
     }

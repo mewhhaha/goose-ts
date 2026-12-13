@@ -80,6 +80,7 @@ struct Declaration {
     class_declaration: bool = false,
     local_class: bool = false,
     class_member: bool = false,
+    previous_field: i32 = -1,
     decorators: i64 = -1,
     auto_accessor: bool = false,
     computed_key: i64 = -1,
@@ -5153,6 +5154,8 @@ fn method_function_expression(parser: Parser&, method: const Declaration&) -> i6
 
 struct ClassBinding {
     first: i64,
+    field_origin: i32 = -1,
+    modifiers: bool = false,
     fields: i64 = 0,
     getters: i64 = 0,
     setters: i64 = 0,
@@ -5160,12 +5163,24 @@ struct ClassBinding {
     implementations: i64 = 0,
 }
 
+fn class_field_modifiers(source: const u8[:], member: const Declaration&) -> u8 {
+    var flags: u8 = if scan_spells(source, member.name.end, "?") { 1 } else { 0 };
+    var token = scan(source, member.statement_start);
+    while token.start < member.name.start && token.kind == TokenKind.Identifier {
+        if spells(source, token, "readonly") { flags |= 2; }
+        if spells(source, token, "private") { flags |= 4; }
+        if spells(source, token, "protected") { flags |= 8; }
+        token = scan(source, token.end);
+    }
+    return flags;
+}
+
 fn check_class_names(parser: Parser&, source: const u8[:], declaration: const Declaration&, static_side: bool) {
     let first = parser.class_members.len - declaration.class_member_count;
     var seen = HashTable<const u8[:], ClassBinding> {};
     var symbols = HashTable<const u8[:], ClassBinding> {};
     var names: Token[>..] = [];
-    for &member in parser.class_members[first..] {
+    for &member, offset in parser.class_members[first..] {
         if member.static_member != static_side || member.static_block { continue; }
         if member.computed_key >= 0 && property_name_token(source, member.name.start).end != member.name.end { continue; }
         let name, symbol = property_binding_key(source, member.name);
@@ -5175,6 +5190,26 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
         }
         let group: ClassBinding& = if symbol { get_or_insert(symbols, name, ClassBinding { first: member.name.start }) }
                                    else { get_or_insert(seen, name, ClassBinding { first: member.name.start }) };
+        if member.accessor != 0 && group.field_origin >= 0 {
+            let original .= parser.class_members[first + (group.field_origin as i64)];
+            if !original.function_declaration && original.type_start == original.type_end && original.initializer < 0 {
+                original.previous_field = offset as! i32;
+            }
+        }
+        if !member.function_declaration || member.accessor == 'g' {
+            if group.field_origin < 0 { group.field_origin = offset as! i32; }
+            else if !member.function_declaration {
+                member.previous_field = group.field_origin;
+                let original .= parser.class_members[first + (group.field_origin as i64)];
+                if original.accessor == 0 && class_field_modifiers(source, original) != class_field_modifiers(source, member) {
+                    if !group.modifiers {
+                        parser.grammar.push(GrammarIssue { start: original.name.start, code: 2687, first_name: original.name.start });
+                        group.modifiers = true;
+                    }
+                    parser.grammar.push(GrammarIssue { start: member.name.start, code: 2687, first_name: original.name.start });
+                }
+            }
+        }
         if member.accessor == 'g' { group.getters += 1; }
         else if member.accessor == 's' { group.setters += 1; }
         else if member.function_declaration {

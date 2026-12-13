@@ -31934,8 +31934,81 @@ fn check_overload_implementation(checker: Checker&, source: const u8[:], path: c
     checker.failed = true;
 }
 
+fn repeated_field_type(checker: Checker&, source: const u8[:], field: const Declaration&, display: Diagnostics&) -> bool {
+    var types = TYPE_UNKNOWN;
+    if field.type_start < field.type_end {
+        let token = checker.type_members[field.type_start].token;
+        if field.type_end == field.type_start + 1 && (append_assignment_literal(source, token, display) ||
+           spells(source, token, "any") || spells(source, token, "unknown")) {
+            if display.text.len == 0 { append_token(source, token, display.text); }
+        } else {
+            types = resolve_annotation(checker, source, checker.declarations, checker.type_members,
+                                       field.type_start, field.type_end);
+        }
+    } else {
+        let value = if field.accessor == 'g' && field.body >= 0 { sole_block_return(checker, field.body) }
+                    else { field.initializer };
+        if value < 0 {
+            if field.accessor != 0 { return false; }
+            display.text.append("any");
+        } else {
+            let literal .= checker.expressions[ungroup(checker.expressions, value)];
+            if literal.kind != ExpressionKind.Leaf { return false; }
+            types = literal_type(source, literal.token);
+        }
+    }
+    if types != TYPE_UNKNOWN { append_type(display, types); }
+    if display.text.len == 0 { return false; }
+    if checker.strict_null_checks && !checker.exact_optional_property_types &&
+       (types & TYPE_UNDEFINED) == 0 && display.text[..] != "any" && display.text[..] != "unknown" &&
+       scan_spells(source, field.name.end, "?") { display.text.append(" | undefined"); }
+    return true;
+}
+
+fn check_repeated_field(checker: Checker&, source: const u8[:], path: const u8[:],
+                        first: const Declaration&, field: const Declaration&) {
+    var original = Diagnostics {};
+    var current = Diagnostics {};
+    if !repeated_field_type(checker, source, first, original) || !repeated_field_type(checker, source, field, current) ||
+       original.text[..] == current.text[..] { return; }
+    seek_diagnostic(checker, source, field.name.start);
+    report_repeated_property(checker.diagnostics, path, checker.position, source[field.name.start..field.name.end],
+                             TYPE_UNKNOWN, TYPE_UNKNOWN, original.text, current.text);
+    checker.failed = true;
+}
+
+fn first_field_declaration(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           field: const Declaration&, members: const Declaration[:]) -> const Declaration& {
+    if field.previous_field >= 0 {
+        let first .= members[field.previous_field];
+        if first.name.start < field.name.start { check_repeated_field(checker, source, path, first, field); }
+        return first;
+    }
+    if field.computed_key < 0 || field.function_declaration { return field; }
+    let key .= checker.expressions[ungroup(checker.expressions, field.computed_key)];
+    if key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.Identifier { return field; }
+    let _, _, bound = constant_property_key(checker, source, owner, field.computed_key);
+    if !bound { return field; }
+    var first = -1;
+    var reported = false;
+    for &other, index in members {
+        if other.name.start >= field.name.start { break; }
+        if other.static_member != field.static_member || other.function_declaration || other.computed_key < 0 ||
+           !same_key_reference(source, checker.expressions, field.computed_key, other.computed_key) { continue; }
+        if first < 0 { first = index; } else { reported = true; break; }
+    }
+    if first < 0 { return field; }
+    let name = members[first].name;
+    let label = source[name.start..name.end];
+    if !reported { export_error(checker, source, path, name.start, label, 2300); }
+    export_error(checker, source, path, field.name.start, label, 2300);
+    check_repeated_field(checker, source, path, members[first], field);
+    return members[first];
+}
+
 fn check_field_initialization(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               expressions: const Expression[:], field: const Declaration&, members: const Declaration[:]) {
+    let origin .= first_field_declaration(checker, source, path, owner, field, members);
     if field.assignment_assertion >= 0 {
         if field.initializer < 0 && field.type_start < field.type_end &&
            (field.static_member || field.ambient || field.abstract_start >= 0) {
@@ -31963,7 +32036,9 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
             computed = index;
         }
     }
-    if field.type_start == field.type_end {
+    // Repeated fields share the type and optionality of the first declaration.
+    if origin.type_start == origin.type_end && origin.accessor == 0 && origin.initializer < 0 {
+        if origin.name.start != field.name.start { return; }
         if !checker.no_implicit_any || checker.javascript { return; }
         // Ambient private members carry identity even when their type is erased.
         if field.ambient {
@@ -31988,10 +32063,10 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
     }
     if !checker.strict_property_initialization || field.static_member || field.ambient ||
        field.abstract_start >= 0 || field.assignment_assertion >= 0 ||
-       checker.type_members[field.type_start].invalid_unique { return; }
-    let suffix = scan(source, field.name.end);
+       (origin.type_start < origin.type_end && checker.type_members[origin.type_start].invalid_unique) { return; }
+    let suffix = scan(source, origin.name.end);
     if spells(source, suffix, "?") { return; }
-    let annotation = contextual_type_span(checker, source, field.type_start, field.type_end);
+    let annotation = contextual_type_span(checker, source, origin.type_start, origin.type_end);
     // An unresolved type is an error type and accepts undefined. A container
     // whose element type is unresolved still requires initialization.
     if annotation.end == annotation.start + 1 {
