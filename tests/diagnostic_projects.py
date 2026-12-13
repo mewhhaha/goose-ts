@@ -2373,6 +2373,36 @@ class Numeric { [key: number]: RegExp; 0!: number; }
 class Base { [key: string]: number; }
 interface Derived extends Base { key: string; }
 """),
+    "inherited_class_index_properties": strict_project("""\
+class Parent {
+    count = 0;
+    label = "";
+    static valid = true;
+    [Symbol.toStringTag]() { return { key: "" }; }
+}
+class Middle extends Parent {}
+class Child extends Middle {
+    [key: string]: number;
+    [key: symbol]: () => { key: number };
+    static [key: string]: boolean;
+}
+class StaticBase { static [key: string]: number; }
+class StaticChild extends StaticBase { static own = ""; }
+"""),
+    "class_index_method_results": strict_project("""\
+class Point { x = 0; }
+class Vector extends Point { y = 0; }
+class Points {
+    [key: string]: () => Vector;
+    make() { return new Point(); }
+    vector() { return new Vector(); }
+}
+class Lookup {
+    [key: string]: () => number;
+    value(): string { return ""; }
+    length() { return 0; }
+}
+"""),
     "numeric_index_name_round_trip": strict_project("""\
 interface Numeric {
     [i: number]: number;

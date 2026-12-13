@@ -1,3 +1,35 @@
+import hash_table;
+
+// The first declaration of a property in the derived-to-base walk wins.
+// Inherited properties are checked at the new index signature's location.
+fn check_inherited_index_members(checker: Checker&, source: const u8[:], path: const u8[:],
+                                 origin: i64, signature: i64) {
+    let item .= checker.type_members[signature];
+    var seen = HashTable<const u8[:], bool> {};
+    var current = origin;
+    var remaining = checker.declarations.len;
+    while current >= checker.declaration_base && current < checker.declaration_base + checker.declarations.len && remaining > 0 {
+        let base = current - checker.declaration_base;
+        let declaration .= checker.declarations[base];
+        if !declaration.class_declaration { break; }
+        for index in base + 1..base + 1 + declaration.class_member_count {
+            let field .= checker.declarations[index];
+            if field.static_member != item.static_index || field.static_block { continue; }
+            let key = if field.computed_key >= 0 && checker.expressions[field.computed_key].kind == ExpressionKind.Leaf {
+                checker.expressions[field.computed_key].token
+            } else { field.name };
+            let name = object_member_name(source, key);
+            if contains(seen, name) { continue; }
+            insert(seen, name, true);
+            if current != origin { check_class_index_member(checker, source, path, origin, index, signature); }
+        }
+        let heritage = get(checker.class_heritage, current);
+        if heritage == null { break; }
+        current = heritage.base;
+        remaining -= 1;
+    }
+}
+
 // An index signature constrains each named property as a whole. Preserve
 // complete annotations for object, tuple and function types in TS2411.
 fn index_property_display(checker: Checker&, source: const u8[:], syntax: Span, types: u8,
@@ -96,6 +128,72 @@ fn index_object_type(checker: Checker&, source: const u8[:], syntax: Span, targe
     return false;
 }
 
+fn index_method_mismatch(checker: Checker&, source: const u8[:], index: i64, signature: TypeSyntax,
+                         required: Diagnostics&) -> bool {
+    let syntax = Span { start: signature.base_end, end: signature.end };
+    let target, construct, _ = assignment_signature(checker, source, syntax);
+    let result = target.returns;
+    if construct || target.generic_count > 0 || result.start >= result.end { return false; }
+    let nodes = checker.type_members;
+    let expected = ambient_primitive_type(source, nodes, result.start, result.end);
+    if expected == TYPE_VOID || !index_property_display(checker, source, syntax, TYPE_UNKNOWN, false, required) {
+        return false;
+    }
+    let field .= checker.declarations[index];
+    let annotated = field.type_start < field.type_end;
+    let returned = if annotated || field.body < 0 { -1 } else { sole_block_return(checker, field.body) };
+    if expected != TYPE_UNKNOWN {
+        var actual = ambient_primitive_type(source, nodes, field.type_start, field.type_end);
+        if returned >= 0 {
+            let literal = literal_assignment_field(checker, source, returned);
+            if literal.array { return true; }
+            actual = literal.types;
+        } else if !annotated && field.body >= 0 && checker.statements[field.body].child < 0 { actual = TYPE_VOID; }
+        return actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks);
+    }
+    let head .= nodes[result.start];
+    if head.base_end != result.end { return false; }
+    if head.kind == TypeSyntaxKind.Object {
+        if annotated {
+            let from = Span { start: field.type_start, end: field.type_end };
+            return nodes[from.start].kind == TypeSyntaxKind.Object && nodes[from.start].base_end == from.end &&
+                   index_object_mismatch(checker, source, from, result);
+        }
+        if returned < 0 { return false; }
+        let value .= checker.expressions[ungroup(checker.expressions, returned)];
+        if value.kind != ExpressionKind.Object { return false; }
+        var at = result.start + 1;
+        while at < result.end {
+            let prop .= nodes[at];
+            if prop.kind != TypeSyntaxKind.ObjectProperty { return false; }
+            let key = object_member_name(source, prop.token);
+            let member = object_literal_property(source, checker.expressions, value.left, key);
+            if member < 0 {
+                if !prop.optional && !object_prototype_property(key) { return true; }
+            } else {
+                let supplied = literal_assignment_field(checker, source, member);
+                let wanted = assignment_field_type(checker, source, Span { start: prop.base_end, end: prop.end });
+                if supplied.types != TYPE_UNKNOWN && wanted.types != TYPE_UNKNOWN &&
+                   (supplied.array != wanted.array || !assignable(supplied.types, wanted.types, checker.strict_null_checks)) {
+                    return true;
+                }
+            }
+            at = prop.end;
+        }
+        return false;
+    }
+    let to, _ = class_annotation_origin(checker, source, result.start, result.end);
+    if to < checker.declaration_base || to >= checker.declaration_base + checker.declarations.len ||
+       !checker.all_declarations[to].class_declaration { return false; }
+    var from, _ = class_annotation_origin(checker, source, field.type_start, field.type_end);
+    if returned >= 0 && checker.expressions[returned].construct {
+        from = class_value_origin(checker, source, checker.expressions, index, checker.expressions[returned].left);
+    }
+    if from < checker.declaration_base || from >= checker.declaration_base + checker.declarations.len { return false; }
+    let comparison = compare_class_fields(checker, source, from, to);
+    return comparison.count > 0 || comparison.incompatible >= 0 || comparison.restriction.supplied >= 0;
+}
+
 fn index_method_type(checker: Checker&, source: const u8[:], field: const Declaration&, display: Diagnostics&) -> bool {
     if field.generator || field.async_function || field.generic_count != 0 { return false; }
     display.text.push('(');
@@ -121,6 +219,15 @@ fn index_method_type(checker: Checker&, source: const u8[:], field: const Declar
     if checker.statements[field.body].child < 0 { display.text.append("void"); return true; }
     let returned = sole_block_return(checker, field.body);
     if returned < 0 { return false; }
+    let value .= checker.expressions[ungroup(checker.expressions, returned)];
+    if value.kind == ExpressionKind.Object {
+        let record = AssignmentRecord { literal: value.left, empty_literal: value.left < 0 };
+        return append_assignment_record(checker, source, record, display);
+    }
+    if value.construct && value.left >= 0 && checker.expressions[value.left].kind == ExpressionKind.Leaf {
+        append_token(source, checker.expressions[value.left].token, display.text);
+        return true;
+    }
     let literal = literal_assignment_field(checker, source, returned);
     if literal.types == TYPE_UNKNOWN { return false; }
     append_assignment_field(display, literal);

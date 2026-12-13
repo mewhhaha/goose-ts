@@ -20699,7 +20699,7 @@ fn class_index_signature(checker: Checker&, source: const u8[:], origin: i64,
                 index = signature.argument_end;
             }
         }
-        if heritage == null { break; }
+        if heritage == null || (static && exact) { break; }
         current = heritage.base;
         remaining -= 1;
     }
@@ -20800,7 +20800,7 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
 }
 
 fn check_class_index_member(checker: Checker&, source: const u8[:], path: const u8[:],
-                            origin: i64, index: i64) {
+                            origin: i64, index: i64, inherited_at: i64 = -1) {
     let field = checker.declarations[index];
     if field.static_block || source[field.name.start] == '#' || spells(source, field.name, "constructor") { return; }
     let expressions = checker.expressions;
@@ -20824,7 +20824,9 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
         if (key == INDEX_SYMBOL_KEY) != symbol { continue; }
         if key == TYPE_NUMBER && !numeric { continue; }
         let expected, found, signature = class_index_signature(checker, source, origin, field.static_member, key, "", true);
-        if !found { continue; }
+        if !found || (inherited_at >= 0 && signature != inherited_at) { continue; }
+        let offset = if inherited_at >= 0 { checker.type_members[inherited_at].index_signature_start }
+                     else { field.name.start };
         let key_name = if symbol { "symbol" } else if key == TYPE_NUMBER { "number" } else { "string" };
         let optional = checker.strict_null_checks && !checker.exact_optional_property_types && scan_spells(source, end, "?");
         var start_type = field.type_start;
@@ -20843,18 +20845,21 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
             if start_type == end_type && value >= 0 { actual = literal_type(source, expressions[value].token); }
         } else if field.function_declaration && field.accessor == 0 {
             var display = Diagnostics {};
+            var required = Diagnostics {};
+            if expected == TYPE_UNKNOWN && (signature < 0 ||
+               !index_method_mismatch(checker, source, index, checker.type_members[signature], required)) { continue; }
             if optional { display.text.push('('); }
-            if expected == TYPE_UNKNOWN || !index_method_type(checker, source, field, display) { continue; }
+            if !index_method_type(checker, source, field, display) { continue; }
             if optional { display.text.append(") | undefined"); }
-            seek_diagnostic(checker, source, field.name.start);
+            seek_diagnostic(checker, source, offset);
             report_incompatible_index_property(checker.diagnostics, path, checker.position, source[field.name.start..end],
-                                               key_name, TYPE_UNKNOWN, expected, display.text);
+                                               key_name, TYPE_UNKNOWN, expected, display.text, required.text);
             checker.failed = true;
             continue;
         }
         if optional && actual != TYPE_UNKNOWN { actual |= TYPE_UNDEFINED; }
         if signature >= 0 && ((actual == TYPE_UNKNOWN) != (expected == TYPE_UNKNOWN)) {
-            check_structured_index(checker, source, path, field.name.start, source[field.name.start..end], key_name,
+            check_structured_index(checker, source, path, offset, source[field.name.start..end], key_name,
                                    Span { start: start_type, end: end_type }, actual, checker.type_members[signature],
                                    expected, optional);
             continue;
@@ -20890,7 +20895,7 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
             }
             if literal.text.len > 0 && optional { literal.text.append(" | undefined"); }
         }
-        seek_diagnostic(checker, source, field.name.start);
+        seek_diagnostic(checker, source, offset);
         report_incompatible_index_property(checker.diagnostics, path, checker.position,
             source[field.name.start..end], key_name, actual, expected,
             if literal.text.len > 0 { literal.text } else { actual_name }, expected_name);
@@ -56088,6 +56093,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             var signature = declaration.class_index_start;
             while signature >= 0 {
                 let item = checker.type_members[signature];
+                if class_base >= 0 {
+                    check_inherited_index_members(checker, source, input_path, checker.declaration_base + index, signature);
+                }
                 if item.static_index {
                     checker.static_class_generics = Span { start: declaration.generic_start, end: declaration.generic_end };
                 }
