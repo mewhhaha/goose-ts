@@ -307,6 +307,27 @@ function guarded(input: { x?: number }) {
   let result: number = x;
 }
 """),
+    "iterator_inference_cycles": strict_project("""\
+class Forward {
+    [Symbol.iterator]() { return forward; }
+}
+for (var forward of new Forward()) {}
+class Next {
+    [Symbol.iterator]() { return this; }
+    next() { return { value: item, done: true }; }
+}
+for (var item of new Next()) {}
+class Destructure {
+    [Symbol.iterator]() { return this; }
+    next() { return first; }
+}
+const [first] = new Destructure();
+class Shadow {
+    [Symbol.iterator]() { return this; }
+    next(value?: number) { return { value }; }
+}
+for (var value of new Shadow()) {}
+"""),
     "class_iterator_protocol": strict_project("""\
 class Numbers {
     [Symbol.iterator]() { return this; }

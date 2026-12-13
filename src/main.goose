@@ -21950,10 +21950,30 @@ fn iterator_method_return(checker: Checker&, method: const Declaration&) -> i64 
     return if statement.kind == StatementKind.Return && statement.next < 0 { statement.expression } else { -1 };
 }
 
+fn mark_iterator_cycle(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                       method: i64, reference: i64, input: i64) {
+    let index = ungroup(expressions, reference);
+    if expressions[index].kind != ExpressionKind.Leaf { return; }
+    let local = local_reference(checker, index);
+    if local >= 0 {
+        let binding .= checker.locals[local];
+        if binding.iteration_source != input || binding.type_start < binding.type_end ||
+           checker.local_states[local].merged_variable >= 0 { return; }
+        checker.local_states[local].circular = true;
+    } else {
+        let symbol = module_value_reference(checker, source, expressions, method, index);
+        if symbol < 0 { return; }
+        let binding .= checker.declarations[symbol];
+        if !binding.binding_leaf || binding.initializer != input || binding.type_start < binding.type_end { return; }
+        checker.values[symbol].circular = true;
+    }
+    checker.values[method].circular = true;
+}
+
 // A method returning this makes the instance itself the iterator. Inspect the
 // same next() result for protocol checks, loop assignments and destructuring.
 fn class_iterator_result(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                         owner: i64, input: i64) -> ClassIteratorResult {
+                         owner: i64, input: i64, check_cycles: bool = false) -> ClassIteratorResult {
     let empty = ClassIteratorResult {};
     let target .= expressions[ungroup(expressions, input)];
     if target.kind != ExpressionKind.Call || !target.construct || (checker.libraries & LIB_ITERABLE) == 0 { return empty; }
@@ -21988,6 +22008,7 @@ fn class_iterator_result(checker: Checker&, source: const u8[:], expressions: co
     if value.kind != ExpressionKind.Leaf { return empty; }
     let invalid = ClassIteratorResult { invalid_class: origin };
     if !spells(source, value.token, "this") {
+        if check_cycles { mark_iterator_cycle(checker, source, expressions, iterator, returned, input); }
         return if literal_type(source, value.token) != TYPE_UNKNOWN { invalid } else { empty };
     }
     if methods[0] < 0 { return invalid; }
@@ -22016,9 +22037,13 @@ fn class_iterator_result(checker: Checker&, source: const u8[:], expressions: co
         let output = iterator_method_return(checker, method);
         if output < 0 { types = TYPE_UNKNOWN; continue; }
         let step = iteration_expression(expressions, output);
+        if check_cycles && step.kind == ExpressionKind.Leaf {
+            mark_iterator_cycle(checker, source, expressions, methods[slot], output, input);
+        }
         if step.kind == ExpressionKind.Object {
             let field = object_literal_property(source, expressions, step.left, "value");
             if field >= 0 {
+                if check_cycles { mark_iterator_cycle(checker, source, expressions, methods[slot], field, input); }
                 let item = iteration_expression(expressions, field);
                 types = union_types(types, if item.kind == ExpressionKind.Leaf { literal_type(source, item.token) } else { TYPE_UNKNOWN });
                 continue;
@@ -57217,9 +57242,17 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
            checker.delegation_signatures.len > 0 && spells(source, declaration.keyword, "const") {
             publish_generator_value(program, checker, source, index, declaration.initializer, true);
         }
+        if checker.no_implicit_any && !declaration.binding_leaf && declaration.initializer >= 0 &&
+           declaration.binding_pattern >= 0 && expressions[declaration.binding_pattern].kind == ExpressionKind.Array {
+            class_iterator_result(checker, source, expressions, index, declaration.initializer, true);
+        }
         if declaration.local_start < declaration.local_end {
             for local_index in declaration.local_start..declaration.local_end {
                 let local = locals[local_index];
+                if checker.no_implicit_any && local.iteration_source >= 0 && !local.property_iteration &&
+                   checker.local_states[local_index].file_variable {
+                    class_iterator_result(checker, source, expressions, index, local.iteration_source, true);
+                }
                 if !publish_only && parsed.check_diagnostics && local.type_start < local.type_end {
                     publish_tagged_initializer(program, checker, source, parsed.source.start, local.type_start, local.type_end, local.initializer);
                 }
@@ -57915,6 +57948,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.binding_pattern >= 0 {
             if declaration.binding_leaf {
                 if declaration.exported { check_declared_export(checker, source, input_path, declaration.name); }
+                if checker.no_implicit_any && checker.values[index].circular {
+                    let name = declaration.name;
+                    seek_diagnostic(checker, source, name.start);
+                    report_circular_value(checker.diagnostics, input_path, checker.position, source[name.start..name.end], false);
+                    checker.failed = true;
+                }
             } else if declaration.ambient || declaration.initializer < 0 {
                 if checker.no_implicit_any && declaration.type_start == declaration.type_end {
                     check_implicit_binding_elements(checker, source, input_path, expressions, declaration.binding_pattern);
