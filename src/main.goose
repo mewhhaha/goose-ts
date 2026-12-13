@@ -27229,6 +27229,10 @@ recursive fn append_jsx_prop_annotation(checker: Checker&, source: const u8[:], 
                                         annotation: Span, add_undefined: bool, display: Diagnostics&, depth: i64 = 24,
                                         method: bool = false) -> bool {
     if annotation.start >= annotation.end || depth == 0 { return false; }
+    if annotation.start + 1 == annotation.end && checker.type_members[annotation.start].kind == TypeSyntaxKind.ImplicitAny {
+        display.text.append("any");
+        return true;
+    }
     var reference = jsx_type_reference(checker, source, annotation, true);
     if reference.name.kind == TokenKind.End && annotation.start + 1 == annotation.end {
         let resolved = contextual_type_span(checker, source, annotation.start, annotation.end);
@@ -38533,14 +38537,15 @@ fn check_index_signature_key(checker: Checker&, source: const u8[:], path: const
 fn check_index_parameter_type(checker: Checker&, source: const u8[:], path: const u8[:],
                               signature: TypeSyntax, scopes: const MappedKeyScope[:]) {
     let first = signature.base_end - signature.arguments;
+    let span = contextual_type_span(checker, source, first, signature.base_end);
     var broad: u8 = TYPE_UNKNOWN;
     var literals: u8 = TYPE_UNKNOWN;
     var unsupported = false;
     var generic = false;
     var never = false;
     var valid = false;
-    var index = first;
-    while index < signature.base_end {
+    var index = span.start;
+    while index < span.end {
         let key = checker.type_members[index];
         let token = key.token;
         if key.kind == TypeSyntaxKind.Template {
@@ -38553,6 +38558,11 @@ fn check_index_parameter_type(checker: Checker&, source: const u8[:], path: cons
             if key.keyof {
                 generic = generic || declared_type_parameter(checker, source, name) || mapped_key_in(source, name, scopes);
                 if name == "any" { broad |= TYPE_STRING | TYPE_NUMBER; valid = true; }
+                let target = get(checker.aliases, name);
+                if target != null && checker.declarations[target].class_declaration &&
+                   checker.declarations[target].class_index_start < 0 && checker.declarations[target].class_member_count > 0 {
+                    generic = true;
+                }
             } else if key.end != key.base_end {
                 unsupported = true;
             } else if name == "string" || name == "number" {
@@ -38569,12 +38579,26 @@ fn check_index_parameter_type(checker: Checker&, source: const u8[:], path: cons
                 unsupported = true;
             } else if declared_type_parameter(checker, source, name) || mapped_key_in(source, name, scopes) {
                 generic = true;
+            } else if name == "PropertyKey" {
+                broad |= TYPE_STRING | TYPE_NUMBER;
+                valid = true;
+            } else if !contains(checker.imports, name) {
+                let target = get(checker.aliases, name);
+                if target != null {
+                    let declaration .= checker.declarations[target];
+                    if declaration.enum_declaration { generic = true; }
+                    else if declaration.class_declaration || declaration.interface_type { unsupported = true; }
+                } else if standard_type(checker.libraries, name) || !global_binding(checker, name).has_type {
+                    unsupported = true;
+                }
             }
+        } else if key.kind == TypeSyntaxKind.Object && !key.keyof && !key.intersection {
+            unsupported = true;
         }
         index = key.end;
     }
     let restricted = generic || (literals & ~broad) != 0;
-    if restricted || unsupported || (never && !valid && signature.arguments == 1) {
+    if restricted || unsupported || (never && !valid && span.start + 1 == span.end) {
         seek_diagnostic(checker, source, signature.token.start);
         report_invalid_index_signature_key(checker.diagnostics, path, checker.position, restricted);
         checker.failed = true;
@@ -38610,9 +38634,11 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
     let root = declaration_type_shape(members, checker.declarations[owner]);
     if root.start >= root.end { return; }
     let heritage_end = interface_heritage_end(members, root.start, root.end);
-    if heritage_end == root.start { return; }
-    check_contract_types(checker, source, path, checker.declarations[owner], root.start, heritage_end);
     let merged = checker.declarations[owner].member_start;
+    if heritage_end == root.start && merged < 0 { return; }
+    if heritage_end > root.start {
+        check_contract_types(checker, source, path, checker.declarations[owner], root.start, heritage_end);
+    }
     if merged >= 0 {
         for prior in 0..owner {
             if checker.declarations[prior].interface_type && checker.declarations[prior].member_start == merged { return; }
@@ -38743,6 +38769,16 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
         }
     }
     if signatures[0] < 0 && signatures[1] < 0 { return; }
+    if signatures[0] >= 0 && signatures[1] >= 0 && signatures[0] != signatures[1] &&
+       (branches[0] != branches[1] || (merged >= 0 && branches[0] < 0 && members[signatures[0]].string_index < 0)) {
+        var numeric = members[signatures[0]];
+        numeric.string_index = signatures[1];
+        if branches[0] >= 0 {
+            numeric.index_signature_start = if branches[1] < 0 { members[signatures[1]].index_signature_start }
+                                            else { checker.declarations[owner].name.start };
+        }
+        check_index_member_compatibility(checker, source, path, numeric);
+    }
     var seen = HashTable<const u8[:], bool> {};
     for base in bases {
         if checker.declarations[base.declaration].class_declaration { continue; }
@@ -38755,13 +38791,30 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
             let name = object_member_name(source, field.token);
             if contains(seen, name) { continue; }
             insert(seen, name, true);
+            let own: i64[2] = [field.number_index, field.string_index];
             field.string_index = -1;
             field.number_index = -1;
             for slot in 2 {
                 let target = signatures[slot];
-                if target < 0 || branches[slot] == base.branch { continue; }
+                if target < 0 { continue; }
+                if branches[slot] == base.branch && (merged < 0 || base.branch >= 0 || own[slot] >= 0) { continue; }
                 if slot == 0 && !numeric_index_property(source, field.token) { continue; }
                 if base.branch >= 0 {
+                    // A shared ancestor or matching property from both bases
+                    // was already checked against this index in its own branch.
+                    if branches[slot] >= 0 && checker.declarations[branches[slot]].interface_type {
+                        let shape = declaration_type_shape(members, checker.declarations[branches[slot]]);
+                        let first, last = object_member_annotation(checker, source, checker.declarations, name,
+                                                                   shape.start, shape.end);
+                        if first < last { continue; }
+                        var checked = false;
+                        for ancestor in bases {
+                            if ancestor.branch != base.branch { continue; }
+                            let inherited = declaration_type_shape(members, checker.declarations[ancestor.declaration]);
+                            if target >= inherited.start && target < inherited.end { checked = true; break; }
+                        }
+                        if checked { continue; }
+                    }
                     field.index_signature_start = if branches[slot] < 0 { members[target].index_signature_start }
                                                   else { checker.declarations[owner].name.start };
                 }

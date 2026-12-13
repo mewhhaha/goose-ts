@@ -28,7 +28,13 @@ fn append_index_value(checker: Checker&, source: const u8[:], span: Span, types:
 
 fn check_index_pair(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                     numeric: u8, text: u8, from: Span, to: Span) {
-    if numeric == TYPE_UNKNOWN || text == TYPE_UNKNOWN { return; }
+    if numeric == TYPE_UNKNOWN || text == TYPE_UNKNOWN {
+        if from.start >= from.end || to.start >= to.end { return; }
+        let signature = TypeSyntax { kind: TypeSyntaxKind.IndexSignature, token: checker.type_members[to.start].token,
+                                     base_end: to.start, end: to.end };
+        check_structured_index(checker, source, path, offset, "", "string", from, numeric, signature, text, false, true);
+        return;
+    }
     if assignable(numeric, text, checker.strict_null_checks) {
         if !discriminant_literals(checker, source, to) || from.start >= from.end { return; }
         var matched = true;
@@ -54,9 +60,9 @@ fn check_class_index_pair(checker: Checker&, source: const u8[:], path: const u8
     let keys = broad_index_keys(source, checker.type_members, signature + 1, item.base_end);
     if (keys & (TYPE_NUMBER | TYPE_STRING)) == 0 { return; }
     let numeric, _, number_index = class_index_signature(checker, source, origin, item.static_index, TYPE_NUMBER, "", true);
-    if numeric == TYPE_UNKNOWN { return; }
+    if numeric == TYPE_UNKNOWN && number_index < 0 { return; }
     let text, _, string_index = class_index_signature(checker, source, origin, item.static_index, TYPE_STRING, "", true);
-    if text == TYPE_UNKNOWN { return; }
+    if (text == TYPE_UNKNOWN && string_index < 0) || number_index == string_index { return; }
     // Prefer the numeric declaration, unless it came from the base class.
     if number_index != signature {
         if string_index != signature { return; }
@@ -113,7 +119,7 @@ fn index_property_display(checker: Checker&, source: const u8[:], syntax: Span, 
             return append_simple_tuple_type(checker, source, syntax, display.text);
         }
         if node.kind == TypeSyntaxKind.Name && syntax.start + 1 == syntax.end && !node.keyof {
-            if types == TYPE_UNKNOWN {
+            if types == TYPE_UNKNOWN || enum_annotation_reference(checker, source, syntax).origin >= 0 {
                 append_token(source, node.token, display.text);
                 if optional { display.text.append(" | undefined"); }
                 return true;
@@ -307,16 +313,56 @@ fn index_method_type(checker: Checker&, source: const u8[:], field: const Declar
     return true;
 }
 
+fn named_index_mismatch(checker: Checker&, source: const u8[:], value: Span, target: Span) -> bool {
+    let members = checker.type_members;
+    let instance, many, _ = assignment_class(checker, source, value);
+    let required, array, _ = assignment_class(checker, source, target);
+    if instance >= 0 && required >= 0 && !many && !array {
+        return !instance_assignable(checker, source, instance, required);
+    }
+    let right .= members[target.start];
+    if right.kind == TypeSyntaxKind.Name && spells(source, right.token, "Object") && checker.strict_null_checks {
+        let parameter = assignment_type_parameter(checker, source, value.start, value.end);
+        if parameter < 0 { return false; }
+        let constraint, _, known = assignment_constraint(checker, source, parameter, -1);
+        return known && (constraint.len == 0 || constraint == "unknown");
+    }
+    let first, last = object_member_span(checker, source, checker.declarations, target.start, target.end);
+    var at = first;
+    while at < last {
+        let field .= members[at];
+        at = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional { continue; }
+        let name = object_member_name(source, field.token);
+        if object_prototype_property(name) { continue; }
+        let presence, _ = object_property_presence(checker, source, checker.declarations, value, name, 12);
+        if presence == PropertyPresence.Missing { return true; }
+        let start, end = property_annotation_named(checker, source, checker.declarations, name, value.start, value.end);
+        if start >= end { continue; }
+        let actual = ambient_primitive_type(source, members, start, end);
+        let expected = ambient_primitive_type(source, members, field.base_end, field.end);
+        if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                           name: const u8[:], key: const u8[:], syntax: Span, actual: u8,
-                          signature: TypeSyntax, expected: u8, optional: bool) {
+                          signature: TypeSyntax, expected: u8, optional: bool, pair: bool = false) {
     let target = Span { start: signature.base_end, end: signature.end };
     if target.start >= target.end { return; }
     if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN {
         if assignable(actual, expected, checker.strict_null_checks) { return; }
     } else if actual != TYPE_UNKNOWN {
-        if actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & ~TYPE_NULLISH) == 0) ||
-           !index_object_type(checker, source, target, true) { return; }
+        if actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & ~TYPE_NULLISH) == 0) { return; }
+        if checker.type_members[target.start].kind == TypeSyntaxKind.Object {
+            let fields = Span { start: target.start + 1, end: target.end };
+            if fields.start == fields.end && (actual & (TYPE_NULLISH | TYPE_VOID)) == 0 { return; }
+            let failed, _ = incompatible_primitive_fields(checker, source, fields, actual);
+            if failed == TYPE_UNKNOWN { return; }
+        } else if !index_object_type(checker, source, target, true) { return; }
     } else if expected != TYPE_UNKNOWN {
         if !index_object_type(checker, source, syntax, false) { return; }
     } else {
@@ -326,6 +372,9 @@ fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8
         if left.base_end != syntax.end || right.base_end != target.end { return; }
         if left.kind == TypeSyntaxKind.Object && right.kind == TypeSyntaxKind.Object {
             if !index_object_mismatch(checker, source, syntax, target) { return; }
+        } else if pair && (left.kind == TypeSyntaxKind.Name || left.kind == TypeSyntaxKind.Object) &&
+                  (right.kind == TypeSyntaxKind.Name || right.kind == TypeSyntaxKind.Object) {
+            if !named_index_mismatch(checker, source, syntax, target) { return; }
         } else if left.kind == TypeSyntaxKind.Function && right.kind == TypeSyntaxKind.Function {
             var detail = Diagnostics {};
             let item = TypeSyntax { kind: TypeSyntaxKind.ObjectProperty, token: left.token,
@@ -339,7 +388,10 @@ fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8
     if !index_property_display(checker, source, syntax, actual, optional, supplied) ||
        !index_property_display(checker, source, target, expected, false, required) { return; }
     seek_diagnostic(checker, source, offset);
-    report_incompatible_index_property(checker.diagnostics, path, checker.position, name, key,
-                                       actual, expected, supplied.text, required.text);
+    if pair { report_incompatible_number_index(checker.diagnostics, path, checker.position, supplied.text, required.text); }
+    else {
+        report_incompatible_index_property(checker.diagnostics, path, checker.position, name, key,
+                                           actual, expected, supplied.text, required.text);
+    }
     checker.failed = true;
 }

@@ -13,6 +13,34 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "merged_and_inherited_index_constraints": strict_project(
+        """\
+interface A { id: number }
+interface B extends A { extra: boolean }
+interface Valid { [key: string]: A }
+interface Valid { [key: number]: B }
+interface Invalid { [key: number]: A }
+interface Invalid { [key: string]: B }
+interface ByNumber { [key: number]: A }
+interface ByName { [key: string]: B }
+interface Derived extends ByNumber, ByName {}
+interface Corrected extends ByNumber, ByName { [key: number]: B }
+interface Mixed { [key: number]: string; label: number }
+interface Mixed { [key: string]: { length: number }; 1: { length: number } }
+interface Shared { item: string }
+interface Plain extends Shared { extra: boolean }
+interface Indexed extends Shared { [key: string]: number }
+interface Joined extends Plain, Indexed {}
+type BadKey = "a" | "b";
+interface BadKeys { [k: BadKey]: number }
+interface InvalidObjectKey { [k: Date]: number }
+interface InvalidUnresolvedKey { [k: Missing]: number }
+class Base { id = 1 }
+class Child extends Base { label = "" }
+class Table { [key: string]: Child }
+class Subtable extends Table { [key: number]: Base }
+"""
+    ),
     "generic_object_and_positional_arguments": strict_project(
         """\
 function select<T>(o: { x: T, y: T }, fallback: T) { return fallback; }

@@ -2433,7 +2433,7 @@ fn finish_directive_diagnostics(diagnostics: Diagnostics&, path: const u8[:], so
         let right = entries[b].position.offset;
         let first = if left == right { diagnostic_sort_key(messages, entries[a]) } else { 0 };
         let second = if left == right { diagnostic_sort_key(messages, entries[b]) } else { 0 };
-        let tied = if first == second && (first == 2416 || first == 2420 || first == 2430) {
+        let tied = if first == second && (first == 2411 || first == 2416 || first == 2420 || first == 2430) {
             contract_message_precedes(messages, entries, a, b)
         } else { a < b };
         left < right || (left == right && (first < second || (first == second && tied)))
