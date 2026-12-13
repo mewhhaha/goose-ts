@@ -5967,6 +5967,18 @@ api.get().then(value => value);
             "main.ts": 'const a: string = 2; let b = -a ** 3; let c = <number>a ** 2;\n',
         },
     ),
+    "navigator_promise_context": strict_project("""\
+const storage = navigator.storage;
+storage.getDirectory().then(directory => directory.kind);
+window.navigator.storage.persisted().then(flag => { const bad: string = flag; });
+function estimate(manager: StorageManager) { manager.estimate().then(item => item.usage); }
+navigator.clipboard.readText().then(text => { const bad: number = text; });
+navigator.clipboard.writeText("text").then(result => { const bad: string = result; });
+function shadow(navigator: any) {
+    navigator.storage.getDirectory().then(directory => directory);
+    navigator.clipboard.readText().then(text => text);
+}
+"""),
     "async_member_results": strict_project("""\
 interface Service { read(): Promise<string> }
 function invoke(read: Service["read"]) {

@@ -7815,6 +7815,21 @@ recursive fn promise_callback_receiver(checker: Checker&, source: const u8[:], d
         }
         if !expression.construct && callee.kind == ExpressionKind.Property {
             let name = source[callee.token.start..callee.token.end];
+            if (checker.libraries & (LIB_DOM | LIB_WORKER)) != 0 &&
+               (name == "estimate" || name == "getDirectory" || name == "persisted" || name == "persist" ||
+                name == "read" || name == "readText" || name == "write" || name == "writeText") {
+                let receiver = dom_expression_type(checker, source, expressions, owner, callee.left, 12);
+                let browser = (checker.libraries & LIB_DOM) != 0;
+                if receiver == DomLibraryType.StorageManager {
+                    if name == "estimate" || name == "getDirectory" { return true, TYPE_UNKNOWN; }
+                    if name == "persisted" || (browser && name == "persist") { return true, TYPE_BOOLEAN; }
+                }
+                if browser && receiver == DomLibraryType.Clipboard {
+                    if name == "read" { return true, TYPE_UNKNOWN; }
+                    if name == "readText" { return true, TYPE_STRING; }
+                    if name == "write" || name == "writeText" { return true, TYPE_VOID; }
+                }
+            }
             if name == "resolve" || name == "reject" || name == "all" || name == "allSettled" ||
                name == "race" || name == "any" {
                 if standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Promise") {
@@ -29261,6 +29276,9 @@ recursive fn dom_expression_type(checker: Checker&, source: const u8[:], express
         }
         if standard_static_receiver(checker, source, checker.declarations, expressions, owner, index, "window") {
             return DomLibraryType.Window;
+        }
+        if standard_static_receiver(checker, source, checker.declarations, expressions, owner, index, "navigator") {
+            return if (checker.libraries & LIB_DOM) != 0 { DomLibraryType.Navigator } else { DomLibraryType.WorkerNavigator };
         }
     } else if value.kind == ExpressionKind.Call && !value.construct && value.type_arguments == 0 {
         let method .= expressions[ungroup(expressions, value.left)];

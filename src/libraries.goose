@@ -317,7 +317,10 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
     return 0, 0;
 }
 
-enum DomLibraryType { Unknown, Window, Document, DatasetElement, Canvas, Canvas2D, ImageData, StringMap, StringOrUndefined }
+enum DomLibraryType {
+    Unknown, Window, Document, DatasetElement, Canvas, Canvas2D, ImageData, StringMap, StringOrUndefined,
+    Navigator, WorkerNavigator, StorageManager, Clipboard,
+}
 
 struct DomLibraryProperty {
     kind: DomLibraryType = DomLibraryType.Unknown,
@@ -327,6 +330,10 @@ struct DomLibraryProperty {
 
 fn dom_library_type(name: const u8[:]) -> DomLibraryType {
     if name == "Window" { return DomLibraryType.Window; }
+    if name == "Navigator" { return DomLibraryType.Navigator; }
+    if name == "WorkerNavigator" { return DomLibraryType.WorkerNavigator; }
+    if name == "StorageManager" { return DomLibraryType.StorageManager; }
+    if name == "Clipboard" { return DomLibraryType.Clipboard; }
     if name == "Document" || name == "HTMLDocument" || name == "XMLDocument" { return DomLibraryType.Document; }
     if name == "DOMStringMap" { return DomLibraryType.StringMap; }
     if name == "HTMLCanvasElement" { return DomLibraryType.Canvas; }
@@ -339,6 +346,15 @@ fn dom_library_type(name: const u8[:]) -> DomLibraryType {
 }
 
 fn dom_library_property(receiver: DomLibraryType, name: const u8[:]) -> DomLibraryProperty {
+    if receiver == DomLibraryType.Window && name == "navigator" {
+        return DomLibraryProperty { kind: DomLibraryType.Navigator, readonly_property: true };
+    }
+    if (receiver == DomLibraryType.Navigator || receiver == DomLibraryType.WorkerNavigator) && name == "storage" {
+        return DomLibraryProperty { kind: DomLibraryType.StorageManager, readonly_property: true };
+    }
+    if receiver == DomLibraryType.Navigator && name == "clipboard" {
+        return DomLibraryProperty { kind: DomLibraryType.Clipboard, readonly_property: true };
+    }
     if receiver == DomLibraryType.Window && name == "document" {
         return DomLibraryProperty { kind: DomLibraryType.Document, readonly_property: true };
     }
