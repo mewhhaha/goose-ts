@@ -29171,7 +29171,7 @@ fn assignment_index_signature(checker: Checker&, source: const u8[:], declaratio
 struct CollectionAssignment {
     types: u8 = TYPE_UNKNOWN,
     annotation: i64 = -1,
-    tuple: Span = Span { start: 0, end: 0 },
+    frozen: i64 = -1,
     readonly: bool = false,
     positional: bool = false,
     negative: bool = false,
@@ -29182,11 +29182,15 @@ fn collection_assignment(checker: Checker&, source: const u8[:], declarations: c
                           expressions: const Expression[:], owner: i64, target: i64) -> CollectionAssignment {
     let expression = expressions[target];
     if expression.kind != ExpressionKind.Element { return CollectionAssignment {}; }
-    let first, last, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
-    if first >= last { return CollectionAssignment {}; }
-    let annotation = contextual_type_span(checker, source, first, last);
-    let span = readonly_operand_span(checker, source, annotation);
-    if span.start >= span.end { return CollectionAssignment {}; }
+    var first, last, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
+    var frozen = -1;
+    if first >= last {
+        let asserted, literal = asserted_tuple(checker, source, owner, expression.left);
+        first = asserted.start;
+        last = asserted.end;
+        frozen = literal;
+        if first >= last && frozen < 0 { return CollectionAssignment {}; }
+    }
     let key_index = ungroup(expressions, expression.right);
     let key = expressions[key_index];
     let positional = key.kind == ExpressionKind.Leaf && tuple_index_position(source, key.token) >= 0;
@@ -29196,6 +29200,19 @@ fn collection_assignment(checker: Checker&, source: const u8[:], declarations: c
        !for_in_array_key(checker, source, declarations, expressions, owner, key_index) {
         return CollectionAssignment {};
     }
+    if frozen >= 0 {
+        var display = Diagnostics {};
+        let length = binding_tuple_literal(checker, source, owner, expressions[frozen], true, display);
+        if length < 0 { return CollectionAssignment {}; }
+        let outside = positional && tuple_index_position(source, key.token) >= length;
+        return CollectionAssignment {
+            types: if negative || outside { TYPE_UNDEFINED } else if length == 0 { TYPE_NEVER } else { TYPE_UNKNOWN },
+            frozen: frozen, readonly: !negative, positional: positional && !outside, negative: negative, out_of_bounds: outside,
+        };
+    }
+    let annotation = contextual_type_span(checker, source, first, last);
+    let span = readonly_operand_span(checker, source, annotation);
+    if span.start >= span.end { return CollectionAssignment {}; }
     let syntax = checker.type_members[span.start];
     if syntax.kind == TypeSyntaxKind.Tuple && syntax.end == span.end && syntax.base_end == span.end && !syntax.keyof {
         let length = if positional { fixed_tuple_length(checker.type_members, span) } else { -1 };
@@ -29205,7 +29222,7 @@ fn collection_assignment(checker: Checker&, source: const u8[:], declarations: c
                                span.start + 1, span.end, key.token, !positional)
         };
         return CollectionAssignment {
-            types: types, annotation: first, tuple: span,
+            types: types, annotation: first,
             readonly: !negative && (span.start != annotation.start || spells(source, syntax.token, "readonly")),
             positional: positional && !out_of_bounds, negative: negative, out_of_bounds: out_of_bounds,
         };
@@ -29216,15 +29233,18 @@ fn collection_assignment(checker: Checker&, source: const u8[:], declarations: c
 }
 
 fn report_collection_write(checker: Checker&, source: const u8[:], path: const u8[:],
-                           expressions: const Expression[:], target: i64, collection: CollectionAssignment) {
+                           expressions: const Expression[:], owner: i64, target: i64, collection: CollectionAssignment) {
     let index = expressions[ungroup(expressions, expressions[target].right)].token;
-    if collection.tuple.start < collection.tuple.end && collection.positional {
+    if collection.positional {
         seek_diagnostic(checker, source, index.start);
         report_readonly_tuple_element(checker.diagnostics, path, checker.position, tuple_index_position(source, index));
     } else {
         var scratch = Diagnostics {};
-        let annotation = checker.type_members[collection.annotation];
-        if !append_readonly_array_type(checker, source, Span { start: collection.annotation, end: annotation.end }, scratch) {
+        if collection.frozen >= 0 {
+            scratch.text.append("readonly ");
+            if binding_tuple_literal(checker, source, owner, expressions[collection.frozen], true, scratch) < 0 { return; }
+        } else if !append_readonly_array_type(checker, source,
+                   Span { start: collection.annotation, end: checker.type_members[collection.annotation].end }, scratch) {
             if collection.types == TYPE_UNKNOWN { return; }
             scratch.text.clear();
             scratch.text.append("readonly ");
@@ -30421,6 +30441,9 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
         let literal = if initializer >= 0 { iteration_expression(expressions, initializer) }
                       else { Expression { kind: ExpressionKind.Leaf, token: target.token } };
         if checker.track_reads { record_pattern_reads(checker, source, owner, target, initializer); }
+        let length = if target.kind == ExpressionKind.Array && initializer >= 0 {
+            check_tuple_pattern(checker, source, path, owner, assignment_operand(expressions, destination), initializer, annotation)
+        } else { -1 };
         var element = literal.left;
         var position = 0;
         var next = target.left;
@@ -30447,7 +30470,10 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                         }
                     }
                 }
-                check_assignment_pattern(checker, source, path, declarations, expressions, owner, member.left, projected, context,
+                let item = if length >= 0 && position >= length && !spells(source, member.token, "...") {
+                    ASSIGNMENT_MISSING_SOURCE
+                } else { projected };
+                check_assignment_pattern(checker, source, path, declarations, expressions, owner, member.left, item, context,
                                          -1, iterable, pattern);
             }
             next = member.right;
@@ -30455,7 +30481,7 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
         }
         return;
     }
-    let actual = if value >= 0 {
+    let actual = if value == ASSIGNMENT_MISSING_SOURCE { TYPE_UNDEFINED } else if value >= 0 {
         check_expression(checker, source, path, declarations, expressions, owner, value, false)
     } else if annotation.start < annotation.end {
         resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end)
@@ -30543,7 +30569,6 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         if report {
             if target_expression.kind == ExpressionKind.Array {
                 check_iterator_operand(checker, source, path, expressions, owner, value, types, IterationKind.Assignment, target_index);
-                check_tuple_pattern(checker, source, path, owner, target_index, value, Span { start: 0, end: 0 });
             }
             let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, value);
             check_assignment_pattern(checker, source, path, declarations, expressions, owner, target_index, value,
@@ -30613,7 +30638,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         expected = check_expression(checker, source, path, declarations, expressions, owner, statement.child, false);
     } else if record_target {
         expected = record_types;
-    } else if collection.annotation >= 0 {
+    } else if collection.annotation >= 0 || collection.frozen >= 0 {
         expected = collection.types;
     } else if index_signature >= 0 {
         let signature = checker.type_members[index_signature];
@@ -30657,7 +30682,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         check_bigint_operator(checker, source, path, expressions, statement.child, statement.expression,
                               left, right, source[token.start..token.end]);
     }
-    let target = if !record_target && !accessor_target && index_signature < 0 && collection.annotation < 0 &&
+    let target = if !record_target && !accessor_target && index_signature < 0 && collection.annotation < 0 && collection.frozen < 0 &&
                     reads_target && !logical && code == 0 && left != TYPE_UNKNOWN { left } else { expected };
     let assigned = if logical { right } else { actual };
     var annotation_error = false;
@@ -30730,7 +30755,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         report_iteration_head(checker.diagnostics, path, checker.position, 2405);
         checker.failed = true;
     } else if (mismatch || default_mismatch) && code != 2540 && code != 2542 &&
-       !(collection.readonly && collection.tuple.start < collection.tuple.end && collection.positional) {
+       !(collection.readonly && collection.positional) {
         let offset = if asserted || property {
             expression_start(expressions, statement.child)
         } else { token.start };
@@ -30792,7 +30817,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         checker.failed = true;
     }
     if collection.readonly {
-        report_collection_write(checker, source, path, expressions, statement.child, collection);
+        report_collection_write(checker, source, path, expressions, owner, statement.child, collection);
     }
     if asserted || reads_target || property {
         let previous = checker.write_target;

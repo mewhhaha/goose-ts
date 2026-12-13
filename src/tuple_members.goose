@@ -77,10 +77,10 @@ fn check_frozen_tuple_index(checker: Checker&, source: const u8[:], path: const 
 }
 
 fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                       pattern: i64, input: i64, context: Span) {
+                       pattern: i64, input: i64, context: Span) -> i64 {
     let expressions = checker.expressions;
     let root .= expressions[pattern];
-    if root.left < 0 || input < 0 { return; }
+    if root.left < 0 || input < 0 { return -1; }
     var annotation = context;
     var frozen = -1;
     if annotation.start == annotation.end {
@@ -92,20 +92,20 @@ fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
     var length = -1;
     if annotation.start < annotation.end {
         let tuple, positional, _ = indexed_collection_annotation(checker, source, checker.declarations, annotation.start, annotation.end);
-        if !positional { return; }
+        if !positional { return -1; }
         length = fixed_tuple_length(checker.type_members, tuple);
-        if length < 0 { return; }
+        if length < 0 { return -1; }
         let head .= checker.type_members[annotation.start];
         if head.kind == TypeSyntaxKind.Name {
             append_token(source, head.token, display.text);
-        } else if !append_simple_tuple_type(checker, source, tuple, display.text) { return; }
+        } else if !append_simple_tuple_type(checker, source, tuple, display.text) { return -1; }
     } else {
         let index = ungroup(expressions, input);
         let array .= expressions[if frozen >= 0 { frozen } else { index }];
-        if array.kind != ExpressionKind.Array { return; }
+        if array.kind != ExpressionKind.Array { return -1; }
         if frozen >= 0 && expressions[index].kind == ExpressionKind.Leaf { display.text.append("readonly "); }
         length = binding_tuple_literal(checker, source, owner, array, frozen >= 0, display);
-        if length < 0 { return; }
+        if length < 0 { return -1; }
     }
     var next = root.left;
     var position = 0;
@@ -136,6 +136,7 @@ fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
         position += 1;
         next = part.right;
     }
+    return length;
 }
 
 // A variadic parameter may expand to a fixed tuple. Only a known open-ended

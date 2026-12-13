@@ -6597,6 +6597,26 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "asserted_tuple_writes": strict_project("""\
+let pair = [1, "s"] as [number, string];
+pair[0] = 2;
+pair[1] = 3;
+pair[-1] = 4;
+pair[2] = "outside";
+const frozen = [1, "s"] as const;
+frozen[0] = 1;
+frozen[1] = false;
+frozen[2] = undefined;
+frozen[3] = 2;
+frozen[-1] = 1;
+const explicit: any = [1] as const;
+explicit[0] = 2;
+let n: number;
+[n] = [];
+[n = 1] = [];
+const empty = [] as const;
+[n] = empty;
+"""),
     "tuple_bounds_and_destructuring": strict_project("""\
 let empty = [] as [];
 empty[0];
