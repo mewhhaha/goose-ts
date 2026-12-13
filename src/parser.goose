@@ -2147,6 +2147,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         }
         if spells(source, parser.current, "[") {
             let open = advance(parser, source);
+            if spells(source, parser.current, "]") {
+                parser.recovered.push(ParseIssue { start: open.end,
+                    message: "TS1011: An element access expression should take an argument." });
+                advance(parser, source);
+                continue;
+            }
             let key = parse_sequence(parser, source);
             if key < 0 || !spells(source, parser.current, "]") { return -1; }
             advance(parser, source);
@@ -3569,6 +3575,12 @@ fn resource_declaration_kind(source: const u8[:], first: Token, for_initializer:
     let using = if asynchronous { scan(source, first.end) } else { first };
     if asynchronous && (using.line_break || !spells(source, using, "using")) { return ResourceKind.None; }
     let name = scan(source, using.end);
+    // In "for (using of expr)" the left side is an identifier.
+    if for_initializer && !asynchronous && spells(source, name, "of") {
+        let next = scan(source, name.end);
+        if !spells(source, next, "=") && !spells(source, next, ":") && !spells(source, next, ";") &&
+           !spells(source, next, ",") && !spells(source, next, "in") { return ResourceKind.None; }
+    }
     if name.line_break || (name.kind != TokenKind.Identifier && !spells(source, name, "{") &&
        !(for_initializer && spells(source, name, "["))) { return ResourceKind.None; }
     return if asynchronous { ResourceKind.Async } else { ResourceKind.Sync };

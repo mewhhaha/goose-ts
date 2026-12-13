@@ -6597,6 +6597,25 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "using_named_of": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext","lib":["esnext"]},"files":["main.ts"]}',
+            "main.ts": """\
+for (using of = null;;) break;
+for (using of: null = null;;) break;
+for (using of;;) break;
+""",
+        },
+    ),
+    "empty_element_access": strict_project("""\
+const a = new C[]();
+const b = a[  ][];
+a?.[/* missing */];
+const c: number[] = [];
+for (using of of []) {}
+"""),
     "field_accessor_overrides": strict_project("""\
 class A { x = 1; }
 class B extends A {}
