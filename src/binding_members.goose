@@ -107,6 +107,10 @@ fn binding_input_is_any(checker: Checker&, source: const u8[:], owner: i64, inpu
 fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              pattern: i64, input: i64, context: Span) {
     let expressions = checker.expressions;
+    if pattern >= 0 && expressions[pattern].kind == ExpressionKind.Array {
+        check_tuple_pattern(checker, source, path, owner, pattern, input, context);
+        return;
+    }
     if pattern < 0 || expressions[pattern].kind != ExpressionKind.Object { return; }
     // An empty binding still requires an object-coercible initializer.
     if expressions[pattern].left < 0 && input >= 0 {

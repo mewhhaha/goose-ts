@@ -27969,6 +27969,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             if receiver == TYPE_UNKNOWN && (key == TYPE_STRING || key == TYPE_NUMBER) {
                 var start, end, initializer = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
+                if start == end && (static_index || numeric_index) {
+                    let asserted, frozen = asserted_tuple(checker, source, owner, expression.left);
+                    if report && frozen >= 0 { check_frozen_tuple_index(checker, source, path, owner, frozen, key_index); }
+                    start = asserted.start;
+                    end = asserted.end;
+                }
                 if start == end && initializer >= 0 && static_index &&
                    expression_start(expressions, initializer) < expression_start(expressions, expression.left) {
                     let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, initializer);
@@ -30537,6 +30543,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         if report {
             if target_expression.kind == ExpressionKind.Array {
                 check_iterator_operand(checker, source, path, expressions, owner, value, types, IterationKind.Assignment, target_index);
+                check_tuple_pattern(checker, source, path, owner, target_index, value, Span { start: 0, end: 0 });
             }
             let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, value);
             check_assignment_pattern(checker, source, path, declarations, expressions, owner, target_index, value,
@@ -34318,7 +34325,8 @@ fn append_simple_tuple_type(checker: Checker&, source: const u8[:], tuple: Span,
         let member = checker.type_members[index + 1];
         if member.kind != TypeSyntaxKind.Name || member.end != element.end ||
            member.base_end != element.end || member.keyof || element.optional ||
-           element.token.start != member.token.start || primitive_type(source, member.token) == TYPE_UNKNOWN {
+           element.token.start != member.token.start || (primitive_type(source, member.token) == TYPE_UNKNOWN &&
+           !spells(source, member.token, "any") && !spells(source, member.token, "unknown")) {
             return false;
         }
         if index > tuple.start + 1 { display.append(", "); }

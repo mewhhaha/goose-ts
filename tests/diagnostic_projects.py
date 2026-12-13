@@ -6597,6 +6597,22 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "tuple_bounds_and_destructuring": strict_project("""\
+let empty = [] as [];
+empty[0];
+let pair = [1, "s"] as [number, string];
+pair[-1];
+const [first, , missing] = pair;
+const [, valid, fallback = 0, ...tail] = pair;
+const [one, two] = [true];
+const [a, [b], {c}] = [];
+const fixed = ["x"] as const;
+fixed[1];
+const [x, y] = fixed;
+let left, right;
+[left, right] = [1];
+const [ok] = [] as string[];
+"""),
     "inferred_tuple_index_types": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

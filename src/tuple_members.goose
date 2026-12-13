@@ -1,5 +1,143 @@
 enum TupleSpread { Unknown, Invalid, Variadic, Array }
 
+// A tuple assertion on a mutable initializer still fixes the declared length.
+fn asserted_tuple(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> Span, i64 {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let value .= expressions[index];
+    let prior = prior_variable_initializer(checker, source, expressions, owner, index, value.token.start, false);
+    if prior >= 0 && expressions[prior].kind == ExpressionKind.TypeAssertion {
+        let assertion .= expressions[prior];
+        let tuple = contextual_type_span(checker, source, assertion.type_start, assertion.type_end);
+        if tuple.start < tuple.end && checker.type_members[tuple.start].kind == TypeSyntaxKind.Tuple {
+            return Span { start: assertion.type_start, end: assertion.type_end }, -1;
+        }
+    }
+    let assertion .= expressions[if prior >= 0 { prior } else { index }];
+    if assertion.kind == ExpressionKind.ConstAssertion {
+        let array = ungroup(expressions, assertion.left);
+        if expressions[array].kind == ExpressionKind.Array { return Span { start: 0, end: 0 }, array; }
+    }
+    return Span { start: 0, end: 0 }, -1;
+}
+
+fn binding_tuple_literal(checker: Checker&, source: const u8[:], owner: i64, array: const Expression&,
+                         exact: bool, display: Diagnostics&) -> i64 {
+    let expressions = checker.expressions;
+    var length = 0;
+    var next = array.left;
+    display.text.push('[');
+    while next >= 0 {
+        let item .= expressions[next];
+        if spells(source, item.token, "...") { return -1; }
+        if length > 0 { display.text.append(", "); }
+        if item.left < 0 {
+            display.text.append("undefined");
+        } else {
+            let original .= expressions[ungroup(expressions, item.left)];
+            let constant = original.kind == ExpressionKind.ConstAssertion;
+            let index = ungroup(expressions, if constant { original.left } else { item.left });
+            let value .= expressions[index];
+            if value.kind != ExpressionKind.Leaf { return -1; }
+            if nullish_array_alternative(checker, source, owner, index) {
+                append_token(source, value.token, display.text);
+            } else if exact || constant {
+                if !append_assignment_literal(source, value.token, display) { return -1; }
+            } else {
+                let types = literal_type(source, value.token);
+                if types == TYPE_UNKNOWN { return -1; }
+                append_type(display, types);
+            }
+        }
+        length += 1;
+        next = item.right;
+    }
+    display.text.push(']');
+    return length;
+}
+
+fn check_frozen_tuple_index(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           array: i64, key: i64) {
+    let expressions = checker.expressions;
+    let index .= expressions[key];
+    let negative = negative_tuple_index(source, expressions, index);
+    let position = tuple_index_position(source, index.token);
+    if !negative && (index.kind != ExpressionKind.Leaf || position < 0) { return; }
+    var display = Diagnostics {};
+    display.text.append("readonly ");
+    let length = binding_tuple_literal(checker, source, owner, expressions[array], true, display);
+    if length < 0 || (!negative && position < length) { return; }
+    seek_diagnostic(checker, source, expression_start(expressions, key));
+    if negative {
+        report_negative_tuple_index(checker.diagnostics, path, checker.position);
+    } else {
+        report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, position);
+    }
+    checker.failed = true;
+}
+
+fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       pattern: i64, input: i64, context: Span) {
+    let expressions = checker.expressions;
+    let root .= expressions[pattern];
+    if root.left < 0 || input < 0 { return; }
+    var annotation = context;
+    var frozen = -1;
+    if annotation.start == annotation.end {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+        if first < last { annotation = Span { start: first, end: last }; }
+        else { annotation, frozen = asserted_tuple(checker, source, owner, input); }
+    }
+    var display = Diagnostics {};
+    var length = -1;
+    if annotation.start < annotation.end {
+        let tuple, positional, _ = indexed_collection_annotation(checker, source, checker.declarations, annotation.start, annotation.end);
+        if !positional { return; }
+        length = fixed_tuple_length(checker.type_members, tuple);
+        if length < 0 { return; }
+        let head .= checker.type_members[annotation.start];
+        if head.kind == TypeSyntaxKind.Name {
+            append_token(source, head.token, display.text);
+        } else if !append_simple_tuple_type(checker, source, tuple, display.text) { return; }
+    } else {
+        let index = ungroup(expressions, input);
+        let array .= expressions[if frozen >= 0 { frozen } else { index }];
+        if array.kind != ExpressionKind.Array { return; }
+        if frozen >= 0 && expressions[index].kind == ExpressionKind.Leaf { display.text.append("readonly "); }
+        length = binding_tuple_literal(checker, source, owner, array, frozen >= 0, display);
+        if length < 0 { return; }
+    }
+    var next = root.left;
+    var position = 0;
+    while next >= 0 {
+        let part .= expressions[next];
+        if spells(source, part.token, "...") { break; }
+        if part.left >= 0 && position >= length {
+            let target .= expressions[part.left];
+            if target.kind != ExpressionKind.BindingDefault && !assignment_default(source, target) {
+                seek_diagnostic(checker, source, expression_start(expressions, part.left));
+                if target.kind == ExpressionKind.Array {
+                    report_non_iterable(checker.diagnostics, path, checker.position, "undefined", false);
+                }
+                report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, position);
+                checker.failed = true;
+                if target.kind == ExpressionKind.Object {
+                    var field = target.left;
+                    while field >= 0 {
+                        let key = binding_key_token(expressions, expressions[field]);
+                        if key.kind != TokenKind.End && !spells(source, key, "...") {
+                            missing_binding_member(checker, source, path, key, "undefined");
+                        }
+                        field = expressions[field].right;
+                    }
+                }
+            }
+        }
+        position += 1;
+        next = part.right;
+    }
+}
+
 // A variadic parameter may expand to a fixed tuple. Only a known open-ended
 // array consumes the one rest position available in the flattened tuple.
 recursive fn tuple_spread(checker: Checker&, source: const u8[:], first: i64, last: i64,
