@@ -30907,6 +30907,8 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
         if expected == TYPE_UNKNOWN {
             expected = infer_local(checker, source, declarations, expressions, owner, local);
             if (binding.type_start < binding.type_end && (expected & TYPE_NULLISH) != 0) ||
+               (!checker.strict_null_checks && (expected & ~TYPE_NULLISH) == 0 &&
+                (binding.binding_root < 0 || expressions[binding.binding_root].type_start == expressions[binding.binding_root].type_end)) ||
                evolving_nullish_initializer(checker, source, expressions, binding.initializer, expected) {
                 expected = TYPE_UNKNOWN;
             }
@@ -30944,7 +30946,8 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
     if annotation != TYPE_UNKNOWN { return annotation, 0; }
     let inferred = infer_value(checker, source, declarations, expressions, index);
     if declaration.type_start == declaration.type_end &&
-       evolving_nullish_initializer(checker, source, expressions, declaration.initializer, inferred) {
+       ((!checker.strict_null_checks && (inferred & ~TYPE_NULLISH) == 0) ||
+        evolving_nullish_initializer(checker, source, expressions, declaration.initializer, inferred)) {
         return TYPE_UNKNOWN, 0;
     }
     return inferred, 0;

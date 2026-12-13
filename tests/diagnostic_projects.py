@@ -13,6 +13,26 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "non_strict_nullish_destructuring": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
+            "main.ts": """\
+var [a, b, c] = [undefined, null, 1];
+let untyped = null;
+untyped = 1;
+a = "ok";
+b = "ok";
+c = "bad";
+function f() {
+    let {x, y} = {x: null, y: undefined};
+    x = true;
+    y = 123;
+}
+let [explicit]: [null] = [null];
+explicit = 1;
+""",
+        },
+    ),
     "weak_constraint_without_bigint_wrapper": (
         ["-p", "tsconfig.json", "--noEmit"], "dist", {
             "tsconfig.json": '{"compilerOptions":{"strict":true,"lib":["es2019"]},"files":["main.ts"]}',
