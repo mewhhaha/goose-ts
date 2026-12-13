@@ -831,6 +831,9 @@ struct FlowFact {
     assigned: bool = false,
     array: bool = false,
     element_mask: u8 = TYPE_ALL,
+    // Empty initializers start at never. A write contributes its widened
+    // primitive type, or TYPE_ALL when the element is not a known primitive.
+    evolving_elements: u8 = TYPE_UNKNOWN,
     boolean_values: u8 = BOOLEAN_BOTH,
     literal_start: i32 = 0,
     literal_end: i32 = 0,
@@ -1863,6 +1866,7 @@ root struct Checker {
     literal_guards: Token[>..] = [],
     has_member_array_guards: bool = false,
     expression_writes: i64 = 0,
+    unreachable_flow: bool = false,
     flow_epoch: i64 = 0,
     solving_loops: i64 = 0,
     controls: ControlFlow[>..] = [],
@@ -10663,6 +10667,13 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
                                      initializer_limit: i64 = 9223372036854775807, skip_nullish: bool = false, merged_array: MergedSpreadArray? = null) -> bool, u8 {
     let index = ungroup(expressions, receiver);
     let expression .= expressions[index];
+    if expression.kind == ExpressionKind.Leaf && index < checker.saved_facts.len {
+        let elements = checker.saved_facts[index].fact.evolving_elements;
+        if elements != TYPE_UNKNOWN {
+            let mask = elements & TYPE_ALL;
+            return true, if mask == TYPE_ALL { TYPE_UNKNOWN } else { mask };
+        }
+    }
     if expression.kind == ExpressionKind.Yield && expression.delegated_yield && expression.left >= 0 {
         let returned = imported_delegated_return(checker, source, expressions, owner, expression.left);
         if returned.array { return true, returned.array_element; }
@@ -13121,6 +13132,7 @@ fn save_captured_arrow_facts(checker: Checker&, expression: i64, immediate: bool
                        (arrow >= 0 && arrow < checker.arrow_flow_capture.len && checker.arrow_flow_capture[arrow]) ||
                        (checker.flow_facts[slot].assigned && evolving_slot(checker, slot));
         if !captured || checker.flow_seen[slot] == generation { continue; }
+        if !immediate && checker.flow_facts[slot].evolving_elements != TYPE_UNKNOWN { continue; }
         checker.flow_seen[slot] = generation;
         checker.captured_arrow_facts.push(BranchFact { slot: slot, fact: checker.flow_facts[slot] });
     }
@@ -13152,6 +13164,49 @@ recursive fn prepare_static_block(checker: Checker&, source: const u8[:], functi
     checker.jump_boundary = boundary;
 }
 
+fn empty_array_initializer(expressions: const Expression[:], index: i64) -> bool {
+    if index < 0 { return false; }
+    let value .= expressions[ungroup(expressions, index)];
+    return value.kind == ExpressionKind.Array && value.left < 0;
+}
+
+fn evolving_element(source: const u8[:], expressions: const Expression[:], index: i64) -> u8 {
+    if index < 0 { return TYPE_ALL; }
+    let value .= expressions[ungroup(expressions, index)];
+    if value.kind == ExpressionKind.Template { return TYPE_STRING; }
+    if value.kind != ExpressionKind.Leaf { return TYPE_ALL; }
+    let types = literal_type(source, value.token);
+    return if types == TYPE_UNKNOWN { TYPE_ALL } else { types };
+}
+
+// Reads of length and the receiver of an evolving write don't require a
+// known element type. Evaluate the RHS before publishing the new elements.
+fn save_array_operation(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                        receiver: i64, value: i64, arguments: bool) {
+    var root = ungroup(expressions, receiver);
+    while expressions[root].kind == ExpressionKind.Binary && spells(source, expressions[root].token, ",") {
+        root = ungroup(expressions, expressions[root].right);
+    }
+    if expressions[root].kind != ExpressionKind.Leaf { return; }
+    let slot = checker.saved_facts[root].slot;
+    if slot < 0 || checker.saved_facts[root].fact.evolving_elements == TYPE_UNKNOWN { return; }
+    checker.saved_facts[root].fact.evolving_elements = TYPE_UNKNOWN;
+    if value < 0 { return; }
+    var fact = checker.flow_facts[slot];
+    if fact.evolving_elements == TYPE_UNKNOWN { return; }
+    var types = TYPE_UNKNOWN;
+    if arguments {
+        var argument = value;
+        while argument >= 0 {
+            types |= evolving_element(source, expressions, expressions[argument].left);
+            argument = expressions[argument].right;
+        }
+    } else { types = evolving_element(source, expressions, value); }
+    fact.evolving_elements |= types;
+    write_flow(checker, slot, fact);
+    checker.expression_writes += 1;
+}
+
 recursive fn save_expression_flow(checker: Checker&, source: const u8[:], function: const Declaration&,
                                    expressions: const Expression[:], index: i64) {
     if index < 0 || checker.flow_facts.len == 0 { return; }
@@ -13171,6 +13226,7 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
         }
         if slot < 0 { return; }
         checker.saved_facts[index] = SavedFact { fact: checker.flow_facts[slot], slot: slot };
+        if checker.unreachable_flow { checker.saved_facts[index].fact.evolving_elements = TYPE_UNKNOWN; }
         return;
     }
     if expression.kind == ExpressionKind.Class {
@@ -13216,11 +13272,18 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
     let immediate = callee >= 0 && expressions[callee].kind == ExpressionKind.Arrow &&
                     !expressions[callee].generator && !expressions[callee].async_function;
     if !immediate { save_expression_flow(checker, source, function, expressions, expression.left); }
+    if checker.no_implicit_any && expression.kind == ExpressionKind.Property && spells(source, expression.token, "length") {
+        save_array_operation(checker, source, expressions, expression.left, -1, false);
+    }
     if expression.kind == ExpressionKind.Call {
         var argument = expression.right;
         while argument >= 0 {
             save_expression_flow(checker, source, function, expressions, expressions[argument].left);
             argument = expressions[argument].right;
+        }
+        if checker.no_implicit_any && expressions[callee].kind == ExpressionKind.Property &&
+           (spells(source, expressions[callee].token, "push") || spells(source, expressions[callee].token, "unshift")) {
+            save_array_operation(checker, source, expressions, expressions[callee].left, expression.right, true);
         }
         // A synchronous function starts after its arguments have been evaluated.
         if immediate { save_captured_arrow_facts(checker, callee, true); }
@@ -13339,6 +13402,24 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
         save_expression_flow(checker, source, function, expressions, destination);
     }
     if !projected { save_expression_flow(checker, source, function, expressions, right); }
+    if simple && right >= 0 && checker.no_implicit_any && target.kind == ExpressionKind.Element && target.right >= 0 {
+        let key = ungroup(expressions, target.right);
+        let node .= expressions[key];
+        var numeric = node.token.kind == TokenKind.Number || node.kind == ExpressionKind.Unary;
+        if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier &&
+           literal_type(source, node.token) == TYPE_UNKNOWN {
+            let slot = flow_slot(checker, source, function, expressions, key);
+            let local = local_reference(checker, key);
+            if local >= 0 { numeric = checker.local_states[local].annotation != TYPE_STRING; }
+            else if slot >= checker.locals.len && slot < checker.locals.len + checker.parameters.len {
+                numeric = checker.parameter_types[slot - checker.locals.len] != TYPE_STRING;
+            } else {
+                let symbol = flow_value_binding(checker, source, function, source[node.token.start..node.token.end]);
+                numeric = symbol < 0 || checker.values[symbol].annotation != TYPE_STRING;
+            }
+        }
+        if numeric { save_array_operation(checker, source, expressions, target.left, right, false); }
+    }
     if (checker.strict_null_checks || checker.has_member_array_guards) &&
        (target.kind == ExpressionKind.Property || target.kind == ExpressionKind.Element) {
         let root = member_path_root(source, expressions, left, false);
@@ -13395,12 +13476,16 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
         mask: projected_type,
     });
     let assigned = simple || checker.flow_facts[slot].assigned;
-    write_flow(checker, slot, FlowFact { value: value, assigned: assigned });
+    let empty = simple && (evolving_slot(checker, slot) || checker.flow_facts[slot].evolving_elements != TYPE_UNKNOWN) &&
+                empty_array_initializer(expressions, right);
+    write_flow(checker, slot, FlowFact { value: value, assigned: assigned,
+                                       evolving_elements: if empty { TYPE_NEVER } else { TYPE_UNKNOWN } });
 }
 
 fn write_flow(checker: Checker&, slot: i64, fact: FlowFact) {
     let previous = checker.flow_facts[slot];
     if previous.assigned == fact.assigned && previous.value == fact.value && previous.array == fact.array &&
+       previous.evolving_elements == fact.evolving_elements &&
        previous.guarded_members == fact.guarded_members && previous.element_mask == fact.element_mask &&
        previous.boolean_values == fact.boolean_values && previous.literal_start == fact.literal_start &&
        previous.literal_end == fact.literal_end &&
@@ -13643,6 +13728,9 @@ fn join_fact(checker: Checker&, left: FlowFact, right: FlowFact, switch_clause: 
                        else if switch_clause { join_switch_discriminants(checker, left.discriminant, right.discriminant) }
                        else { common_discriminant_guard(checker, left.discriminant, right.discriminant) };
     return FlowFact { value: value, assigned: left.assigned && right.assigned, array: left.array && right.array,
+                      evolving_elements: if left.evolving_elements != TYPE_UNKNOWN && right.evolving_elements != TYPE_UNKNOWN {
+                          left.evolving_elements | right.evolving_elements
+                      } else { TYPE_UNKNOWN },
                       element_mask: left.element_mask | right.element_mask,
                       boolean_values: left.boolean_values | right.boolean_values,
                       literal_start: if left.literal_start == right.literal_start && left.literal_end == right.literal_end { left.literal_start } else { 0 },
@@ -24856,15 +24944,15 @@ fn check_condition(checker: Checker&, source: const u8[:], path: const u8[:],
 }
 
 fn report_bare_capture(checker: Checker&, source: const u8[:], path: const u8[:],
-                       slot: i64, declaration: Token, reference: Token) {
+                       slot: i64, declaration: Token, reference: Token, array: bool = false) {
     let name = source[declaration.start..declaration.end];
     if !contains(checker.reported_bare_variables, slot) {
         insert(checker.reported_bare_variables, slot, true);
         seek_diagnostic(checker, source, declaration.start);
-        report_implicit_any_variable(checker.diagnostics, path, checker.position, name, true);
+        report_implicit_any_variable(checker.diagnostics, path, checker.position, name, true, array);
     }
     seek_diagnostic(checker, source, reference.start);
-    report_implicit_any_variable(checker.diagnostics, path, checker.position, name);
+    report_implicit_any_variable(checker.diagnostics, path, checker.position, name, false, array);
     checker.failed = true;
 }
 
@@ -25257,6 +25345,9 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         let annotation = checker.local_states[local].annotation;
         if !report && before && annotation != TYPE_UNKNOWN { return annotation; }
         let fact = flow_at(checker, local, index);
+        if report && fact.evolving_elements == TYPE_NEVER && checker.saved_facts[index].slot == local {
+            report_bare_capture(checker, source, path, local, binding.name, token, true);
+        }
         if binding.bare_variable && checker.no_implicit_any &&
            unresolved_bare_capture(checker, local, fact,
                                    !runs_in_current_flow(checker, checker.local_states[local].function_expression)) {
@@ -25381,6 +25472,10 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     }
     let module_slot = checker.values[target].module_flow_slot as i64;
     let evolving = evolving_module_slot(checker, module_slot);
+    if report && module_slot >= 0 && checker.saved_facts[index].slot == module_slot &&
+       checker.saved_facts[index].fact.evolving_elements == TYPE_NEVER {
+        report_bare_capture(checker, source, path, module_slot, declarations[target].name, token, true);
+    }
     if (checker.module_assertion_flow || (checker.module_const_unions && !mutable_module_slot(checker, module_slot))) &&
        module_slot >= 0 && checker.saved_facts[index].slot == module_slot {
         let fact = flow_at(checker, module_slot, index);
@@ -26429,7 +26524,19 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     property = TYPE_NUMBER;
                 }
             }
-            if report && checker.no_implicit_any && indexed_collection && key == TYPE_STRING && !named_key && !numeric_index {
+            var invalid_key = false;
+            if report && checker.no_implicit_any && key == TYPE_STRING && !numeric_index && !static_index {
+                let root = ungroup(expressions, expression.left);
+                let evolving = root < checker.saved_facts.len && checker.saved_facts[root].fact.evolving_elements != TYPE_UNKNOWN;
+                invalid_key = !named_key && (indexed_collection || evolving);
+                if named_key && (evolving || (indexed_collection && receiver == TYPE_UNKNOWN)) && !augmented_array(checker) {
+                    let name = object_member_name(source, index.token);
+                    invalid_key = !numeric_index_property(source, index.token) &&
+                                  !negative_tuple_index(source, expressions, index) &&
+                                  !object_prototype_property(name) && !contains_sorted_name(ARRAY_MEMBERS, name);
+                }
+            }
+            if invalid_key {
                 let written_key .= expressions[expression.right];
                 let start = if written_key.kind == ExpressionKind.TypeAssertion && spells(source, written_key.token, "as") {
                     expression_start(expressions, written_key.left)
@@ -26450,7 +26557,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                            } else { "" };
                 property = class_member_read(checker, source, expressions, owner, expression.left, key, name);
             }
-            if (property & TYPE_NULLISH) != 0 {
+            if (property & TYPE_NULLISH) != 0 || (static_index && (property & (property - 1)) != 0) {
                 property = member_value_after_narrowing(checker, source, expressions, owner, access, property, true);
             }
         } else if receiver == TYPE_STRING && spells(source, token, "length") {
@@ -29006,8 +29113,36 @@ recursive fn prepare_loop(checker: Checker&, source: const u8[:], function: cons
     }
 
     if updates { restore_flow(checker, header); }
+    if frame.has_repeat && !do_while {
+        for index in frame.start..checker.loop_bindings.len {
+            let binding = checker.loop_bindings[index];
+            var fact = checker.flow_facts[binding.slot];
+            let elements = binding.repeat.evolving_elements;
+            if fact.evolving_elements == TYPE_UNKNOWN || (elements & TYPE_ALL) == 0 { continue; }
+            fact.evolving_elements |= elements;
+            write_flow(checker, binding.slot, fact);
+            // Before the first write, a read may already see elements from
+            // the previous iteration.
+            for use in statement.loop_expression_start..statement.loop_expression_end {
+                if checker.saved_facts[use].slot == binding.slot &&
+                   checker.saved_facts[use].fact.evolving_elements == TYPE_NEVER {
+                    checker.saved_facts[use].fact.evolving_elements = fact.evolving_elements;
+                }
+            }
+        }
+    }
     if reachable && condition != 1 && (!do_while || frame.has_repeat) {
         if !iteration { narrow_condition(checker, source, function, expressions, statement.expression, false); }
+        // A loop tested on the array itself can only terminate normally
+        // after the variable ceases to hold an array. Keep break exits separate.
+        if !iteration && !frame.has_exit && statement.expression >= 0 {
+            let slot = flow_slot(checker, source, function, expressions, ungroup(expressions, statement.expression));
+            if slot >= 0 && checker.flow_facts[slot].evolving_elements != TYPE_UNKNOWN {
+                var fact = checker.flow_facts[slot];
+                fact.evolving_elements = TYPE_UNKNOWN;
+                write_flow(checker, slot, fact);
+            }
+        }
         record_loop_path(checker, checker.loop_frames.len - 1, false);
     }
     let exit = checker.loop_frames.pop();
@@ -29713,6 +29848,8 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
         checker.controls[index] = control;
         return control;
     }
+    let unreachable = checker.unreachable_flow;
+    checker.unreachable_flow = unreachable || !reachable;
     if statement.kind == StatementKind.Try {
         let checkpoint = checker.flow_changes.len;
         let start = checker.branch_facts.len;
@@ -29794,7 +29931,8 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
                 if slot >= 0 {
                     let value = checker.flow_values.len;
                     checker.flow_values.push(FlowValue { kind: FlowValueKind.Assignment, left: binding.initializer });
-                    write_flow(checker, slot, FlowFact { value: value, assigned: true });
+                    write_flow(checker, slot, FlowFact { value: value, assigned: true,
+                                                       evolving_elements: checker.flow_facts[slot].evolving_elements });
                 }
             }
         }
@@ -29848,6 +29986,7 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
             control.reachable_return = consequent.reachable_return || alternate.reachable_return;
         }
     }
+    checker.unreachable_flow = unreachable;
     control.prepared = true;
     checker.controls[index] = control;
     return control;
@@ -52291,8 +52430,21 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     // Even straight-line code needs flow slots to check nullable module
     // bindings. Resolve aliases after the file's type declarations are bound.
     var prepare_slots = parsed.has_flow || checker.has_assertion_signatures || variable_groups.count > 0;
+    if !prepare_slots && checker.no_implicit_any {
+        for &binding in checker.locals {
+            if binding.type_start == binding.type_end && empty_array_initializer(expressions, binding.initializer) {
+                prepare_slots = true;
+                break;
+            }
+        }
+    }
     if !prepare_slots {
         for &declaration in declarations {
+            if checker.no_implicit_any && declaration.type_start == declaration.type_end &&
+               empty_array_initializer(expressions, declaration.initializer) {
+                prepare_slots = true;
+                break;
+            }
             let mutable = spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var");
             if mutable && declaration.initializer >= 0 &&
                literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN {
@@ -52337,7 +52489,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                    expressions[declaration.initializer].kind == ExpressionKind.Leaf &&
                                    (spells(source, expressions[declaration.initializer].token, "null") ||
                                     spells(source, expressions[declaration.initializer].token, "undefined"));
-                if nullable || null_literal || (types & TYPE_NULLISH) != 0 || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
+                let empty = checker.no_implicit_any && declaration.type_start == declaration.type_end &&
+                            empty_array_initializer(expressions, declaration.initializer);
+                if empty || nullable || null_literal || (types & TYPE_NULLISH) != 0 || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
                    (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) {
                     checker.values[index].const_union = true;
                     checker.module_const_unions = true;
@@ -52358,13 +52512,15 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                            annotation_nullish_type(checker, source, declaration.type_start, declaration.type_end) != 0;
             let boolean = declaration.initializer >= 0 && (types == TYPE_BOOLEAN || declaration.type_start == declaration.type_end) &&
                           literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN;
+            let empty = checker.no_implicit_any && declaration.type_start == declaration.type_end &&
+                        empty_array_initializer(expressions, declaration.initializer);
             let literals = boolean || types == TYPE_BOOLEAN || checker.values[index].annotation_unknown ||
                            (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
                                                     declaration.type_start, declaration.type_end));
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
-               (uninitialized || nullable || literals || (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
+               (empty || uninitialized || nullable || literals || (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
-                checker.module_assignment_flow = checker.module_assignment_flow || uninitialized || nullable || literals ||
+                checker.module_assignment_flow = checker.module_assignment_flow || empty || uninitialized || nullable || literals ||
                                                  (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.mutable_module_types.push(if boolean { TYPE_BOOLEAN } else { types });
@@ -52386,6 +52542,23 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         checker.flow_facts.resize(flow_slots, FlowFact {});
         checker.flow_seen.resize(flow_slots, 0);
         checker.flow_positions.resize(flow_slots, -1);
+        if checker.no_implicit_any {
+            for slot in checker.locals.len {
+                let binding .= checker.locals[slot];
+                if binding.binding_root < 0 && binding.type_start == binding.type_end &&
+                   empty_array_initializer(expressions, binding.initializer) {
+                    checker.flow_facts[slot].evolving_elements = TYPE_NEVER;
+                }
+            }
+            for index in declarations.len {
+                let declaration .= declarations[index];
+                let slot = checker.values[index].module_flow_slot;
+                if slot >= 0 && declaration.type_start == declaration.type_end && !declaration.exported &&
+                   empty_array_initializer(expressions, declaration.initializer) {
+                    checker.flow_facts[slot].evolving_elements = TYPE_NEVER;
+                }
+            }
+        }
     }
     checker.module_flow_slots = Span { start: bindings, end: flow_slots };
     var module_assertion_flow = false;
@@ -52422,7 +52595,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if declaration.ambient || declaration.function_declaration { continue; }
             checker.type_owner = index;
             if declaration.executable_statement || declaration.static_block {
-                prepare_statement(checker, source, declaration, expressions, declaration.body, true);
+                let control = prepare_statement(checker, source, declaration, expressions, declaration.body, true);
+                if declaration.executable_statement && !control.falls_through { checker.unreachable_flow = true; }
             } else {
                 save_expression_flow(checker, source, declaration, expressions, declaration.computed_key);
                 save_expression_flow(checker, source, declaration, expressions, declaration.initializer);
@@ -52435,6 +52609,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 }
             }
         }
+        checker.unreachable_flow = false;
         restore_flow(checker, 0);
     }
     checker.type_owner = -1;

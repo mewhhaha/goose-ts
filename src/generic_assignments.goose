@@ -675,6 +675,10 @@ fn check_parameter_assertion(checker: Checker&, source: const u8[:], path: const
                 compatible = (left & TYPE_NULLISH) == 0;
             } else if primitive == TYPE_UNKNOWN && bound != "object" && bound != "Date" { return; }
             append_type(actual, left);
+        } else if index < checker.saved_facts.len && checker.saved_facts[index].fact.evolving_elements == TYPE_NEVER {
+            if bound == "{}" { compatible = true; }
+            else if primitive == TYPE_UNKNOWN && bound != "Date" { return; }
+            actual.text.append("any[]");
         } else {
             let literal = if initializer >= 0 { initializer } else if value.kind == ExpressionKind.Leaf {
                 prior_variable_initializer(checker, source, checker.expressions, owner, index, value.token.start, false)

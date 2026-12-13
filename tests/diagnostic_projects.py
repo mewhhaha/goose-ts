@@ -13,6 +13,33 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "evolving_empty_array_reads": strict_project("""\
+const items = [];
+items.length;
+items[0];
+items.push(42);
+const wrong: string = items[0];
+const read = () => items;
+function constrained<T extends number>() {
+    const values = [];
+    values as T;
+}
+"""),
+    "evolving_array_branch_writes": strict_project("""\
+function collect(flag: boolean) {
+    const values = [];
+    while (flag) {
+        values.push(42);
+        if (Math.random()) continue;
+        values.unshift(7);
+    }
+    const wrong: string = values[0];
+    return values;
+}
+let words = [];
+words[0] = "hello";
+words.map(word => { const bad: number = word; });
+"""),
     "assertion_function_overlap": strict_project("""\
 const a = (() => 1) as () => string;
 const b = <{ (): number; (i: number): number; }> (function () { return "err"; });

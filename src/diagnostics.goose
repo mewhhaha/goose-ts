@@ -163,6 +163,7 @@ fn append_parameter_mismatch(message: Diagnostics&, actual: const u8[:], name: c
 fn report_unrelated_assertion(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                               actual: u8, expected: u8, left: const u8[:] = "", right: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
+    if message.track_entries { message.entries[message.entries.len - 1].extended_span = true; }
     message.text.append("TS2352: Conversion of type '");
     if left.len > 0 { message.text.append(left); } else { append_type(message, actual); }
     message.text.append("' to type '");
@@ -730,12 +731,14 @@ fn report_implicit_any_binding(message: Diagnostics&, path: const u8[:], positio
 }
 
 fn report_implicit_any_variable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                name: const u8[:], indeterminate: bool = false) {
+                                name: const u8[:], indeterminate: bool = false, array: bool = false) {
     append_diagnostic_position(message, path, position);
     message.text.append(if indeterminate { "TS7034: Variable '" } else { "TS7005: Variable '" });
     message.text.append(name);
-    message.text.append(if indeterminate { "' implicitly has type 'any' in some locations where its type cannot be determined.\n" }
-                        else { "' implicitly has an 'any' type.\n" });
+    message.text.append(if indeterminate { "' implicitly has type 'any" } else { "' implicitly has an 'any" });
+    if array { message.text.append("[]"); }
+    message.text.append(if indeterminate { "' in some locations where its type cannot be determined.\n" }
+                        else { "' type.\n" });
 }
 
 fn report_return_outside_function(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {
