@@ -13,6 +13,19 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "class_type_parameters_in_static_members": strict_project("""\
+class Box<T> {
+  static item: T = 1;
+  static local() { type T = string; const value: T = "ok"; }
+  static invalidReturn(): T { return 1; }
+  static make<U extends T>(arg: U): T { return arg; }
+  static shadow<T>(arg: T): T { return arg; }
+  static mapper = (arg: T) => arg;
+  static identity = <T>(arg: T) => arg;
+  read(arg: T): T { return arg; }
+}
+class Table<T> { static [key: string]: T; }
+"""),
     "guarded_generic_callback": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

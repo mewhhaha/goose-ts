@@ -1864,6 +1864,7 @@ root struct Checker {
     generic_end: i64 = 0,
     local_alias_generics: Span = Span { start: 0, end: 0 },
     enclosing_class_generics: Span = Span { start: 0, end: 0 },
+    static_class_generics: Span = Span { start: 0, end: 0 },
     local_type_aliases: const LocalTypeAlias[:],
     local_alias_states: LocalAliasState[>..] = [],
     contextual_alias_spans: Span[>..] = [],
@@ -31503,8 +31504,13 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
     }
     let previous_receiver = checker.local_receiver;
     checker.local_class_scopes.push(index);
+    let previous_static = checker.static_class_generics;
     for offset in members.len {
         let member .= members[offset];
+        if member.static_member && declaration.generic_count > 0 {
+            checker.static_class_generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+            if !member.function_declaration { check_type_names(checker, source, path, member.type_start, member.type_end); }
+        }
         if checker.has_decorator_syntax {
             check_declaration_decorators(checker, source, path, declarations, expressions, owner, member, class_expression);
         }
@@ -31531,6 +31537,7 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
             check_expression(checker, source, path, declarations, expressions, owner, member.initializer, true, annotation);
         }
         checker.local_receiver = previous_receiver;
+        checker.static_class_generics = previous_static;
     }
     checker.local_class_scopes.pop();
 }
@@ -34586,6 +34593,29 @@ fn signature_query_parameter(source: const u8[:], members: const TypeSyntax[:],
     return false;
 }
 
+fn static_parameter_reference(checker: Checker&, source: const u8[:], name: const u8[:], token: Token, index: i64) -> bool {
+    let class = checker.static_class_generics;
+    if class.start == class.end || index < class.end ||
+       !type_parameter_in(checker.type_members, source, name, class.start, class.end) { return false; }
+    // Non-generic members reuse the class's parameter range. Only bindings
+    // introduced inside the class body can shadow the class parameter.
+    if checker.generic_start >= class.end &&
+       type_parameter_in(checker.type_members, source, name, checker.generic_start, checker.generic_end) { return false; }
+    for &scope in checker.arrow_scopes {
+        if scope.generic_start >= class.end &&
+           type_parameter_in(checker.type_members, source, name, scope.generic_start, scope.generic_end) { return false; }
+    }
+    for local in checker.local_class_scopes {
+        let nested .= checker.local_classes[local];
+        if nested.generic_start >= class.end &&
+           type_parameter_in(checker.type_members, source, name, nested.generic_start, nested.generic_end) { return false; }
+    }
+    let alias = checker.local_alias_generics;
+    if alias.start >= class.end && type_parameter_in(checker.type_members, source, name, alias.start, alias.end) { return false; }
+    let local = local_type_alias(checker, name, token.start);
+    return local < 0 || checker.local_type_aliases[local].type_start < class.end;
+}
+
 fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                     start: i64, end: i64) {
     let members = checker.type_members[start..end];
@@ -34955,21 +34985,11 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             }
             continue;
         }
-        if checker.static_block_depth >= 0 {
-            let declaration = static_block_class(checker);
-            if type_parameter_in(checker.type_members, source, name, declaration.generic_start, declaration.generic_end) {
-                var shadowed = false;
-                for arrow in checker.static_block_depth..checker.arrow_scopes.len {
-                    let scope = checker.arrow_scopes[arrow];
-                    shadowed = shadowed || type_parameter_in(checker.type_members, source, name, scope.generic_start, scope.generic_end);
-                }
-                if !shadowed {
-                    seek_diagnostic(checker, source, token.start);
-                    report_static_type_parameter(checker.diagnostics, path, checker.position);
-                    checker.failed = true;
-                    continue;
-                }
-            }
+        if static_parameter_reference(checker, source, name, token, start + index) {
+            seek_diagnostic(checker, source, token.start);
+            report_static_type_parameter(checker.diagnostics, path, checker.position);
+            checker.failed = true;
+            continue;
         }
         if declared_type_parameter(checker, source, name) {
             if checker.track_reads { record_type_parameter_read(checker, source, name); }
@@ -54166,6 +54186,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 grammar_error_at(checker, source, input_path, declaration.name.start, 1262);
             }
         }
+        checker.static_class_generics = Span { start: 0, end: 0 };
+        if declaration.class_member && current_class >= 0 && declaration.static_member {
+            let enclosing .= declarations[current_class];
+            checker.static_class_generics = Span { start: enclosing.generic_start, end: enclosing.generic_end };
+        }
         if declaration.class_member && current_class >= 0 && !declaration.static_member && declaration.generic_count > 0 {
             let enclosing .= declarations[current_class];
             checker.enclosing_class_generics = Span { start: enclosing.generic_start, end: enclosing.generic_end };
@@ -54453,7 +54478,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             var signature = declaration.class_index_start;
             while signature >= 0 {
                 let item = checker.type_members[signature];
+                if item.static_index {
+                    checker.static_class_generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+                }
                 check_type_names(checker, source, input_path, signature, item.end);
+                checker.static_class_generics = Span { start: 0, end: 0 };
                 signature = item.argument_end;
             }
             if declaration.exported { check_declared_export(checker, source, input_path, declaration.name); }

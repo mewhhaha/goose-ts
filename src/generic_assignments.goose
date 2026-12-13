@@ -3066,6 +3066,8 @@ fn check_nullish_structure(checker: Checker&, source: const u8[:], path: const u
 
 fn assignment_type_parameter(checker: Checker&, source: const u8[:], start: i64, end: i64) -> i64 {
     let index = index_type_parameter(checker, source, start, end);
+    let class = checker.static_class_generics;
+    if index >= class.start && index < class.end { return -1; }
     if index >= 0 || start < 0 || start + 1 != end { return index; }
     let enclosing = checker.enclosing_class_generics;
     let node .= checker.type_members[start];
@@ -3236,10 +3238,6 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
     if first < 0 || last != first + 1 || (value < 0 && (actual != TYPE_UNDEFINED || !checker.strict_null_checks)) || actual == TYPE_NEVER ||
        (checker.generic_start == checker.generic_end && checker.arrow_scopes.len == 0) { return false; }
     let parameter = assignment_type_parameter(checker, source, first, last);
-    if checker.static_block_depth >= 0 {
-        let parent = static_block_class(checker);
-        if parameter >= parent.generic_start && parameter < parent.generic_end { return false; }
-    }
     let index = if value < 0 { -1 } else { ungroup(checker.expressions, value) };
     if index >= 0 && checker.expressions[index].kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN &&
        check_parameter_source(checker, source, path, owner, parameter, first, index, offset) { return true; }
