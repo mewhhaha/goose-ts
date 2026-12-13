@@ -6597,6 +6597,21 @@ const wide: readonly (string | number)[] = words;
 const narrow: string[] = mixed;
 function read(xs: string[]): ReadonlyArray<number> { return xs; }
 """),
+    "field_accessor_overrides": strict_project("""\
+class A { x = 1; }
+class B extends A {}
+class C extends B {
+    get x() { return 2; }
+    set x(value: number) {}
+}
+class D extends C { constructor(public x: number) { super(); } }
+class E extends C { x = "bad"; }
+class F<T> { y = ""; }
+class G extends F<number> { get y() { return ""; } }
+abstract class H { abstract get x(): number; }
+class Valid extends H { x = 1; }
+class Static extends A { static get x() { return 1; } }
+"""),
     "downlevel_constructor_shadow": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

@@ -56369,6 +56369,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                (declaration.implements_start >= 0 || class_base >= 0) {
                 check_class_contracts(checker, source, input_path, index, class_base);
             }
+            if class_base >= 0 { check_accessor_overrides(checker, source, input_path, index, class_base); }
             class_without_base = true;
             if declaration.initializer >= 0 {
                 let heritage = declaration.initializer;

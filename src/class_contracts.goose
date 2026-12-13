@@ -651,6 +651,88 @@ fn overridden_member(checker: Checker&, source: const u8[:], index: i64, base: i
     return -1;
 }
 
+fn append_override_arguments(checker: Checker&, source: const u8[:], start: i64, end: i64) {
+    var at = start;
+    while at < end {
+        checker.diagnostics.text.append(if at == start { "<" } else { ", " });
+        let node .= checker.type_members[at];
+        append_token(source, node.token, checker.diagnostics.text);
+        at = node.end;
+    }
+    if start < end { checker.diagnostics.text.push('>'); }
+}
+
+// A field creates an own property while an accessor installs a descriptor on
+// the prototype. Check the distinction even when the value types agree.
+fn check_override_kind(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
+                       key: const u8[:], position: i64, accessor: bool, visibility: u8) {
+    if visibility == 1 || key.len == 0 || key[0] == '#' { return; }
+    for &prior in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+        if prior.static_member || prior.name != key { continue; }
+        if prior.visibility == 1 || prior.declaring_class < 0 { return; }
+        var previous_accessor = false;
+        if prior.declaration >= 0 {
+            let previous .= checker.all_declarations[prior.declaration];
+            if previous.abstract_start >= 0 && previous.initializer < 0 { return; }
+            if previous.function_declaration && previous.accessor == 0 { return; }
+            previous_accessor = previous.accessor != 0 || previous.auto_accessor;
+        }
+        if previous_accessor == accessor { return; }
+        let derived .= checker.declarations[owner];
+        let heritage .= checker.expressions[derived.initializer];
+        seek_diagnostic(checker, source, position);
+        let message = checker.diagnostics;
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append(if accessor { "TS2611: '" } else { "TS2610: '" });
+        message.text.append(key);
+        message.text.append(if accessor { "' is defined as a property in class '" } else { "' is defined as an accessor in class '" });
+        message.text.append(class_display_name(checker, base));
+        append_override_arguments(checker, source, heritage.type_start, heritage.type_end);
+        message.text.append("', but is overridden here in '");
+        append_token(source, derived.name, message.text);
+        append_override_arguments(checker, source, derived.generic_start, derived.generic_end);
+        message.text.append(if accessor { "' as an accessor.\n" } else { "' as an instance property.\n" });
+        checker.failed = true;
+        return;
+    }
+}
+
+fn check_accessor_overrides(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
+    let derived .= checker.declarations[owner];
+    if derived.initializer < 0 || derived.anonymous || class_display_name(checker, base).len == 0 { return; }
+    collect_class_members(checker, base);
+    let first = owner + 1;
+    for index in first..first + derived.class_member_count {
+        let field .= checker.declarations[index];
+        if field.static_member || field.static_block { continue; }
+        if decorated_constructor(source, field) {
+            for &parameter in checker.parameters[field.parameter_start..field.parameter_end] {
+                if !parameter.property { continue; }
+                let visibility, _ = member_modifiers(source, parameter.property_start, parameter.name.start);
+                check_override_kind(checker, source, path, owner, base, object_member_name(source, parameter.name),
+                                    parameter.name.start, false, visibility);
+            }
+            continue;
+        }
+        if field.function_declaration && field.accessor == 0 { continue; }
+        let key, symbol = contract_member_key(checker, source, index);
+        if symbol != SymbolSource.None { continue; }
+        if field.accessor != 0 {
+            var paired = false;
+            for other in first..index {
+                let earlier .= checker.declarations[other];
+                if earlier.static_member || earlier.accessor == 0 { continue; }
+                let name, kind = contract_member_key(checker, source, other);
+                if kind == symbol && name == key { paired = true; break; }
+            }
+            if paired { continue; }
+        }
+        let visibility, _ = member_modifiers(source, field.statement_start, field.name.start);
+        check_override_kind(checker, source, path, owner, base, key, field.name.start,
+                            field.accessor != 0 || field.auto_accessor, visibility);
+    }
+}
+
 fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
     var entry = declaration.implements_start;
