@@ -34526,7 +34526,8 @@ fn export_error(checker: Checker&, source: const u8[:], path: const u8[:],
 }
 
 fn check_namespace_export_merge(checker: Checker&, source: const u8[:], path: const u8[:],
-                                 declaration: const Declaration&) {
+                                 index: i64) {
+    let declaration .= checker.declarations[index];
     let token = declaration.name;
     let name = source[token.start..token.end];
     var counterpart = -1;
@@ -34535,14 +34536,47 @@ fn check_namespace_export_merge(checker: Checker&, source: const u8[:], path: co
         let type_alias = get(checker.aliases, name);
         if value != null { counterpart = value; }
         else if type_alias != null { counterpart = type_alias; }
-    } else if declaration.function_declaration || declaration.class_declaration || declaration.alias {
+    } else if declaration.function_declaration || declaration.class_declaration || declaration.alias ||
+              module_variable_declaration(source, declaration) {
         let space = get(checker.namespace_declarations, name);
         if space != null { counterpart = space; }
     }
-    if counterpart >= 0 && checker.declarations[counterpart].exported != declaration.exported {
+    if counterpart < 0 { return; }
+    let other .= checker.declarations[counterpart];
+    let space = if declaration.namespace_declaration { index } else { counterpart };
+    let value = if declaration.namespace_declaration { counterpart } else { index };
+    let merged .= checker.declarations[value];
+    if !spells(source, checker.declarations[space].name, name) { return; }
+    if module_variable_declaration(source, merged) {
+        if !declared_namespace_has_value(checker, source, space) { return; }
+        // The binder tests the flags of the first declaration in the value scope.
+        let earlier = if space < value { space } else { value };
+        if declaration.exported == other.exported || !checker.declarations[earlier].exported {
+            if declaration.namespace_declaration && earlier == value && !ambient_namespace_has_value(checker, source, index) {
+                var previous = value + 1;
+                while previous < index {
+                    let part .= checker.declarations[previous];
+                    if part.namespace_declaration && part.namespace_owner < 0 && spells(source, part.name, name) &&
+                       ambient_namespace_has_value(checker, source, previous) { return; }
+                    previous += 1;
+                }
+            }
+            let block_scoped = earlier == value && !spells(source, merged.keyword, "var");
+            export_error(checker, source, path, token.start, name, if block_scoped { 2451 } else { 2300 });
+            return;
+        }
+    }
+    if other.exported != declaration.exported {
+        if !merged.alias && !(if declaration.namespace_declaration { ambient_namespace_has_value(checker, source, space) }
+                             else { declared_namespace_has_value(checker, source, space) }) { return; }
         seek_diagnostic(checker, source, token.start);
         report_namespace_merge_export(checker.diagnostics, path, checker.position, name);
         checker.failed = true;
+    }
+    if declaration.namespace_declaration && !declaration.ambient && !other.ambient &&
+       (!declaration.exported || other.exported) && (other.class_declaration || other.function_declaration) &&
+       index < counterpart && namespace_has_runtime(checker.declarations, index, false) {
+        export_error(checker, source, path, token.start, name, 2434);
     }
 }
 
@@ -50519,6 +50553,60 @@ fn module_variable_declaration(source: const u8[:], declaration: const Declarati
            spells(source, declaration.keyword, "const");
 }
 
+fn bind_namespace_conflicts(checker: Checker&, source: const u8[:], index: i64) {
+    let current .= checker.declarations[index];
+    if current.class_member || current.binding_pattern >= 0 || current.overload_signature || current.module_import ||
+       current.executable_statement || current.export_list { return; }
+    let name = source[current.name.start..current.name.end];
+    let parent = current.namespace_owner;
+    if current.alias || current.class_declaration {
+        let prior = own_namespace_member(checker, source, parent, name, true);
+        if prior >= 0 && prior < index {
+            let earlier .= checker.declarations[prior];
+            if (earlier.alias && !earlier.interface_type) || (current.alias && !current.interface_type) {
+                checker.alias_states[prior].duplicate_name = true;
+                checker.alias_states[index].duplicate_name = true;
+            }
+        }
+    }
+    if !module_variable_declaration(source, current) && !current.function_declaration && !current.class_declaration { return; }
+    let first = own_namespace_member(checker, source, parent, name, false);
+    if first < 0 || first >= index { return; }
+    let earlier .= checker.declarations[first];
+    if earlier.module_import || earlier.overload_signature || earlier.enum_declaration { return; }
+    if spells(source, earlier.keyword, "var") && spells(source, current.keyword, "var") {
+        checker.values[index].redeclared_from = first as i32;
+    } else if earlier.function_declaration && current.function_declaration {
+        if !current.ambient && !earlier.ambient {
+            checker.alias_states[first].merge_error = 2393;
+            checker.alias_states[index].merge_error = 2393;
+        }
+    } else if (earlier.function_declaration && current.class_declaration) ||
+              (earlier.class_declaration && current.function_declaration) {
+        if !current.ambient && !earlier.ambient {
+            checker.alias_states[first].merge_error = if earlier.class_declaration { 2813 } else { 2814 };
+            checker.alias_states[index].merge_error = if current.class_declaration { 2813 } else { 2814 };
+        }
+    } else if !current.function_declaration && !checker.alias_states[first].duplicate_name &&
+              (spells(source, earlier.keyword, "let") || spells(source, earlier.keyword, "const")) {
+        checker.alias_states[first].merge_error = 2451;
+        checker.alias_states[index].merge_error = 2451;
+    } else {
+        if current.function_declaration && checker.alias_states[first].merge_error == 2451 {
+            for other in first..index {
+                let part .= checker.declarations[other];
+                if part.namespace_owner == parent && checker.alias_states[other].merge_error == 2451 &&
+                   spells(source, part.name, name) {
+                    checker.alias_states[other].merge_error = 0;
+                    checker.alias_states[other].duplicate_name = true;
+                }
+            }
+        }
+        checker.alias_states[first].duplicate_name = true;
+        checker.alias_states[index].duplicate_name = true;
+    }
+}
+
 fn declared_variable_primitive(checker: Checker&, source: const u8[:], index: i64) -> u8, const u8[:] {
     let declaration .= checker.declarations[index];
     if declaration.type_start == declaration.type_end && declaration.initializer < 0 && !declaration.binding_leaf {
@@ -51474,13 +51562,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     for index in declarations.len {
         let declaration .= declarations[index];
         if declaration.namespace_owner >= 0 {
-            if spells(source, declaration.keyword, "var") && !declaration.binding_leaf {
-                let name = source[declaration.name.start..declaration.name.end];
-                let first = own_namespace_member(checker, source, declaration.namespace_owner, name, false);
-                if first >= 0 && first < index && spells(source, declarations[first].keyword, "var") {
-                    checker.values[index].redeclared_from = first as i32;
-                }
-            }
+            bind_namespace_conflicts(checker, source, index);
             continue;
         }
         if declaration.export_assignment {
@@ -52255,7 +52337,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
         if declaration.namespace_owner < 0 && checker.namespace_declarations.count > 0 &&
            !declaration.class_member && !declaration.export_list && !declaration.module_import {
-            check_namespace_export_merge(checker, source, input_path, declaration);
+            check_namespace_export_merge(checker, source, input_path, index);
         }
         if declaration.namespace_declaration && spells(source, declaration.keyword, "global") {
             seek_diagnostic(checker, source, declaration.name.start);

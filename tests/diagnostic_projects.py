@@ -13,6 +13,39 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "namespace_value_collisions": strict_project("""\
+var Box = 1;
+namespace Box { export const tag = 1; }
+let OnlyType = 1;
+namespace OnlyType { export interface Item {} }
+namespace Tool { export function make() {} }
+class Tool {}
+namespace Work { export type Options = number; }
+function Work() {}
+namespace Later { export var value = 2; }
+const Later = 1;
+"""),
+    "namespace_merged_export_spaces": strict_project("""\
+export function processItem() {}
+namespace processItem { export interface Item {} }
+namespace processItem { export var counter = 0; }
+export namespace Builder { export const tag = 1; }
+class Builder {}
+namespace Data { export const [first] = [1]; export const [second] = [2]; }
+"""),
+    "namespace_member_collisions": strict_project("""\
+namespace Scope {
+    var convert: number;
+    function convert() {}
+    class Item {}
+    var Item = 1;
+    let local = 1;
+    const local = 2;
+    interface Entry {}
+    type Entry = number;
+}
+namespace Elsewhere { const local = 2; }
+"""),
     "keyed_callback_history": strict_project("""\
 type Fn = (...args: any[]) => any;
 type Ctor = new (...args: any[]) => any;

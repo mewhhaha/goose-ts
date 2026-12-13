@@ -1475,6 +1475,7 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     else if code == 2323 { message.text.append(": Cannot redeclare exported variable '"); }
     else if code == 2384 { message.text.append(": Overload signatures must all be ambient or non-ambient.\n"); return; }
     else if code == 2393 { message.text.append(": Duplicate function implementation.\n"); return; }
+    else if code == 2434 { message.text.append(": A namespace declaration cannot be located prior to a class or function with which it is merged.\n"); return; }
     else if code == 2451 { message.text.append(": Cannot redeclare block-scoped variable '"); }
     else if code == 2567 { message.text.append(": Enum declarations can only merge with namespace or other enum declarations.\n"); return; }
     else if code == 2813 { message.text.append(": Class declaration cannot implement overload list for '"); }
