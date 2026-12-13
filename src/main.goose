@@ -10900,6 +10900,25 @@ fn awaited_array_element(checker: Checker&, source: const u8[:], declarations: c
     return result;
 }
 
+fn ambient_promised_array(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                          call: const Expression&, range: Span) -> InferenceShape {
+    if range.start < 0 || call.spread_arguments { return InferenceShape {}; }
+    let selected = matching_ambient_overload(checker, source, expressions, call, range);
+    if selected < 0 { return InferenceShape {}; }
+    let overload .= checker.call_overloads[selected];
+    if overload.ambient_factory < 0 { return InferenceShape {}; }
+    let text = checker.published_sources[overload.ambient_source.start..overload.ambient_source.end];
+    let nodes = checker.all_type_members[overload.ambient_members.start..overload.ambient_members.end];
+    let signature .= nodes[overload.ambient_factory];
+    if signature.base_end >= signature.end { return InferenceShape {}; }
+    let result .= nodes[signature.base_end];
+    if result.kind != TypeSyntaxKind.Generic || result.arguments != 1 || result.keyof ||
+       result.end != signature.end || result.base_end != result.end || !spells(text, result.token, "Promise") {
+        return InferenceShape {};
+    }
+    return ambient_array_result(text, nodes, signature.base_end + 1, signature.end);
+}
+
 fn promise_array_result(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                         expressions: const Expression[:], owner: i64, call: const Expression&,
                         limit: i64) -> bool, u8 {
@@ -11403,6 +11422,10 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
             let known, element = promise_array_result(checker, source, declarations, expressions, owner, operand, initializer_limit);
             if known { return true, element; }
             let member .= imported_value_member(checker, source, declarations, expressions, owner, operand.left);
+            if member.ambient_overloads.start >= 0 {
+                let shape = ambient_promised_array(checker, source, expressions, operand, member.ambient_overloads);
+                if shape.kind != InferenceShapeKind.Unknown { return true, shape.types; }
+            }
             if member.has_value && member.array_return && member.array_shape.kind != InferenceShapeKind.Unknown {
                 return true, member.array_shape.types;
             }
@@ -19901,9 +19924,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let then = spells(source, callee.token, "then");
             if then || (index == 0 && spells(source, callee.token, "catch")) {
                 let known, value = promise_callback_receiver(checker, source, declarations, expressions, owner, callee.left);
-                if known {
+                let receiver .= expressions[ungroup(expressions, callee.left)];
+                var array = InferenceShape {};
+                if receiver.kind == ExpressionKind.Call && !receiver.construct && !receiver.optional {
+                    let member .= imported_value_member(checker, source, declarations, expressions, owner, receiver.left);
+                    if member.ambient_overloads.start >= 0 {
+                        array = ambient_promised_array(checker, source, expressions, receiver, member.ambient_overloads);
+                    } else if member.array_return && member.awaited_array { array = member.array_shape; }
+                }
+                if known || array.kind != InferenceShapeKind.Unknown {
                     array_context.parameters = 1;
-                    if then && index == 0 { array_context.element = value; }
+                    if then && index == 0 {
+                        array_context.element = value;
+                        array_context.nested_element = array;
+                    }
                 }
             }
         }

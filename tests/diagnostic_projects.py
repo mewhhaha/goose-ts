@@ -1174,6 +1174,31 @@ function mutable(x: Dynamic | Two): number {
     switch (x.kind) { case "one": return 1; case "two": return 2; }
 }
 """),
+    "awaited_ambient_overload_arrays": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022"},"files":["main.ts","io.d.ts"]}',
+            "io.d.ts": """\
+declare module "io" {
+    export function read(path: string, options?: { binary?: false }): Promise<string[]>;
+    export function read(path: string, options: { binary: true }): Promise<number[]>;
+    export function read(path: string, options: { raw: true }): Promise<any>;
+}
+""",
+            "main.ts": """\
+import * as io from "io";
+async function read(path: string) {
+    (await io.read(path)).map(name => { const bad: number = name; });
+    const data = await io.read(path, { binary: true });
+    data.filter(byte => { const bad: string = byte; return true; });
+    (await io.read(path, { raw: true })).map(untyped => untyped);
+    io.read(path).then(rows => rows.map(row => { const bad: number = row; }));
+    io.read(path, { binary: true }).then(bytes => bytes.filter(byte => { const bad: string = byte; return true; }));
+}
+""",
+        },
+    ),
     "ambient_overload_alias_options_and_fallbacks": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
