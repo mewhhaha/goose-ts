@@ -13,6 +13,19 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "computed_class_contracts": strict_project(
+        """\
+declare const key: unique symbol;
+interface Named { [Symbol.toStringTag]: string; }
+interface Indexed { [key](): number; }
+class Missing implements Named { [key]() { return 1; } }
+class Wrong implements Named { [Symbol.toStringTag] = 123; }
+class Correct implements Named { [Symbol.toStringTag] = "ok"; }
+class Inherited extends Correct implements Named {}
+class WrongKey implements Indexed { key() { return 1; } }
+class Present implements Indexed { [key]() { return 1; } }
+"""
+    ),
     "switch_clause_recovery": strict_project(
         """\
 switch (n) { case 1 break; default break; }

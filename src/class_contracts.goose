@@ -223,6 +223,50 @@ fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[
     return true;
 }
 
+// Computed keys do not appear in the shared class-member list. Compare
+// their identities along the local base chain before declaring a key absent.
+fn computed_implementation(checker: Checker&, source: const u8[:], origin: i64,
+                           name: const u8[:], symbol: SymbolSource) -> i64, bool, bool {
+    var base = origin;
+    var known = true;
+    var instance = false;
+    for step in checker.declarations.len {
+        let local = base - checker.declaration_base;
+        if local < 0 || local >= checker.declarations.len { break; }
+        let declaration .= checker.declarations[local];
+        for index in local + 1..local + 1 + declaration.class_member_count {
+            let member .= checker.declarations[index];
+            if member.static_member || member.computed_key < 0 { continue; }
+            instance = true;
+            let key, kind = contract_member_key(checker, source, index);
+            if kind == SymbolSource.Widened { known = false; }
+            else if kind == symbol && key == name { return checker.declaration_base + index, true, true; }
+        }
+        let heritage = get(checker.class_heritage, base);
+        if heritage == null { break; }
+        if heritage.ends_chain || heritage.unresolved_base { return -1, known, instance; }
+        base = heritage.base;
+    }
+    return -1, false, instance;
+}
+
+fn interface_symbol_key(checker: Checker&, source: const u8[:], item: const TypeSyntax&) -> Token, SymbolSource {
+    var key = type_property_token(source, item);
+    if key.end > key.start + 1 && source[key.start] == '[' { return key, SymbolSource.WellKnown; }
+    let close = scan(source, item.token.end);
+    if !spells(source, close, "]") { return key, SymbolSource.Widened; }
+    let index = get(checker.symbols, source[item.token.start..item.token.end]);
+    if index == null { return key, SymbolSource.Widened; }
+    let declaration .= checker.declarations[index];
+    if (declaration.type_start < declaration.type_end && checker.type_members[declaration.type_start].unique_symbol) ||
+       (spells(source, declaration.keyword, "const") && declaration.initializer >= 0 &&
+        symbol_factory(checker, source, index, declaration.initializer)) {
+        key.end = close.end;
+        return key, SymbolSource.Unique;
+    }
+    return key, SymbolSource.Widened;
+}
+
 fn check_implemented_interface(checker: Checker&, source: const u8[:], path: const u8[:],
                                owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
@@ -242,11 +286,14 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
     var index = heritage_end;
     var weak = index == shape.start && index < shape.end;
     var common = false;
+    var complete = true;
+    var instance = false;
     while index < shape.end {
         let property = index;
         let item .= members[index];
         index = item.end;
-        if item.kind != TypeSyntaxKind.ObjectProperty || !item.optional { weak = false; }
+        let computed = item.kind == TypeSyntaxKind.ComputedProperty;
+        if (!computed && item.kind != TypeSyntaxKind.ObjectProperty) || !item.optional { weak = false; }
         if item.kind == TypeSyntaxKind.IndexSignature {
             let key = broad_index_keys(source, members, item.base_end - item.arguments, item.base_end);
             if key == TYPE_NUMBER || key == TYPE_STRING {
@@ -255,19 +302,45 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
             }
             continue;
         }
-        if item.kind != TypeSyntaxKind.ObjectProperty { continue; }
-        let name = object_member_name(source, item.token);
-        if object_prototype_property(name) { continue; }
+        if !computed && item.kind != TypeSyntaxKind.ObjectProperty { continue; }
+        var display = type_property_token(source, item);
+        var symbol = SymbolSource.None;
+        var name = object_member_name(source, item.token);
+        if computed {
+            let key, kind = interface_symbol_key(checker, source, item);
+            if kind == SymbolSource.Widened { weak = false; continue; }
+            display = key;
+            symbol = kind;
+            if kind == SymbolSource.WellKnown {
+                let property, _ = property_binding_key(source, key);
+                name = property;
+            }
+        } else if object_prototype_property(name) { continue; }
         var found = false;
+        var supplied = -1;
         for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
-            if member.static_member || member.name != name { continue; }
+            if member.static_member { continue; }
+            instance = true;
+            if computed || member.name != name { continue; }
             found = true;
             if restricted < 0 && member.visibility != 0 && member.declaring_class >= 0 {
                 restricted = property;
                 restricted_class = member.declaring_class;
                 private = member.visibility == 1;
             }
-            if member.declaration <= origin || member.declaration > origin + declaration.class_member_count { break; }
+            supplied = member.declaration;
+            break;
+        }
+        var known = checker.class_members_complete;
+        if !found && !known {
+            let match_index, resolved, has_instance = computed_implementation(checker, source, origin, name, symbol);
+            supplied = match_index;
+            found = supplied >= 0;
+            known = resolved;
+            instance = instance || has_instance;
+        }
+        complete = complete && known;
+        if supplied > origin && supplied <= origin + declaration.class_member_count {
             var expected = ambient_primitive_type(source, members, item.base_end, item.end);
             let method = item.base_end < item.end && members[item.base_end].kind == TypeSyntaxKind.Function;
             if method {
@@ -276,31 +349,27 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
                     expected = ambient_primitive_type(source, members, signature.returns.start, signature.returns.end);
                 }
             }
-            if check_contract_member(checker, source, path, declaration.name, parent.name, member.declaration, expected, method, item.optional) {
+            if check_contract_member(checker, source, path, declaration.name, parent.name, supplied, expected, method, item.optional) {
                 incompatible = true;
             }
-            break;
         }
         common = common || found;
-        if !found && !item.optional && checker.class_members_complete {
-            if count < missing.len { missing[count] = Span { start: item.token.start, end: item.token.end }; }
+        if !found && !item.optional && known {
+            if count < missing.len { missing[count] = Span { start: display.start, end: display.end }; }
             count += 1;
         }
     }
-    if weak && !common && checker.class_members_complete && declaration.initializer < 0 {
-        for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
-            if member.static_member { continue; }
-            seek_diagnostic(checker, source, declaration.name.start);
-            let message = checker.diagnostics;
-            append_diagnostic_position(message, path, checker.position);
-            message.text.append("TS2559: Type '");
-            append_token(source, declaration.name, message.text);
-            message.text.append("' has no properties in common with type '");
-            append_token(source, parent.name, message.text);
-            message.text.append("'.\n");
-            checker.failed = true;
-            return;
-        }
+    if weak && !common && complete && instance && declaration.initializer < 0 {
+        seek_diagnostic(checker, source, declaration.name.start);
+        let message = checker.diagnostics;
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS2559: Type '");
+        append_token(source, declaration.name, message.text);
+        message.text.append("' has no properties in common with type '");
+        append_token(source, parent.name, message.text);
+        message.text.append("'.\n");
+        checker.failed = true;
+        return;
     }
     // A class used as an interface base contributes its instance side,
     // including the original identity of private and protected members.
