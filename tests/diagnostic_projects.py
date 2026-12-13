@@ -3237,6 +3237,65 @@ item.pair = 2;
 item.name = "s";
 Base.count++;
 """),
+    "enum_member_assignments": strict_project("""\
+enum Signal { Red, Green, Blue = 4 }
+enum Color { Red, Green }
+enum Label { Red = "red", Green = "green" }
+const invalid = 3;
+let signal: Signal = Signal.Red;
+signal = 4;
+signal = invalid;
+signal = Color.Red;
+let red: Signal.Red = Signal.Green;
+red = 1;
+declare let text: string;
+let label: Label = text;
+label = "red";
+"""),
+    "enum_narrowed_member_unions": strict_project("""\
+enum State { Open = "open", Closed = "closed", Pending = "pending" }
+type Final = State.Open | State.Closed;
+function check(state: unknown, final: Final) {
+    let closed: State.Closed = final;
+    if (state === State.Open) {
+        closed = state;
+        final = state;
+    }
+    if (state === State.Open || state === State.Closed) {
+        final = state;
+        closed = state;
+    }
+    switch (state) {
+        case State.Open:
+        case State.Closed:
+            final = state;
+            closed = state;
+    }
+}
+"""),
+    "enum_member_assignment_flow": strict_project("""\
+enum Status { Waiting, Ready }
+enum Phase { Waiting, Ready }
+function check(condition: boolean) {
+    let value = Status.Waiting;
+    value = 1;
+    let ready: Status.Ready = value;
+    let waiting: Status.Waiting = value;
+    if (condition) value = Status.Waiting;
+    ready = value;
+    value = Phase.Waiting;
+}
+"""),
+    "enum_namespace_compatibility": strict_project("""\
+namespace Source { export enum Result { Yes, No } }
+namespace Same { export enum Result { Yes, No, Maybe } }
+namespace Short { export enum Result { Yes } }
+namespace Changed { export enum Result { Yes, No = 2 } }
+declare let result: Source.Result;
+let compatible: Same.Result = result;
+let shorter: Short.Result = result;
+let different: Changed.Result = result;
+"""),
     "enum_namespace_writes": strict_project("""\
 enum Direction { Up, Down }
 Direction.Up++;

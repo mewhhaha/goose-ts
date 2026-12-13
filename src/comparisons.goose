@@ -185,6 +185,12 @@ fn assigned_comparison_value(checker: Checker&, source: const u8[:], owner: i64,
 
 fn assigned_literal_initializer(checker: Checker&, source: const u8[:], owner: i64, index: i64,
                                 slot: i64, flow: i64) -> i64 {
+    let start = reaching_initializer(checker, source, owner, index, slot, flow);
+    return if start >= 0 && checker.expressions[start].kind == ExpressionKind.Leaf { start } else { -1 };
+}
+
+fn reaching_initializer(checker: Checker&, source: const u8[:], owner: i64, index: i64,
+                        slot: i64, flow: i64) -> i64 {
     var initial = -1;
     if flow >= 0 {
         let write .= checker.flow_values[flow];
@@ -211,7 +217,7 @@ fn assigned_literal_initializer(checker: Checker&, source: const u8[:], owner: i
     if initial < 0 { return -1; }
     let start = ungroup(checker.expressions, initial);
     let literal .= checker.expressions[start];
-    if literal.kind != ExpressionKind.Leaf || literal.token.start >= checker.expressions[index].token.start { return -1; }
+    if literal.token.start >= checker.expressions[index].token.start { return -1; }
     return start;
 }
 

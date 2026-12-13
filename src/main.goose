@@ -12890,9 +12890,55 @@ fn remember_literal_choices(checker: Checker&, slot: i64, start: i64) {
     write_flow(checker, slot, fact);
 }
 
+fn narrow_enum_alternatives(checker: Checker&, source: const u8[:], function: const Declaration&,
+                            expressions: const Expression[:], expression: const Expression&, truthy: bool) -> bool {
+    if checker.type_owner < 0 || checker.flow_facts.len == 0 { return false; }
+    let operator = if truthy { LogicalOperator.Or } else { LogicalOperator.And };
+    let base = checker.binary_chain.len;
+    checker.binary_chain.push(expression.right);
+    checker.binary_chain.push(expression.left);
+    var selected = -1;
+    var combined = FlowFact {};
+    while checker.binary_chain.len > base {
+        let test .= expressions[ungroup(expressions, checker.binary_chain.pop())];
+        if test.kind != ExpressionKind.Binary { break; }
+        if logical_operator(source, test.token) == operator {
+            checker.binary_chain.push(test.right);
+            checker.binary_chain.push(test.left);
+            continue;
+        }
+        if !spells(source, test.token, if truthy { "===" } else { "!==" }) { break; }
+        var target = ungroup(expressions, test.left);
+        var other = ungroup(expressions, test.right);
+        if expressions[other].kind == ExpressionKind.Leaf {
+            let swap = target;
+            target = other;
+            other = swap;
+        }
+        if expressions[other].kind != ExpressionKind.Property && expressions[other].kind != ExpressionKind.Element { break; }
+        let slot = flow_slot(checker, source, function, expressions, target);
+        if slot < 0 || (selected >= 0 && selected != slot) { break; }
+        let item = enum_member_reference(checker, source, expressions, checker.type_owner, other);
+        if !item.found || item.reverse || item.value.types == TYPE_UNKNOWN { break; }
+        let initial = checker.flow_facts[slot];
+        narrow_reference(checker, source, function, expressions, target, item.value.types, false, -1, false, -1, other as i32);
+        let fact = checker.flow_facts[slot];
+        write_flow(checker, slot, initial);
+        combined = if selected < 0 { fact } else { join_fact(checker, combined, fact) };
+        selected = slot;
+        if checker.binary_chain.len == base {
+            write_flow(checker, selected, combined);
+            return true;
+        }
+    }
+    checker.binary_chain.resize(base);
+    return false;
+}
+
 fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], function: const Declaration&,
                                     expressions: const Expression[:], expression: const Expression&, truthy: bool,
                                     aliased: bool = false) {
+    if !aliased && checker.has_enum_bindings && narrow_enum_alternatives(checker, source, function, expressions, expression, truthy) { return; }
     let operator = if truthy { LogicalOperator.Or } else { LogicalOperator.And };
     let left .= expressions[ungroup(expressions, expression.left)];
     let right .= expressions[ungroup(expressions, expression.right)];
@@ -13676,8 +13722,21 @@ fn every_element_mask(checker: Checker&, source: const u8[:], function: const De
     return TYPE_ALL;
 }
 
+fn narrow_enum_reference(checker: Checker&, source: const u8[:], function: const Declaration&,
+                         expressions: const Expression[:], target: i64, other: i64) {
+    if !checker.has_enum_bindings || expressions[target].kind != ExpressionKind.Leaf ||
+       (expressions[other].kind != ExpressionKind.Property && expressions[other].kind != ExpressionKind.Element) { return; }
+    let owner = checker.type_owner;
+    if owner < 0 { return; }
+    let item = enum_member_reference(checker, source, expressions, owner, other);
+    if item.found && !item.reverse && item.value.types != TYPE_UNKNOWN {
+        narrow_reference(checker, source, function, expressions, target, item.value.types, false, -1, false, -1, other as i32);
+    }
+}
+
 fn narrow_equal_reference(checker: Checker&, source: const u8[:], function: const Declaration&,
                           expressions: const Expression[:], target: i64, other: i64, strict: bool) {
+    if strict { narrow_enum_reference(checker, source, function, expressions, target, other); }
     if optional_chain_receiver(expressions, target) >= 0 {
         if nonundefined_comparison(checker, source, function, expressions, other, strict) {
             narrow_optional_chain(checker, source, function, expressions, target);
@@ -15657,6 +15716,21 @@ fn publish_enum(program: Program&, checker: Checker&, source: const u8[:], sourc
 fn publish_enums(program: Program&, checker: Checker&, source: const u8[:], source_offset: i64, file: SourceFile) {
     for &declaration, index in checker.declarations {
         if !declaration.enum_declaration || checker.alias_states[index].enum_root >= 0 { continue; }
+        // Namespace members are scoped separately from the file alias table.
+        if declaration.namespace_owner >= 0 && checker.alias_states[index].enum_next < 0 {
+            var tail = index;
+            for next in index + 1..checker.declarations.len {
+                let other .= checker.declarations[next];
+                if !other.enum_declaration || other.namespace_owner < 0 || other.const_enum != declaration.const_enum ||
+                   !spells(source, other.name, source[declaration.name.start..declaration.name.end]) { continue; }
+                if declaration.namespace_owner != other.namespace_owner &&
+                   !(declaration.exported && other.exported && same_namespace_scope(source, checker.declarations,
+                       declaration.namespace_owner, other.namespace_owner)) { continue; }
+                checker.alias_states[tail].enum_next = next as i32;
+                checker.alias_states[next].enum_root = index as i32;
+                tail = next;
+            }
+        }
         let origin = checker.declaration_base + index;
         if checker.alias_states[index].enum_next < 0 {
             checker.import_features[origin] |= IMPORT_ENUM;
@@ -15766,7 +15840,7 @@ fn enum_member_reference(checker: Checker&, source: const u8[:], expressions: co
         let entry = find_enum_member(checker.enum_values, checker.published_sources, definition.members,
                                     object_member_name(source, key));
         if entry >= 0 {
-            return EnumReference { origin: origin, value: checker.enum_values[entry].value, found: true };
+            return EnumReference { origin: origin, member: entry, value: checker.enum_values[entry].value, found: true };
         }
         // A merged namespace may add ordinary exports beside the enum members.
         if checker.namespace_declarations.count > 0 {
@@ -15815,7 +15889,7 @@ fn enum_qualified_type(checker: Checker&, source: const u8[:], members: const Ty
     let index = find_enum_member(checker.enum_values, checker.published_sources, definition.members,
                                  source[token.start..token.end]);
     if index < 0 { return EnumReference { origin: origin }; }
-    return EnumReference { origin: origin, value: checker.enum_values[index].value, found: true };
+    return EnumReference { origin: origin, member: index, value: checker.enum_values[index].value, found: true };
 }
 
 fn check_enum_access(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
@@ -15902,6 +15976,21 @@ fn enum_annotation_reference(checker: Checker&, source: const u8[:], annotation:
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
     if span.start >= span.end { return EnumReference {}; }
     let syntax .= checker.type_members[span.start];
+    if syntax.kind == TypeSyntaxKind.Qualified && syntax.end < span.end {
+        var origin = -1;
+        var i = span.start;
+        while i < span.end {
+            let part .= checker.type_members[i];
+            if part.kind != TypeSyntaxKind.Qualified || part.keyof || part.intersection ||
+               part.base_end != part.end || part.end <= i || part.end > span.end { return EnumReference {}; }
+            let item = enum_qualified_type(checker, source, checker.type_members, part.token, i + 1, part.end);
+            if !item.found || (origin >= 0 && item.origin != origin) { return EnumReference {}; }
+            origin = item.origin;
+            i = part.end;
+        }
+        let alias = if annotation.start + 1 == annotation.end { annotation.start } else { -1 };
+        return EnumReference { origin: origin, choices: span, alias: alias };
+    }
     if syntax.keyof || syntax.base_end != span.end || syntax.end != span.end { return EnumReference {}; }
     if syntax.kind == TypeSyntaxKind.Qualified {
         let local = local_qualified_member(checker, source, checker.type_members, syntax.token, span.start + 1, span.end, true);
@@ -15989,40 +16078,299 @@ fn append_enum_display(checker: Checker&, definition: EnumDefinition, qualify: b
     display.append(checker.published_sources[definition.name.start..definition.name.end]);
 }
 
+fn enum_flow_binding(checker: Checker&, source: const u8[:], owner: i64, declaration: const Declaration&) -> bool {
+    if !checker.has_enum_bindings || declaration.initializer < 0 ||
+       !(spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) { return false; }
+    if declaration.type_start < declaration.type_end {
+        return enum_annotation_reference(checker, source, Span { start: declaration.type_start, end: declaration.type_end }).origin >= 0;
+    }
+    let index = ungroup(checker.expressions, declaration.initializer);
+    let kind = checker.expressions[index].kind;
+    if kind != ExpressionKind.Property && kind != ExpressionKind.Element { return false; }
+    let member = enum_member_reference(checker, source, checker.expressions, owner, index);
+    return member.found && !member.reverse;
+}
+
+fn inferred_enum_origin(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    let expressions = checker.expressions;
+    let initial = prior_variable_initializer(checker, source, expressions, owner, index, expressions[index].token.start, false);
+    if initial < 0 || (expressions[initial].kind != ExpressionKind.Property &&
+                       expressions[initial].kind != ExpressionKind.Element) { return -1; }
+    let item = enum_member_reference(checker, source, expressions, owner, initial);
+    return if item.found && !item.reverse { item.origin } else { -1 };
+}
+
+fn assigned_enum_reference(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> EnumReference {
+    let expressions = checker.expressions;
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    let declared = if start == end { EnumReference { origin: inferred_enum_origin(checker, source, owner, index) } }
+                   else { enum_annotation_reference(checker, source, Span { start: start, end: end }) };
+    if declared.found { return declared; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    let flow = if slot >= 0 { flow_at(checker, slot, index).value } else { -1 };
+    return enum_flow_reference(checker, source, owner, index, declared, slot, flow, 6);
+}
+
+fn enum_member_mask(members: Span) -> i64 {
+    return (((1 as u64) << (members.end - members.start)) - 1) as i64;
+}
+
+recursive fn enum_flow_reference(checker: Checker&, source: const u8[:], owner: i64, index: i64,
+                                 declared: EnumReference, slot: i64, flow: i64, depth: i64) -> EnumReference {
+    if flow >= 0 && checker.flow_values[flow].kind == FlowValueKind.Join {
+        if depth == 0 { return declared; }
+        let join = checker.flow_values[flow];
+        let left = enum_flow_reference(checker, source, owner, index, declared, slot, join.left, depth - 1);
+        if !left.found && left.joined == 0 { return declared; }
+        let right = enum_flow_reference(checker, source, owner, index, declared, slot, join.right, depth - 1);
+        if left.found && left.member == right.member { return left; }
+        if left.origin == right.origin && (right.found || right.joined != 0) {
+            let definition = get(checker.enum_definitions, left.origin);
+            if definition == null || definition.members.end - definition.members.start > 63 { return declared; }
+            let base = definition.members.start;
+            var choices = left.joined | right.joined;
+            if left.found { choices |= (1 as i64) << (left.member - base); }
+            if right.found { choices |= (1 as i64) << (right.member - base); }
+            if declared.origin == left.origin && choices == enum_member_mask(definition.members) { return declared; }
+            return EnumReference { origin: left.origin, joined: choices };
+        }
+        return declared;
+    }
+    let expressions = checker.expressions;
+    if flow >= 0 && checker.flow_values[flow].kind == FlowValueKind.Narrow {
+        let test = checker.flow_values[flow].included_literal as i64;
+        if test >= 0 && (expressions[test].kind == ExpressionKind.Property || expressions[test].kind == ExpressionKind.Element) {
+            let item = enum_member_reference(checker, source, expressions, owner, test);
+            if item.found && !item.reverse { return item; }
+        }
+    }
+    if declared.origin < 0 { return declared; }
+    let initial = reaching_initializer(checker, source, owner, index, slot, flow);
+    if initial < 0 { return declared; }
+    let value .= expressions[initial];
+    if value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element {
+        let item = enum_member_reference(checker, source, expressions, owner, initial);
+        if item.found && !item.reverse && declared.origin == item.origin { return item; }
+    } else if declared.origin >= 0 && value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Number {
+        let number = read_enum_number(source, value.token);
+        let definition = get(checker.enum_definitions, declared.origin);
+        if number.known && definition != null {
+            for i in definition.members.start..definition.members.end {
+                let item = checker.enum_values[i].value;
+                if item.known && item.types == TYPE_NUMBER && item.number == number.number {
+                    return EnumReference { origin: declared.origin, member: i, value: item, found: true };
+                }
+            }
+        }
+    }
+    return declared;
+}
+
+fn equal_enum_constants(checker: Checker&, a: EnumConstant, b: EnumConstant) -> bool {
+    if !a.known || !b.known { return a.types != TYPE_STRING && b.types != TYPE_STRING; }
+    if a.types != b.types { return false; }
+    if a.types == TYPE_NUMBER { return a.number == b.number; }
+    return checker.enum_text[a.text.start..a.text.end] == checker.enum_text[b.text.start..b.text.end];
+}
+
+// Regular enums of the same name are compared from source to target.
+// Additional members in the target do not invalidate the assignment.
+fn related_enums(checker: Checker&, actual: EnumDefinition, target: EnumDefinition, origin: i64,
+                 explain: bool, detail: Diagnostics&) -> bool {
+    if actual.inlined || target.inlined { return false; }
+    for i in actual.members.start..actual.members.end {
+        let item = checker.enum_values[i];
+        let key = checker.published_sources[item.name.start..item.name.end];
+        let j = find_enum_member(checker.enum_values, checker.published_sources, target.members, key);
+        if j < 0 {
+            if explain {
+                detail.text.append("  Property '");
+                detail.text.append(key);
+                detail.text.append("' is missing in type '");
+                append_enum_display(checker, target, true, detail.text, origin);
+                detail.text.append("'.\n");
+            }
+            return false;
+        }
+        let expected = checker.enum_values[j].value;
+        if equal_enum_constants(checker, expected, item.value) { continue; }
+        if explain && expected.known && item.value.known {
+            detail.text.append("  Each declaration of '");
+            detail.text.append(checker.published_sources[target.name.start..target.name.end]);
+            detail.text.push('.');
+            detail.text.append(key);
+            detail.text.append("' differs in its value, where '");
+            emit_enum_constant(expected, checker.enum_text, detail.text);
+            detail.text.append("' was expected but '");
+            emit_enum_constant(item.value, checker.enum_text, detail.text);
+            detail.text.append("' was given.\n");
+        } else if explain {
+            detail.text.append("  One value of '");
+            detail.text.append(checker.published_sources[target.name.start..target.name.end]);
+            detail.text.push('.');
+            detail.text.append(key);
+            detail.text.append("' is the string '");
+            emit_enum_constant(if expected.known { expected } else { item.value }, checker.enum_text, detail.text);
+            detail.text.append("', and the other is assumed to be an unknown numeric value.\n");
+        }
+        return false;
+    }
+    return true;
+}
+
+fn enum_choice(checker: Checker&, source: const u8[:], i: i64) -> i64 {
+    let member .= checker.type_members[i];
+    return enum_qualified_type(checker, source, checker.type_members, member.token, i + 1, member.end).member;
+}
+
+fn accepts_enum_member(checker: Checker&, source: const u8[:], expected: EnumReference, member: i64) -> bool {
+    if !expected.found && expected.choices.start == expected.choices.end { return true; }
+    let value = checker.enum_values[member].value;
+    if expected.found {
+        return member == expected.member || (value.known && expected.value.known && equal_enum_constants(checker, value, expected.value));
+    }
+    var i = expected.choices.start;
+    while i < expected.choices.end {
+        let next = enum_choice(checker, source, i);
+        if member == next { return true; }
+        i = checker.type_members[i].end;
+    }
+    return false;
+}
+
+fn append_enum_choice(checker: Checker&, definition: EnumDefinition, index: i64, output: u8[>..]&) {
+    append_enum_display(checker, definition, false, output);
+    let key = checker.enum_values[index].name;
+    output.push('.');
+    output.append(checker.published_sources[key.start..key.end]);
+}
+
+fn append_enum_union(checker: Checker&, source: const u8[:], definition: EnumDefinition,
+                     reference: EnumReference, output: u8[>..]&) {
+    if reference.alias >= 0 {
+        append_token(source, checker.type_members[reference.alias].token, output);
+        return;
+    }
+    var i = reference.choices.start;
+    var count = 0;
+    while i < reference.choices.end { count += 1; i = checker.type_members[i].end; }
+    if count == definition.members.end - definition.members.start {
+        append_enum_display(checker, definition, false, output);
+        return;
+    }
+    i = reference.choices.start;
+    while i < reference.choices.end {
+        if i > reference.choices.start { output.append(" | "); }
+        append_enum_choice(checker, definition, enum_choice(checker, source, i), output);
+        i = checker.type_members[i].end;
+    }
+}
+
 fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
-                                owner: i64, name: Token, annotation: Span, initializer: i64, expected_type: u8) -> bool {
-    if !checker.has_enum_bindings || initializer < 0 || annotation.start >= annotation.end { return false; }
-    let expected = enum_annotation_reference(checker, source, annotation);
+                                owner: i64, name: Token, annotation: Span, initializer: i64, expected_type: u8,
+                                supplied_type: u8, assignment: i64 = -1) -> bool {
+    if !checker.has_enum_bindings || initializer < 0 { return false; }
+    var expected = EnumReference {};
+    if annotation.start < annotation.end { expected = enum_annotation_reference(checker, source, annotation); }
+    else {
+        if assignment < 0 { return false; }
+        expected.origin = inferred_enum_origin(checker, source, owner, assignment);
+        if expected.origin < 0 { return false; }
+    }
     let target = get(checker.enum_definitions, expected.origin);
-    let index = ungroup(expressions, initializer);
+    var index = ungroup(expressions, initializer);
+    if target != null && expressions[index].kind == ExpressionKind.Leaf {
+        let inferred = prior_const_initializer(checker, source, expressions, owner, index, expressions[index].token.start);
+        if inferred >= 0 { index = inferred; }
+    }
     let expression .= expressions[index];
     let actual = if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         enum_member_reference(checker, source, expressions, owner, index)
+    } else if target != null && expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier {
+        assigned_enum_reference(checker, source, owner, index)
     } else { EnumReference {} };
-    let enum_member = actual.found && !actual.reverse;
+    let enum_member = actual.origin >= 0 && !actual.reverse && (actual.found || expression.kind == ExpressionKind.Leaf);
+    var incompatible = -1;
     if enum_member {
         if target == null && (expected_type == TYPE_UNKNOWN || assignable(actual.value.types, expected_type, checker.strict_null_checks)) { return false; }
         if target != null && actual.origin == expected.origin {
-            if !expected.found || !expected.value.known || !actual.value.known { return false; }
-            if actual.value.types == expected.value.types &&
-               (if actual.value.types == TYPE_NUMBER { actual.value.number == expected.value.number }
-                else { checker.enum_text[actual.value.text.start..actual.value.text.end] ==
-                       checker.enum_text[expected.value.text.start..expected.value.text.end] }) { return false; }
+            if !expected.found && expected.choices.start == expected.choices.end { return false; }
+            if actual.found {
+                if accepts_enum_member(checker, source, expected, actual.member) { return false; }
+            } else if actual.choices.start < actual.choices.end {
+                var i = actual.choices.start;
+                while i < actual.choices.end {
+                    let member = enum_choice(checker, source, i);
+                    if !accepts_enum_member(checker, source, expected, member) { incompatible = member; break; }
+                    i = checker.type_members[i].end;
+                }
+                if incompatible < 0 { return false; }
+            } else {
+                var covered = true;
+                for i in target.members.start..target.members.end {
+                    if actual.joined != 0 && (actual.joined & ((1 as i64) << (i - target.members.start))) == 0 { continue; }
+                    if !accepts_enum_member(checker, source, expected, i) {
+                        covered = false;
+                        if actual.joined != 0 { incompatible = i; }
+                        break;
+                    }
+                }
+                if covered { return false; }
+            }
         }
     } else if target == null {
         return false;
+    } else if supplied_type == TYPE_UNKNOWN && expression.kind == ExpressionKind.Leaf &&
+              expression.token.kind == TokenKind.Identifier && literal_type(source, expression.token) == TYPE_UNKNOWN {
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if start + 1 != end || !spells(source, checker.type_members[start].token, "unknown") { return false; }
     }
     var supplied = Diagnostics {};
+    var detail = Diagnostics {};
+    var qualify = false;
     if enum_member {
         let definition = get(checker.enum_definitions, actual.origin);
         if definition == null { return false; }
-        append_enum_display(checker, definition, target == null, supplied.text, actual.origin);
-        if target != null && definition.members.end - definition.members.start > 1 {
-            let token = member_key(expressions, index);
-            if token.kind != TokenKind.End {
-                supplied.text.push('.');
-                supplied.text.append(object_member_name(source, token));
+        if target != null && actual.origin != expected.origin &&
+           checker.published_sources[definition.name.start..definition.name.end] == checker.published_sources[target.name.start..target.name.end] {
+            let single_source = definition.members.end == definition.members.start + 1;
+            let single_target = target.members.end == target.members.start + 1;
+            let member = if single_source { definition.members.start } else { actual.member };
+            let wanted = if single_target { target.members.start } else { expected.member };
+            qualify = ((!expected.found || single_target) && (!actual.found || single_source)) ||
+                      (expected.found && actual.found && !single_target && !single_source &&
+                       checker.published_sources[checker.enum_values[member].name.start..checker.enum_values[member].name.end] ==
+                       checker.published_sources[checker.enum_values[wanted].name.start..checker.enum_values[wanted].name.end]);
+            // A reference to a member must also match a literal value in the
+            // destination. A computed member has its own identity.
+            var matches = member < 0 && wanted < 0;
+            if member >= 0 {
+                let constant = checker.enum_values[member].value;
+                let first = if wanted < 0 { target.members.start } else { wanted };
+                let end = if wanted < 0 { target.members.end } else { wanted + 1 };
+                for j in first..end {
+                    let other = checker.enum_values[j].value;
+                    if constant.known && other.known && equal_enum_constants(checker, constant, other) {
+                        matches = true;
+                        break;
+                    }
+                }
             }
+            let explain = (member < 0) == (wanted < 0);
+            if matches && related_enums(checker, definition, target, expected.origin, explain, detail) { return false; }
+        }
+        if actual.joined != 0 && actual.joined != enum_member_mask(definition.members) {
+            for i in definition.members.start..definition.members.end {
+                if (actual.joined & ((1 as i64) << (i - definition.members.start))) == 0 { continue; }
+                if supplied.text.len > 0 { supplied.text.append(" | "); }
+                append_enum_choice(checker, definition, i, supplied.text);
+            }
+        } else if actual.choices.start < actual.choices.end { append_enum_union(checker, source, definition, actual, supplied.text); }
+        else { append_enum_display(checker, definition, target == null || qualify, supplied.text, actual.origin); }
+        if target != null && actual.member >= 0 && definition.members.end - definition.members.start > 1 {
+            let key = checker.enum_values[actual.member].name;
+            supplied.text.push('.');
+            supplied.text.append(checker.published_sources[key.start..key.end]);
         }
     } else {
         let token = expression.token;
@@ -16040,8 +16388,10 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
             if expected.found {
                 if expected.value.types == TYPE_NUMBER && (!expected.value.known || expected.value.number == numeric.number) { return false; }
             } else if target != null {
-                for &item in checker.enum_values[target.members.start..target.members.end] {
-                    if item.value.types == TYPE_NUMBER && (!item.value.known || item.value.number == numeric.number) { return false; }
+                for i in target.members.start..target.members.end {
+                    let item = checker.enum_values[i].value;
+                    if item.types == TYPE_NUMBER && (!item.known || item.number == numeric.number) &&
+                       accepts_enum_member(checker, source, expected, i) { return false; }
                 }
             }
             emit_enum_number(numeric.number, supplied.text);
@@ -16052,20 +16402,45 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
                 if !append_escaped_export_name(object_member_name(source, token), decoded) { return false; }
                 json::format_string(supplied.text, decoded);
             } else { append_token(source, token, supplied.text); }
+        } else if target != null && expression.kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier {
+            if supplied_type == TYPE_UNKNOWN {
+                supplied.text.append("unknown");
+            } else if supplied_type == TYPE_BOOLEAN {
+                let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+                let fact = if slot >= 0 { flow_at(checker, slot, index) } else { FlowFact {} };
+                let initial = assigned_literal_initializer(checker, source, owner, index, slot, fact.value);
+                if initial >= 0 && literal_type(source, expressions[initial].token) == TYPE_BOOLEAN {
+                    append_token(source, expressions[initial].token, supplied.text);
+                } else { supplied.text.append("boolean"); }
+            } else {
+                let types = if expected.found { expected.value.types } else { target.types };
+                if supplied_type == TYPE_NUMBER && (types & TYPE_NUMBER) != 0 { return false; }
+                if !checker.strict_null_checks && (supplied_type & ~TYPE_NULLISH) == 0 { return false; }
+                append_type(supplied, supplied_type);
+            }
         } else { return false; }
     }
     var wanted = Diagnostics {};
     if target == null { append_type(wanted, expected_type); }
+    else if expected.choices.start < expected.choices.end { append_enum_union(checker, source, target, expected, wanted.text); }
     else {
-        append_enum_display(checker, target, false, wanted.text);
-        if expected.found {
-            let tail = checker.type_members[annotation.end - 1].token;
+        append_enum_display(checker, target, qualify, wanted.text, expected.origin);
+        if expected.found && target.members.end - target.members.start > 1 {
+            let key = checker.enum_values[expected.member].name;
             wanted.text.push('.');
-            append_token(source, tail, wanted.text);
+            wanted.text.append(checker.published_sources[key.start..key.end]);
         }
+    }
+    if target != null && incompatible >= 0 {
+        detail.text.append("  Type '");
+        append_enum_choice(checker, target, incompatible, detail.text);
+        detail.text.append("' is not assignable to type '");
+        detail.text.append(wanted.text);
+        detail.text.append("'.\n");
     }
     seek_diagnostic(checker, source, name.start);
     report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, wanted.text);
+    checker.diagnostics.text.append(detail.text);
     checker.failed = true;
     return true;
 }
@@ -30457,7 +30832,7 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
                                    Span { start: declaration.type_start, end: declaration.type_end }, name.start,
                                    EMPTY_CONTEXTUAL_TYPE_ARGUMENTS);
     let enum_error = check_enum_initializer_type(checker, source, path, expressions, owner, name,
-        Span { start: declaration.type_start, end: declaration.type_end }, declaration.initializer, state.annotation);
+        Span { start: declaration.type_start, end: declaration.type_end }, declaration.initializer, state.annotation, state.inferred);
     let annotation_error = !enum_error && check_annotated_assignment(checker, source, path, owner, declaration.type_start,
         declaration.type_end, declaration.initializer, state.inferred, name.start, !declaration.mutable);
     if !enum_error && !annotation_error && state.annotation != TYPE_UNKNOWN && state.inferred != TYPE_UNKNOWN &&
@@ -32198,7 +32573,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let slot = if assigned == TYPE_UNDEFINED {
             flow_slot(checker, source, declarations[owner], expressions, target_index) - checker.locals.len
         } else { -1 };
-        if target == TYPE_UNKNOWN && start == end && statement.expression >= 0 {
+        if check_enum_initializer_type(checker, source, path, expressions, owner, target_expression.token,
+                                       Span { start: start, end: end }, statement.expression, target, assigned, target_index) {
+            annotation_error = true;
+        } else if target == TYPE_UNKNOWN && start == end && statement.expression >= 0 {
             let standard = standard_assignment_source(checker, source, owner, target_index);
             annotation_error = check_standard_object_target(checker, source, path, owner, standard, statement.expression,
                                                             assigned, target_expression.token.start, false);
@@ -33307,6 +33685,8 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
                     narrow_discriminant(checker, source, function, expressions, ungroup(expressions, statement.expression),
                                         expression, false);
                 }
+            } else {
+                narrow_enum_reference(checker, source, function, expressions, ungroup(expressions, statement.expression), expression);
             }
         } else {
             default_case = true;
@@ -57881,7 +58261,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
     }
     if !prepare_slots {
-        for &declaration in declarations {
+        for &declaration, index in declarations {
             if checker.no_implicit_any && declaration.type_start == declaration.type_end &&
                empty_array_initializer(expressions, declaration.initializer) {
                 prepare_slots = true;
@@ -57889,7 +58269,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             let mutable = spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var");
             if mutable && declaration.initializer >= 0 &&
-               literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN {
+               (literal_type(source, expressions[declaration.initializer].token) == TYPE_BOOLEAN ||
+                enum_flow_binding(checker, source, index, declaration)) {
                 prepare_slots = true;
                 break;
             }
@@ -57992,6 +58373,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             let callable = types == TYPE_UNKNOWN && (spells(source, declaration.keyword, "var") || spells(source, declaration.keyword, "let")) &&
                            callable_variable(checker, source, declaration);
             let literals = boolean || types == TYPE_BOOLEAN || checker.values[index].annotation_unknown ||
+                           enum_flow_binding(checker, source, index, declaration) ||
                            (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
                                                     declaration.type_start, declaration.type_end));
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
@@ -58857,7 +59239,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
         let enum_error = !declaration.function_declaration &&
             check_enum_initializer_type(checker, source, input_path, expressions, index, declaration.name,
-                Span { start: declaration.type_start, end: declaration.type_end }, declaration.initializer, annotation);
+                Span { start: declaration.type_start, end: declaration.type_end }, declaration.initializer, annotation, actual);
         let annotation_error = !declaration.function_declaration && !enum_error &&
             check_annotated_assignment(checker, source, input_path, index, declaration.type_start, declaration.type_end,
                                        declaration.initializer, actual, declaration.name.start, spells(source, declaration.keyword, "const"));

@@ -26,6 +26,10 @@ struct EnumDefinition {
 
 struct EnumReference {
     origin: i64 = -1,
+    member: i64 = -1,
+    choices: Span = Span { start: 0, end: 0 },
+    alias: i64 = -1,
+    joined: i64 = 0,
     value: EnumConstant = EnumConstant {},
     found: bool = false,
     reverse: bool = false,
