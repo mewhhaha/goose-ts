@@ -42724,6 +42724,17 @@ fn publish_literal_element_properties(program: Program&, checker: Checker&, sour
     return Span { start: start, end: program.binding_properties.len };
 }
 
+// Computed keys and later spreads can overwrite any earlier field.
+fn spread_field_survives(source: const u8[:], expressions: const Expression[:], next: i64, name: const u8[:]) -> bool {
+    var index = next;
+    while index >= 0 {
+        let item .= expressions[index];
+        if item.alternate >= 0 || spells(source, item.token, "...") || object_member_name(source, item.token) == name { return false; }
+        index = item.right;
+    }
+    return true;
+}
+
 recursive fn publish_inferred_object_properties(program: Program&, checker: Checker&, file_id: i64,
                                      source: const u8[:], owner: i64, result: i64, member: ModuleExport&, methods_only: bool = false) {
     if result < 0 { return; }
@@ -42774,13 +42785,30 @@ recursive fn publish_inferred_object_properties(program: Program&, checker: Chec
     var fields: BindingProperty[>..<] = [];
     var active: i64[>..<] = [];
     var scratch: BindingProperty[>..<] = [];
-    var has_methods = false;
+    var retain_local = false;
     var next = expressions[index].left;
     while next >= 0 {
         let item .= expressions[next];
         let token = item.token;
         let name = object_member_name(source, token);
-        if item.alternate < 0 && item.left >= 0 && name != "..." &&
+        if !methods_only && item.left >= 0 && spells(source, token, "...") {
+            let call = result_receiver_call(checker, source, expressions, owner, item.left, token.start);
+            if call >= 0 {
+                var shared = local_method_shape(checker, source, expressions, owner, expressions[call].left, true, program.binding_properties.len);
+                if shared.start == shared.end && checker.has_object_import {
+                    shared = imported_expression_property(checker, source, declarations, expressions, owner, call).properties;
+                }
+                let shape = resolve_binding_shape(program.binding_properties[..], shared);
+                for field in program.binding_properties[shape.start..shape.end] {
+                    if !field.parameter.array || field.name.start < 0 { continue; }
+                    let key = program.sources[field.name.start..field.name.end];
+                    if spread_field_survives(source, expressions, item.right, key) {
+                        fields.push(field);
+                        retain_local = true;
+                    }
+                }
+            }
+        } else if item.alternate < 0 && item.left >= 0 && name != "..." &&
            object_literal_property(source, expressions, next, name) == item.left {
             var array = false;
             var types = TYPE_UNKNOWN;
@@ -42823,7 +42851,7 @@ recursive fn publish_inferred_object_properties(program: Program&, checker: Chec
             }
             let object = parameter.properties.start < parameter.properties.end;
             if parameter.array || parameter.types != TYPE_UNKNOWN || parameter.call_arguments != -1 || object {
-                has_methods = has_methods || parameter.call_arguments != -1 || object;
+                retain_local = retain_local || parameter.array || parameter.call_arguments != -1 || object;
                 let quoted = token.kind == TokenKind.String;
                 fields.push(BindingProperty {
                     name: Span { start: offset + token.start + (if quoted { 1 } else { 0 }),
@@ -42838,7 +42866,7 @@ recursive fn publish_inferred_object_properties(program: Program&, checker: Chec
     let start = program.binding_properties.len;
     program.binding_properties.append(fields);
     member.object_properties = Span { start: start, end: program.binding_properties.len };
-    if has_methods { insert(checker.local_method_objects, owner, member.object_properties); }
+    if retain_local { insert(checker.local_method_objects, owner, member.object_properties); }
 }
 
 fn publish_generic_interface_result(program: Program&, checker: Checker&, file_id: i64, source: const u8[:],

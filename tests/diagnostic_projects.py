@@ -6566,6 +6566,30 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "spread_array_results": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "service.ts": """\
+declare const rows: readonly { id: number }[];
+export function read() { return { rows }; }
+export function copy() {
+    const state = read();
+    return { ...state, count: 1 };
+}
+export function replace() { return { ...read(), rows: ["a"] }; }
+copy().rows.map(row => { const bad: string = row.id; });
+""",
+            "main.ts": """\
+import { read, copy, replace } from "./service";
+export function clone() { return { ...read(), other: true }; }
+clone().rows.map(row => { const bad: string = row.id; });
+copy().rows.map(row => { const bad: string = row.id; });
+replace().rows.map(row => { const bad: number = row; });
+""",
+        },
+    ),
     "exported_factory_object": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
