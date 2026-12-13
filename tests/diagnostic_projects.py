@@ -8709,6 +8709,39 @@ class Numeric {
 """,
         },
     ),
+    "interface_inherited_class_contracts": strict_project("""\
+class Base { private token = 1; protected state = 0 }
+interface Service extends Base { run(): void }
+class Missing implements Service {}
+class Other implements Service { private token = 1; state = 0; run() {} }
+class Valid extends Base implements Service { run() {} }
+class Wrong extends Base implements Service { private token = "no"; run() {} }
+class State { protected value = 1 }
+interface View extends State {}
+class Outside implements View { value = 1 }
+class Sub extends State implements View {}
+interface Public { value: number }
+class Hidden extends State implements Public {}
+interface Inherited extends Service {}
+declare const service: Inherited;
+service.token;
+const { state } = service;
+interface Joined extends Base { run(): void }
+interface Joined extends State { ready: boolean }
+declare const joined: Joined;
+joined.value;
+joined.token;
+namespace Local {
+    class First { private id = 1 }
+    class Second { private id = 2 }
+    interface Joined extends First { x: number }
+    interface Joined extends Second { y: number }
+    class Derived extends First implements Joined { x = 1; y = 2 }
+    declare const item: Derived;
+    item.id;
+    item.missing;
+}
+"""),
     "class_interface_contracts": strict_project("""\
 interface Shape { x: number; label?: string; size(): number }
 class Missing implements Shape {}

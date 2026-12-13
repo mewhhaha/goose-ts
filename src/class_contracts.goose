@@ -234,13 +234,16 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
     var missing: Span[5] = default<Span[5]>();
     var count = 0;
     var restricted = -1;
+    var restricted_class = -1;
     var private = false;
     var incompatible = false;
     var missing_index = TYPE_UNKNOWN;
-    var index = interface_heritage_end(members, shape.start, shape.end);
+    let heritage_end = interface_heritage_end(members, shape.start, shape.end);
+    var index = heritage_end;
     var weak = index == shape.start && index < shape.end;
     var common = false;
     while index < shape.end {
+        let property = index;
         let item .= members[index];
         index = item.end;
         if item.kind != TypeSyntaxKind.ObjectProperty || !item.optional { weak = false; }
@@ -259,18 +262,12 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
         for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
             if member.static_member || member.name != name { continue; }
             found = true;
-            if member.declaration <= origin || member.declaration > origin + declaration.class_member_count { break; }
-            let field .= checker.all_declarations[member.declaration];
-            var start = field.statement_start;
-            while start < field.name.start {
-                let token = scan(source, start);
-                if token.end <= start || token.start >= field.name.start { break; }
-                if restricted < 0 && (spells(source, token, "private") || spells(source, token, "protected")) {
-                    restricted = member.declaration;
-                    private = spells(source, token, "private");
-                }
-                start = token.end;
+            if restricted < 0 && member.visibility != 0 && member.declaring_class >= 0 {
+                restricted = property;
+                restricted_class = member.declaring_class;
+                private = member.visibility == 1;
             }
+            if member.declaration <= origin || member.declaration > origin + declaration.class_member_count { break; }
             var expected = ambient_primitive_type(source, members, item.base_end, item.end);
             let method = item.base_end < item.end && members[item.base_end].kind == TypeSyntaxKind.Function;
             if method {
@@ -305,9 +302,39 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
             return;
         }
     }
-    if incompatible || (count == 0 && restricted < 0 && missing_index == TYPE_UNKNOWN) { return; }
+    // A class used as an interface base contributes its instance side,
+    // including the original identity of private and protected members.
+    var conflict = -1;
+    var sole_base = -1;
+    var overrides = ContractOverrides { owner: base, fields: Span { start: heritage_end, end: shape.end } };
+    var conflict_start = -1;
+    var entry = shape.start;
+    while entry < heritage_end {
+        let start = entry;
+        entry = members[start].end;
+        let target = local_record_declaration(checker, source, Span { start: start, end: entry }, base);
+        if target < 0 || !checker.declarations[target].class_declaration || checker.declarations[target].generic_count != 0 { continue; }
+        let inherited = checker.declaration_base + target;
+        if start == shape.start && entry == shape.end { sole_base = inherited; }
+        overrides.previous = Span { start: shape.start, end: start };
+        let comparison = compare_class_fields(checker, source, origin, inherited, false, overrides);
+        if comparison.incompatible >= 0 && check_implemented_field(checker, source, path, owner, parent.name, comparison) {
+            incompatible = true;
+        }
+        for i in comparison.count {
+            if count + i >= missing.len { break; }
+            missing[count + i] = comparison.missing[i];
+        }
+        count += comparison.count;
+        if conflict < 0 && comparison.restriction.supplied >= 0 {
+            conflict = inherited;
+            conflict_start = start;
+        }
+    }
+    if incompatible || (count == 0 && restricted < 0 && conflict < 0 && missing_index == TYPE_UNKNOWN) { return; }
     let class_name = source[declaration.name.start..declaration.name.end];
     let interface_name = source[parent.name.start..parent.name.end];
+    let required = if sole_base >= 0 { class_display_name(checker, sole_base) } else { interface_name };
     seek_diagnostic(checker, source, declaration.name.start);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
@@ -318,16 +345,24 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
     message.text.append("'.\n");
     if count > 0 {
         let shown = if count > 5 { 4 } else { count };
-        report_missing_required_properties(message, path, checker.position, class_name, interface_name,
+        let heritage = get(checker.class_heritage, origin);
+        let inherited = if declaration.class_member_count == 0 && heritage != null && heritage.base >= 0 {
+            class_display_name(checker, heritage.base)
+        } else { "" };
+        report_missing_required_properties(message, path, checker.position, if inherited.len > 0 { inherited } else { class_name }, required,
                                            source, missing[..shown], count - shown, true);
     } else if restricted >= 0 {
         message.text.append("  Property '");
-        append_token(source, checker.all_declarations[restricted].name, message.text);
+        message.text.append(object_member_name(source, members[restricted].token));
         message.text.append(if private { "' is private in type '" } else { "' is protected in type '" });
-        message.text.append(class_name);
+        message.text.append(class_display_name(checker, restricted_class));
         message.text.append(if private { "' but not in type '" } else { "' but public in type '" });
         message.text.append(interface_name);
         message.text.append("'.\n");
+    } else if conflict >= 0 {
+        overrides.previous.end = conflict_start;
+        let restriction = class_restriction(checker, origin, conflict, false, source, overrides);
+        append_class_restriction(checker, restriction, origin, conflict, required);
     } else {
         message.text.append("  Index signature for type '");
         append_type(message, missing_index);
@@ -344,7 +379,33 @@ struct ClassRestriction {
     required: i64 = -1,
 }
 
-fn class_restriction(checker: Checker&, actual: i64, target: i64, static_side: bool) -> ClassRestriction {
+struct ContractOverrides {
+    owner: i64 = -1,
+    fields: Span = Span { start: 0, end: 0 },
+    previous: Span = Span { start: 0, end: 0 },
+}
+
+// An interface keeps the first inherited property even when another base
+// conflicts with it. The conflict is reported at the interface declaration.
+fn contract_redeclares(checker: Checker&, source: const u8[:], overrides: ContractOverrides, name: const u8[:]) -> bool {
+    if overrides.owner < 0 { return false; }
+    let first, _ = own_property_annotation(checker, source, name, overrides.fields.start, overrides.fields.end);
+    if first > 0 { return true; }
+    var entry = overrides.previous.start;
+    while entry < overrides.previous.end {
+        let start = entry;
+        entry = checker.type_members[start].end;
+        let base = local_record_declaration(checker, source, Span { start: start, end: entry }, overrides.owner);
+        if base < 0 || !checker.declarations[base].class_declaration { continue; }
+        for &field in checker.declarations[base + 1..base + 1 + checker.declarations[base].class_member_count] {
+            if !field.static_member && field.computed_key < 0 && object_member_name(source, field.name) == name { return true; }
+        }
+    }
+    return false;
+}
+
+fn class_restriction(checker: Checker&, actual: i64, target: i64, static_side: bool,
+                     source: const u8[:] = "", overrides: ContractOverrides = ContractOverrides {}) -> ClassRestriction {
     collect_class_members(checker, actual);
     let from = checker.class_members_range;
     collect_class_members(checker, target, true);
@@ -352,6 +413,7 @@ fn class_restriction(checker: Checker&, actual: i64, target: i64, static_side: b
     for i in to.start..to.end {
         let expected .= checker.class_members[i];
         if expected.static_member != static_side || expected.declaring_class < 0 || expected.name.len == 0 { continue; }
+        if contract_redeclares(checker, source, overrides, expected.name) { continue; }
         for j in from.start..from.end {
             let member .= checker.class_members[j];
             if member.static_member != static_side || member.name != expected.name { continue; }
@@ -376,7 +438,8 @@ fn class_restriction(checker: Checker&, actual: i64, target: i64, static_side: b
     return ClassRestriction {};
 }
 
-fn append_class_restriction(checker: Checker&, conflict: ClassRestriction, actual: i64, target: i64) {
+fn append_class_restriction(checker: Checker&, conflict: ClassRestriction, actual: i64, target: i64,
+                            contract: const u8[:] = "") {
     let member .= checker.class_members[conflict.supplied];
     let expected .= checker.class_members[conflict.required];
     let message = checker.diagnostics;
@@ -400,13 +463,29 @@ fn append_class_restriction(checker: Checker&, conflict: ClassRestriction, actua
             let protected = member.visibility == 2 && expected.visibility == 0;
             message.text.append(if protected { "' is protected in type '" } else { "' is private in type '" });
             if expected.static_member { message.text.append("typeof "); }
-            message.text.append(class_display_name(checker, if expected.visibility == 1 { expected.declaring_class } else { member.declaring_class }));
+            if expected.visibility == 1 && contract.len > 0 { message.text.append(contract); }
+            else { message.text.append(class_display_name(checker, if expected.visibility == 1 { expected.declaring_class } else { member.declaring_class })); }
             message.text.append(if protected { "' but public in type '" } else { "' but not in type '" });
             if expected.static_member { message.text.append("typeof "); }
-            message.text.append(class_display_name(checker, if expected.visibility == 1 { actual } else { target }));
+            if expected.visibility != 1 && contract.len > 0 { message.text.append(contract); }
+            else { message.text.append(class_display_name(checker, if expected.visibility == 1 { actual } else { target })); }
         }
     }
     message.text.append("'.\n");
+}
+
+fn check_implemented_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           target: Token, comparison: const ClassFieldComparison&) -> bool {
+    let origin = checker.declaration_base + owner;
+    let declaration .= checker.declarations[owner];
+    let expected = checker.all_declarations[comparison.incompatible].name;
+    for index in origin + 1..origin + 1 + declaration.class_member_count {
+        let field .= checker.all_declarations[index];
+        if field.static_member || field.computed_key >= 0 ||
+           object_member_name(source, field.name) != object_member_name(source, expected) { continue; }
+        if check_contract_member(checker, source, path, declaration.name, target, index, comparison.expected, false) { return true; }
+    }
+    return false;
 }
 
 fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
@@ -416,15 +495,7 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
     let declaration .= checker.declarations[owner];
     let name = declaration.name;
     let target = checker.declarations[base].name;
-    if comparison.incompatible >= 0 {
-        let expected = checker.all_declarations[comparison.incompatible].name;
-        for index in origin + 1..origin + 1 + declaration.class_member_count {
-            let field .= checker.all_declarations[index];
-            if field.static_member || field.computed_key >= 0 ||
-               object_member_name(source, field.name) != object_member_name(source, expected) { continue; }
-            if check_contract_member(checker, source, path, name, target, index, comparison.expected, false) { return; }
-        }
-    }
+    if comparison.incompatible >= 0 && check_implemented_field(checker, source, path, owner, target, comparison) { return; }
     if comparison.count == 0 && comparison.restriction.supplied < 0 { return; }
     seek_diagnostic(checker, source, name.start);
     let message = checker.diagnostics;

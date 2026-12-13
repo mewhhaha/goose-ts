@@ -2339,6 +2339,20 @@ fn diagnostic_sort_key(text: const u8[:], entry: const DiagnosticEntry&) -> i64 
     return if extended || entry.extended_span { (1 << 32) + code } else { code };
 }
 
+// A property may violate several base types at the same source location.
+fn contract_message_precedes(messages: const u8[:], entries: const DiagnosticEntry[:], a: i64, b: i64) -> bool {
+    var left = entries[a].code_start;
+    var right = entries[b].code_start;
+    let end = if a + 1 < entries.len { entries[a + 1].start } else { messages.len };
+    let last = if b + 1 < entries.len { entries[b + 1].start } else { messages.len };
+    while left < end && right < last {
+        if messages[left] != messages[right] { return messages[left] < messages[right]; }
+        left += 1;
+        right += 1;
+    }
+    return right < last || (left == end && a < b);
+}
+
 fn finish_directive_diagnostics(diagnostics: Diagnostics&, path: const u8[:], source: const u8[:],
                                  directives: const CommentDirective[:], lines: const i64[:],
                                  report_unused: bool) -> bool {
@@ -2394,7 +2408,10 @@ fn finish_directive_diagnostics(diagnostics: Diagnostics&, path: const u8[:], so
         let right = entries[b].position.offset;
         let first = if left == right { diagnostic_sort_key(messages, entries[a]) } else { 0 };
         let second = if left == right { diagnostic_sort_key(messages, entries[b]) } else { 0 };
-        left < right || (left == right && (first < second || (first == second && a < b)))
+        let tied = if first == second && (first == 2416 || first == 2420 || first == 2430) {
+            contract_message_precedes(messages, entries, a, b)
+        } else { a < b };
+        left < right || (left == right && (first < second || (first == second && tied)))
     }
     var text: u8[>..] = [];
     var failed = false;

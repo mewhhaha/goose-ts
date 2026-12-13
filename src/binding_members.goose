@@ -131,8 +131,10 @@ fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
             }
         }
     }
-    if origin < 0 || !checker.all_declarations[origin].class_declaration ||
-       checker.all_declarations[origin].anonymous || !contains(checker.class_heritage, origin) { return; }
+    if origin < 0 { return; }
+    let interface = !static && checker.all_declarations[origin].interface_type;
+    if !interface && (!checker.all_declarations[origin].class_declaration ||
+       checker.all_declarations[origin].anonymous || !contains(checker.class_heritage, origin)) { return; }
     var next = pattern.left;
     while next >= 0 {
         let item .= expressions[next];
@@ -141,6 +143,11 @@ fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
         let name = if item.alternate >= 0 { computed_context_name(checker, source, expressions, owner, item.alternate) }
                    else { object_member_name(source, item.token) };
         if name.len == 0 || object_prototype_property(name) { continue; }
+        if interface {
+            var budget = 32;
+            check_interface_visibility(checker, source, path, item.token, owner, origin, name, budget);
+            continue;
+        }
         collect_class_members(checker, origin);
         var found = false;
         for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {

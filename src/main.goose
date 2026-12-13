@@ -3946,8 +3946,10 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
                                                      declaration.binding, name, start, end);
             }
         } else {
-            let binding = get(checker.symbols, name);
-            if binding != null {
+            let scoped = if declarations[owner].namespace_owner >= 0 { lexical_namespace_member(checker, source, name, false) } else { -1 };
+            let symbol = get(checker.symbols, name);
+            let binding = if scoped >= 0 { scoped } else if symbol != null { symbol } else { -1 };
+            if binding >= 0 {
                 let declaration .= declarations[binding];
                 if !declaration.function_declaration && !declaration.class_declaration {
                     start = declaration.type_start;
@@ -22040,6 +22042,8 @@ fn named_annotation_origin(checker: Checker&, source: const u8[:], start: i64, s
     if syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Generic {
         if declared_type_parameter(checker, source, name) ||
            local_class_type_scope(checker, name, token.start) >= 0 { return -1, empty; }
+        let scoped = lexical_namespace_member(checker, source, name, true);
+        if scoped >= 0 { return checker.declaration_base + scoped, arguments; }
         let local = get(checker.aliases, name);
         if local != null { return checker.declaration_base + local, arguments; }
         let imported = get(checker.imports, name);
@@ -22163,7 +22167,7 @@ fn class_field_primitive(checker: Checker&, source: const u8[:], index: i64) -> 
 }
 
 fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, target: i64,
-                        static_side: bool = false) -> ClassFieldComparison {
+                        static_side: bool = false, overrides: ContractOverrides = ContractOverrides {}) -> ClassFieldComparison {
     var result = ClassFieldComparison {};
     if actual == target || actual < 0 || !checker.all_declarations[actual].class_declaration { return result; }
     collect_class_members(checker, actual);
@@ -22179,6 +22183,7 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
                scan_spells(source, field.name.end, "?") { continue; }
             let name = object_member_name(source, field.name);
             if name == "constructor" || object_prototype_property(name) || (static_side && function_object_property(name)) { continue; }
+            if contract_redeclares(checker, source, overrides, name) { continue; }
             var found = false;
             for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
                 if member.static_member != static_side || member.name != name { continue; }
@@ -22205,7 +22210,7 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
         current = heritage.base;
         remaining -= 1;
     }
-    if result.count == 0 { result.restriction = class_restriction(checker, actual, target, static_side); }
+    if result.count == 0 { result.restriction = class_restriction(checker, actual, target, static_side, source, overrides); }
     return result;
 }
 
@@ -24574,6 +24579,39 @@ fn queried_class_origin(checker: Checker&, source: const u8[:], expressions: con
     return if imported != null { imported.member.value_origin } else { -1 };
 }
 
+recursive fn check_interface_visibility(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                                        owner: i64, origin: i64, name: const u8[:], budget: i64&) -> bool {
+    let index = origin - checker.declaration_base;
+    if index < 0 || index >= checker.declarations.len || !checker.declarations[index].interface_type || budget <= 0 { return false; }
+    budget -= 1;
+    let shape = declaration_type_shape(checker.type_members, checker.declarations[index]);
+    var entry = shape.start;
+    let end = interface_heritage_end(checker.type_members, entry, shape.end);
+    if entry == end { return false; }
+    let first, _ = own_property_annotation(checker, source, name, end, shape.end);
+    if first > 0 { return true; }
+    while entry < end && budget > 0 {
+        let start = entry;
+        entry = checker.type_members[start].end;
+        let base = local_record_declaration(checker, source, Span { start: start, end: entry }, index);
+        if base < 0 { continue; }
+        let target = checker.declaration_base + base;
+        if checker.declarations[base].interface_type {
+            if check_interface_visibility(checker, source, path, token, owner, target, name, budget) { return true; }
+        } else if checker.declarations[base].class_declaration {
+            collect_class_members(checker, target);
+            for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+                if member.static_member || member.name != name { continue; }
+                if member.visibility != 0 {
+                    check_member_visibility(checker, source, path, token, owner, target, member, false);
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     if !checker.has_class_binding && checker.local_receiver.class < 0 { return; }
@@ -24624,8 +24662,14 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
-    if origin < 0 || origin >= checker.all_declarations.len ||
-       !checker.all_declarations[origin].class_declaration { return; }
+    if origin < 0 || origin >= checker.all_declarations.len { return; }
+    if !checker.all_declarations[origin].class_declaration {
+        if !static && checker.all_declarations[origin].interface_type {
+            var budget = 32;
+            check_interface_visibility(checker, source, path, access.token, owner, origin, object_member_name(source, access.token), budget);
+        }
+        return;
+    }
     if !static && !this_receiver {
         let count = checker.all_declarations[origin].generic_count;
         if arguments.end - arguments.start != count { return; }
@@ -41219,13 +41263,14 @@ fn append_interface_syntax(members: TypeSyntax[>..]&, first: i64, end: i64) {
 
 fn merge_interface_syntax(source: const u8[:], declarations: Declaration[>..]&, first: i64,
                           members: TypeSyntax[>..]&) {
-    var interface_heads = HashTable<const u8[:], i64> {};
+    var interface_heads = HashTable<ScopedMemberName, i64> {};
     var previous: i64[>..<] = [];
     for index in first..declarations.len {
         let part = declarations[index];
-        if !part.interface_type || part.namespace_owner >= 0 || part.global_augmentation { continue; }
+        if !part.interface_type || part.global_augmentation { continue; }
         let name = source[part.name.start..part.name.end];
-        let head: i64& = get_or_insert(interface_heads, name, -1);
+        let key = ScopedMemberName { owner: part.namespace_owner, name: name };
+        let head: i64& = get_or_insert(interface_heads, key, -1);
         if head >= 0 {
             if previous.len == 0 { previous.resize(declarations.len - first, -1); }
             previous[index - first] = head;
@@ -41233,28 +41278,31 @@ fn merge_interface_syntax(source: const u8[:], declarations: Declaration[>..]&, 
         head = index;
     }
     if previous.len == 0 { return; }
+    var parts: i64[>..<] = [];
     for &group in interface_heads.slots {
         if group.tag == 0 || previous[group.value - first] < 0 { continue; }
         let start = members.len;
         members.push(TypeSyntax { kind: TypeSyntaxKind.MergedInterface, token: declarations[group.value].name });
-        // All heritage clauses precede the fields in the combined syntax.
-        for section in 2 {
-            var index = group.value;
-            while index >= first {
-                let part = declarations[index];
-                let heritage = interface_heritage_end(members, part.type_start, part.type_end);
-                let body = section == 1;
-                append_interface_syntax(members, if body { heritage } else { part.type_start },
-                                         if body { part.type_end } else { heritage });
-                index = previous[index - first];
-            }
-        }
-        members[start].end = members.len;
+        // Bases follow source order. Later declaration groups take
+        // precedence when resolving overloaded members.
+        parts.resize(0);
         var index = group.value;
         while index >= first {
+            parts.push(index);
             declarations[index].member_start = start;
             index = previous[index - first];
         }
+        for i in parts.len {
+            let part .= declarations[parts[parts.len - 1 - i]];
+            let heritage = interface_heritage_end(members, part.type_start, part.type_end);
+            append_interface_syntax(members, part.type_start, heritage);
+        }
+        for i in parts {
+            let part .= declarations[i];
+            let heritage = interface_heritage_end(members, part.type_start, part.type_end);
+            append_interface_syntax(members, heritage, part.type_end);
+        }
+        members[start].end = members.len;
     }
 }
 
@@ -56166,7 +56214,10 @@ fn record_class_heritage(program: Program&, checker: Checker&, file_id: i64, sou
         if target.kind == ExpressionKind.Leaf && target.token.kind == TokenKind.Identifier {
             let name = source[target.token.start..target.token.end];
             let binding = get(checker.symbols, name);
-            if binding != null && declarations[binding].class_declaration {
+            let scoped = if declaration.namespace_owner >= 0 { lexical_namespace_member(checker, source, name, false) } else { -1 };
+            if scoped >= 0 {
+                if declarations[scoped].class_declaration { heritage.base = checker.declaration_base + scoped; }
+            } else if binding != null && declarations[binding].class_declaration {
                 heritage.base = checker.declaration_base + binding;
             }
             heritage.ends_chain = name == "null";
