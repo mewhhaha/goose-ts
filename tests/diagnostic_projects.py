@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "array_method_arguments_and_results": strict_project("""\
+const values: number[] = [1, 2];
+values.splice(0, 1, "x");
+values.splice("x", 1);
+values.splice(1, undefined);
+values.fill(1, 0, "end");
+values.copyWithin(2);
+values.includes("x");
+values.slice(null);
+values.at();
+const head: number = values.shift();
+const position: string = values.indexOf(1);
+const joined: boolean = values.join("-");
+[].splice(0, 3, 4, 5);
+declare const fixed: readonly string[];
+fixed.splice(1);
+fixed.toSpliced(1, 0, "ok");
+fixed.with(0, 1);
+"""),
     "inferred_generic_array_returns": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

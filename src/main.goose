@@ -18568,15 +18568,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     let signature_known = parameter_start >= 0 || annotation_parameter >= 0 || arrow_signature_known || map_signature ||
                           conversion_parameter != TYPE_UNKNOWN;
-    var insertion = TYPE_UNKNOWN;
+    var array_method = ArrayMethodSignature {};
     if !signature_known && !handled_callee && !call.construct && call.type_arguments == 0 &&
-       callee.kind == ExpressionKind.Property && (checker.libraries & LIB_ES5) != 0 &&
-       (spells(source, token, "push") || spells(source, token, "unshift")) && !augmented_array(checker) {
-        let array = primitive_array_input(checker, source, owner, callee.left);
-        if array.array && !array.frozen {
-            result = TYPE_NUMBER;
-            insertion = array.types;
-        }
+       callee.kind == ExpressionKind.Property && (checker.libraries & LIB_ES5) != 0 {
+        array_method = array_method_signature(checker, source, path, owner, callee, call, report);
+        if array_method.result != TYPE_UNKNOWN { result = array_method.result; }
     }
     if !signature_known && !handled_callee && !call.construct && call.type_arguments == 0 &&
        callee.kind == ExpressionKind.Property && (checker.libraries & LIB_ES5) != 0 &&
@@ -19095,7 +19091,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
-        if report && insertion != TYPE_UNKNOWN {
+        let insertion = if index == 0 { array_method.first } else if index == 1 { array_method.second } else { array_method.rest };
+        if report && insertion != TYPE_UNKNOWN && !(array_method.overloaded && index == 1 && actual == TYPE_UNDEFINED) {
             let spread = spells(source, argument.token, "...");
             let supplied = if spread { primitive_array_input(checker, source, owner, argument.left).types } else { actual };
             if supplied != TYPE_UNKNOWN && !assignable(supplied, insertion, checker.strict_null_checks) {
@@ -19104,10 +19101,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if insertion == TYPE_NEVER { append_argument_literal(checker, source, owner, argument.left, supplied, display); }
                     else { argument_literal_display(checker, source, owner, argument.left, supplied, insertion, display); }
                 }
-                seek_diagnostic(checker, source, argument.token.start);
-                report_argument_type(checker.diagnostics, path, checker.position, supplied, insertion, display.text);
+                if array_method.overloaded {
+                    begin_last_overload_error(checker, source, path, argument.token.start);
+                    checker.diagnostics.text.append("Argument of type '");
+                    append_type(checker.diagnostics, supplied);
+                    checker.diagnostics.text.append("' is not assignable to parameter of type 'number'.\n");
+                } else {
+                    seek_diagnostic(checker, source, argument.token.start);
+                    report_argument_type(checker.diagnostics, path, checker.position, supplied, insertion, display.text);
+                }
                 checker.failed = true;
-                insertion = TYPE_UNKNOWN;
+                array_method = ArrayMethodSignature {};
             }
         }
         if report && overload >= 0 { check_overload_argument(checker, source, path, overload, index, argument.token, actual); }
@@ -26705,7 +26709,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 var display = Diagnostics {};
                 if append_readonly_array_type(checker, source, receiver_annotation, display) {
                     seek_diagnostic(checker, source, token.start);
-                    report_missing_property(checker.diagnostics, path, checker.position, name, display.text);
+                    report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                                            if name == "splice" { "slice" } else { "" });
                     checker.failed = true;
                 }
                 return TYPE_UNKNOWN;

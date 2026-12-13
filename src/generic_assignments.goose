@@ -1289,6 +1289,80 @@ fn primitive_array_input(checker: Checker&, source: const u8[:], owner: i64, inp
     return AssignmentArray { array: true, types: types };
 }
 
+struct ArrayMethodSignature {
+    first: u8 = TYPE_UNKNOWN,
+    second: u8 = TYPE_UNKNOWN,
+    rest: u8 = TYPE_UNKNOWN,
+    minimum: i32 = 0,
+    maximum: i32 = 0,
+    result: u8 = TYPE_UNKNOWN,
+    overloaded: bool = false,
+}
+
+fn array_method_signature(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          callee: const Expression&, call: const Expression&, report: bool) -> ArrayMethodSignature {
+    let empty = ArrayMethodSignature {};
+    let name = object_member_name(source, callee.token);
+    if !contains_sorted_name("at copyWithin fill includes indexOf join lastIndexOf pop push reverse shift slice splice toReversed toSpliced unshift with", name) ||
+       augmented_array(checker) { return empty; }
+    if ((name == "fill" || name == "copyWithin") && (checker.libraries & LIB_ES2015_CORE) == 0) ||
+       (name == "at" && (checker.libraries & LIB_ARRAY_AT) == 0) ||
+       (name == "includes" && (checker.libraries & LIB_ARRAY_INCLUDES) == 0) ||
+       ((name == "with" || name == "toSpliced" || name == "toReversed") && (checker.libraries & LIB_ARRAY_COPY) == 0) {
+        return empty;
+    }
+    let array = primitive_array_input(checker, source, owner, callee.left);
+    if !array.array || (array.frozen && mutable_array_method(name)) { return empty; }
+    let optional = if checker.strict_null_checks { TYPE_UNDEFINED } else { TYPE_UNKNOWN };
+    let number = TYPE_NUMBER | optional;
+    var item = array.types;
+    let input = ungroup(checker.expressions, callee.left);
+    if input < checker.saved_facts.len {
+        let elements = checker.saved_facts[input].fact.evolving_elements & TYPE_ALL;
+        if elements != TYPE_UNKNOWN && elements != TYPE_ALL { item = elements; }
+    }
+    var signature = empty;
+    if name == "push" || name == "unshift" {
+        signature = ArrayMethodSignature { first: array.types, second: array.types, rest: array.types, maximum: -1, result: TYPE_NUMBER };
+    } else if name == "splice" || name == "toSpliced" {
+        signature = ArrayMethodSignature { first: TYPE_NUMBER, second: TYPE_NUMBER, rest: item, minimum: 1,
+                                           maximum: -1, overloaded: call.alternate == 2 };
+    } else if name == "fill" {
+        signature = ArrayMethodSignature { first: item, second: number, rest: number, minimum: 1, maximum: 3 };
+    } else if name == "with" {
+        signature = ArrayMethodSignature { first: TYPE_NUMBER, second: item, minimum: 2, maximum: 2 };
+    } else if name == "copyWithin" {
+        signature = ArrayMethodSignature { first: TYPE_NUMBER, second: TYPE_NUMBER, rest: number, minimum: 2, maximum: 3 };
+    } else if name == "slice" {
+        signature = ArrayMethodSignature { first: number, second: number, maximum: 2 };
+    } else if name == "at" || name == "pop" || name == "shift" {
+        let count: i32 = if name == "at" { 1 } else { 0 };
+        signature = ArrayMethodSignature { first: TYPE_NUMBER, minimum: count, maximum: count,
+                                           result: if checker.strict_null_checks { union_types(item, optional) } else { item } };
+    } else if name == "join" {
+        signature = ArrayMethodSignature { first: TYPE_STRING | optional, maximum: 1, result: TYPE_STRING };
+    } else if name == "indexOf" || name == "lastIndexOf" || name == "includes" {
+        signature = ArrayMethodSignature { first: item, second: number, minimum: 1, maximum: 2,
+                                           result: if name == "includes" { TYPE_BOOLEAN } else { TYPE_NUMBER } };
+    }
+    if call.spread_arguments && signature.maximum >= 0 { return ArrayMethodSignature { result: signature.result }; }
+    if report && !call.spread_arguments && (call.alternate < signature.minimum ||
+       (signature.maximum >= 0 && call.alternate > signature.maximum)) {
+        let extra = call.alternate > signature.maximum && signature.maximum >= 0;
+        var arg = call.right;
+        if extra { for position in signature.maximum { arg = checker.expressions[arg].right; } }
+        seek_diagnostic(checker, source, if extra { checker.expressions[arg].token.start } else { callee.token.start });
+        if signature.maximum < 0 {
+            report_minimum_argument_count(checker.diagnostics, path, checker.position, signature.minimum, call.alternate);
+        } else {
+            report_argument_count(checker.diagnostics, path, checker.position, signature.minimum, signature.maximum, call.alternate);
+        }
+        checker.failed = true;
+        return ArrayMethodSignature { result: signature.result };
+    }
+    return signature;
+}
+
 fn append_assignment_array(checker: Checker&, source: const u8[:], display: Diagnostics&, value: AssignmentArray) {
     if value.alias >= 0 {
         append_token(source, checker.type_members[value.alias].token, display.text);
