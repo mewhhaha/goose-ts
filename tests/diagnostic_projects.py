@@ -6566,6 +6566,21 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "defined_fields_overwrite_base": strict_project("""\
+class Base<T> { data!: T; }
+class Derived extends Base<string> { data!: string; }
+class Parent { constructor(public value: number) {} }
+class Child extends Parent { override value: number; }
+class Refined extends Parent { declare value: number; }
+class Assigned extends Parent {
+    value: number;
+    constructor() { super(1); this.value = 2; }
+}
+class Conditional extends Parent {
+    value: number;
+    constructor(flag: boolean) { super(1); if (flag) this.value = 2; }
+}
+"""),
     "uncalled_member_conditions": strict_project("""\
 interface Reader<T> { read(): T; close?(): void }
 declare const resource: { reader: Reader<number> };

@@ -665,7 +665,7 @@ fn append_override_arguments(checker: Checker&, source: const u8[:], start: i64,
 // A field creates an own property while an accessor installs a descriptor on
 // the prototype. Check the distinction even when the value types agree.
 fn check_override_kind(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
-                       key: const u8[:], position: i64, accessor: bool, visibility: u8) {
+                       key: const u8[:], position: i64, accessor: bool, visibility: u8, index: i64 = -1) {
     if visibility == 1 || key.len == 0 || key[0] == '#' { return; }
     for &prior in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
         if prior.static_member || prior.name != key { continue; }
@@ -677,9 +677,33 @@ fn check_override_kind(checker: Checker&, source: const u8[:], path: const u8[:]
             if previous.function_declaration && previous.accessor == 0 { return; }
             previous_accessor = previous.accessor != 0 || previous.auto_accessor;
         }
-        if previous_accessor == accessor { return; }
         let derived .= checker.declarations[owner];
         let heritage .= checker.expressions[derived.initializer];
+        if previous_accessor == accessor {
+            // Defining a field without an initializer overwrites the value
+            // installed by super(). Parameter properties assign their value.
+            if accessor || index < 0 || !checker.define_class_fields || checker.javascript { return; }
+            let field .= checker.declarations[index];
+            if field.initializer >= 0 || field.ambient || field.abstract_start >= 0 { return; }
+            if checker.strict_null_checks {
+                for &member in checker.declarations[owner + 1..owner + 1 + derived.class_member_count] {
+                    if member.body < 0 || !decorated_constructor(source, member) { continue; }
+                    let flow = constructor_field_flow(source, checker.statements, checker.expressions, member.body, key, field.computed_key);
+                    if flow == FieldFlow.Initialized || flow == FieldFlow.Unsupported { return; }
+                }
+            }
+            seek_diagnostic(checker, source, position);
+            let message = checker.diagnostics;
+            append_diagnostic_position(message, path, checker.position);
+            message.text.append("TS2612: Property '");
+            message.text.append(key);
+            message.text.append("' will overwrite the base property in '");
+            message.text.append(class_display_name(checker, base));
+            append_override_arguments(checker, source, heritage.type_start, heritage.type_end);
+            message.text.append("'. If this is intentional, add an initializer. Otherwise, add a 'declare' modifier or remove the redundant declaration.\n");
+            checker.failed = true;
+            return;
+        }
         seek_diagnostic(checker, source, position);
         let message = checker.diagnostics;
         append_diagnostic_position(message, path, checker.position);
@@ -729,7 +753,7 @@ fn check_accessor_overrides(checker: Checker&, source: const u8[:], path: const 
         }
         let visibility, _ = member_modifiers(source, field.statement_start, field.name.start);
         check_override_kind(checker, source, path, owner, base, key, field.name.start,
-                            field.accessor != 0 || field.auto_accessor, visibility);
+                            field.accessor != 0 || field.auto_accessor, visibility, index);
     }
 }
 
