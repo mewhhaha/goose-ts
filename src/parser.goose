@@ -225,6 +225,7 @@ struct TypeSyntax {
     abstract_constructor: bool = false,
     assertion_predicate: bool = false,
     index_signature_start: i64 = -1,
+    mapped_property: bool = false,
     invalid_index_parameter: bool = false,
     duplicate_index_keys: u8 = 0,
     string_index: i64 = -1,
@@ -2996,10 +2997,26 @@ recursive fn parse_mapped_type(parser: Parser&, source: const u8[:]) -> bool {
         });
     }
     if spells(source, parser.current, ";") { advance(parser, source); }
-    if !spells(source, parser.current, "}") { return false; }
-    advance(parser, source);
+    else if spells(source, parser.current, ",") {
+        recover_syntax(parser, "TS1005: ';' expected.");
+        advance(parser, source);
+    }
     parser.type_members[index].optional = optional;
     parser.type_members[index].end = parser.type_members.len;
+    if spells(source, parser.current, "}") { advance(parser, source); }
+    else {
+        // Recover the trailing declarations without adding them to the mapped
+        // template's type or resolving names inside invalid members.
+        let first = parser.current;
+        let name = if spells(source, first, "readonly") { scan(source, first.end) } else { first };
+        let at = if scan_spells(source, name.end, "(") { first } else { name };
+        let grammar = parser.grammar.len;
+        let end = parser.type_members.len;
+        if !parse_property_types(parser, source) { return false; }
+        parser.type_members.resize(end, TypeSyntax { kind: TypeSyntaxKind.Name, token: first });
+        parser.grammar.resize(grammar, GrammarIssue { start: 0, code: 0 });
+        parser.grammar.push(GrammarIssue { start: at.start, code: 7061 });
+    }
     return true;
 }
 
@@ -3222,6 +3239,8 @@ fn parse_type_accessor_body(parser: Parser&, source: const u8[:], issue: i64) ->
 
 recursive fn parse_property_types(parser: Parser&, source: const u8[:], interface_body: bool = false) -> bool {
     let first_property = parser.type_members.len;
+    var mapped_error = false;
+    var first_name = parser.current.start;
     var ended_early = false;
     var has_setters = false;
     var seen_signatures: i64[3] = [-1, -1, -1];
@@ -3254,6 +3273,7 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             else if spells(source, property, "set") { accessor = 's'; }
         }
         if accessor != 0 { property = advance(parser, source); }
+        if parser.type_members.len == first_property { first_name = property.start; }
         if property.kind == TokenKind.Identifier && source[property.start] == '#' {
             parser.grammar.push(GrammarIssue { start: property.start, code: 18016 });
         }
@@ -3296,7 +3316,7 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                 }
                 if !spells(source, parser.current, "]") {
                     kind = TypeSyntaxKind.ComputedProperty;
-                    parser.grammar.push(GrammarIssue { start: property_start, code: if interface_body { 1169 } else { 1170 } });
+                    var mapped = spells(source, parser.current, "in");
                     if interface_body && spells(source, parser.current, "<") {
                         parser.type_members[index].index_signature_start = parser.current.start;
                     }
@@ -3304,12 +3324,25 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                         let part = advance(parser, source);
                         if part.kind == TokenKind.End || part.kind == TokenKind.Invalid || spells(source, part, "}") ||
                            spells(source, part, ";") { return false; }
+                        // Only a top-level 'in' expression resembles a mapped
+                        // property. Lower-precedence operators change its root.
+                        let precedence = binary_precedence(source, part);
+                        if (precedence > 0 && precedence < PRECEDENCE_RELATIONAL) ||
+                           spells(source, part, "?") || spells(source, part, ",") { mapped = false; }
                         if part.kind != TokenKind.Punctuation || part.end != part.start + 1 { continue; }
                         let byte = source[part.start];
                         if byte == '(' || byte == '[' || byte == '{' {
                             let close: u8 = if byte == '(' { ')' } else if byte == '[' { ']' } else { '}' };
                             if signature_binding_end(parser, source, close) < 0 { return false; }
                         }
+                    }
+                    parser.type_members[index].mapped_property = mapped;
+                    let following = scan(source, parser.current.end);
+                    if !mapped || spells(source, following, "(") || spells(source, following, "<") {
+                        parser.grammar.push(GrammarIssue { start: property_start, code: if interface_body { 1169 } else { 1170 } });
+                    } else if !mapped_error {
+                        parser.grammar.push(GrammarIssue { start: first_name, code: 7061 });
+                        mapped_error = true;
                     }
                 }
             }

@@ -5291,6 +5291,18 @@ namespace Inner {
 type MissingIndex = number["foo"];
 type GoodIndex = string["length"];
 """),
+    "mapped_type_extra_members": strict_project("""\
+type Key = "a" | "b";
+type Before = { enabled: boolean; [P in Key]: number };
+type After = { [P in Key]?: number; readonly enabled: boolean; f(): string };
+type Implicit = { [P in Key]; f(): string };
+type Malformed = { [P in Key]: number; bad: Ignored };
+interface Bad { [P in Key]: number }
+class Invalid { [P in Key]: number }
+const Other = class { [P in Key]: any };
+type Valid = { [P in Key]: number } & { enabled: boolean };
+const valid: Valid = { a: 1, b: 2, enabled: true };
+"""),
     "indexed_type_parameter_constraints": strict_project("""\
 type UnknownKey<T, K> = T[K];
 type ConstrainedKey<T, K extends keyof T> = T[K];

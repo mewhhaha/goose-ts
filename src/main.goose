@@ -24801,6 +24801,14 @@ fn simple_class_key(source: const u8[:], expressions: const Expression[:], key: 
 fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                       expressions: const Expression[:], owner: i64, token: Token, key: i64, report: bool,
                       class_key: bool = false, field: bool = false) -> u8 {
+    if class_key && expressions[key].kind == ExpressionKind.Binary && spells(source, expressions[key].token, "in") {
+        if report && field {
+            let start = if checker.class_key_member >= 0 { declarations[owner + 1].name.start }
+                        else { checker.local_classes[checker.local_receiver.class + 1].name.start };
+            grammar_error_at(checker, source, path, start, 7061);
+        }
+        return TYPE_UNKNOWN;
+    }
     let enclosing = checker.class_key_scope;
     if class_key { checker.class_key_scope = checker.arrow_scopes.len; }
     checker.computed_key_depth += 1;
@@ -37873,7 +37881,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         }
         if syntax.kind == TypeSyntaxKind.ComputedProperty {
             let token = syntax.token;
-            if token.kind != TokenKind.Identifier { continue; }
+            if token.kind != TokenKind.Identifier || syntax.mapped_property { continue; }
             if spells(source, token, "Symbol") && standard_value(checker.libraries, "Symbol") &&
                !contains(checker.symbols, "Symbol") && !contains(checker.imports, "Symbol") &&
                !global_binding(checker, "Symbol").has_value && !lexical_value_in_type(checker, source, token, "Symbol") {
