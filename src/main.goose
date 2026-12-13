@@ -49836,7 +49836,7 @@ fn publish_annotated_class_base(program: Program&, checker: Checker&, source: co
     if value.type_start < value.type_end && spells(source, checker.type_members[value.type_start].token, "new") {
         let signature = construct_signature_at(checker, source, value.type_start);
         if signature.marker >= 0 && checker.type_members[value.type_start].end == value.type_end {
-            publish_tagged_class_base(program, checker, source, offset, owner, signature.returned);
+            publish_tagged_class_base(program, checker, source, offset, owner, value.type_start, signature.returned);
         }
     }
     publish_annotated_factory_methods(program, checker, source, offset, owner,

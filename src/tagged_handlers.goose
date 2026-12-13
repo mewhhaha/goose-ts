@@ -9,12 +9,13 @@ struct TaggedHandler {
 }
 
 struct TaggedClassBase {
+    signature: i64,
     returned: Span,
     fields: Span,
 }
 
 fn publish_tagged_class_base(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
-                             owner: i64, returned: Span) {
+                             owner: i64, signature: i64, returned: Span) {
     let origin = checker.declaration_base + owner;
     if contains(program.class_constructor_results, origin) { return; }
     let start = program.binding_properties.len;
@@ -29,7 +30,7 @@ fn publish_tagged_class_base(program: Program&, checker: Checker&, source: const
                                                               parameter: CallbackParameter { types: types } });
         }
     }
-    insert(program.class_constructor_results, origin, TaggedClassBase { returned: returned,
+    insert(program.class_constructor_results, origin, TaggedClassBase { signature: signature, returned: returned,
            fields: Span { start: start, end: program.binding_properties.len } });
 }
 

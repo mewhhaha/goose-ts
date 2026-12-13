@@ -1223,7 +1223,12 @@ local.read("a").pipe(recover({ missing: e => { const bad: number = e.kind; retur
 function* read() {
     const reader = yield* service;
     yield* reader.read("b").pipe(recover({
-        missing: e => { const good: string = e.kind; const bad: number = e.kind; return 1; }
+        missing: e => {
+            const good: string = e.kind;
+            const bad: number = e.kind;
+            const wrong: boolean = e.path;
+            return 1;
+        }
     }));
 }
 """,

@@ -610,7 +610,12 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
         if member.present { return member; }
         let constructor = get(checker.class_constructor_results, view.owner);
         if constructor != null {
-            let returned = declared_type_slice(view, constructor.returned.start, constructor.returned.end);
+            let signature = declared_type_slice(view, constructor.signature, constructor.returned.end);
+            let base = checker.all_declarations[view.owner].initializer;
+            let heritage .= checker.all_expressions[checker.parsed_files[view.file].expressions.start + base];
+            let arguments = Span { start: heritage.type_start, end: heritage.type_end };
+            let instance = instantiate_declared_signature(checker, signature, view, arguments);
+            let returned = declared_type_slice(instance, constructor.returned.start, constructor.returned.end);
             let inherited = declared_member(checker, returned, name, arity, remaining - 1, key);
             if inherited.present { return inherited; }
         }
@@ -623,6 +628,10 @@ recursive fn declared_member(checker: Checker&, input: DeclaredType, name: const
     let nodes = declared_type_members(checker, view.file);
     let source = declared_type_source(checker, view.file);
     let root .= nodes[view.syntax.start];
+    if !view.nominal && root.kind == TypeSyntaxKind.Generic && spells(source, root.token, "Readonly") {
+        let operand = declared_wrapper_argument(checker, view, "Readonly");
+        if operand.file >= 0 { return declared_member(checker, operand, name, arity, remaining - 1, key); }
+    }
     if !view.nominal && root.kind == TypeSyntaxKind.Generic && root.base_end == view.syntax.end &&
        spells(source, root.token, "InstanceType") {
         return ambient_instance_property(checker, view, name);
