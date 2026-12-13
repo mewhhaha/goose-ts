@@ -7002,7 +7002,10 @@ fn unshadowed_standard_value(checker: Checker&, source: const u8[:], function: c
     let receiver = ungroup(expressions, index);
     let expression .= expressions[receiver];
     if expression.kind != ExpressionKind.Leaf || !spells(source, expression.token, name) { return false; }
-    let builtin = if name == "URL" { standard_web_declaration(checker, name, "/@types/node/url.d.ts", true) }
+    let builtin = if name == "URL" || name == "URLSearchParams" { standard_web_declaration(checker, name, "/@types/node/url.d.ts", true) }
+                  else if name == "Headers" || name == "Response" || name == "Request" {
+                      standard_web_declaration(checker, name, "/@types/node/web-globals/fetch.d.ts", true)
+                  }
                   else if name == "AbortController" { standard_web_declaration(checker, name, "/@types/node/web-globals/abortcontroller.d.ts", true) }
                   else { standard_value(checker.libraries, name) && !global_binding(checker, name).has_value };
     return builtin && local_reference(checker, receiver) < 0 &&
@@ -7821,7 +7824,10 @@ recursive fn builtin_instance_receiver(checker: Checker&, source: const u8[:], d
     let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, index);
     let span = contextual_type_span(checker, source, first, last);
     if span.start < span.end {
-        if expected == "URL" && !standard_web_declaration(checker, expected, "/@types/node/url.d.ts", false) { return false; }
+        if (expected == "URL" || expected == "URLSearchParams") &&
+           !standard_web_declaration(checker, expected, "/@types/node/url.d.ts", false) { return false; }
+        if (expected == "Headers" || expected == "Request" || expected == "Response") &&
+           !standard_web_declaration(checker, expected, "/@types/node/web-globals/fetch.d.ts", false) { return false; }
         var target = false;
         for index in span.start..span.end {
             let syntax = checker.type_members[index];
@@ -7910,6 +7916,21 @@ fn builtin_string_property(checker: Checker&, source: const u8[:], declarations:
         return TYPE_STRING;
     }
     return TYPE_UNKNOWN;
+}
+
+fn web_string_lookup(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> bool {
+    let expressions = checker.expressions;
+    let declarations = checker.declarations;
+    let target .= expressions[ungroup(expressions, receiver)];
+    if target.kind == ExpressionKind.Property {
+        if spells(source, target.token, "searchParams") &&
+           builtin_instance_receiver(checker, source, declarations, expressions, owner, target.left, "URL") { return true; }
+        if spells(source, target.token, "headers") &&
+           (builtin_instance_receiver(checker, source, declarations, expressions, owner, target.left, "Response") ||
+            builtin_instance_receiver(checker, source, declarations, expressions, owner, target.left, "Request")) { return true; }
+    }
+    return builtin_instance_receiver(checker, source, declarations, expressions, owner, receiver, "Headers") ||
+           builtin_instance_receiver(checker, source, declarations, expressions, owner, receiver, "URLSearchParams");
 }
 
 fn generic_result_input(checker: Checker&, source: const u8[:], expressions: const Expression[:],
@@ -8001,6 +8022,10 @@ recursive fn string_receiver(checker: Checker&, source: const u8[:], declaration
     }
     if expression.kind == ExpressionKind.Property &&
        common_string_property(checker, source, declarations, expressions, owner, expression) { return true; }
+    if expression.kind == ExpressionKind.Call && !expression.construct {
+        let input = generic_result_input(checker, source, expressions, owner, expression);
+        if input >= 0 { return string_receiver(checker, source, declarations, expressions, owner, input, initializer_limit); }
+    }
     let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, index);
     if first < last {
         var syntax = checker.type_members[first];
@@ -8013,9 +8038,10 @@ recursive fn string_receiver(checker: Checker&, source: const u8[:], declaration
         if types != TYPE_UNKNOWN {
             return (types & TYPE_STRING) != 0 && (types & ~(TYPE_STRING | TYPE_UNDEFINED | TYPE_NULL)) == 0;
         }
-        if expression.kind != ExpressionKind.Call { return false; }
-        let input = generic_result_input(checker, source, expressions, owner, expression);
-        return input >= 0 && string_receiver(checker, source, declarations, expressions, owner, input, initializer_limit);
+        if expression.kind != ExpressionKind.Call && expression.kind != ExpressionKind.Property &&
+           expression.kind != ExpressionKind.Element { return false; }
+        let view = declared_value_type(checker, source, owner, target, 10);
+        return !view.array && (declared_primitive_type(checker, view) & ~TYPE_NULLISH) == TYPE_STRING;
     }
     if expression.kind == ExpressionKind.Leaf {
         let local = local_reference(checker, ungroup(expressions, index));
@@ -8033,6 +8059,8 @@ recursive fn string_receiver(checker: Checker&, source: const u8[:], declaration
         }
     }
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
+        let checked = check_expression(checker, source, "", declarations, expressions, owner, target, false);
+        if (checked & ~TYPE_NULLISH) == TYPE_STRING { return true; }
         if expression.kind == ExpressionKind.Element {
             let key .= expressions[ungroup(expressions, expression.right)];
             if (key.kind == ExpressionKind.Leaf && tuple_index_position(source, key.token) >= 0) ||
@@ -8064,6 +8092,8 @@ recursive fn string_receiver(checker: Checker&, source: const u8[:], declaration
     let key = member_key(expressions, callee_index);
     if key.kind == TokenKind.End { return false; }
     let name = object_member_name(source, key);
+    if name == "get" && expression.alternate == 1 && expression.type_arguments == 0 &&
+       web_string_lookup(checker, source, owner, callee.left) { return true; }
     if name == "join" { return array_join_returns_string(checker, source, expressions, owner, expression, callee_index); }
     if name == "format" || name == "formatRange" {
         return intl_formatter_receiver(checker, source, expressions, owner, callee.left, name);
@@ -18749,17 +18779,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     let published_map = if map_method && !local_map {
         published_map_member(checker, source, declarations, expressions, owner, callee)
     } else { -1 };
-    let map_signature = local_map || published_map >= 0;
-    let map_key = if published_map >= 0 { checker.published_map_lookups[published_map].map_key }
+    let web_get = map_method && !local_map && published_map < 0 && web_string_lookup(checker, source, owner, callee.left);
+    let map_signature = local_map || published_map >= 0 || web_get;
+    let map_key = if web_get { TYPE_STRING }
+                  else if published_map >= 0 { checker.published_map_lookups[published_map].map_key }
                   else if report && map_signature { primitive_property_type(checker, source, declarations, lookup.key) }
                   else { TYPE_UNKNOWN };
     if map_signature {
         minimum_arguments = if (map_key & TYPE_VOID) != 0 { 0 } else { 1 };
         parameter_count = 1;
-        result = if local_map {
+        result = if web_get { TYPE_STRING } else if local_map {
             resolve_annotation(checker, source, declarations, checker.type_members, lookup.value.start, lookup.value.end)
         } else { checker.published_map_lookups[published_map].types };
-        if checker.strict_null_checks { result = union_types(result, TYPE_UNDEFINED); }
+        if checker.strict_null_checks { result = union_types(result, if web_get { TYPE_NULL } else { TYPE_UNDEFINED }); }
     }
     var conversion_parameter = TYPE_UNKNOWN;
     if !handled_callee && !call.construct && parameter_start < 0 && annotation_parameter < 0 && !arrow_signature_known {
@@ -28736,6 +28768,8 @@ recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], dec
             if !spells(source, callee.token, "get") {
                 return array_call_nullish_type(checker, source, declarations, expressions, owner, expression, callee);
             }
+            if expression.alternate == 1 && expression.type_arguments == 0 && !expression.spread_arguments &&
+               web_string_lookup(checker, source, owner, callee.left) { return TYPE_NULL; }
         }
     }
     if expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Call ||

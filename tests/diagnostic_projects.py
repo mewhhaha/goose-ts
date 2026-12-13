@@ -13,6 +13,19 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "string_lookup_callback_context": strict_project("""\
+declare function identity<T>(input: T): T;
+function read(headers: Headers, url: URL, request: Request, response: Response,
+              values: { [name: string]: string }, key: string) {
+    const direct: string = headers.get("accept");
+    const value = request.headers.get(key);
+    value.split(",").map(part => part.trim());
+    (url.searchParams.get(key) ?? "").split("/").map(part => { const bad: boolean = part; });
+    response.headers.get(key)?.split(",").filter(part => part.length);
+    values[key].split(",").map(part => { const bad: number = part; });
+    identity("a,b").split(",").forEach(part => { const bad: number = part; });
+}
+"""),
     "named_union_property_guards": strict_project("""\
 class One { readonly kind = "one"; value = 1; label = "One"; }
 interface Two { kind: "two"; count: number; label: string; }
