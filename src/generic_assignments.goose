@@ -4071,6 +4071,20 @@ fn append_inferred_input(checker: Checker&, source: const u8[:], input: Inferred
     } else { append_type(display, input.primitive); }
 }
 
+fn missing_inferred_member(checker: Checker&, source: const u8[:], target: i64, input: InferredInput) -> bool {
+    if (input.primitive & TYPE_NULLISH) != 0 { return true; }
+    let fields = compare_instance_members(checker, source, -1, target, Span { start: 0, end: 0 },
+                                           false, ContractOverrides {});
+    for i in 0..fields.count {
+        if i >= fields.missing.len { break; }
+        let span = fields.missing[i];
+        let key = source[span.start..span.end];
+        if !contains_sorted_name(primitive_members(input.primitive), key) &&
+           (input.returns == TYPE_UNKNOWN || !function_object_property(key)) { return true; }
+    }
+    return false;
+}
+
 // For U extends T the candidate for U is checked against the inferred T.
 // It must not be added as another candidate for T, which would widen the bound.
 fn check_dependent_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -4095,19 +4109,7 @@ fn check_dependent_argument(checker: Checker&, source: const u8[:], path: const 
             return check_instance_assignment(checker, source, path, input.instance, target.instance, offset, true);
         }
         if input.empty { return check_empty_instance(checker, source, path, target.instance, offset); }
-        if (actual & TYPE_NULLISH) == 0 {
-            let fields = compare_instance_members(checker, source, -1, target.instance, Span { start: 0, end: 0 },
-                                                   false, ContractOverrides {});
-            var missing = false;
-            for i in 0..fields.count {
-                if i >= fields.missing.len { break; }
-                let span = fields.missing[i];
-                let key = source[span.start..span.end];
-                if !contains_sorted_name(primitive_members(actual), key) &&
-                   (input.returns == TYPE_UNKNOWN || !function_object_property(key)) { missing = true; break; }
-            }
-            if !missing { return false; }
-        }
+        if !missing_inferred_member(checker, source, target.instance, input) { return false; }
     } else if target.returns != TYPE_UNKNOWN {
         if input.returns != TYPE_UNKNOWN {
             if target.returns == TYPE_VOID || assignable(input.returns, target.returns, checker.strict_null_checks) { return false; }
@@ -4147,6 +4149,75 @@ fn check_dependent_argument(checker: Checker&, source: const u8[:], path: const 
         message.text.append("'.\n");
     }
     return true;
+}
+
+fn instance_assignable(checker: Checker&, source: const u8[:], instance: i64, target: i64) -> bool {
+    let diff = compare_class_fields(checker, source, instance, target);
+    return diff.count == 0 && diff.incompatible < 0 && diff.restriction.supplied < 0;
+}
+
+// For a single object argument, collect all direct candidates before checking
+// any property. A later property can supply the common base of earlier ones.
+fn check_inferred_properties(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              shape: Span, generics: Span, value: i64) {
+    let members = checker.type_members;
+    if members[shape.start].kind != TypeSyntaxKind.Object || members[shape.start].base_end != shape.end ||
+       generics.start >= generics.end { return; }
+    let bound = Span { start: generics.start + 1, end: members[generics.start].base_end };
+    let base, array, _ = assignment_class(checker, source, bound);
+    if bound.start < bound.end && (array || base < 0) { return; }
+    let expressions = checker.expressions;
+    let head = expressions[ungroup(expressions, value)].left;
+    if head < 0 || expressions[head].right < 0 { return; }
+    var entry = head;
+    var target = InferredInput {};
+    var nullable = false;
+    while entry >= 0 {
+        let property .= expressions[entry];
+        if property.alternate >= 0 || property.left < 0 || spells(source, property.token, "...") { return; }
+        let first, last = own_property_annotation(checker, source, object_member_name(source, property.token),
+                                                   shape.start + 1, shape.end);
+        if type_parameter_index(source, members, generics, Span { start: first, end: last }) != 0 ||
+           members[first - 1].optional { return; }
+        let field = literal_assignment_field(checker, source, property.left);
+        if field.array { return; }
+        let input = inferred_input(checker, source, owner, property.left, field.types);
+        if input.instance < 0 && !input.empty && input.primitive == TYPE_UNKNOWN { return; }
+        if (input.primitive & TYPE_NULLISH) != 0 { nullable = true; }
+        else if !input.empty {
+            if target.instance < 0 && target.primitive == TYPE_UNKNOWN { target = input; }
+            else if target.instance >= 0 && input.instance >= 0 &&
+                    instance_assignable(checker, source, target.instance, input.instance) { target = input; }
+        }
+        entry = property.right;
+    }
+    if base >= 0 && ((nullable && checker.strict_null_checks) || target.instance < 0 ||
+                     !instance_assignable(checker, source, target.instance, base)) {
+        target = InferredInput { instance: base };
+    }
+    entry = head;
+    while entry >= 0 {
+        let property .= expressions[entry];
+        entry = property.right;
+        let offset = property.token.start;
+        let field = literal_assignment_field(checker, source, property.left);
+        let input = inferred_input(checker, source, owner, property.left, field.types);
+        if (input.primitive & TYPE_NULLISH) != 0 && (base < 0 || !checker.strict_null_checks) { continue; }
+        if target.instance >= 0 {
+            if input.instance >= 0 {
+                check_instance_assignment(checker, source, path, input.instance, target.instance, offset, false);
+            } else if input.empty {
+                check_empty_instance(checker, source, path, target.instance, offset);
+            } else if missing_inferred_member(checker, source, target.instance, input) {
+                report_assignment_difference(checker, source, path, offset, primitive_name(input.primitive),
+                                             class_display_name(checker, target.instance), false);
+            }
+        } else if target.primitive != TYPE_UNKNOWN && input.primitive != target.primitive {
+            var display = Diagnostics {};
+            append_inferred_input(checker, source, input, false, display);
+            report_assignment_difference(checker, source, path, offset, display.text, primitive_name(target.primitive), false);
+        }
+    }
 }
 
 struct PrimitiveProjection {

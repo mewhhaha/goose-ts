@@ -13,6 +13,21 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "shared_inference_across_object_properties": strict_project(
+        """\
+class Base { id = 0 }
+class Left extends Base { left = 1 }
+class Right extends Base { right = 2 }
+declare function choose<T extends Base>(o: { a: T, b: T, c: T }): T;
+choose({ a: new Left(), b: new Right(), c: new Base() });
+choose({ a: new Left(), b: new Right(), c: {} });
+choose({ a: new Left(), b: new Right(), c: null });
+declare function pair<T>(o: { x: T, y: T }): T;
+pair({ x: 1, y: 2 });
+pair({ x: 1, y: "bad" });
+pair({ x: new Right(), y: new Left() });
+"""
+    ),
     "inferred_dependent_argument_constraints": strict_project(
         """\
 class Base { x = 1 }

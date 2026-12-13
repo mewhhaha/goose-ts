@@ -21842,6 +21842,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
                 if context.start < context.end && overload < 0 &&
                    expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Object {
+                    if local_signature && local_generic && generic_count == 1 && parameter_count == 1 &&
+                       call.type_arguments == 0 && !rest_parameter && !call.construct {
+                        check_inferred_properties(checker, source, path, owner, context, arrow_generic, argument.left);
+                    }
                     check_record_assignment(checker, source, path, owner, -1, argument.left, offset, context.start, context.end, true);
                 }
             }
