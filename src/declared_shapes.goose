@@ -425,6 +425,10 @@ fn declared_class_member(checker: Checker&, view: DeclaredType, name: const u8[:
 }
 
 fn nonnull_declared_type(checker: Checker&, view: DeclaredType) -> DeclaredType {
+    return single_declared_constituent(checker, view, TYPE_NULLISH);
+}
+
+fn single_declared_constituent(checker: Checker&, view: DeclaredType, exclude: u8) -> DeclaredType {
     if view.file < 0 || view.nominal || view.syntax.start >= view.syntax.end { return view; }
     let nodes = declared_type_members(checker, view.file);
     if nodes[view.syntax.start].end >= view.syntax.end { return view; }
@@ -437,7 +441,7 @@ fn nonnull_declared_type(checker: Checker&, view: DeclaredType) -> DeclaredType 
         let types = if node.kind == TypeSyntaxKind.Name && node.end == index + 1 && !node.keyof {
             annotation_member_type(source, node.token)
         } else { TYPE_UNKNOWN };
-        if types == TYPE_UNKNOWN || (types & ~TYPE_NULLISH) != 0 {
+        if types == TYPE_UNKNOWN || (types & ~exclude) != 0 {
             if result.file >= 0 { return view; }
             result = declared_type_slice(view, index, node.end);
         }
@@ -2491,7 +2495,10 @@ fn callback_branch(checker: Checker&, input: DeclaredType) -> DeclaredType {
 }
 
 fn contextual_declared_callback(checker: Checker&, input: DeclaredType) -> Span {
-    let view, signature = declared_callable_type(checker, nonnull_declared_type(checker, callback_branch(checker, input)));
+    // Scalar alternatives cannot supply the type of a function expression.
+    let candidate = single_declared_constituent(checker, callback_branch(checker, input),
+        TYPE_NULLISH | TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT | TYPE_VOID | TYPE_NEVER);
+    let view, signature = declared_callable_type(checker, candidate);
     if view.file >= 0 && signature.parameters.start < signature.parameters.end {
         let first = signature.parameters.start;
         let parameter .= declared_type_members(checker, view.file)[first];
@@ -2509,6 +2516,57 @@ fn contextual_declared_callback(checker: Checker&, input: DeclaredType) -> Span 
     return contextual_declared_signature_callback(checker, view, signature);
 }
 
+fn push_declared_callback_parameter(checker: Checker&, annotation: DeclaredType, rest: bool, optional: bool) {
+    let types = declared_primitive_type(checker, annotation);
+    let slot = if types == TYPE_UNKNOWN && !rest { remember_declared_type(checker, annotation) } else { -1 };
+    let resolved = if types == TYPE_UNKNOWN { resolve_declared_type(checker, annotation) } else { DeclaredType {} };
+    let unknown = resolved.file >= 0 && !resolved.nominal && resolved.syntax.start + 1 == resolved.syntax.end &&
+                  spells(declared_type_source(checker, resolved.file),
+                         declared_type_members(checker, resolved.file)[resolved.syntax.start].token, "unknown");
+    let nullable = optional && checker.strict_null_checks && types != TYPE_UNKNOWN;
+    if slot >= 0 { insert(checker.declared_callback_parameters, checker.imported_context_types.len, slot); }
+    checker.imported_context_types.push(CallbackParameter { types: if nullable { types | TYPE_UNDEFINED } else { types },
+                                                            rest: rest, unknown_type: unknown });
+}
+
+fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, target: i64) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    let expressions = checker.expressions;
+    let key = member_key(expressions, target, true);
+    if key.kind == TokenKind.End { return empty; }
+    let name = object_member_name(source, key);
+    let base = ungroup(expressions, expressions[target].left);
+    let receiver .= expressions[base];
+    var view = DeclaredType {};
+    if receiver.kind == ExpressionKind.Property && spells(source, receiver.token, "prototype") {
+        let origin = class_value_origin(checker, source, expressions, owner, receiver.left);
+        if origin < 0 || !checker.all_declarations[origin].class_declaration { return empty; }
+        view = bind_declared_type(checker, DeclaredType { file: checker.file_id }, origin, Span { start: 0, end: 0 });
+    } else {
+        view = resolve_declared_type(checker, declared_value_type(checker, source, owner, base, 12));
+    }
+    if view.file < 0 { return empty; }
+    if view.nominal && checker.all_declarations[view.owner].class_declaration {
+        let text = declared_type_source(checker, view.file);
+        let offset = checker.parsed_files[view.file].parameters.start;
+        for index in view.owner + 1..view.owner + 1 + checker.all_declarations[view.owner].class_member_count {
+            let method .= checker.all_declarations[index];
+            if method.static_member || method.computed_key >= 0 || method.accessor == 'g' ||
+               object_member_name(text, method.name) != name || !method.function_declaration { continue; }
+            if method.generic_count > 0 || method.overload_signature || spells(text, method.name, "constructor") { return empty; }
+            let first = checker.imported_context_types.len;
+            for &parameter in checker.all_parameters[offset + method.parameter_start..offset + method.parameter_end] {
+                if spells(text, parameter.name, "this") { continue; }
+                let annotation = declared_type_slice(view, parameter.type_start, parameter.type_end);
+                if method.accessor == 's' { return contextual_declared_callback(checker, annotation); }
+                push_declared_callback_parameter(checker, annotation, parameter.rest, parameter.optional || parameter.default_value >= 0);
+            }
+            return Span { start: first, end: checker.imported_context_types.len };
+        }
+    }
+    return contextual_declared_callback(checker, declared_member(checker, view, name, -1, 12).annotation);
+}
+
 fn contextual_declared_signature_callback(checker: Checker&, view: DeclaredType, signature: CallableAnnotation) -> Span {
     if view.file < 0 { return Span { start: -1, end: -1 }; }
     // Keep method type parameters scoped to the signature. A method can
@@ -2523,16 +2581,7 @@ fn contextual_declared_signature_callback(checker: Checker&, view: DeclaredType,
         let parameter .= nodes[index];
         if !spells(text, parameter.token, "this") {
             let annotation = declared_type_slice(callable, index + 1, parameter.end);
-            let types = declared_primitive_type(checker, annotation);
-            let slot = if types == TYPE_UNKNOWN && !parameter.rest { remember_declared_type(checker, annotation) } else { -1 };
-            let resolved = if types == TYPE_UNKNOWN { resolve_declared_type(checker, annotation) } else { DeclaredType {} };
-            let unknown = resolved.file >= 0 && !resolved.nominal && resolved.syntax.start + 1 == resolved.syntax.end &&
-                          spells(declared_type_source(checker, resolved.file),
-                                 declared_type_members(checker, resolved.file)[resolved.syntax.start].token, "unknown");
-            let optional = parameter.optional && checker.strict_null_checks && types != TYPE_UNKNOWN;
-            if slot >= 0 { insert(checker.declared_callback_parameters, checker.imported_context_types.len, slot); }
-            checker.imported_context_types.push(CallbackParameter { types: if optional { types | TYPE_UNDEFINED } else { types },
-                                                                    rest: parameter.rest, unknown_type: unknown });
+            push_declared_callback_parameter(checker, annotation, parameter.rest, parameter.optional);
         }
         index = parameter.end;
     }

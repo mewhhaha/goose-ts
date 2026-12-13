@@ -6566,6 +6566,26 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "assigned_class_callback": strict_project("""\
+declare class Point {
+    add(dx: number, dy: string): void;
+    visit: (value: string) => void;
+}
+declare const point: Point;
+Point.prototype.add = function (x, y) {
+    const bad: string = x;
+    const other: number = y;
+};
+point["add"] = (x, y) => x.missing();
+point.visit = value => { const bad: number = value; };
+class Store<T> {
+    set value(fn: string | ((item: T) => string)) {}
+    get value(): string { return ""; }
+}
+const store = new Store<{ name: string }>();
+store.value = item => item.name;
+store["value"] = item => item.name;
+"""),
     "mutable_instance_method_context": strict_project("""\
 namespace Library {
     export class C<T> {
