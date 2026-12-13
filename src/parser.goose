@@ -2888,6 +2888,35 @@ fn broad_index_keys(source: const u8[:], members: const TypeSyntax[:], first: i6
     return keys;
 }
 
+// Keep the original spelling for diagnostics, but bind a literal key to
+// its ordinary property and a well-known symbol to a separate namespace.
+fn property_name_token(source: const u8[:], start: i64) -> Token {
+    var token = scan(source, start);
+    if !spells(source, token, "[") { return token; }
+    let base = scan(source, token.end);
+    var close = scan(source, base.end);
+    if spells(source, base, "Symbol") && spells(source, close, ".") {
+        let property = scan(source, close.end);
+        if !contains_sorted_name(WELL_KNOWN_SYMBOLS, source[property.start..property.end]) { return token; }
+        close = scan(source, property.end);
+    } else if base.kind != TokenKind.String && base.kind != TokenKind.Number { return token; }
+    if spells(source, close, "]") { token.end = close.end; }
+    return token;
+}
+
+fn property_binding_key(source: const u8[:], token: Token) -> const u8[:], bool {
+    if source[token.start] != '[' { return object_member_name(source, token), false; }
+    let base = scan(source, token.start + 1);
+    if base.kind != TokenKind.Identifier { return object_member_name(source, base), false; }
+    let property = scan(source, scan(source, base.end).end);
+    return source[property.start..property.end], true;
+}
+
+fn type_property_token(source: const u8[:], field: const TypeSyntax&) -> Token {
+    if field.arguments > 0 { return property_name_token(source, field.token.start - field.arguments); }
+    return field.token;
+}
+
 struct PropertyBinding {
     first: i64,
     duplicate: bool = false,
@@ -2898,21 +2927,26 @@ fn check_duplicate_properties(parser: Parser&, source: const u8[:], first: i64) 
     let members = parser.type_members[..];
     if first >= members.len || members[first].end == members.len { return; }
     var seen = HashTable<const u8[:], PropertyBinding> {};
+    var symbols = HashTable<const u8[:], PropertyBinding> {};
     var next = first;
     while next < members.len {
         let index = next;
         let field .= members[index];
         next = field.end;
-        if field.kind != TypeSyntaxKind.ObjectProperty { continue; }
-        let name = object_member_name(source, field.token);
-        let binding: PropertyBinding& = get_or_insert(seen, name, PropertyBinding { first: index });
+        if field.kind != TypeSyntaxKind.ObjectProperty && field.kind != TypeSyntaxKind.ComputedProperty { continue; }
+        let token = type_property_token(source, field);
+        if spells(source, token, "[") { continue; }
+        let name, symbol = property_binding_key(source, token);
+        let binding: PropertyBinding& = if symbol { get_or_insert(symbols, name, PropertyBinding { first: index }) }
+                                        else { get_or_insert(seen, name, PropertyBinding { first: index }) };
         let original = binding.first;
         if original == index { continue; }
         let other .= members[original];
         if other.object_accessor != 0 && field.object_accessor != 0 &&
            other.object_accessor != field.object_accessor { continue; }
-        let a = scan(source, other.token.end);
-        let b = scan(source, field.token.end);
+        let original_token = type_property_token(source, other);
+        let a = scan(source, original_token.end);
+        let b = scan(source, token.end);
         let method_a = if spells(source, a, "?") { scan(source, a.end) } else { a };
         let method_b = if spells(source, b, "?") { scan(source, b.end) } else { b };
         if other.object_accessor == 0 && field.object_accessor == 0 &&
@@ -2920,20 +2954,20 @@ fn check_duplicate_properties(parser: Parser&, source: const u8[:], first: i64) 
            (spells(source, method_b, "(") || spells(source, method_b, "<")) { continue; }
         let modifiers = other.optional != field.optional || other.readonly_property != field.readonly_property;
         if !binding.duplicate {
-            parser.grammar.push(GrammarIssue { start: other.token.start, code: 2300, first_name: other.token.start });
+            parser.grammar.push(GrammarIssue { start: original_token.start, code: 2300, first_name: original_token.start });
             binding.duplicate = true;
         }
         if modifiers && !binding.modifiers {
-            parser.grammar.push(GrammarIssue { start: other.token.start, code: 2687, first_name: other.token.start });
+            parser.grammar.push(GrammarIssue { start: original_token.start, code: 2687, first_name: original_token.start });
             binding.modifiers = true;
         }
-        parser.grammar.push(GrammarIssue { start: field.token.start, code: 2300, first_name: other.token.start });
+        parser.grammar.push(GrammarIssue { start: token.start, code: 2300, first_name: original_token.start });
         if modifiers {
-            parser.grammar.push(GrammarIssue { start: field.token.start, code: 2687, first_name: other.token.start });
+            parser.grammar.push(GrammarIssue { start: token.start, code: 2687, first_name: original_token.start });
         }
         if other.object_accessor == 0 && field.object_accessor == 0 &&
            spells(source, method_a, ":") && spells(source, method_b, ":") {
-            parser.grammar.push(GrammarIssue { start: field.token.start, code: 2717, first_name: other.token.start,
+            parser.grammar.push(GrammarIssue { start: token.start, code: 2717, first_name: original_token.start,
                                                previous_property: original, property: index });
         }
     }
@@ -4996,9 +5030,13 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             end = next.end;
         }
         if spells(source, parser.current, ";") { end = parser.current.end; }
-        // A missing method body is a grammar diagnostic. Its signature is
-        // still checked, including implicit any and unresolved return types.
-        parser.grammar.push(GrammarIssue { start: end - 1, code: 1005 });
+        // A same-line comma cannot terminate a declaration. At a valid
+        // terminator the signature is still checked for semantic errors.
+        if !parser.current.line_break && spells(source, parser.current, ",") {
+            recover_syntax(parser, "TS1005: '{' expected.");
+        } else {
+            parser.grammar.push(GrammarIssue { start: end - 1, code: 1005 });
+        }
         declaration.ambient = true;
     }
     if !declaration.ambient && !declaration.anonymous && declaration.accessor == 0 &&
@@ -5125,15 +5163,18 @@ struct ClassBinding {
 fn check_class_names(parser: Parser&, source: const u8[:], declaration: const Declaration&, static_side: bool) {
     let first = parser.class_members.len - declaration.class_member_count;
     var seen = HashTable<const u8[:], ClassBinding> {};
+    var symbols = HashTable<const u8[:], ClassBinding> {};
     var names: Token[>..] = [];
     for &member in parser.class_members[first..] {
-        if member.static_member != static_side || member.static_block || member.computed_key >= 0 { continue; }
-        let name = object_member_name(source, member.name);
+        if member.static_member != static_side || member.static_block { continue; }
+        if member.computed_key >= 0 && property_name_token(source, member.name.start).end != member.name.end { continue; }
+        let name, symbol = property_binding_key(source, member.name);
         names.push(member.name);
         if declaration.local_class && static_side && name == "prototype" {
             parser.grammar.push(GrammarIssue { start: member.name.start, code: 2699, first_name: declaration.name.start });
         }
-        let group: ClassBinding& = get_or_insert(seen, name, ClassBinding { first: member.name.start });
+        let group: ClassBinding& = if symbol { get_or_insert(symbols, name, ClassBinding { first: member.name.start }) }
+                                   else { get_or_insert(seen, name, ClassBinding { first: member.name.start }) };
         if member.accessor == 'g' { group.getters += 1; }
         else if member.accessor == 's' { group.setters += 1; }
         else if member.function_declaration {
@@ -5153,8 +5194,8 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
     // Report every declaration in a conflicting group, including signatures
     // preceding a second implementation. A getter and setter may coexist.
     for token in names {
-        let name = object_member_name(source, token);
-        let group = get(seen, name);
+        let name, symbol = property_binding_key(source, token);
+        let group = if symbol { get(symbols, name) } else { get(seen, name) };
         if group == null { continue; }
         if source[token.start] == '#' {
             for &other in parser.class_members[first..] {

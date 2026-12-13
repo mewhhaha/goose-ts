@@ -358,7 +358,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         return;
     }
     if issue.code == 2300 {
-        let name = scan(source, issue.first_name);
+        let name = property_name_token(source, issue.first_name);
         report_name_error(message, path, position, source[name.start..name.end], 2300);
         return;
     }
@@ -425,6 +425,9 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             append_token(source, scan(source, issue.first_name), message.text);
             message.text.append("' list cannot be empty.\n");
         },
+        1117 => { message.text.append("TS1117: An object literal cannot have multiple properties with the same name.\n"); },
+        1118 => { message.text.append("TS1118: An object literal cannot have multiple get/set accessors with the same name.\n"); },
+        1119 => { message.text.append("TS1119: An object literal cannot have property and accessor with the same name.\n"); },
         1172 => { message.text.append("TS1172: 'extends' clause already seen.\n"); },
         1173 => { message.text.append("TS1173: 'extends' clause must precede 'implements' clause.\n"); },
         1174 => { message.text.append("TS1174: Classes can only extend a single class.\n"); },
@@ -433,7 +436,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2499 => { message.text.append("TS2499: An interface can only extend an identifier/qualified-name with optional type arguments.\n"); },
         2500 => { message.text.append("TS2500: A class can only implement an identifier/qualified-name with optional type arguments.\n"); },
         2687 => {
-            let name = scan(source, issue.first_name);
+            let name = property_name_token(source, issue.first_name);
             message.text.append("TS2687: All declarations of '");
             append_token(source, name, message.text);
             message.text.append("' must have identical modifiers.\n");

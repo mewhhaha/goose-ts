@@ -23871,6 +23871,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             if tagged != null { remote = tagged; }
         }
     }
+    if report && expression.kind == ExpressionKind.Object {
+        check_literal_names(checker, source, path, owner, expression.left);
+    }
     if report && expression.object_spread && checker.strict_null_checks {
         check_spread_overwrites(checker, source, path, declarations, expressions, owner, expression.left);
     }
@@ -55033,8 +55036,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 }
                 if previous == current { continue; }
                 seek_diagnostic(checker, source, issue.start);
+                let property = type_property_token(source, next);
                 report_repeated_property(checker.diagnostics, input_path, checker.position,
-                                         object_member_name(source, first.token), previous, current);
+                                         object_member_name(source, property), previous, current);
                 checker.failed = true;
                 continue;
             }

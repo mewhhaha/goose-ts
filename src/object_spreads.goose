@@ -16,6 +16,127 @@ fn object_literal_member_key(expressions: const Expression[:], member: const Exp
     return Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
 }
 
+// Data properties, methods, getters and setters have different rules for
+// repeated names. In particular a getter plus a setter is a single property.
+let LITERAL_DATA: u8 = 1;
+let LITERAL_METHOD: u8 = 2;
+let LITERAL_GET: u8 = 4;
+let LITERAL_SET: u8 = 8;
+
+struct LiteralBinding {
+    first: i64,
+    second: i64 = -1,
+    kinds: u8 = 0,
+    conflict: bool = false,
+    reported: bool = false,
+}
+
+fn literal_binding_key(checker: Checker&, source: const u8[:], owner: i64,
+                       member: const Expression&) -> const u8[:], bool, bool {
+    let expressions = checker.expressions;
+    let token = object_literal_member_key(expressions, member);
+    if token.kind != TokenKind.End { return object_member_name(source, token), false, true; }
+    let key, named, _ = const_literal_source(checker, source, expressions, owner, member.alternate);
+    let value .= expressions[key];
+    if value.kind == ExpressionKind.Template && value.left < 0 && value.right < 0 {
+        let literal = presence_key(value);
+        return object_member_name(source, literal), false, true;
+    }
+    if value.kind == ExpressionKind.Leaf && (value.token.kind == TokenKind.String || value.token.kind == TokenKind.Number) {
+        return object_member_name(source, value.token), false, true;
+    }
+    if value.kind == ExpressionKind.Unary && (spells(source, value.token, "+") || spells(source, value.token, "-")) {
+        let number .= expressions[ungroup(expressions, value.left)];
+        if number.kind == ExpressionKind.Leaf && number.token.kind == TokenKind.Number {
+            let text = object_member_name(source, number.token);
+            if spells(source, value.token, "+") || text == "0" { return text, false, true; }
+            if value.token.end == number.token.start {
+                return source[value.token.start..number.token.start + text.len], false, true;
+            }
+        }
+    }
+    if value.kind == ExpressionKind.Property && contains_sorted_name(WELL_KNOWN_SYMBOLS, source[value.token.start..value.token.end]) &&
+       standard_static_receiver(checker, source, checker.declarations, expressions, owner, value.left, "Symbol") {
+        return source[value.token.start..value.token.end], true, true;
+    }
+    if named && symbol_factory(checker, source, owner, key) {
+        let ref = expressions[ungroup(expressions, member.alternate)].token;
+        return source[ref.start..ref.end], true, true;
+    }
+    if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier {
+        let name = source[value.token.start..value.token.end];
+        let item = get(checker.symbols, name);
+        if item != null && local_reference(checker, key) < 0 {
+            let declaration .= checker.declarations[item];
+            if declaration.type_end == declaration.type_start + 1 && checker.type_members[declaration.type_start].unique_symbol {
+                return name, true, true;
+            }
+        }
+    }
+    return "", false, false;
+}
+
+fn duplicate_literal_name(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+    let member .= checker.expressions[index];
+    var token = member.token;
+    if member.alternate >= 0 {
+        let key .= checker.expressions[ungroup(checker.expressions, member.alternate)];
+        let close = scan(source, key.token.end);
+        if spells(source, close, "]") { token.end = close.end; }
+    }
+    seek_diagnostic(checker, source, token.start);
+    report_name_error(checker.diagnostics, path, checker.position, source[token.start..token.end], 2300);
+    checker.failed = true;
+}
+
+fn check_literal_names(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, first: i64) {
+    let expressions = checker.expressions;
+    if first < 0 || expressions[first].right < 0 { return; }
+    var names = HashTable<const u8[:], LiteralBinding> {};
+    var symbols = HashTable<const u8[:], LiteralBinding> {};
+    var next = first;
+    while next >= 0 {
+        let index = next;
+        let member .= expressions[index];
+        next = member.right;
+        if member.left < 0 || spells(source, member.token, "...") { continue; }
+        let name, symbol, bound = literal_binding_key(checker, source, owner, member);
+        if !bound { continue; }
+        let group: LiteralBinding& = if symbol { get_or_insert(symbols, name, LiteralBinding { first: index }) }
+                                     else { get_or_insert(names, name, LiteralBinding { first: index }) };
+        let value .= expressions[member.left];
+        var kind = LITERAL_DATA;
+        if value.kind == ExpressionKind.ObjectMethod {
+            let accessor = checker.local_classes[value.alternate].accessor;
+            kind = if accessor == 'g' { LITERAL_GET } else if accessor == 's' { LITERAL_SET } else { LITERAL_METHOD };
+        }
+        let prior = group.kinds;
+        group.kinds |= kind;
+        if prior == 0 { continue; }
+        if !group.conflict {
+            var code = 0;
+            let accessors = LITERAL_GET | LITERAL_SET;
+            if prior == LITERAL_DATA && kind == LITERAL_DATA { code = 1117; }
+            else if (prior & kind & accessors) != 0 { code = 1118; }
+            else if (prior & kind) == 0 && ((prior & accessors) == 0 || (kind & accessors) == 0) { code = 1119; }
+            if code != 0 { grammar_error_at(checker, source, path, member.token.start, code); }
+            if code == 1118 || (group.kinds & LITERAL_METHOD) != 0 {
+                // Methods with a late-bound key conflict at the later declaration.
+                let late_method = prior == LITERAL_METHOD && kind == LITERAL_METHOD &&
+                                   object_literal_member_key(expressions, member).kind == TokenKind.End;
+                if !group.reported && !late_method {
+                    duplicate_literal_name(checker, source, path, group.first);
+                    if group.second >= 0 { duplicate_literal_name(checker, source, path, group.second); }
+                }
+                duplicate_literal_name(checker, source, path, index);
+                group.reported = true;
+            }
+            if code == 1119 { group.conflict = true; }
+        }
+        group.second = index;
+    }
+}
+
 recursive fn spread_field_presence(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                    expressions: const Expression[:], owner: i64, operand: i64, name: const u8[:]) -> SpreadField {
     let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, operand);

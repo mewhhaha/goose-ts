@@ -837,6 +837,37 @@ interface Keys { [Symbol.extra]: string; }
 Symbol.extra;
 Symbol.bad;
 """),
+    "repeated_computed_declarations": strict_project("""\
+interface Repeated {
+    [Symbol.iterator]: number;
+    [Symbol.iterator]?: string;
+}
+interface Overloads {
+    [Symbol.iterator](n: number): string;
+    [Symbol.iterator](s: string): number;
+}
+class Methods {
+    [Symbol.toPrimitive]() {}
+    [Symbol.toPrimitive]() {}
+}
+class Fields { ["id"]: string; ["id"]: string; }
+"""),
+    "missing_literal_method_body": strict_project("""\
+const obj = { method(x = 1), method(x = 2) {} };
+"""),
+    "repeated_object_literal_keys": strict_project("""\
+const tag = "title";
+const key = Symbol();
+const numeric = { 1: true, [+1]: false, "1": 3 };
+const strings = { value: 1, [`value`]: 2 };
+const repeated = { title: 0, [tag]: 1, [key]: 2, [key]: 3 };
+const symbols = { [Symbol.iterator]: 0, iterator: 1, [Symbol.iterator]: 2 };
+const dynamicKeys = { [Symbol()]: 1, [Symbol()]: 2 };
+const methods = { read() {}, read() {} };
+const pair = { get count() { return 0; }, set count(v: number) {} };
+const conflict = { get size() { return 1; }, get size() { return 2; } };
+const mixed = { value: 1, get value() { return 2; } };
+"""),
     "unique_symbol_declarations": strict_project("""\
 declare const invalid: unique number;
 declare const ok: unique symbol;
