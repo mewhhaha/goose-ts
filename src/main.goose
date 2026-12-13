@@ -46472,6 +46472,15 @@ fn publish_local_export_shapes(program: Program&, checker: Checker&, file_id: i6
     publish_delegated_return(program, checker, file_id, source, member);
 }
 
+fn default_export_identifier(source: const u8[:], expressions: const Expression[:], declaration: const Declaration&) -> i64 {
+    if declaration.initializer < 0 || declaration.function_declaration || declaration.class_declaration { return -1; }
+    let node .= expressions[declaration.initializer];
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier ||
+       spells(source, node.token, "null") || spells(source, node.token, "true") || spells(source, node.token, "false") ||
+       spells(source, node.token, "this") { return -1; }
+    return node.token.start;
+}
+
 fn type_only_export_assignment(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                declaration: Declaration) -> bool {
     let index = declaration.initializer;
@@ -56905,6 +56914,9 @@ fn bind_type_declaration(checker: Checker&, source: const u8[:], name: const u8[
     if previous == index { return false; }
     let earlier = checker.declarations[previous];
     let declaration = checker.declarations[index];
+    if earlier.default_export && declaration.default_export && earlier.class_declaration && declaration.class_declaration {
+        return false;
+    }
     if declaration.interface_type && earlier.class_declaration { return true; }
     if declaration.interface_type && earlier.interface_type && declaration.member_start >= 0 &&
        declaration.member_start == earlier.member_start { return false; }
@@ -58072,7 +58084,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var has_runtime_import = false;
     var default_exports = 0;
     var default_interface = false;
-    var default_expression = false;
+    var default_expression = -1;
+    var default_classes = 0;
+    var default_functions = 0;
+    var default_alias = -1;
     checker.arrow_return_types.resize(expressions.len, ArrowReturnType {});
     checker.alias_states.resize(declarations.len, AliasState {});
     var has_module_assignment = false;
@@ -58118,10 +58133,17 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             continue;
         }
         if declaration.default_export && !declaration.overload_signature {
-            if declaration.interface_type { default_interface = true; }
+            if declaration.interface_type { default_interface = default_interface || default_exports == 0; }
             else {
                 default_exports += 1;
-                if !declaration.class_declaration && !declaration.function_declaration { default_expression = true; }
+                if declaration.class_declaration { default_classes += 1; }
+                else if declaration.function_declaration { default_functions += 1; }
+                else {
+                    if default_exports == 1 && default_export_identifier(source, expressions, declaration) >= 0 {
+                        default_alias = index;
+                    }
+                    default_expression = index;
+                }
             }
         }
         if declaration.exported { is_module = true; }
@@ -58173,6 +58195,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if previous != null {
                 let previous_index: i64 = previous;
                 let earlier .= declarations[previous_index];
+                // Conflicting defaults share the exported name. Keep the local
+                // overload chain for checking signatures against their body.
+                if earlier.default_export && declaration.default_export && !earlier.overload_signature &&
+                   !declaration.overload_signature { continue; }
                 if module_variable_declaration(source, declaration) && module_variable_declaration(source, earlier) {
                     bind_repeated_module_variable(checker, source, previous_index, index, variable_groups, repeated_variables);
                     continue;
@@ -59092,11 +59118,25 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 }
             }
         }
-        if declaration.default_export && !declaration.overload_signature &&
-           ((default_exports > 1 && !declaration.interface_type) || (default_expression && default_interface)) {
-            seek_diagnostic(checker, source, if declaration.interface_type { declaration.name.start } else { declaration.statement_start });
-            report_duplicate_default_export(checker.diagnostics, input_path, checker.position);
-            checker.failed = true;
+        if declaration.default_export && (default_exports > 1 || (default_expression >= 0 && default_interface)) {
+            let named = declaration.class_declaration || declaration.function_declaration || declaration.interface_type;
+            let at = if named && !declaration.anonymous { declaration.name.start } else { declaration.statement_start };
+            let alias_class = default_alias >= 0 && default_classes > 0;
+            let shared = default_functions > 0 && default_expression < 0;
+            if !declaration.interface_type && !declaration.overload_signature &&
+               (shared || (alias_class && (index == default_alias || declaration.class_declaration))) {
+                export_error(checker, source, input_path, at, "default", 2323);
+            }
+            if shared && !declaration.interface_type {
+                let code = if default_classes == 0 { 2393 } else if declaration.class_declaration { 2813 } else { 2814 };
+                export_error(checker, source, input_path, at, "default", code);
+            } else if (!declaration.interface_type || (default_interface && index < default_expression)) &&
+                      (!alias_class || default_exports > 2) {
+                let alias = default_export_identifier(source, expressions, declaration);
+                seek_diagnostic(checker, source, if alias >= 0 { alias } else { at });
+                report_duplicate_default_export(checker.diagnostics, input_path, checker.position);
+                checker.failed = true;
+            }
         }
         if declaration.default_export && type_only_export_assignment(checker, source, expressions, declaration) { continue; }
         if declaration.namespace_global_export {

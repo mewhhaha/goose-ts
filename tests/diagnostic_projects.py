@@ -13,6 +13,27 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "default_export_conflict_locations": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"module":"commonjs","target":"es2015"},"include":["*.ts"]}',
+            "classes.ts": "export default class C {}\nexport default class C {}\n",
+            "mixed.ts": "export default function f() {}\nexport default class Other {}\n",
+            "bodies.ts": "export default function f() {}\nexport default function g() {}\n",
+            "alias.ts": "export default class C {}\ntype Shape = {};\nexport default Shape;\n",
+            "literal.ts": "export default { x: 1 };\nexport default function f() {}\n",
+            "valid.ts": "export default interface Shape {}\nexport default class C {}\n",
+            "overloads.ts": """\
+export default function f(x: number): number;
+export default function f(x: string): string;
+export default function f(x: number | string) { return x; }
+declare class Other {}
+export default Other;
+export default interface Shape {}
+""",
+        },
+    ),
     "regexp_flags_and_escape_diagnostics": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
