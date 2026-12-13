@@ -3253,13 +3253,35 @@ fn typed_array_constructor(checker: Checker&, source: const u8[:], expressions: 
     return TYPE_UNKNOWN;
 }
 
+struct TypedArraySource {
+    name: Span = Span { start: 0, end: 0 },
+    buffer: Span = Span { start: 0, end: 0 },
+    allocated: bool = false,
+}
+
 fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                        owner: i64, receiver: i64) -> u8 {
+                        owner: i64, receiver: i64, result: TypedArraySource? = null) -> u8 {
     var index = ungroup(expressions, receiver);
     loop {
         let value .= expressions[index];
         let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
-        if first < last { return typed_array_annotation(checker, source, Span { start: first, end: last }); }
+        if first < last {
+            let element = typed_array_annotation(checker, source, Span { start: first, end: last });
+            if result && element != TYPE_UNKNOWN {
+                let span = contextual_type_span(checker, source, first, last);
+                let head .= checker.type_members[span.start];
+                if head.end == span.end && typed_array_element(source[head.token.start..head.token.end]) == element &&
+                   (result.allocated || head.arguments == 0 || (span.end == span.start + 2 &&
+                    checker.type_members[span.start + 1].kind == TypeSyntaxKind.Name)) {
+                    result.name = Span { start: head.token.start, end: head.token.end };
+                    if !result.allocated && head.arguments == 1 {
+                        let token = checker.type_members[span.start + 1].token;
+                        result.buffer = Span { start: token.start, end: token.end };
+                    }
+                }
+            }
+            return element;
+        }
         if value.kind == ExpressionKind.NonNullAssertion || value.kind == ExpressionKind.Satisfies {
             index = ungroup(expressions, value.left);
             continue;
@@ -3291,13 +3313,23 @@ fn typed_array_receiver(checker: Checker&, source: const u8[:], expressions: con
         if value.kind != ExpressionKind.Call { return TYPE_UNKNOWN; }
         let target = ungroup(expressions, value.left);
         let callee .= expressions[target];
-        if value.construct { return typed_array_constructor(checker, source, expressions, owner, target); }
-        if callee.kind != ExpressionKind.Property { return TYPE_UNKNOWN; }
+        if !value.construct && callee.kind != ExpressionKind.Property { return TYPE_UNKNOWN; }
         let method = source[callee.token.start..callee.token.end];
-        if method == "from" || method == "of" { return typed_array_constructor(checker, source, expressions, owner, callee.left); }
+        if value.construct || method == "from" || method == "of" {
+            let constructor = if value.construct { target } else { ungroup(expressions, callee.left) };
+            let element = typed_array_constructor(checker, source, expressions, owner, constructor);
+            if result && element != TYPE_UNKNOWN {
+                let token = expressions[constructor].token;
+                result.name = Span { start: token.start, end: token.end };
+                result.allocated = true;
+            }
+            return element;
+        }
         let copying = (checker.libraries & LIB_ARRAY_COPY) != 0 && (method == "toSorted" || method == "toReversed" || method == "with");
         if !copying && method != "subarray" && method != "slice" && method != "map" && method != "filter" &&
            method != "reverse" && method != "sort" && method != "copyWithin" && method != "fill" { return TYPE_UNKNOWN; }
+        // A subarray still views the original buffer. Copies get a fresh ArrayBuffer.
+        if result && (copying || method == "slice" || method == "map" || method == "filter") { result.allocated = true; }
         index = ungroup(expressions, callee.left);
     }
 }

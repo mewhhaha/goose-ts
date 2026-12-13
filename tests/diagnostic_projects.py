@@ -13,6 +13,15 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "typed_array_buffer_and_missing_array_members": strict_project("""\
+declare const input: Uint8Array;
+declare function accept(values: number[]): void;
+accept(input);
+const view: readonly number[] = input.subarray(1);
+const copy: number[] = input.map(value => value + 1);
+const other: number[] = Int16Array.of(1, 2);
+const valid: number[] = Array.from(input);
+"""),
     "array_method_arguments_and_results": strict_project("""\
 const values: number[] = [1, 2];
 values.splice(0, 1, "x");

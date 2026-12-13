@@ -1620,6 +1620,53 @@ fn array_call_assignment(checker: Checker&, source: const u8[:], owner: i64, ind
     return result;
 }
 
+fn append_typed_array_type(checker: Checker&, source: const u8[:], display: Diagnostics&, view: TypedArraySource) {
+    display.text.append(source[view.name.start..view.name.end]);
+    display.text.push('<');
+    if view.buffer.start < view.buffer.end {
+        display.text.append(source[view.buffer.start..view.buffer.end]);
+    } else if view.allocated || (checker.libraries & LIB_SHARED_MEMORY) == 0 {
+        display.text.append("ArrayBuffer");
+    } else {
+        display.text.append("ArrayBufferLike");
+    }
+    display.text.push('>');
+}
+
+fn check_typed_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                target: AssignmentArray, index: i64, offset: i64) -> bool {
+    var view = TypedArraySource {};
+    if typed_array_receiver(checker, source, checker.expressions, owner, index, view) == TYPE_UNKNOWN ||
+       view.name.start == view.name.end { return false; }
+    var supplied = Diagnostics {};
+    var expected = Diagnostics {};
+    append_typed_array_type(checker, source, supplied, view);
+    append_assignment_array(checker, source, expected, target);
+    // In addition to the readonly members, typed arrays lack five mutating methods.
+    let names = if target.frozen { "concat [Symbol.unscopables] flatMap flat toSpliced" }
+                else { "pop push concat shift splice unshift [Symbol.unscopables] flatMap flat toSpliced" };
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var start = 0;
+    for end in names.len + 1 {
+        if end < names.len && names[end] != ' ' { continue; }
+        let name = names[start..end];
+        if (name != "[Symbol.unscopables]" || (checker.libraries & LIB_SYMBOL) != 0) &&
+           ((name != "flat" && name != "flatMap") || (checker.libraries & LIB_ARRAY_FLAT) != 0) &&
+           (name != "toSpliced" || (checker.libraries & LIB_ARRAY_COPY) != 0) {
+            if count < missing.len { missing[count] = Span { start: start, end: end }; }
+            count += 1;
+        }
+        start = end + 1;
+    }
+    let shown = if count > missing.len { 4 } else { count };
+    seek_diagnostic(checker, source, offset);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, expected.text,
+                                       names, missing[..shown], count - shown);
+    checker.failed = true;
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
@@ -1633,6 +1680,7 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     if actual == TYPE_UNKNOWN {
         let index = ungroup(checker.expressions, value);
         let node .= checker.expressions[index];
+        if target.array && check_typed_array_assignment(checker, source, path, owner, target, index, offset) { return true; }
         // Inline arrays get element checks or a single scalar-target diagnostic.
         if node.kind == ExpressionKind.Leaf || node.kind == ExpressionKind.TypeAssertion {
             let start, end, initializer = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
