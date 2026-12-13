@@ -29728,21 +29728,27 @@ fn switch_covers_declared_field(checker: Checker&, source: const u8[:], base: Sp
         }
         return true;
     }
-    if member.field < 0 { return false; }
-    let field .= checker.all_declarations[member.field];
-    if field.initializer < 0 || field.type_start != field.type_end || field.function_declaration { return false; }
-    let file = declaration_source_index(checker, member.field);
-    if file < 0 { return false; }
+    let file, token = declared_field_literal(checker, member.field);
+    return file >= 0 && switch_covers_literal(source, cases, declared_type_source(checker, file), token, nullish);
+}
+
+fn declared_field_literal(checker: Checker&, origin: i64) -> i64, Token {
+    let empty = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    if origin < 0 { return -1, empty; }
+    let field .= checker.all_declarations[origin];
+    if field.initializer < 0 || field.type_start != field.type_end || field.function_declaration { return -1, empty; }
+    let file = declaration_source_index(checker, origin);
+    if file < 0 { return -1, empty; }
     let text = declared_type_source(checker, file);
     let span = checker.parsed_files[file].expressions;
     let expressions = checker.all_expressions[span.start..span.end];
     let value .= expressions[ungroup(expressions, field.initializer)];
     let _, readonly = member_modifiers(text, field.statement_start, field.name.start);
-    if !readonly && value.kind != ExpressionKind.ConstAssertion { return false; }
+    if !readonly && value.kind != ExpressionKind.ConstAssertion { return -1, empty; }
     let literal = if value.kind == ExpressionKind.ConstAssertion { expressions[ungroup(expressions, value.left)] } else { value };
     let constant = literal.kind == ExpressionKind.Leaf || (literal.kind == ExpressionKind.Template && literal.right < 0);
-    return constant && plain_discriminant_literal(text, literal.token) &&
-           switch_covers_literal(source, cases, text, literal.token, nullish);
+    if !constant || !plain_discriminant_literal(text, literal.token) { return -1, empty; }
+    return file, literal.token;
 }
 
 recursive fn switch_covers_property(checker: Checker&, source: const u8[:], annotation: Span,
@@ -30119,6 +30125,8 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
     var fallthrough = false;
     var returns = false;
     let optional_receiver = optional_chain_receiver(expressions, statement.expression);
+    let subject = expressions[ungroup(expressions, statement.expression)];
+    let switch_true = subject.kind == ExpressionKind.Leaf && spells(source, subject.token, "true");
     var clause = statement.child;
     while clause >= 0 {
         let branch .= checker.statements[clause];
@@ -30129,6 +30137,7 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
             save_expression_flow(checker, source, function, expressions, branch.expression);
             let expression = ungroup(expressions, branch.expression);
             let test = expressions[expression];
+            if switch_true { narrow_condition(checker, source, function, expressions, expression, true); }
             if optional_receiver >= 0 && nonundefined_comparison(checker, source, function, expressions, expression, true) {
                 narrow_reference(checker, source, function, expressions, optional_receiver, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
             }

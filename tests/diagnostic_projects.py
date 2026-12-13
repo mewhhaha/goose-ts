@@ -13,6 +13,23 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "named_union_property_guards": strict_project("""\
+class One { readonly kind = "one"; value = 1; label = "One"; }
+interface Two { kind: "two"; count: number; label: string; }
+function inspect(x: One | Two) {
+    x.value;
+    x.labl;
+    if ("value" in x) { x.value; x.count; }
+    else { x.count; x.value; }
+    return x.kind === "one" ? x.count : x.value;
+}
+function classify(x: One | Two) {
+    switch (x.kind) {
+        case "one": return x.count;
+        case "two": return x.value;
+    }
+}
+"""),
     "class_union_switch_discriminants": strict_project("""\
 class One { readonly kind = "one"; value = 1; }
 class Two { constructor(readonly kind: "two") {} }

@@ -77,13 +77,98 @@ fn check_literal_member(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+fn direct_object_union(checker: Checker&, source: const u8[:], annotation: Span) -> bool {
+    if annotation.start + 1 >= annotation.end { return false; }
+    for index in annotation.start..annotation.end {
+        let part .= checker.type_members[index];
+        if part.end != index + 1 || part.kind != TypeSyntaxKind.Name || part.token.kind != TokenKind.Identifier ||
+           part.keyof || part.intersection || primitive_type(source, part.token) != TYPE_UNKNOWN { return false; }
+        let resolved = contextual_type_span(checker, source, index, index + 1);
+        if resolved.start >= resolved.end || checker.type_members[resolved.start].end != resolved.end { return false; }
+    }
+    return true;
+}
+
+// A string index signature accepts any spelling and places no constraint
+// on a suggestion supplied by another constituent.
+fn named_union_property(checker: Checker&, source: const u8[:], span: Span, name: const u8[:]) -> PropertyPresence, const u8[:], bool {
+    let origin, _ = class_annotation_origin(checker, source, span.start, span.end);
+    if origin >= 0 && checker.all_declarations[origin].class_declaration {
+        if checker.all_declarations[origin].generic_count != 0 { return PropertyPresence.Unknown, "", false; }
+        collect_class_members(checker, origin);
+        var distance = (name.len * 2 / 5 + 1) * 10;
+        var closest = -1;
+        for index in checker.class_members_range.start..checker.class_members_range.end {
+            let member .= checker.class_members[index];
+            if member.static_member { continue; }
+            if member.name == name { return PropertyPresence.Present, "", false; }
+            let score = property_spelling_distance(name, member.name, distance);
+            if score < distance && member.visibility == 0 { distance = score; closest = index; }
+        }
+        if !checker.class_members_complete { return PropertyPresence.Unknown, "", false; }
+        if checker.has_class_indexes {
+            let _, covered = class_index_type(checker, source, origin, false, TYPE_STRING, name);
+            if covered { return PropertyPresence.Present, "", true; }
+        }
+        return PropertyPresence.Missing, if closest < 0 { "" } else { checker.class_members[closest].name }, false;
+    }
+    let presence, _ = object_property_presence(checker, source, checker.declarations, span, name, 12);
+    if presence != PropertyPresence.Missing { return presence, "", false; }
+    let first, last = object_member_span(checker, source, checker.declarations, span.start, span.end);
+    let closest = field_suggestion(checker, source, Span { start: first, end: last }, name);
+    return presence, if closest < 0 { "" } else { object_member_name(source, checker.type_members[closest].token) }, false;
+}
+
+fn named_variant_presence(checker: Checker&, source: const u8[:], owner: i64, span: Span,
+                          filter: DiscriminantFilter) -> PropertyPresence {
+    if filter.previous_guard >= 0 || filter.previous_conjunction >= 0 { return PropertyPresence.Unknown; }
+    let key = object_member_name(source, filter.key);
+    let receiver = DeclaredType { file: checker.file_id, syntax: span, owner: checker.declaration_base + owner };
+    let member = declared_member(checker, receiver, key, -1, 12);
+    if filter.property_presence {
+        if member.optional { return PropertyPresence.Present; }
+        if !member.present {
+            let known, _, _ = named_union_property(checker, source, span, key);
+            if known != PropertyPresence.Missing { return PropertyPresence.Unknown; }
+        }
+        return if member.present != filter.exclude { PropertyPresence.Present } else { PropertyPresence.Missing };
+    }
+    if !member.present || member.optional || filter.literal.kind == TokenKind.End { return PropertyPresence.Unknown; }
+    var file, literal = declared_field_literal(checker, member.field);
+    if member.annotation.file >= 0 {
+        let view = resolve_declared_type(checker, member.annotation);
+        if view.file < 0 || view.nominal || view.syntax.start + 1 != view.syntax.end { return PropertyPresence.Unknown; }
+        let part = declared_type_members(checker, view.file)[view.syntax.start];
+        if part.kind != TypeSyntaxKind.Name || !plain_discriminant_literal(declared_type_source(checker, view.file), part.token) {
+            return PropertyPresence.Unknown;
+        }
+        file = view.file;
+        literal = part.token;
+    }
+    if file < 0 { return PropertyPresence.Unknown; }
+    let text = declared_type_source(checker, file);
+    var selected = flow_discriminant_accepts_literal(checker, source, filter, text, literal);
+    var previous = filter.previous_exclusion;
+    while !selected && previous >= 0 {
+        let excluded = checker.flow_discriminants[previous];
+        selected = flow_discriminant_accepts_literal(checker, source, excluded, text, literal);
+        previous = excluded.previous_exclusion;
+    }
+    return if selected != filter.exclude { PropertyPresence.Present } else { PropertyPresence.Missing };
+}
+
 // For a union, identify the first constituent without the member. Leave
 // unresolved or augmented declarations to their own member lookup.
 fn check_structural_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            receiver: i64, annotation: Span, token: Token) -> bool {
     let name = source[token.start..token.end];
-    if object_prototype_property(name) || !unrefined_object_receiver(checker, source, checker.declarations,
-                                                                    checker.expressions, owner, receiver) { return false; }
+    if object_prototype_property(name) { return false; }
+    var filter_index = -1;
+    if !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) {
+        if !direct_object_union(checker, source, annotation) { return false; }
+        filter_index = object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, receiver);
+        if filter_index < 0 { return false; }
+    }
     let nodes = checker.type_members;
     var display = Diagnostics {};
     var missing = Span { start: 0, end: 0 };
@@ -92,11 +177,19 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
     var count = 0;
     var present = false;
     var composite = false;
+    var named = false;
+    var proposed = false;
+    var common: u8[>..<] = [];
     var at = annotation.start;
     while at < annotation.end {
         let part .= nodes[at];
         if part.intersection || part.keyof || part.end <= at || part.end > annotation.end { return false; }
         let span = Span { start: at, end: part.end };
+        if filter_index >= 0 {
+            let variant = named_variant_presence(checker, source, owner, span, checker.flow_discriminants[filter_index]);
+            if variant == PropertyPresence.Unknown { return false; }
+            if variant == PropertyPresence.Missing { at = part.end; continue; }
+        }
         let type_name = source[part.token.start..part.token.end];
         if part.end == at + 1 && (type_name == "null" || type_name == "undefined") { at = part.end; continue; }
         var candidates = "";
@@ -121,10 +214,26 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
             absent = candidates.len == 0;
         } else if part.kind == TypeSyntaxKind.Generic || part.kind == TypeSyntaxKind.Name {
             candidates = standard_member_names(type_name);
-            if candidates.len == 0 || !unshadowed_standard_type(checker, source, part.token) ||
-               global_binding(checker, type_name).has_type { return false; }
+            if candidates.len == 0 && part.kind == TypeSyntaxKind.Name && part.token.kind == TokenKind.Identifier &&
+               (filter_index >= 0 || count > 0 || part.end < annotation.end) {
+                if !named {
+                    let root = ungroup(checker.expressions, receiver);
+                    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+                    if slot < 0 || is_module_flow_slot(checker, slot) || !direct_object_union(checker, source, annotation) { return false; }
+                    named = true;
+                }
+                let presence, replacement, indexed = named_union_property(checker, source, span, name);
+                if presence == PropertyPresence.Unknown { return false; }
+                absent = presence == PropertyPresence.Missing;
+                if !indexed {
+                    if !proposed { common.append(replacement); proposed = true; }
+                    else if common[..] != replacement { common.resize(0); }
+                }
+            } else if candidates.len == 0 || !unshadowed_standard_type(checker, source, part.token) ||
+                      global_binding(checker, type_name).has_type { return false; }
             composite = true;
         } else { return false; }
+        if candidates.len > 0 || part.kind != TypeSyntaxKind.Name { common.resize(0); }
         if candidates.len > 0 { absent = !contains_sorted_name(candidates, name); }
         if !absent {
             if part.end == annotation.end && count == 0 { return false; }
@@ -144,12 +253,15 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
         count += 1;
         at = part.end;
     }
-    if !composite || missing.end == 0 { return false; }
+    if !composite || missing.end == 0 || (named && filter_index < 0 && count < 2) { return false; }
+    // A presence test on an optional member can leave several variants.
+    // A subsequent instanceof or predicate can still select among them.
+    if filter_index >= 0 && count > 1 && present { return false; }
     // A member path may have its own guard independently of the root binding.
     if present && checker.expressions[ungroup(checker.expressions, receiver)].kind != ExpressionKind.Leaf { return false; }
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
-                            if count > 1 { "" } else if closest >= 0 { object_member_name(source, nodes[closest].token) }
+                            if named || count > 1 { common[..] } else if closest >= 0 { object_member_name(source, nodes[closest].token) }
                             else { suggestion });
     if count > 1 {
         checker.diagnostics.text.append("  Property '");
