@@ -18322,6 +18322,27 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
     return -1;
 }
 
+fn nonconstructable_builtin(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            owner: i64, index: i64) -> bool {
+    let callee .= expressions[index];
+    let name = source[callee.token.start..callee.token.end];
+    if callee.kind == ExpressionKind.Leaf {
+        let parameter, _ = primitive_conversion_signature(name);
+        if parameter == TYPE_UNKNOWN && name != "Symbol" && name != "parseInt" && name != "parseFloat" &&
+           name != "isFinite" && name != "isNaN" { return false; }
+        return standard_static_receiver(checker, source, checker.declarations, expressions, owner, index, name);
+    }
+    if callee.kind != ExpressionKind.Property { return false; }
+    if name == "for" || name == "keyFor" {
+        return standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Symbol");
+    }
+    if name == "min" || name == "max" || name == "round" || name == "floor" || name == "ceil" ||
+       name == "random" || name == "pow" || name == "abs" || name == "sqrt" || name == "trunc" {
+        return standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Math");
+    }
+    return false;
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -19721,6 +19742,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         while checker.inference_arguments.len > inference_start { checker.inference_arguments.pop(); }
     }
     if receiver >= 0 { checker.call_pipeline_depth -= 1; }
+    if call.construct && nonconstructable_builtin(checker, source, expressions, owner, callee_index) {
+        construct_arrow = true;
+        nonvoid_construction = true;
+    }
     if construct_arrow {
         if report && (checker.no_implicit_any || nonvoid_construction) {
             seek_diagnostic(checker, source, call.token.start);
@@ -37159,6 +37184,10 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         var message = Diagnostics {};
         for issue in parser.recovered {
             advance_position(position, source, issue.start);
+            if issue.grammar_code != 0 {
+                report_grammar_issue(message, path, position, source, GrammarIssue { code: issue.grammar_code, start: issue.start });
+                continue;
+            }
             append_diagnostic_position(message, path, position);
             message.text.append(issue.message);
             if issue.reserved_end >= 0 {
@@ -54454,7 +54483,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.exported && !declaration.function_declaration && !declaration.default_export {
             check_declared_export(checker, source, input_path, declaration.name);
         }
-        if checker.alias_states[index].circular {
+        if checker.alias_states[index].circular && !keyword_type(source, declaration.name) {
             let name = declaration.name;
             seek_diagnostic(checker, source, name.start);
             report_circular_alias(checker.diagnostics, input_path, checker.position, source[name.start..name.end]);

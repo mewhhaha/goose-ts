@@ -421,6 +421,7 @@ struct GrammarIssue {
 struct ParseIssue {
     start: i64,
     message: const u8[:],
+    grammar_code: i64 = 0,
     octal: const u8[:] = "",
     escape: i64 = -1,
     reserved_end: i64 = -1,
@@ -1030,6 +1031,10 @@ fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instant
     let opening = parser.current;
     let line_breaks = parser.consumed_line_breaks;
     let start = parser.type_members.len;
+    let grammar = parser.grammar.len;
+    let recovered = parser.recovered.len;
+    let error_start = parser.error_start;
+    let error_message = parser.error_message;
     advance(parser, source);
     var count = 0;
     loop {
@@ -1054,8 +1059,14 @@ fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instant
             break;
         }
     }
+    // A failed lookahead may have parsed part of a generic function type
+    // inside a comparison or shift. Discard its diagnostics with its nodes.
     parser.current = opening;
     parser.consumed_line_breaks = line_breaks;
+    parser.error_start = error_start;
+    parser.error_message = error_message;
+    while parser.grammar.len > grammar { parser.grammar.pop(); }
+    while parser.recovered.len > recovered { parser.recovered.pop(); }
     while parser.type_members.len > start { parser.type_members.pop(); }
     return 0;
 }
@@ -2192,6 +2203,30 @@ fn keyword_type(source: const u8[:], token: Token) -> bool {
            spells(source, token, "true") || spells(source, token, "false");
 }
 
+fn check_type_declaration_name(parser: Parser&, source: const u8[:], name: Token, code: i64) {
+    if !keyword_type(source, name) { return; }
+    // These reserved words also start expressions. A following brace starts
+    // a new statement in recovery, except when it is the operand of void.
+    let unary = spells(source, name, "void");
+    let reserved = unary || spells(source, name, "true") || spells(source, name, "false") ||
+                   spells(source, name, "null") || spells(source, name, "this");
+    if reserved && code == 2368 {
+        parser.recovered.push(ParseIssue { start: name.start, message: "TS1139: Type parameter declaration expected." });
+        return;
+    }
+    if reserved {
+        let error = if code == 2414 { 1005 } else if code == 2431 { 1359 } else { 2427 };
+        parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: if code == 2457 { code } else { error } });
+        if unary && code == 2457 && spells(source, parser.current, "=") {
+            recover_syntax(parser, "TS1109: Expression expected.");
+        } else if !unary && !parser.current.line_break && spells(source, parser.current, "{") {
+            recover_syntax(parser, "TS1005: ';' expected.");
+        }
+        return;
+    }
+    parser.grammar.push(GrammarIssue { start: name.start, code: code });
+}
+
 // A keyword ends the type. The following angle brackets start a misplaced
 // assertion, with a different missing delimiter in each enclosing list.
 recursive fn recover_keyword_arguments(parser: Parser&, source: const u8[:], context: TypeContext) -> bool {
@@ -3195,6 +3230,7 @@ fn parse_ambient_type(parser: Parser&, source: const u8[:]) -> bool {
     advance(parser, source);
     let name = advance(parser, source);
     if name.kind != TokenKind.Identifier { return false; }
+    check_type_declaration_name(parser, source, name, if alias { 2457 } else { 2427 });
     let index = parser.type_members.len;
     parser.type_members.push(TypeSyntax {
         kind: if alias { TypeSyntaxKind.AmbientAlias } else { TypeSyntaxKind.AmbientInterface }, token: name,
@@ -3510,6 +3546,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         if name.kind == TokenKind.Identifier && !name.line_break && (generic || spells(source, next, "=")) {
             advance(parser, source);
             advance(parser, source);
+            check_type_declaration_name(parser, source, name, 2457);
             let generic_start = parser.type_members.len;
             if generic && (parse_type_parameters(parser, source) < 0 || !spells(source, parser.current, "=")) { return -1; }
             advance(parser, source);
@@ -3527,6 +3564,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         if name.kind == TokenKind.Identifier && !name.line_break {
             advance(parser, source);
             advance(parser, source);
+            check_type_declaration_name(parser, source, name, 2427);
             let generic_start = parser.type_members.len;
             if spells(source, parser.current, "<") && parse_type_parameters(parser, source) < 0 { return -1; }
             let start = parser.type_members.len;
@@ -4359,6 +4397,7 @@ fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed:
             name = advance(parser, source);
         }
         if name.kind != TokenKind.Identifier { return -1; }
+        check_type_declaration_name(parser, source, name, 2368);
         let index = parser.type_members.len;
         var prior = first;
         while prior < index {
@@ -4814,6 +4853,7 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
 recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Declaration&,
                          ambient_syntax: bool = false) -> bool {
     declaration.class_declaration = true;
+    if !declaration.anonymous { check_type_declaration_name(parser, source, declaration.name, 2414); }
     if !parse_declaration_type_parameters(parser, source, declaration) { return false; }
     declaration.type_start = parser.type_members.len;
     var extended = false;
@@ -5406,6 +5446,7 @@ recursive fn collect_binding_declarations(parser: Parser&, root: Declaration, in
 
 fn parse_enum(parser: Parser&, source: const u8[:], declaration: Declaration&) -> bool {
     if declaration.name.kind != TokenKind.Identifier || !spells(source, parser.current, "{") { return false; }
+    check_type_declaration_name(parser, source, declaration.name, 2431);
     advance(parser, source);
     declaration.enum_declaration = true;
     var tail = -1;
@@ -5865,6 +5906,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
         }
         declaration.interface_type = true;
         declaration.alias = true;
+        check_type_declaration_name(parser, source, declaration.name, 2427);
         if !parse_declaration_type_parameters(parser, source, declaration) { return declaration, false; }
         declaration.type_start = parser.type_members.len;
         let valid = parse_interface_body(parser, source);
@@ -6003,6 +6045,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:]) -> Declaration, bool 
         let valid = parse_function(parser, source, declaration);
         return declaration, valid;
     } else if declaration.alias {
+        check_type_declaration_name(parser, source, name, 2457);
         if !parse_declaration_type_parameters(parser, source, declaration) { return declaration, false; }
         declaration.type_start = parser.type_members.len;
         if !spells(source, parser.current, "=") { return declaration, false; }

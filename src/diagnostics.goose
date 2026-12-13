@@ -354,6 +354,16 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             if issue.first_name >= 0 { message.text.append("TS1005: 'symbol' expected.\n"); }
             else { message.text.append("TS1005: '{' expected.\n"); }
         },
+        2368, 2414, 2427, 2431, 2457 => {
+            if issue.code == 2368 { message.text.append("TS2368: Type parameter"); }
+            else if issue.code == 2414 { message.text.append("TS2414: Class"); }
+            else if issue.code == 2427 { message.text.append("TS2427: Interface"); }
+            else if issue.code == 2431 { message.text.append("TS2431: Enum"); }
+            else { message.text.append("TS2457: Type alias"); }
+            message.text.append(" name cannot be '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("'.\n");
+        },
         1009 => { message.text.append("TS1009: Trailing comma not allowed.\n"); },
         1035 => { message.text.append("TS1035: Only ambient modules can use quoted names.\n"); },
         1036 => { message.text.append("TS1036: Statements are not allowed in ambient contexts.\n"); },
@@ -508,7 +518,11 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2392 => { message.text.append("TS2392: Multiple constructor implementations are not allowed.\n"); },
         2393 => { message.text.append("TS2393: Duplicate function implementation.\n"); },
         1262 => { message.text.append("TS1262: Identifier expected. 'await' is a reserved word at the top-level of a module.\n"); },
-        1359 => { message.text.append("TS1359: Identifier expected. 'await' is a reserved word that cannot be used here.\n"); },
+        1359 => {
+            message.text.append("TS1359: Identifier expected. '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' is a reserved word that cannot be used here.\n");
+        },
         2524 => { message.text.append("TS2524: 'await' expressions cannot be used in a parameter initializer.\n"); },
         18010 => { message.text.append("TS18010: An accessibility modifier cannot be used with a private identifier.\n"); },
         18012 => { message.text.append("TS18012: '#constructor' is a reserved word.\n"); },

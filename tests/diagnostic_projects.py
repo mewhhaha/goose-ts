@@ -13,6 +13,35 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "keyword_declaration_recovery": strict_project("""\
+interface number {}
+interface void {}
+type void = string;
+"""),
+    "speculative_shift_type_parameters": strict_project("""\
+let number = 1;
+let value = 5 << number;
+let other = 3 << false;
+"""),
+    "predefined_type_names": strict_project("""\
+interface number {}
+type object = {};
+class boolean {}
+enum bigint { First }
+function f<unknown>() {}
+function inner() { class string {} interface symbol {} type never = any; }
+interface unique {}
+namespace any { export const value = 1; }
+"""),
+    "nonconstructable_builtins": strict_project("""\
+new Symbol();
+new BigInt("2");
+new Symbol.for("token");
+new parseInt("123");
+new Math.max(0, 1);
+new String("ok");
+function shadow(Symbol: new () => object) { return new Symbol(); }
+"""),
     "symbol_operator_types": strict_project("""\
 let key = Symbol.for("name");
 const first = Symbol();
