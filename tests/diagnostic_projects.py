@@ -5043,6 +5043,18 @@ const bad: string = choose(second);
 const built = new Build(second);
 const val: number = built.value;
 """),
+    "array_element_any_and_unknown": strict_project("""\
+declare const loose: any;
+declare const opaque: unknown;
+function read(values: number[]): number;
+function read(values: string[]): string;
+function read(values: any): any { return values[0]; }
+const ok: number = read(["text", loose]);
+const bad: string = read(["text", missing]);
+read(["text", opaque]);
+const values: number[] = ["text", opaque];
+const tuple: [number, number] = ["text", loose];
+"""),
     "local_interface_method_overloads": strict_project("""\
 interface Reader {
     read(input: number): number;

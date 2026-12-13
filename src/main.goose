@@ -16405,6 +16405,44 @@ fn check_typed_from_result(checker: Checker&, source: const u8[:], path: const u
     checker.diagnostics.text.append("'.\n");
 }
 
+// An any constituent absorbs the element union of a homogeneous array.
+// Tuples instead compare each slot independently.
+recursive fn array_infers_any(checker: Checker&, source: const u8[:], owner: i64, first: i64) -> bool {
+    let expressions = checker.expressions;
+    var at = first;
+    while at >= 0 {
+        let element .= expressions[at];
+        at = element.right;
+        if element.left < 0 || spells(source, element.token, "...") { continue; }
+        let index = ungroup(expressions, element.left);
+        let item .= expressions[index];
+        if item.kind == ExpressionKind.Leaf {
+            if item.token.kind != TokenKind.Identifier || literal_type(source, item.token) != TYPE_UNKNOWN { continue; }
+            let name = source[item.token.start..item.token.end];
+            // An unresolved reference has the error type. Its own diagnostic
+            // still comes from checking the expression, regardless of order.
+            if name != "undefined" && name != "this" && name != "super" && name != "arguments" &&
+               local_reference(checker, index) < 0 && arrow_parameter(checker, source, expressions, owner, name) < 0 &&
+               find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
+               flow_value_binding(checker, source, checker.declarations[owner], name) < 0 &&
+               !contains(checker.imports, name) && !standard_value(checker.libraries, name) &&
+               !global_binding(checker, name).has_value && lexical_namespace_member(checker, source, name, false, true) < 0 {
+                return true;
+            }
+        } else if item.kind != ExpressionKind.Call && item.kind != ExpressionKind.TypeAssertion &&
+                  item.kind != ExpressionKind.Property && item.kind != ExpressionKind.Element { continue; }
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if start < end && untyped_annotation(checker, source, start, end, false) { return true; }
+    }
+    return false;
+}
+
+recursive fn unknown_array_element(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    let index = ungroup(checker.expressions, input);
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    return start < end && annotation_is_unknown(checker, source, Span { start: start, end: end });
+}
+
 recursive fn next_array_mismatch(checker: Checker&, source: const u8[:], owner: i64, first: i64, expected: u8) -> OverloadMismatch {
     let expressions = checker.expressions;
     var at = first;
@@ -16413,7 +16451,8 @@ recursive fn next_array_mismatch(checker: Checker&, source: const u8[:], owner: 
         at = element.right;
         if element.left < 0 || spells(source, element.token, "...") { continue; }
         let actual = check_expression(checker, source, "", checker.declarations, expressions, owner, element.left, false);
-        if actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+        if (actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks)) ||
+           (actual == TYPE_UNKNOWN && unknown_array_element(checker, source, owner, element.left)) {
             return OverloadMismatch { offset: expression_start(expressions, element.left), actual: actual,
                                       expected: expected, nested: true, array_owner: owner, remaining_elements: at };
         }
@@ -16465,7 +16504,9 @@ fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u
             checker.diagnostics.text.append(if mismatch.nested { "' is not assignable to type '" }
                                              else { "' is not assignable to parameter of type '" });
         }
-        if side == 0 && mismatch.class_origin >= 0 {
+        if side == 0 && mismatch.array_owner >= 0 && mismatch.actual == TYPE_UNKNOWN {
+            checker.diagnostics.text.append("unknown");
+        } else if side == 0 && mismatch.class_origin >= 0 {
             if mismatch.constructor { checker.diagnostics.text.append("typeof "); }
             checker.diagnostics.text.append(class_display_name(checker, mismatch.class_origin));
         } else if side == 0 && mismatch.function_owner >= 0 {
@@ -16632,7 +16673,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 let item = ungroup(expressions, input);
                 if expressions[item].kind == ExpressionKind.Array {
                     let shape = array_annotation_shape(checker, source, declarations, target.start, target.end);
-                    if shape.types != TYPE_UNKNOWN {
+                    if shape.types != TYPE_UNKNOWN && !array_infers_any(checker, source, owner, expressions[item].left) {
                         mismatch = next_array_mismatch(checker, source, owner, expressions[item].left, shape.types);
                         if mismatch.offset >= 0 { break; }
                     }
@@ -18996,7 +19037,7 @@ recursive fn method_argument_mismatch(checker: Checker&, source: const u8[:], ow
         let offset = expression_start(expressions, input);
         if expressions[item].kind == ExpressionKind.Array {
             let shape = array_annotation_shape(checker, source, checker.declarations, target.start, target.end);
-            if shape.types != TYPE_UNKNOWN {
+            if shape.types != TYPE_UNKNOWN && !array_infers_any(checker, source, owner, expressions[item].left) {
                 let mismatch = next_array_mismatch(checker, source, owner, expressions[item].left, shape.types);
                 if mismatch.offset >= 0 { return mismatch; }
             }
@@ -24555,6 +24596,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         iterable = yielded.start < yielded.end;
         if expression.kind == ExpressionKind.Array { element = yielded; }
     }
+    let any_elements = element.start < element.end && array_infers_any(checker, source, owner, expression.left);
     var tuple = Span { start: 0, end: 0 };
     var indexed = Span { start: 0, end: 0 };
     if report && expression.kind == ExpressionKind.Array && context.start < context.end && element.start == element.end {
@@ -24799,8 +24841,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                       property_context.start + 1 == property_context.end &&
                                       spells(source, checker.type_members[property_context.start].token, "null");
             // yield* compares the iterator's element type once at the operand.
-            if report && !asserted_array && !(delegated && expression.kind == ExpressionKind.Array) &&
-               (actual != TYPE_UNKNOWN || nested_union_object) && property_context.start < property_context.end {
+            let unknown_element = report && expression.kind == ExpressionKind.Array && actual == TYPE_UNKNOWN &&
+                                  property_context.start < property_context.end && unknown_array_element(checker, source, owner, member.left);
+            if report && !asserted_array && !any_elements && !(delegated && expression.kind == ExpressionKind.Array) &&
+               (actual != TYPE_UNKNOWN || nested_union_object || unknown_element) && property_context.start < property_context.end {
                 // In T[] the element and the array share a syntax node. Resolve
                 // only the prefix belonging to the current level of the literal.
                 var part = checker.type_members[property_context.start];
@@ -24820,6 +24864,13 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                    check_shared_union_field(checker, source, path, owner, expression, member, selected_union,
                                             object_annotation, property_context, context, site, actual, expected) {
                     incompatible = true;
+                } else if unknown_element && expected != TYPE_UNKNOWN {
+                    incompatible = true;
+                    seek_diagnostic(checker, source, member.token.start);
+                    var display = Diagnostics {};
+                    append_type(display, expected);
+                    report_named_type_mismatch(checker.diagnostics, path, checker.position, "unknown", display.text);
+                    checker.failed = true;
                 } else if expected != TYPE_UNKNOWN {
                     if !assignable(actual, accepted, checker.strict_null_checks) {
                         incompatible = true;
