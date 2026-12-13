@@ -5043,6 +5043,20 @@ const bad: string = choose(second);
 const built = new Build(second);
 const val: number = built.value;
 """),
+    "local_interface_method_overloads": strict_project("""\
+interface Reader {
+    read(input: number): number;
+    read(input: string): string;
+    parse(input: number[]): number;
+    parse(input: string[]): string;
+}
+declare const reader: Reader;
+const ok: string = reader.read("ok");
+const wrong: number = reader["read"]("bad");
+reader.read(false);
+reader.read();
+reader.parse([1, "mixed", 2]);
+"""),
     "overload_array_argument_errors": strict_project("""\
 class Reader {
     read(inputs: number[]): number;

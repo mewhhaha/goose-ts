@@ -4054,11 +4054,11 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
         } else {
             let key_index = ungroup(expressions, expression.right);
             let key = expressions[key_index];
-            if key.kind == ExpressionKind.Leaf &&
-               (key.token.kind == TokenKind.String || key.token.kind == TokenKind.Number) {
+            let property = method_access_key(expressions, expression);
+            if property.kind != TokenKind.End {
                 start, end = flow_property_annotation(checker, source, declarations, expressions, owner,
-                                                       receiver, key.token, left, right);
-                if start == end { start, end = property_annotation(checker, source, declarations, key.token, left, right); }
+                                                       receiver, property, left, right);
+                if start == end { start, end = property_annotation(checker, source, declarations, property, left, right); }
             }
             if start == end {
                 let member, _ = record_expression_index(checker, source, declarations, expressions, owner,
@@ -18972,6 +18972,88 @@ fn simple_arrow_result(checker: Checker&, source: const u8[:], arrow: const Expr
     return TYPE_UNKNOWN;
 }
 
+struct MethodSelection {
+    signature: Span = Span { start: 0, end: 0 },
+    mismatch: OverloadMismatch = OverloadMismatch {},
+    arity: CallableArity = CallableArity {},
+    failed: bool = false,
+}
+
+recursive fn method_argument_mismatch(checker: Checker&, source: const u8[:], owner: i64,
+                                      call: const Expression&, parameters: Span) -> OverloadMismatch {
+    let expressions = checker.expressions;
+    var next = call.right;
+    var at = parameters.start;
+    while next >= 0 && at < parameters.end {
+        let parameter .= checker.type_members[at];
+        let target = Span { start: at + 1, end: parameter.end };
+        at = parameter.end;
+        if spells(source, parameter.token, "this") { continue; }
+        let input = expressions[next].left;
+        next = expressions[next].right;
+        if input < 0 { continue; }
+        let item = ungroup(expressions, input);
+        let offset = expression_start(expressions, input);
+        if expressions[item].kind == ExpressionKind.Array {
+            let shape = array_annotation_shape(checker, source, checker.declarations, target.start, target.end);
+            if shape.types != TYPE_UNKNOWN {
+                let mismatch = next_array_mismatch(checker, source, owner, expressions[item].left, shape.types);
+                if mismatch.offset >= 0 { return mismatch; }
+            }
+        }
+        let literal = literal_overload_mismatch(checker, source, overload_literal_input(checker, source, owner, item), target, offset);
+        if literal.offset >= 0 { return literal; }
+        let expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, target.start, target.end);
+        if expected == TYPE_UNKNOWN { continue; }
+        let actual = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
+        if actual != TYPE_UNKNOWN && !(parameter.optional && actual == TYPE_UNDEFINED) &&
+           !assignable(actual, expected, checker.strict_null_checks) {
+            return OverloadMismatch { offset: offset, actual: actual, expected: expected };
+        }
+    }
+    return OverloadMismatch {};
+}
+
+// A property query returns the first declaration. Resolve its overloads
+// within the receiver's object type before checking the call arguments.
+recursive fn select_method_annotation(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                                      receiver: i64, first: i64, last: i64) -> MethodSelection {
+    let nodes = checker.type_members;
+    let empty = MethodSelection {};
+    if first <= 0 || last <= first || last >= nodes.len || nodes[first - 1].kind != TypeSyntaxKind.ObjectProperty ||
+       nodes[first - 1].end != last || nodes[last].kind != TypeSyntaxKind.ObjectProperty ||
+       call.spread_arguments || call.type_arguments > 0 { return empty; }
+    let name = object_member_name(source, nodes[first - 1].token);
+    if object_member_name(source, nodes[last].token) != name { return empty; }
+    let left, right, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, receiver);
+    let begin, end = object_member_span(checker, source, checker.declarations, left, right);
+    if first <= begin || end <= last { return empty; }
+    var choice = MethodSelection {};
+    var candidates = 0;
+    var at = first - 1;
+    while at < end {
+        let property .= nodes[at];
+        if property.kind != TypeSyntaxKind.ObjectProperty || object_member_name(source, property.token) != name { break; }
+        let span = Span { start: at + 1, end: property.end };
+        at = property.end;
+        let signature = callable_annotation(checker, source, span.start, span.end);
+        let arity = annotated_callable_arity(checker, source, span);
+        if signature.generic_count != 0 || arity.minimum < 0 || arity.maximum < 0 { return empty; }
+        if choice.arity.minimum < 0 || arity.minimum < choice.arity.minimum { choice.arity.minimum = arity.minimum; }
+        if arity.maximum > choice.arity.maximum { choice.arity.maximum = arity.maximum; }
+        if call.alternate < arity.minimum || call.alternate > arity.maximum { continue; }
+        candidates += 1;
+        choice.signature = span;
+        choice.mismatch = method_argument_mismatch(checker, source, owner, call, signature.parameters);
+        if choice.mismatch.offset < 0 { return MethodSelection { signature: span }; }
+    }
+    // A single arity-compatible candidate gets ordinary argument diagnostics.
+    if candidates == 1 { choice.mismatch = OverloadMismatch {}; }
+    if candidates > 0 { choice.arity = CallableArity {}; }
+    choice.failed = true;
+    return choice;
+}
+
 fn method_access_key(expressions: const Expression[:], access: const Expression&) -> Token {
     if access.kind == ExpressionKind.Property { return access.token; }
     let index .= expressions[ungroup(expressions, access.right)];
@@ -19587,7 +19669,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
     }
     if parameter_start < 0 && !handled_callee && !call.construct {
-        let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
+        var first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
+        var selection = MethodSelection {};
+        if first < last && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
+            selection = select_method_annotation(checker, source, owner, call, callee.left, first, last);
+            if selection.mismatch.offset >= 0 {
+                if report { report_overload_mismatch(checker, source, path, selection.mismatch); }
+                handled_callee = true;
+                first = last;
+            } else if selection.signature.start < selection.signature.end {
+                first = selection.signature.start;
+                last = selection.signature.end;
+            }
+        }
         if single_input && first < last {
             let callable = callable_annotation(checker, source, first, last);
             let parameter = callable.parameters.start;
@@ -19688,7 +19782,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 annotation_parameter = first_parameter;
                 annotation_end = next;
                 declared_return = next < end;
-                result = resolve_annotation(checker, source, declarations, checker.type_members, next, end);
+                if selection.arity.minimum >= 0 {
+                    minimum_arguments = selection.arity.minimum;
+                    parameter_count = selection.arity.maximum;
+                }
+                if !selection.failed { result = resolve_annotation(checker, source, declarations, checker.type_members, next, end); }
             }
         } else if !handled_callee {
             var target = if first == last && initializer >= 0 { ungroup(expressions, initializer) } else { callee_index };
