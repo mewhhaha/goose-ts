@@ -452,6 +452,7 @@ struct ArrayReturns {
 struct ControlFlow {
     falls_through: bool = true,
     unused_label: bool = false,
+    unreachable_start: bool = false,
     reachable_return: bool = false,
     prepared: bool = false,
     jump_error: i32 = 0,
@@ -1810,6 +1811,7 @@ root struct Checker {
     no_implicit_override: bool = false,
     no_property_access_from_index_signature: bool = false,
     allow_unreachable_code: bool = false,
+    report_unreachable: bool = false,
     report_unused_labels: bool = false,
     no_fallthrough_cases: bool = false,
     track_reads: bool = false,
@@ -12942,6 +12944,9 @@ fn narrow_call_predicate(checker: Checker&, source: const u8[:], function: const
         if actual >= 0 && expressions[actual].kind == ExpressionKind.Leaf &&
            expressions[actual].token.kind == TokenKind.String { key = actual as i32; }
     }
+    if (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
+        narrow_optional_chain(checker, source, function, expressions, expressions[argument].left);
+    }
     narrow_reference(checker, source, function, expressions, expressions[argument].left, mask,
                      truthy && types == TYPE_UNKNOWN && predicate.structural, annotation,
                      (predicate.assertion || projected || (truthy && predicate.typed_guard)) && types != TYPE_UNKNOWN,
@@ -13327,11 +13332,15 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 if predicate.predicate_structural || marker >= 0 {
                     let nonnull = published != null && published.nonnull;
                     let mask = if nonnull { TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID) } else { TYPE_ALL };
+                    if nonnull { narrow_optional_chain(checker, source, function, expressions, expressions[argument].left); }
                     narrow_reference(checker, source, function, expressions, expressions[argument].left, mask,
                                      predicate.predicate_structural, marker);
                 }
             } else {
                 let mask = if truthy { predicate.predicate_types } else { TYPE_ALL & ~predicate.predicate_types };
+                if (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
+                    narrow_optional_chain(checker, source, function, expressions, expressions[argument].left);
+                }
                 narrow_reference(checker, source, function, expressions, expressions[argument].left, mask);
             }
         }
@@ -28029,22 +28038,13 @@ fn include_return_types(flow: ReturnFlow&, nested: ReturnFlow) {
 
 fn constant_condition(source: const u8[:], expressions: const Expression[:], index: i64) -> i64 {
     if index < 0 { return 1; }
-    var current = index;
-    var invert = false;
-    loop {
-        let expression = expressions[current];
-        if expression.kind == ExpressionKind.Group {
-            current = expression.left;
-        } else if expression.kind == ExpressionKind.Unary && spells(source, expression.token, "!") {
-            invert = !invert;
-            current = expression.left;
-        } else {
-            if expression.kind != ExpressionKind.Leaf { return -1; }
-            if spells(source, expression.token, "true") { return if invert { 0 } else { 1 }; }
-            if spells(source, expression.token, "false") { return if invert { 1 } else { 0 }; }
-            return -1;
-        }
-    }
+    // Reachability recognizes a literal in condition position. Parentheses
+    // and negation still permit control flow through both branches.
+    let expression .= expressions[index];
+    if expression.kind != ExpressionKind.Leaf { return -1; }
+    if spells(source, expression.token, "true") { return 1; }
+    if spells(source, expression.token, "false") { return 0; }
+    return -1;
 }
 
 fn for_in_generic_key(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -30154,6 +30154,9 @@ recursive fn prepare_loop(checker: Checker&, source: const u8[:], function: cons
     }
     let body_reachable = reachable && (do_while || condition != 0);
     let body = prepare_statement(checker, source, function, expressions, statement.child, body_reachable);
+    if checker.report_unreachable && reachable && !body_reachable {
+        mark_unreachable(checker, source, statement.child, false);
+    }
     if body_reachable && body.falls_through { record_loop_path(checker, checker.loop_frames.len - 1, true); }
     restore_flow(checker, header);
 
@@ -30902,9 +30905,13 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
         merge_branches(checker, start, middle, fallthrough, true, true);
         fallthrough = true;
         var child = branch.child;
+        var in_run = false;
         while child >= 0 {
             let result = prepare_statement(checker, source, function, expressions, child,
                                            reachable && fallthrough);
+            if checker.report_unreachable && reachable && !fallthrough {
+                in_run = mark_unreachable(checker, source, child, in_run);
+            }
             if fallthrough {
                 returns = returns || result.reachable_return;
                 fallthrough = result.falls_through;
@@ -31022,9 +31029,13 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
         }
     } else if statement.kind == StatementKind.Block {
         var next = statement.child;
+        var in_run = false;
         while next >= 0 {
             let child = prepare_statement(checker, source, function, expressions, next,
                                           reachable && control.falls_through);
+            if checker.report_unreachable && reachable && !control.falls_through {
+                in_run = mark_unreachable(checker, source, next, in_run);
+            }
             if control.falls_through {
                 control.reachable_return = control.reachable_return || child.reachable_return;
                 control.falls_through = child.falls_through;
@@ -31109,6 +31120,9 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
             narrow_condition(checker, source, function, expressions, statement.expression, true);
             let consequent = prepare_statement(checker, source, function, expressions, statement.child,
                                                reachable && condition != 0);
+            if checker.report_unreachable && reachable && condition == 0 {
+                mark_unreachable(checker, source, statement.child, false);
+            }
             capture_branch(checker, checkpoint);
             let branch_middle = checker.branch_facts.len;
             var alternate = ControlFlow {};
@@ -31116,6 +31130,9 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
             if statement.alternate >= 0 {
                 alternate = prepare_statement(checker, source, function, expressions, statement.alternate,
                                               reachable && condition != 1);
+                if checker.report_unreachable && reachable && condition == 1 {
+                    mark_unreachable(checker, source, statement.alternate, false);
+                }
             }
             capture_branch(checker, checkpoint);
             let left = condition != 0 && consequent.falls_through;
@@ -31873,6 +31890,11 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                              owner: i64, index: i64, report: bool) -> ReturnFlow {
     let statement .= checker.statements[index];
     let control = checker.controls[index];
+    if report && control.unreachable_start {
+        let start = if statement.kind == StatementKind.Assignment { expression_start(expressions, statement.child) }
+                    else { statement.token.start };
+        grammar_error_at(checker, source, path, start, 7027);
+    }
     var flow = ReturnFlow {
         reachable_return: control.reachable_return, falls_through: control.falls_through,
     };
@@ -36779,6 +36801,7 @@ root struct Program {
     no_implicit_override: bool = false,
     no_property_access_from_index_signature: bool = false,
     allow_unreachable_code: bool = false,
+    report_unreachable: bool = false,
     report_unused_labels: bool = false,
     no_fallthrough_cases: bool = false,
     no_unused_locals: bool = false,
@@ -53197,6 +53220,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         no_implicit_override: program.no_implicit_override,
         no_property_access_from_index_signature: program.no_property_access_from_index_signature,
         allow_unreachable_code: program.allow_unreachable_code,
+        report_unreachable: program.report_unreachable && parsed.check_diagnostics,
         report_unused_labels: program.report_unused_labels,
         no_fallthrough_cases: program.no_fallthrough_cases,
         track_reads: track_reads, read_bindings: read_bindings,
@@ -54190,6 +54214,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
     }
     let skip_library_diagnostics = no_emit && declaration_file && !parsed.check_diagnostics;
+    if checker.report_unreachable && !declaration_file {
+        check_unreachable_declarations(checker, source, input_path, 0, declarations.len);
+    }
     var ambient_statement_reported = false;
     for index in declarations.len {
         var declaration = declarations[index];
@@ -55384,7 +55411,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         else if argument == "--skipLibCheck" { program.skip_lib_check = flag; }
         else if argument == "--exactOptionalPropertyTypes" { program.exact_optional_property_types = flag; }
         else if argument == "--noUncheckedIndexedAccess" { program.no_unchecked_indexed_access = flag; }
-        else if argument == "--allowUnreachableCode" { program.allow_unreachable_code = flag; }
+        else if argument == "--allowUnreachableCode" { options.allow_unreachable_code = if flag { 1 } else { 0 }; }
         else if argument == "--allowUnusedLabels" { options.allow_unused_labels = if flag { 1 } else { 0 }; }
         else if argument == "--noFallthroughCasesInSwitch" { options.no_fallthrough_cases = if flag { 1 } else { 0 }; }
         else if argument == "--noUnusedLocals" { options.no_unused_locals = if flag { 1 } else { 0 }; }
@@ -55413,6 +55440,8 @@ fn apply_strict_options(program: Program&, options: const ProjectOptions&) {
     program.no_unused_locals = options.no_unused_locals == 1;
     program.no_unused_parameters = options.no_unused_parameters == 1;
     program.report_unused_labels = options.allow_unused_labels == 0;
+    program.allow_unreachable_code = options.allow_unreachable_code == 1;
+    program.report_unreachable = options.allow_unreachable_code == 0;
     program.no_fallthrough_cases = options.no_fallthrough_cases == 1;
     let strict = options.strict != 0;
     program.no_implicit_any = if options.no_implicit_any >= 0 { options.no_implicit_any == 1 } else { strict };
@@ -55775,7 +55804,6 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
                                    (config.options.resolve_json_module < 0 && config.options.bundler_resolution == 1);
     program.no_unchecked_indexed_access = config.options.no_unchecked_indexed_access == 1;
     program.no_implicit_override = config.options.no_implicit_override == 1;
-    program.allow_unreachable_code = config.options.allow_unreachable_code == 1;
     program.no_property_access_from_index_signature = config.options.no_property_access_from_index_signature == 1;
     apply_strict_options(program, config.options);
     program.exact_optional_property_types = config.options.exact_optional_property_types == 1;

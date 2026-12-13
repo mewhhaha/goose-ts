@@ -3616,7 +3616,9 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
         }
         if !spells(source, parser.current, "{") { return -1; }
-        return parse_statement(parser, source, false, false, true);
+        let body = parse_statement(parser, source, false, false, true);
+        if body >= 0 { parser.statements[body].token = token; }
+        return body;
     }
     if spells(source, token, "import") {
         let next = scan(source, token.end);

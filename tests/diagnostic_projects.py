@@ -13,6 +13,49 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "predicate_optional_chain_receivers": strict_project("""\
+declare function requireValue<T>(x: T): asserts x is NonNullable<T>;
+declare function hasValue<T>(x: T): x is NonNullable<T>;
+function check(o: { foo?: string } | undefined) {
+  if (!!true) {
+    requireValue(o?.foo);
+    o.foo;
+  }
+  o.foo;
+  if (hasValue(o?.foo)) o.foo;
+  o.foo;
+}
+"""),
+    "unreachable_statement_runs": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"allowUnreachableCode":false},"files":["main.ts"]}',
+            "main.ts": """\
+declare function stopNow(): never;
+function run(x: number) {
+  switch (x) {
+    case 1: return;
+      x++;
+      x++;
+    default: break;
+  }
+  if (false) { x++; x++; }
+  if (!true) x++;
+  if ((false)) x++;
+  stopNow();
+  var hoisted;
+  let a = 1;
+  let b = 2;
+  function nested() { return; x++; }
+  x++;
+}
+throw 0;
+const first = 1;
+const second = 2;
+""",
+        },
+    ),
     "switch_case_and_label_flow": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

@@ -16,3 +16,80 @@ fn never_returning_call(checker: Checker&, source: const u8[:], expressions: con
     let signature = callable_annotation(checker, source, declaration.type_start, declaration.type_end);
     return return_end_annotation(checker, source, signature.returns.start, signature.returns.end) == ReturnEndType.Never;
 }
+
+// A run ends at an erased declaration, a hoisted declaration, or a block
+// boundary. A block's first executable statement owns the diagnostic.
+recursive fn mark_unreachable(checker: Checker&, source: const u8[:], index: i64, in_run: bool) -> bool {
+    let statement .= checker.statements[index];
+    let kind = statement.kind;
+    if kind == StatementKind.Empty || kind == StatementKind.Function || kind == StatementKind.TypeAlias { return false; }
+    if kind == StatementKind.Block {
+        var child = statement.child;
+        if !spells(source, statement.token, "{") {
+            // A misplaced namespace is still a declaration for reachability.
+            while child >= 0 {
+                let member .= checker.statements[child];
+                if member.kind != StatementKind.TypeAlias && member.kind != StatementKind.Empty {
+                    checker.controls[index].unreachable_start = !in_run;
+                    return true;
+                }
+                child = member.next;
+            }
+            return false;
+        }
+        var marked = false;
+        while child >= 0 {
+            marked = mark_unreachable(checker, source, child, marked);
+            child = checker.statements[child].next;
+        }
+        return false;
+    }
+    if kind == StatementKind.Local && spells(source, statement.token, "var") {
+        var initialized = false;
+        for local in statement.child..statement.alternate {
+            if checker.locals[local].initializer >= 0 { initialized = true; break; }
+        }
+        if !initialized { return false; }
+    }
+    if kind == StatementKind.Enum && !checker.preserve_const_enums && spells(source, statement.token, "const") { return false; }
+    checker.controls[index].unreachable_start = !in_run;
+    return true;
+}
+
+recursive fn check_unreachable_declarations(checker: Checker&, source: const u8[:], path: const u8[:],
+                                             first: i64, end: i64) {
+    let declarations = checker.declarations;
+    var index = first;
+    var reachable = true;
+    var in_run = false;
+    while index < end {
+        let declaration .= declarations[index];
+        let current = index;
+        index += 1;
+        if declaration.class_member || declaration.binding_leaf || !declaration.starts_statement { continue; }
+        if declaration.namespace_declaration {
+            index = declaration.namespace_end;
+            if index <= current || index > end { return; }
+            if reachable && !declaration.ambient {
+                check_unreachable_declarations(checker, source, path, current + 1, index);
+            }
+        }
+        if reachable {
+            if declaration.executable_statement && !checker.controls[declaration.body].falls_through { reachable = false; }
+            continue;
+        }
+        if declaration.executable_statement {
+            in_run = mark_unreachable(checker, source, declaration.body, in_run);
+            continue;
+        }
+        if declaration.ambient || declaration.alias || declaration.function_declaration || declaration.module_import ||
+           declaration.export_list || (declaration.const_enum && !checker.preserve_const_enums) ||
+           (declaration.namespace_declaration && !namespace_has_runtime(declarations, current, checker.preserve_const_enums)) ||
+           (spells(source, declaration.keyword, "var") && declaration.initializer < 0 && declaration.ends_statement) {
+            in_run = false;
+            continue;
+        }
+        if !in_run { grammar_error_at(checker, source, path, declaration.statement_start, 7027); }
+        in_run = true;
+    }
+}
