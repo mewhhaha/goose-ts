@@ -11589,6 +11589,10 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
             }
             return true, if element == TYPE_NEVER { TYPE_UNKNOWN } else { element };
         }
+        if name == "toArray" && expression.alternate == 0 && (checker.libraries & LIB_ITERATOR_HELPERS) != 0 {
+            let iterator = iterator_helper_context(checker, source, owner, callee.left, initializer_limit, 16);
+            if iterator.parameters > 0 { return true, iterator.element; }
+        }
         if name == "from" && expression.right >= 0 && !expression.spread_arguments &&
            (checker.libraries & LIB_ITERABLE) != 0 &&
            standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Array") {
@@ -19555,6 +19559,54 @@ recursive fn call_pipeline_callback(checker: Checker&, source: const u8[:], expr
                               element: input.element_annotation, receiver: input.receiver };
 }
 
+// Iterator helpers take (value, index). Only toArray produces an array
+// whose callbacks can also receive the collection as a third parameter.
+recursive fn iterator_helper_context(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,
+                                     limit: i64, remaining: i64) -> ArrayCallbackContext {
+    let expressions = checker.expressions;
+    let declarations = checker.declarations;
+    let index = ungroup(expressions, receiver);
+    let call .= expressions[index];
+    if remaining == 0 || call.token.start >= limit { return ArrayCallbackContext {}; }
+    if call.kind == ExpressionKind.Leaf {
+        let init = prior_const_initializer(checker, source, expressions, owner, index, call.token.start);
+        if init >= 0 { return iterator_helper_context(checker, source, owner, init, call.token.start, remaining - 1); }
+    }
+    if call.kind != ExpressionKind.Call || call.construct || call.spread_arguments || call.optional { return ArrayCallbackContext {}; }
+    let method .= expressions[ungroup(expressions, call.left)];
+    if method.kind != ExpressionKind.Property || method.optional { return ArrayCallbackContext {}; }
+    let name = source[method.token.start..method.token.end];
+    if call.alternate == 0 && (name == "keys" || name == "values") {
+        let known, _ = array_callback_receiver(checker, source, declarations, expressions, owner, method.left, limit);
+        if known {
+            if name == "keys" { return ArrayCallbackContext { parameters: 2, element: TYPE_NUMBER }; }
+            return iterable_callback_context(checker, source, declarations, expressions, owner, method.left, 2);
+        }
+        let collection, element = collection_element_type(checker, source, declarations, expressions, owner, index, limit);
+        if collection {
+            let iteration = collection_iteration(checker, source, declarations, expressions, owner, index);
+            return ArrayCallbackContext { parameters: 2, element: element,
+                unknown_element: annotation_is_unknown(checker, source, iteration.first), element_annotation: iteration.first };
+        }
+    }
+    if call.alternate != 1 { return ArrayCallbackContext {}; }
+    if name == "from" && standard_static_receiver(checker, source, declarations, expressions, owner, method.left, "Iterator") {
+        return iterable_callback_context(checker, source, declarations, expressions, owner, expressions[call.right].left, 2);
+    }
+    if name != "map" && name != "flatMap" && name != "filter" && name != "drop" && name != "take" {
+        return ArrayCallbackContext {};
+    }
+    let input = iterator_helper_context(checker, source, owner, method.left, limit, remaining - 1);
+    if input.parameters == 0 || (name != "map" && name != "flatMap") { return input; }
+    let element = if call.type_arguments == 1 {
+        resolve_annotation(checker, source, declarations, checker.type_members, call.type_start, call.type_end)
+    } else {
+        mapped_array_element_type(checker, source, declarations, expressions, owner, method.left,
+                                  call.right, input.element, limit, name == "flatMap")
+    };
+    return ArrayCallbackContext { parameters: 2, element: element };
+}
+
 recursive fn set_array_method_context(checker: Checker&, source: const u8[:], path: const u8[:],
                                       declarations: const Declaration[:], expressions: const Expression[:], owner: i64,
                                       call: const Expression&, callee: const Expression&, argument: const Expression&,
@@ -19569,6 +19621,18 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
     var known, element = array_callback_receiver(checker, source, declarations, expressions, owner, callee.left, callee.token.start, true, array_context.merged_array);
     if !known {
         let method = source[callee.token.start..callee.token.end];
+        if (checker.libraries & LIB_ITERATOR_HELPERS) != 0 &&
+           (method == "map" || method == "filter" || method == "flatMap" || method == "forEach" ||
+            method == "find" || method == "some" || method == "every") {
+            let iterator = iterator_helper_context(checker, source, owner, callee.left, callee.token.start, 16);
+            if iterator.parameters > 0 {
+                let arrow .= expressions[ungroup(expressions, argument.left)];
+                if arrow_call_signature(checker, source, declarations, expressions, arrow).minimum <= 2 {
+                    array_context = iterator;
+                }
+                return;
+            }
+        }
         let recent = method == "findLast" || method == "findLastIndex" || method == "toSorted";
         if method != "flatMap" && (!recent || (checker.libraries & LIB_ARRAY_COPY) != 0) {
             element = typed_array_receiver(checker, source, expressions, owner, callee.left);

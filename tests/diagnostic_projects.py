@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "iterator_helper_callbacks": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"esnext"},"files":["main.ts"]}',
+            "main.ts": """\
+const even = [1, 2, 3].values().filter(x => x % 2 === 0);
+even.map((x, i) => x * 10 + i).toArray();
+even.map(x => x.toString()).take(1).forEach((value, index) => {
+    value.invalid;
+    index.invalid;
+});
+declare const rows: {id: number}[];
+rows.values().forEach(row => { row.id.toFixed(); row.unknown; });
+new Set<string>().keys().some(key => key.invalid);
+Iterator.from([1, 2]).drop(1).find(x => x.invalid);
+""",
+        },
+    ),
     "ambient_array_rest_callbacks": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
