@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "object_literal_method_arguments_and_results": strict_project("""\
+const readers = {
+    text: () => "a,b",
+    count(x: number) { return x; },
+    copy<T>(value: T) { return value; },
+};
+const invalid: number = readers.text();
+const ok: boolean = readers.copy(false);
+const wrong: string = readers.count("x");
+readers.text(1);
+readers.text().split(",").map(s => { const bad: number = s; });
+"""),
     "generic_primitive_return_inference": strict_project("""\
 declare function id<T>(value: T): T;
 declare function read<T>(input: { value: T }): T | undefined;

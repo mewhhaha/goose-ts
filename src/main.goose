@@ -18113,6 +18113,25 @@ fn apply_returned_callback_context(checker: Checker&, source: const u8[:], owner
     }
 }
 
+fn object_literal_callable(checker: Checker&, source: const u8[:], owner: i64, callee: i64) -> i64 {
+    let expressions = checker.expressions;
+    let access .= expressions[callee];
+    if access.kind != ExpressionKind.Property && access.kind != ExpressionKind.Element { return -1; }
+    let key = member_key(expressions, callee, true);
+    if key.kind == TokenKind.End { return -1; }
+    let receiver, _, _ = const_literal_source(checker, source, expressions, owner, access.left);
+    let object .= expressions[receiver];
+    if object.kind != ExpressionKind.Object { return -1; }
+    let field = object_literal_property(source, expressions, object.left, object_member_name(source, key));
+    if field < 0 { return -1; }
+    let method = ungroup(expressions, field);
+    if expressions[method].kind == ExpressionKind.ObjectMethod {
+        let declaration .= checker.local_classes[expressions[method].alternate];
+        return if declaration.accessor == 0 { declaration.method_body } else { -1 };
+    }
+    return if expressions[method].kind == ExpressionKind.Arrow { method } else { -1 };
+}
+
 fn local_method_target(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                        owner: i64, callee: const Expression&, receiver_type: DeclaredType&) -> i64 {
     let receiver = ungroup(expressions, callee.left);
@@ -18696,6 +18715,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         } else if !handled_callee {
             var target = if first == last && initializer >= 0 { ungroup(expressions, initializer) } else { callee_index };
+            if first == last && target == callee_index {
+                let method = object_literal_callable(checker, source, owner, callee_index);
+                if method >= 0 { target = method; }
+            }
             if first == last && (expressions[target].kind == ExpressionKind.Call ||
                                  (initializer >= 0 && expressions[target].kind == ExpressionKind.Leaf)) {
                 let forwarded = local_callable_arrow(checker, source, expressions, owner, callee_index);
@@ -18743,6 +18766,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 result = arrow_call_type(checker, source, declarations, arrow_generic, call, returned.start, returned.end);
                 if generic_count == 0 && !generator && !async_function && returned.start == returned.end {
                     result = inferred_local_call_type(checker, source, owner, callee_index, target);
+                    if result == TYPE_UNKNOWN && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
+                        let annotation = arrow_return_annotation(checker, source, expressions, arrow);
+                        if annotation.start < annotation.end {
+                            result = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
+                        } else {
+                            let value = sole_return_expression(checker, arrow);
+                            if value >= 0 {
+                                let body .= expressions[ungroup(expressions, value)];
+                                if body.kind == ExpressionKind.Leaf { result = literal_type(source, body.token); }
+                                if body.kind == ExpressionKind.Template { result = TYPE_STRING; }
+                            }
+                        }
+                    }
                 }
                 if generic_count > 0 && call.type_arguments == 0 && !call.spread_arguments &&
                    call.alternate >= minimum_arguments && (rest_parameter || call.alternate <= parameter_count) {
