@@ -1794,6 +1794,17 @@ fn inherited_view(checker: Checker&, source: const u8[:], property: InheritedPro
 // Separate base branches must agree on identity, including the declaration
 // that introduced a private or protected member. An explicit override only
 // needs to be assignable to each inherited property.
+fn append_declared_generic_name(checker: Checker&, source: const u8[:], derived: const Declaration&, label: Diagnostics&) {
+    append_token(source, derived.name, label.text);
+    var parameter = derived.generic_start;
+    for ordinal in derived.generic_count {
+        label.text.append(if ordinal == 0 { "<" } else { ", " });
+        append_token(source, checker.type_members[parameter].token, label.text);
+        parameter = checker.type_members[parameter].end;
+    }
+    if derived.generic_count > 0 { label.text.push('>'); }
+}
+
 fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         name: const u8[:], previous: InheritedProperty, property: InheritedProperty,
                         comparison: IdentityComparison&) -> bool {
@@ -1853,14 +1864,7 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
     }
     let derived .= checker.declarations[owner];
     var label = Diagnostics {};
-    append_token(source, derived.name, label.text);
-    var parameter = derived.generic_start;
-    for ordinal in derived.generic_count {
-        label.text.append(if ordinal == 0 { "<" } else { ", " });
-        append_token(source, checker.type_members[parameter].token, label.text);
-        parameter = checker.type_members[parameter].end;
-    }
-    if derived.generic_count > 0 { label.text.push('>'); }
+    append_declared_generic_name(checker, source, derived, label);
     var parent = Diagnostics {};
     var other = Diagnostics {};
     if !append_assignment_reference(checker, source, heritage_reference(checker, owner, property.reference), parent) { return false; }

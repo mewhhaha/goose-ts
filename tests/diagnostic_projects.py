@@ -1170,6 +1170,21 @@ interface TooNarrow extends Constructors { make: new (s: "a") => number }
 interface BadConstructor extends Constructors { make: new (s: string) => boolean }
 """
     ),
+    "recursive_interface_bases": strict_project(
+        """\
+interface Self<T, U = number> extends Self<T> {}
+interface First extends Second {}
+interface Second extends Third {}
+interface Third extends First {}
+interface Outside extends First {}
+interface Merged { name: string }
+interface Merged extends Merged {}
+interface Tree { children: Tree[] }
+interface Left extends Tree {}
+interface Right extends Tree {}
+interface Diamond extends Left, Right {}
+"""
+    ),
     "inherited_signature_variables": strict_project(
         """\
 interface Parent<A> { f: (x?: A) => A }

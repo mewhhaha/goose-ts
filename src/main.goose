@@ -39963,6 +39963,35 @@ struct InheritedProperty {
     class_field: bool = false,
 }
 
+fn report_interface_cycle(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, direct: bool) {
+    let merged = checker.declarations[owner].member_start;
+    let last = if merged >= 0 { checker.declarations.len } else { owner + 1 };
+    for index in owner..last {
+        let part .= checker.declarations[index];
+        if !part.interface_type || part.member_start != merged { continue; }
+        // A direct self-reference belongs to the declaration containing
+        // that clause. An indirect cycle involves the merged type as a whole.
+        if direct && merged >= 0 {
+            var base = part.type_start;
+            let end = interface_heritage_end(checker.type_members, base, part.type_end);
+            while base < end {
+                let next = checker.type_members[base].end;
+                let target = local_record_declaration(checker, source, Span { start: base, end: next }, index);
+                if target >= 0 && checker.declarations[target].interface_type &&
+                   checker.declarations[target].member_start == merged { break; }
+                base = next;
+            }
+            if base >= end { continue; }
+        }
+        seek_diagnostic(checker, source, part.name.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2310: Type '");
+        append_declared_generic_name(checker, source, part, checker.diagnostics);
+        checker.diagnostics.text.append("' recursively references itself as a base type.\n");
+        checker.failed = true;
+    }
+}
+
 fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
     let members = checker.type_members;
     let root = declaration_type_shape(members, checker.declarations[owner]);
@@ -39994,6 +40023,7 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
     var properties = HashTable<const u8[:], InheritedProperty> {};
     var reported = HashTable<i64, bool> {};
     let simple = checker.declarations[owner].generic_count == 0;
+    var circular = false;
     var pending = 0;
     while pending < bases.len {
         let current = bases[pending];
@@ -40036,7 +40066,12 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
             }
             if base >= 0 && (checker.declarations[base].interface_type || checker.declarations[base].class_declaration) {
                 let reference = if current.branch < 0 { index } else { current.reference };
-                var seen = base == owner;
+                var seen = base == owner || (merged >= 0 && checker.declarations[base].interface_type &&
+                                              checker.declarations[base].member_start == merged);
+                if seen && !circular {
+                    report_interface_cycle(checker, source, path, owner, current.branch < 0);
+                    circular = true;
+                }
                 for prior in bases {
                     if prior.declaration == base && prior.reference == reference { seen = true; break; }
                 }
