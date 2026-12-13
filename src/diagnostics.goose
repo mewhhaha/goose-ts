@@ -84,13 +84,14 @@ fn primitive_name(kind: u8) -> const u8[:] {
     return "unknown";
 }
 
-fn append_type(message: Diagnostics&, types: u8) {
+fn append_type(message: Diagnostics&, types: u8, boolean_label: const u8[:] = "") {
     var first = true;
     let members: u8[8] = [TYPE_VOID, TYPE_STRING, TYPE_NUMBER, TYPE_BIGINT, TYPE_BOOLEAN, TYPE_NULL, TYPE_UNDEFINED, TYPE_NEVER];
     for member in members {
         if (types & member) == 0 { continue; }
         if !first { message.text.append(" | "); }
-        message.text.append(primitive_name(member));
+        if member == TYPE_BOOLEAN && boolean_label.len > 0 { message.text.append(boolean_label); }
+        else { message.text.append(primitive_name(member)); }
         first = false;
     }
 }
@@ -115,10 +116,10 @@ fn append_union_mismatch(message: Diagnostics&, actual: u8, expected: u8, distin
 }
 
 fn report_type_mismatch(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                        actual: u8, expected: u8, distinct_literals: bool = false) {
+                        actual: u8, expected: u8, distinct_literals: bool = false, boolean_label: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2322: Type '");
-    append_type(message, actual);
+    append_type(message, actual, boolean_label);
     message.text.append("' is not assignable to type '");
     append_type(message, expected);
     message.text.append("'.\n");
@@ -1688,9 +1689,18 @@ fn report_argument_type(message: Diagnostics&, path: const u8[:], position: Diag
     append_union_mismatch(message, actual, expected);
 }
 
-fn report_not_callable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, actual: u8) {
+fn report_not_callable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, actual: u8, getter: bool = false) {
     append_diagnostic_position(message, path, position);
-    message.text.append("TS2349: This expression is not callable.\n  Type '");
+    if getter {
+        message.text.append("TS6234: This expression is not callable because it is a 'get' accessor. Did you mean to use it without '()'?\n  ");
+    } else { message.text.append("TS2349: This expression is not callable.\n  "); }
+    if (actual & (actual - 1)) != 0 && (actual & TYPE_NULLISH) == 0 {
+        message.text.append("No constituent of type '");
+        append_type(message, actual);
+        message.text.append("' is callable.\n");
+        return;
+    }
+    message.text.append("Type '");
     append_not_callable_type(message, actual);
 }
 

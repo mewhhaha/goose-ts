@@ -2176,11 +2176,11 @@ struct CallbackArityError {
 
 fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i64, callee: i64, call: const Expression&,
                                position: i64, argument: i64, origin: i64, callback: Span&,
-                               context: ContextualTypeArguments&) -> CallbackArityError {
+                               context: ContextualTypeArguments&, method_input: DeclaredType) -> CallbackArityError {
     let node .= checker.expressions[ungroup(checker.expressions, argument)];
     let kind = node.kind;
     if kind != ExpressionKind.Object && kind != ExpressionKind.Arrow { return CallbackArityError {}; }
-    var annotation = DeclaredType {};
+    var annotation = method_input;
     if origin >= 0 && (call.type_arguments > 0 || kind == ExpressionKind.Object) {
         annotation = contextual_function_argument(checker, owner, origin, call, position);
     }

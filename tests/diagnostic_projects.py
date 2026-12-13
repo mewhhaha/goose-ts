@@ -13,6 +13,86 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "loose_accessor_widening": (
+        ["-p", "tsconfig.json", "--noEmit"], "dist", {
+            "tsconfig.json": '{"compilerOptions":{"strict":false},"files":["main.ts"]}',
+            "main.ts": """\
+class CacheEntry {
+    get current() { return null; }
+    set current(value) {}
+    get count() { return 1; }
+}
+const item = new CacheEntry();
+item.current = 42;
+const bad: string = item.count;
+""",
+        },
+    ),
+    "logical_assignment_boolean_literals": strict_project("""\
+declare const enabled: boolean;
+declare const message: string;
+declare const count: number;
+const bad: number = enabled && message;
+let total: number;
+total = enabled || count;
+const widened: number = enabled && 123;
+class Entry {
+    value!: string | number;
+    check() {
+        total = typeof this.value === "number" && this.value;
+    }
+}
+"""),
+    "accessor_calls_and_generic_void_arguments": strict_project("""\
+class Slot<T> {
+    get size(): number { return 1; }
+    put(input: T) {}
+}
+declare const first: Slot<void>;
+declare const second: Slot<number | void>;
+declare const third: Slot<unknown>;
+first.put();
+second.put();
+third.put();
+first.size();
+second["size"]();
+"""),
+    "generic_instance_primitives": strict_project("""\
+class Pair<A, B> {
+    other!: B;
+    constructor(public first: A) {}
+    replace(value: B): A { this.other = value; return this.first; }
+    visit(cb: (a: A, b: B) => void) { cb(this.first, this.other); }
+}
+const pair = new Pair<string, number>("hello");
+const valid: string = pair.replace(1);
+const invalid: number = pair.replace("wrong");
+pair.other = "bad";
+const second: boolean = pair.other;
+const first: number = pair.first;
+pair.visit((a, b) => { const x: number = a; const y: string = b; });
+function read(pair: Pair<number, string>) {
+    const wrong: string = pair.first;
+    const ok: number = pair.replace("test");
+}
+"""),
+    "generic_accessor_directions": strict_project("""\
+class Store<T> {
+    get current(): T { return null!; }
+    set current(value: T | undefined) {}
+    set label(value: string) {}
+    get label(): T { return null!; }
+    get original(): T { return null!; }
+}
+var store = new Store<number>();
+store.current = undefined;
+store.current = "bad";
+store.label = "ok";
+store.label = 42;
+const label: boolean = store.label;
+const value: string = store.current;
+store.original = 1;
+"""),
     "numeric_literal_recovery": strict_project("""\
 const valid = 1_000.1_2e+2;
 const binary = 0b110211;
