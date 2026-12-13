@@ -6566,6 +6566,24 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "type_accessor_implementations": strict_project("""\
+interface Invalid {
+    get amount(): number { return "wrong"; }
+    set label(value: string) { value = 1; }
+    get unresolved() { return missing; }
+}
+type Pair = {
+    get key() { return 1; }
+    set key(v: string) {}
+};
+interface Inferred { get size(): number; set size(v); }
+interface Untyped { get name(); set enabled(flag); }
+interface Valid { get text(): string; set text(value: string); }
+"""),
+    "method_bodies_in_types": strict_project("""\
+interface Invalid { run(): void {} }
+type Shape = { value() { return 1; } };
+"""),
     "class_expression_key_inference": strict_project("""\
 const Methods = class { static key = 1; [Methods.key]() {} };
 const Fields = class { static key = 1; [Fields.key] = 0; };

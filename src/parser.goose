@@ -219,7 +219,7 @@ struct TypeSyntax {
     const_parameter: bool = false,
     covariant: bool = false,
     implicit_return: bool = false,
-    // A paired getter's argument_end points to the setter's value type.
+    // A paired accessor's argument_end points to its counterpart's value type.
     object_accessor: u8 = 0,
     static_index: bool = false,
     abstract_constructor: bool = false,
@@ -304,6 +304,7 @@ struct Expression {
     hoisted_function: bool = false,
     generator: bool = false,
     generator_method: bool = false,
+    type_accessor: bool = false,
     delegated_yield: bool = false,
     invalid_yield_scope: bool = false,
     rest: bool = false,
@@ -418,6 +419,7 @@ struct GrammarIssue {
     first_name: i64 = -1,
     previous_property: i64 = -1,
     property: i64 = -1,
+    accessor_body: i64 = -1,
 }
 struct ParseIssue {
     start: i64,
@@ -3182,6 +3184,41 @@ recursive fn parse_index_parameters(parser: Parser&, source: const u8[:], index:
     return true;
 }
 
+// Keep invalid accessor implementations available for semantic checks. A
+// diagnostic on the opening brace does not prevent errors inside the body.
+fn parse_type_accessor_body(parser: Parser&, source: const u8[:], issue: i64) -> bool {
+    let index = parser.grammar[issue].property;
+    let field = parser.type_members[index];
+    let setter = field.object_accessor == 's';
+    scan_next(parser, source, parser.grammar[issue].start);
+    var first = index + 1;
+    var last = field.end;
+    if parser.type_members[first].kind == TypeSyntaxKind.ImplicitAny {
+        if field.argument_end > 0 && parser.type_members[field.argument_end].kind != TypeSyntaxKind.ImplicitAny {
+            first = field.argument_end;
+            last = parser.type_members[first - 1].end;
+        } else if !setter { last = first; }
+    }
+    var param = -1;
+    if setter {
+        let parameter = scan(source, parser.grammar[issue].first_name);
+        param = add_expression(parser, Expression { kind: ExpressionKind.ArrowParameter, token: parameter,
+                                                   left: first, alternate: last, parameter_start: parameter.start });
+    }
+    let body = parse_function_body(parser, source);
+    if body < 0 { return false; }
+    if setter { check_setter_returns(parser, body); }
+    else if parser.statements[body].child < 0 {
+        parser.grammar.push(GrammarIssue { start: field.token.start, code: 2378 });
+    }
+    let method = add_expression(parser, Expression {
+        kind: ExpressionKind.Arrow, token: field.token, right: param, body: body,
+        type_start: first, type_end: if setter { first } else { last }, generator_method: true, type_accessor: true,
+    });
+    parser.grammar[issue].accessor_body = method;
+    return true;
+}
+
 recursive fn parse_property_types(parser: Parser&, source: const u8[:], interface_body: bool = false) -> bool {
     let first_property = parser.type_members.len;
     var ended_early = false;
@@ -3298,15 +3335,21 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             parser.type_members[index].base_end = index + 1;
         }
         var method = -1;
+        var parameter = property;
         if accessor != 0 {
             if !spells(source, parser.current, "(") { return false; }
             advance(parser, source);
             if setter {
-                if advance(parser, source).kind != TokenKind.Identifier || !spells(source, parser.current, ":") {
-                    return false;
+                parameter = advance(parser, source);
+                if parameter.kind != TokenKind.Identifier { return false; }
+                if spells(source, parser.current, ":") {
+                    advance(parser, source);
+                    if !parse_type_members(parser, source) { return false; }
+                } else {
+                    let end = parser.type_members.len + 1;
+                    parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.ImplicitAny, token: parameter,
+                                                         base_end: end, end: end, arguments: 7032 });
                 }
-                advance(parser, source);
-                if !parse_type_members(parser, source) { return false; }
                 if spells(source, parser.current, ",") { advance(parser, source); }
             }
             if !spells(source, parser.current, ")") { return false; }
@@ -3345,10 +3388,10 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                 if !parse_type_members(parser, source) { return false; }
             } else if !parse_declared_type(parser, source, property, if readonly_modifier { 0 } else { 1330 }) { return false; }
         } else if !setter && kind != TypeSyntaxKind.IndexSignature {
-            if getter { return false; }
-            let diagnostic = if method >= 0 { 7010 } else if construct_signature { 7013 }
+            let diagnostic = if getter { if spells(source, parser.current, "{") { 0 } else { 7033 } }
+                             else if method >= 0 { 7010 } else if construct_signature { 7013 }
                              else if call_signature { 7020 } else { 7008 };
-            parser.type_members[index].implicit_return = diagnostic != 7008;
+            parser.type_members[index].implicit_return = !getter && diagnostic != 7008;
             let end = parser.type_members.len + 1;
             parser.type_members.push(TypeSyntax {
                 kind: TypeSyntaxKind.ImplicitAny, token: property, base_end: end, end: end,
@@ -3363,6 +3406,34 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
         if call_signature || construct_signature { parser.type_members[index].base_end = end; }
         parser.type_members[index].end = end;
         has_setters = has_setters || (setter && kind == TypeSyntaxKind.ObjectProperty);
+        if setter && spells(source, parser.current, ":") {
+            advance(parser, source);
+            if !parse_type_members(parser, source) { return false; }
+            parser.type_members[index].end = parser.type_members.len;
+            if !spells(source, parser.current, "{") {
+                parser.grammar.push(GrammarIssue { start: property.start, code: 1095 });
+            }
+        }
+        if (method >= 0 || call_signature || construct_signature) && spells(source, parser.current, "{") {
+            recover_syntax(parser, "TS1005: ';' expected.");
+            advance(parser, source);
+            if signature_binding_end(parser, source, '}') < 0 { return false; }
+            if spells(source, parser.current, ";") { advance(parser, source); }
+            ended_early = true;
+            continue;
+        }
+        if accessor != 0 && spells(source, parser.current, "{") {
+            // Parse the body after the enclosing type is complete, so type
+            // nodes in statements cannot become part of the member list.
+            let brace = advance(parser, source);
+            parser.grammar.push(GrammarIssue { start: brace.start, code: 1183, first_name: parameter.start, property: index });
+            if signature_binding_end(parser, source, '}') < 0 { return false; }
+            if spells(source, parser.current, ";") || spells(source, parser.current, ",") {
+                recover_syntax(parser, "TS1131: Property or signature expected.");
+                advance(parser, source);
+            }
+            continue;
+        }
         if kind == TypeSyntaxKind.ObjectProperty && method < 0 && spells(source, parser.current, "=") {
             advance(parser, source);
             if !annotated && !ended_early {
@@ -3408,6 +3479,7 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                         parser.type_members[read].readonly_property = false;
                         parser.type_members[read].argument_end = index + 1;
                         parser.type_members[index].kind = TypeSyntaxKind.PairedSetter;
+                        parser.type_members[index].argument_end = read + 1;
                         break;
                     }
                     read = getter.end;

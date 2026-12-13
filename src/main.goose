@@ -27987,7 +27987,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_implicit_binding_elements(checker, source, path, expressions, parameter.binding, parameter.default_value);
             }
             if context && !checker.type_members[contextual].rest { contextual = checker.type_members[contextual].end; }
-            check_type_names(checker, source, path, parameter.left, parameter.alternate);
+            // Accessor signatures in a type are checked with their containing declaration.
+            if !expression.type_accessor { check_type_names(checker, source, path, parameter.left, parameter.alternate); }
             if parameter.rest {
                 check_rest_annotation(checker, source, path, parameter.parameter_start, parameter.left,
                                       parameter.alternate, parameter.optional);
@@ -28026,7 +28027,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                                source[subject.start..subject.end]);
             checker.failed = true;
         }
-        check_type_names(checker, source, path, expression.type_start, expression.type_end);
+        if !expression.type_accessor { check_type_names(checker, source, path, expression.type_start, expression.type_end); }
         let checkpoint = checker.flow_changes.len;
         let captured = get(checker.captured_arrow_spans, index);
         if captured != null {
@@ -28054,7 +28055,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     grammar_error_at(checker, source, path, offset, 7030);
                 }
             }
-            check_return_end(checker, source, path, expression.type_start, result.start, result.end, expected, flow);
+            var location = expression.type_start;
+            if expression.type_accessor && location > 0 && checker.type_members[location - 1].object_accessor == 's' &&
+               checker.type_members[location - 1].argument_end > 0 {
+                location = checker.type_members[location - 1].argument_end - 1;
+            }
+            check_return_end(checker, source, path, location, result.start, result.end, expected, flow);
             check_statement(checker, source, path, declarations, expressions, owner, expression.body, report);
         } else {
             save_expression_flow(checker, source, declarations[owner], expressions, expression.left);
@@ -36863,6 +36869,25 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             checker.failed = true;
         }
         if syntax.kind == TypeSyntaxKind.ImplicitAny {
+            if checker.no_implicit_any && (syntax.arguments == 7032 || syntax.arguments == 7033) {
+                let field .= checker.type_members[start + index - 1];
+                let name = object_member_name(source, field.token);
+                if syntax.arguments == 7033 && field.argument_end <= 0 {
+                    seek_diagnostic(checker, source, field.token.start);
+                    report_unannotated_ambient_getter(checker.diagnostics, path, checker.position, name);
+                    checker.failed = true;
+                } else if syntax.arguments == 7032 && (field.kind != TypeSyntaxKind.PairedSetter ||
+                           (field.argument_end > 0 && checker.type_members[field.argument_end].kind == TypeSyntaxKind.ImplicitAny &&
+                            checker.type_members[field.argument_end].arguments == 7033)) {
+                    seek_diagnostic(checker, source, field.token.start);
+                    report_unannotated_setter(checker.diagnostics, path, checker.position, name);
+                    if field.kind != TypeSyntaxKind.PairedSetter {
+                        seek_diagnostic(checker, source, syntax.token.start);
+                        report_implicit_any_parameter(checker.diagnostics, path, checker.position, object_member_name(source, syntax.token), false);
+                    }
+                    checker.failed = true;
+                }
+            }
             if checker.no_implicit_any && (syntax.arguments == 7006 || syntax.arguments == 7019 ||
                                           syntax.arguments == 7008 || syntax.arguments == 7039) {
                 let token = syntax.token;
@@ -39816,6 +39841,16 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
                                   program.declarations[declaration_start..], syntax);
             }
         }
+    }
+    if parser.grammar.len > 0 && parser.error_start < 0 && parser.recovered.len == 0 {
+        let last = parser.current;
+        var at = 0;
+        while at < parser.grammar.len {
+            if parser.grammar[at].code == 1183 && parser.grammar[at].property >= 0 &&
+               !parse_type_accessor_body(parser, source, at) { break; }
+            at += 1;
+        }
+        parser.current = last;
     }
     if parser.error_start >= 0 {
         parser.recovered.push(ParseIssue { start: parser.error_start, message: parser.error_message });
@@ -56863,6 +56898,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     if parsed.check_diagnostics {
         for issue in program.grammar[parsed.grammar.start..parsed.grammar.end] {
             if issue.strict_null_only && !checker.strict_null_checks { continue; }
+            if issue.accessor_body >= 0 && declarations.len > 0 {
+                var owner = 0;
+                while owner + 1 < declarations.len && declarations[owner + 1].statement_start <= issue.start { owner += 1; }
+                check_expression(checker, source, input_path, declarations, expressions, owner, issue.accessor_body, true);
+            }
             if issue.code == 7006 || issue.code == 7019 {
                 if checker.no_implicit_any {
                     let name = scan(source, issue.first_name);
