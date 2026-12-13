@@ -36855,20 +36855,36 @@ recursive fn binding_guard_root(source: const u8[:], expressions: const Expressi
 }
 
 fn inferred_binding_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                         owner: i64, binding: const LocalDeclaration&) -> u8 {
-    let input = ungroup(expressions, binding.binding_source);
+                         owner: i64, pattern: i64, initializer: i64, token: Token, local: i64 = -1) -> u8 {
+    if initializer < 0 { return TYPE_UNKNOWN; }
+    let input = ungroup(expressions, initializer);
     if expressions[input].kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
     if start >= end { return TYPE_UNKNOWN; }
-    let token = binding.name;
     let name = source[token.start..token.end];
     let part = nonnull_union_constituent(checker, source, Span { start: start, end: end });
+    let slot = flow_slot(checker, source, checker.declarations[owner], expressions, input);
+    if part.start < part.end && checker.strict_null_checks {
+        let nullish = object_receiver_nullish(checker, source, Span { start: start, end: end });
+        if slot < 0 || (narrow_nullish_type(checker, source, owner, flow_at(checker, slot, input).value, TYPE_ALL) &
+                        nullish) != 0 { return TYPE_UNKNOWN; }
+    }
     let span = if part.start < part.end { part } else { Span { start: start, end: end } };
-    let types = annotated_binding_type(checker, source, checker.declarations, expressions, binding.binding_root, name,
+    let first, last = binding_annotation_span(checker, source, checker.declarations, expressions,
+                                              pattern, name, span.start, span.end);
+    if first < last {
+        // A default does not constrain an any or unknown input.
+        if untyped_annotation(checker, source, first, last, false) { return TYPE_UNKNOWN; }
+        if annotation_is_unknown(checker, source, Span { start: first, end: last }) {
+            if local >= 0 { checker.local_states[local].annotation_unknown = true; }
+            else { checker.values[owner].annotation_unknown = true; }
+            return TYPE_UNKNOWN;
+        }
+    }
+    let types = annotated_binding_type(checker, source, checker.declarations, expressions, pattern, name,
                                        span.start, span.end, true);
     if (types & TYPE_NULLISH) == 0 { return types; }
     // A destructuring read observes the same property guard as a direct read.
-    let slot = flow_slot(checker, source, checker.declarations[owner], expressions, input);
     if slot < 0 { return types; }
     let fact = flow_at(checker, slot, input);
     var next = fact.value;
@@ -36876,7 +36892,7 @@ fn inferred_binding_type(checker: Checker&, source: const u8[:], expressions: co
         let flow .= checker.flow_values[next];
         if flow.kind == FlowValueKind.Assignment || flow.kind == FlowValueKind.Loop || flow.kind == FlowValueKind.Join { break; }
         if flow.kind == FlowValueKind.MemberNarrow {
-            let root = binding_guard_root(source, expressions, binding.binding_root, token.start, flow.right);
+            let root = binding_guard_root(source, expressions, pattern, token.start, flow.right);
             if root >= 0 && expressions[root].kind == ExpressionKind.Leaf {
                 return narrow_member_nullish_type(checker, source, expressions, flow.right, fact.value, types, 32, false, true);
             }
@@ -36911,7 +36927,10 @@ recursive fn infer_local(checker: Checker&, source: const u8[:], declarations: c
             } else {
                 actual = literal_binding_type(checker, source, declarations, expressions, owner,
                                              declaration.binding_root, declaration.binding_source, declaration.name.start);
-                if actual == TYPE_UNKNOWN { actual = inferred_binding_type(checker, source, expressions, owner, declaration); }
+                if actual == TYPE_UNKNOWN {
+                    actual = inferred_binding_type(checker, source, expressions, owner, declaration.binding_root,
+                                                   declaration.binding_source, declaration.name, index);
+                }
             }
         } else if declaration.iteration_source >= 0 {
             actual = iteration_binding_type(checker, source, declarations, expressions, owner, declaration);
@@ -37404,6 +37423,10 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
             inferred = literal_binding_type(checker, source, declarations, expressions, owner,
                                             declaration.binding_pattern, declaration.initializer,
                                             declaration.name.start);
+            if inferred == TYPE_UNKNOWN {
+                inferred = inferred_binding_type(checker, source, expressions, owner, declaration.binding_pattern,
+                                                 declaration.initializer, declaration.name);
+            }
         }
     } else {
         inferred = check_expression(checker, source, "", declarations, expressions,
@@ -41553,6 +41576,26 @@ recursive fn uses_bare_enum_member(checker: Checker&, source: const u8[:], owner
     return uses_bare_enum_member(checker, source, owner, origin, item.left, depth - 1);
 }
 
+fn nonnumeric_enum_initializer(checker: Checker&, source: const u8[:], owner: i64,
+                                initializer: i64, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, initializer);
+    if expressions[index].kind == ExpressionKind.Leaf {
+        index = prior_variable_initializer(checker, source, expressions, owner, index,
+                                           expressions[index].token.start, true, false, false, true);
+        if index < 0 { return false; }
+    }
+    let value .= expressions[index];
+    if value.kind == ExpressionKind.Arrow && value.right < 0 && !value.async_function && value.type_start == value.type_end {
+        let result = simple_arrow_result(checker, source, value);
+        if result == TYPE_UNKNOWN { return false; }
+        display.text.append("() => ");
+        append_type(display, result);
+        return true;
+    }
+    return append_closed_index_object(checker, source, expressions, index, false, display, 8, owner);
+}
+
 fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           declaration: const Declaration&, local_origin: i64 = -1) {
     let expressions = checker.expressions;
@@ -41645,10 +41688,16 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
             if number != number { error = 2478; }
             else if number - number != 0.0 { error = 2477; }
         }
+        let unresolved = !constant.known && member.left >= 0 && !recovered_number && error == 0 && types == TYPE_UNKNOWN;
+        let unknown = unresolved && unknown_binding_type(checker, source, checker.declarations, expressions, owner,
+                                                        ungroup(expressions, member.left)) == UnknownBindingType.Unknown;
+        var display = Diagnostics {};
+        if unknown { display.text.append("unknown"); error = 18033; }
+        else if unresolved && nonnumeric_enum_initializer(checker, source, owner, member.left, display) { error = 18033; }
         if error != 0 {
             let offset = if member.left >= 0 { expression_start(expressions, member.left) } else { token.start };
             seek_diagnostic(checker, source, offset);
-            report_enum_error(checker.diagnostics, path, checker.position, error, types);
+            report_enum_error(checker.diagnostics, path, checker.position, error, types, display.text);
             if checker.diagnostics.track_entries && member.left >= 0 &&
                (expressions[member.left].kind == ExpressionKind.Binary || expressions[member.left].kind == ExpressionKind.Call) {
                 checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;

@@ -144,6 +144,31 @@ const call = String(1) as const;
 const unknownName = missing.prop as const;
 """
     ),
+    "destructured_annotation_defaults": strict_project(
+        """\
+declare const source: { nested: { code: number }, optional?: string, loose: any, raw: unknown };
+const { nested: { code: renamed }, optional, loose = 1, raw = 1 } = source;
+const bad: string = renamed;
+const required: string = optional;
+const fine: string = loose;
+const narrow: string = raw;
+declare const maybe: { id: string } | undefined;
+const { id } = maybe;
+const recovery: number = id;
+"""
+    ),
+    "enum_computed_bindings": strict_project(
+        """\
+declare const source: { value?: string | number, pair: [number, string] };
+const { value = "default", pair: [key] } = source;
+const badKey: string = key;
+const badValue: number = value;
+const data = { code: 1 };
+declare const input: unknown;
+enum Result { Value = value, Data = data, Raw = input, Empty = {} }
+{ let Infinity = {}; enum Shadowed { Limit = Infinity } }
+"""
+    ),
     "enum_constant_bindings": strict_project(
         """\
 const startValue = 15 % 4;

@@ -1665,7 +1665,7 @@ fn report_circular_value(message: Diagnostics&, path: const u8[:], position: Dia
 }
 
 fn report_enum_error(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                     code: i64, types: u8 = TYPE_UNKNOWN) {
+                     code: i64, types: u8 = TYPE_UNKNOWN, display: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     if code == 1061 { message.text.append("TS1061: Enum member must have initializer.\n"); }
     else if code == 1066 { message.text.append("TS1066: In ambient enum declarations member initializer must be constant expression.\n"); }
@@ -1680,9 +1680,10 @@ fn report_enum_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     else if code == 2651 { message.text.append("TS2651: A member initializer in a enum declaration cannot reference members declared after it, including members defined in other enums.\n"); }
     else {
         message.text.append("TS18033: Type '");
-        append_type(message, types);
+        if display.len > 0 { message.text.append(display); }
+        else { append_type(message, types); }
         message.text.append("' is not assignable to type 'number' as required for computed enum member values.\n");
-        append_union_mismatch(message, types, TYPE_NUMBER);
+        if types != TYPE_UNKNOWN { append_union_mismatch(message, types, TYPE_NUMBER); }
     }
 }
 
