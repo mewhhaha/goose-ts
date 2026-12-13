@@ -5251,6 +5251,21 @@ if (base.isChild()) { base.child(); base.other(); }
 else if (base.isOther()) { base.other(); base.child(); }
 base.child();
 """),
+    "inferred_class_member_names": strict_project("""\
+class Pair<T, U> { value?: T }
+class Box<T> { constructor(public item: T) {} }
+class Defaulted<T = string> {}
+class Constrained<T extends number> {}
+class Circular<T> extends Circular<string> {}
+(new Pair).missing;
+new Pair().value;
+const box = new Box(1);
+box.item;
+box.absent;
+new Defaulted().absent;
+new Constrained().absent;
+new Circular().absent;
+"""),
     "generic_class_member_names": strict_project("""\
 class Pair<T, U extends string> {
     private static key = 1;

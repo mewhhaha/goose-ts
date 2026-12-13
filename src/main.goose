@@ -25771,6 +25771,46 @@ recursive fn check_interface_visibility(checker: Checker&, source: const u8[:], 
     return false;
 }
 
+fn append_constructed_arguments(checker: Checker&, source: const u8[:], local: i64,
+                                call: const Expression&, parameters: Span, display: Diagnostics&) -> bool {
+    let class .= checker.declarations[local];
+    let generics = Span { start: class.generic_start, end: class.generic_end };
+    var index = generics.start;
+    for ordinal in class.generic_count {
+        let parameter .= checker.type_members[index];
+        display.text.append(if ordinal == 0 { "<" } else { ", " });
+        var inferred = false;
+        var argument = call.right;
+        for i in call.alternate {
+            let formal .= checker.parameters[parameters.start + i];
+            let span = Span { start: formal.type_start, end: formal.type_end };
+            let value = checker.expressions[argument].left;
+            argument = checker.expressions[argument].right;
+            if type_parameter_index(source, checker.type_members, generics, span) != ordinal {
+                if annotation_mentions_parameters(checker, source, span, Span { start: index, end: parameter.end }) { return false; }
+                continue;
+            }
+            if inferred || parameter.const_parameter || parameter.arguments > 0 { return false; }
+            let field = literal_assignment_field(checker, source, value);
+            if field.types == TYPE_UNKNOWN { return false; }
+            append_type(display, field.types);
+            if field.array { display.text.append("[]"); }
+            inferred = true;
+        }
+        if !inferred {
+            // Defaults take precedence over constraints when no candidate exists.
+            let start = if parameter.base_end < parameter.end { parameter.base_end } else { index + 1 };
+            let fallback = Span { start: start, end: parameter.end };
+            if start == parameter.end { display.text.append("unknown"); }
+            else if annotation_mentions_parameters(checker, source, fallback, generics) ||
+                    !append_jsx_prop_annotation(checker, source, checker.declarations, fallback, false, display) { return false; }
+        }
+        index = parameter.end;
+    }
+    display.text.push('>');
+    return true;
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     if !checker.has_class_binding && checker.local_receiver.class < 0 { return; }
@@ -25829,9 +25869,20 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         }
         return;
     }
+    var construction = -1;
     if !static && !this_receiver {
         let count = checker.all_declarations[origin].generic_count;
-        if arguments.end - arguments.start != count { return; }
+        if arguments.end - arguments.start != count {
+            if arguments.start != arguments.end || annotation.start < annotation.end ||
+               origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return; }
+            construction = if receiver.kind == ExpressionKind.Leaf {
+                prior_variable_initializer(checker, source, expressions, owner, receiver_index, receiver.token.start, false)
+            } else { receiver_index };
+            if construction < 0 { return; }
+            construction = ungroup(expressions, construction);
+            let call .= expressions[construction];
+            if call.kind != ExpressionKind.Call || !call.construct || call.type_arguments > 0 { return; }
+        }
         for index in arguments.start..arguments.end {
             let argument = checker.type_members[index];
             if argument.kind != TypeSyntaxKind.Name || argument.end != index + 1 ||
@@ -25916,6 +25967,14 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
             return;
         }
     }
+    var parameters = Span { start: 0, end: 0 };
+    if construction >= 0 && expressions[construction].alternate > 0 {
+        let call .= expressions[construction];
+        let signature, known = class_constructor_signature(checker, source, origin - checker.declaration_base);
+        if !known || signature.rest || call.spread_arguments ||
+           signature.parameters.end - signature.parameters.start < call.alternate { return; }
+        parameters = signature.parameters;
+    }
     var type_name: u8[>..] = [];
     if static { type_name.append("typeof "); }
     let display_alias = if !static && !this_receiver && arguments.start < arguments.end {
@@ -25923,7 +25982,12 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     } else { "" };
     if display_alias.len > 0 { type_name.append(display_alias); }
     else { append_token(class_source, declaration.name, type_name); }
-    if !static && declaration.generic_count > 0 && display_alias.len == 0 {
+    if construction >= 0 {
+        var display = Diagnostics {};
+        if !append_constructed_arguments(checker, source, origin - checker.declaration_base,
+                                         expressions[construction], parameters, display) { return; }
+        type_name.append(display.text);
+    } else if !static && declaration.generic_count > 0 && display_alias.len == 0 {
         type_name.push('<');
         let first = if this_receiver { declaration.generic_start } else { arguments.start };
         let end = if this_receiver { declaration.generic_end } else { arguments.end };
@@ -58847,7 +58911,7 @@ fn collect_class_members(checker: Checker&, origin: i64, retain_previous: bool =
                 checker.class_members.push(ClassPropertyName { name: name });
             }
         }
-        if heritage.ends_chain || heritage.unresolved_base {
+        if heritage.ends_chain || heritage.unresolved_base || heritage.base == origin {
             checker.class_members_complete = all_keys_known;
             break;
         }
