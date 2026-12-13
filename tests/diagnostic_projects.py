@@ -55,6 +55,25 @@ options<null>();
 declare const run: <T extends { key: string }>(cb: (x: T) => void) => void;
 run<number>(x => { const wrong: boolean = x; });
 """),
+    "contextual_literal_properties_and_elements": strict_project("""\
+type Color = "blue" | "red";
+let colors: Color[] = ["blue", "green", true];
+let counts: (3 | 1)[] = [1, 2, 3];
+let options: { mode?: "on" | "off" } = { mode: "bad" };
+let fixed: { length: 2 } = { length: 3 };
+let flags: true[] = [true, false];
+let nested: Array<{ length: string }> = [[1, 2]];
+let wrong: { length: 3 }[] = [[1, 2]];
+let widened: { length: 2 }[] = [[1, 2]];
+let variants: { length: 2 }[] = [{length: 2}, [true, true], [1, 2]];
+let frozen: { length: 2 }[] = [[1, 2] as const];
+"""),
+    "numeric_keys_in_array_context": strict_project("""\
+let items: number[][] = [{0: "bad"}, {length: 1}, {"0": 42}];
+let tuples: [string, number][] = [{0: 1}, {length: 3}, {length: 2}];
+let optional: [number, string?][] = [{length: 0}, {length: 1}];
+let single: Array<readonly [string]> = [{1: 2, length: 2}];
+"""),
     "nested_array_assignment_errors": strict_project("""\
 let mixed: { id: number }[] = [{ id: 1 }, 1, null];
 let weak: { label?: string }[] = [false, "bad"];

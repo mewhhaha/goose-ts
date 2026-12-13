@@ -25440,6 +25440,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     append_type(display, expected);
                     report_named_type_mismatch(checker.diagnostics, path, checker.position, "unknown", display.text);
                     checker.failed = true;
+                } else if check_contextual_literal(checker, source, path, value, property_context, actual, member.token.start, optional) {
+                    incompatible = true;
                 } else if expected != TYPE_UNKNOWN {
                     if !assignable(actual, accepted, checker.strict_null_checks) {
                         incompatible = true;

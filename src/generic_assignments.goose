@@ -2099,6 +2099,67 @@ fn primitive_missing_class_field(checker: Checker&, source: const u8[:], base: S
     return false;
 }
 
+// Contextual typing preserves a fresh literal when its primitive kind is
+// represented by literals in the target. Boolean literals also survive
+// widening when they occur in an object or array literal.
+fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const u8[:], value: const Expression&,
+                            context: Span, actual: u8, offset: i64, optional: bool) -> bool {
+    if value.kind != ExpressionKind.Leaf || actual == TYPE_UNKNOWN || actual == TYPE_NEVER ||
+       (actual != TYPE_UNDEFINED && literal_type(source, value.token) != actual) ||
+       ((actual & TYPE_NULLISH) != 0 && !checker.strict_null_checks) ||
+       (optional && actual == TYPE_UNDEFINED) { return false; }
+    let span = contextual_type_span(checker, source, context.start, context.end);
+    let nodes = checker.type_members;
+    if span.start < 0 || span.start >= span.end { return false; }
+    var types = TYPE_UNKNOWN;
+    var options: Token[>..<] = [];
+    var undef = optional && checker.strict_null_checks;
+    var has_true = false;
+    var has_false = false;
+    for at in span.start..span.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.base_end != at + 1 ||
+           part.jsdoc_prefix >= 0 || part.jsdoc_suffix != 0 { return false; }
+        if spells(source, part.token, "undefined") {
+            if actual == TYPE_UNDEFINED { return false; }
+            undef = true;
+            continue;
+        }
+        if !plain_discriminant_literal(source, part.token) { return false; }
+        if discriminant_literal_equal(source, part.token, value.token) { return false; }
+        let kind = literal_type(source, part.token);
+        if kind == TYPE_BOOLEAN {
+            if spells(source, part.token, "true") { has_true = true; } else { has_false = true; }
+        }
+        types |= kind;
+        options.push(part.token);
+    }
+    let alias = context.start + 1 == context.end && nodes[context.start].kind == TypeSyntaxKind.Name &&
+                span.start != context.start && span.start + 1 < span.end;
+    var target = Diagnostics {};
+    if alias { append_token(source, nodes[context.start].token, target.text); }
+    else if has_true && has_false && types == TYPE_BOOLEAN { target.text.append("boolean"); }
+    else {
+        sort(options) { a, b => earlier_array_literal(source, a, b) }
+        for i in options.len {
+            if i > 0 && discriminant_literal_equal(source, options[i - 1], options[i]) { continue; }
+            if target.text.len > 0 { target.text.append(" | "); }
+            if !append_assignment_literal(source, options[i], target) { return false; }
+        }
+    }
+    if undef && !alias && (options.len != 1 || (types & TYPE_NULLISH) != 0 || (actual & TYPE_NULLISH) != 0) {
+        if target.text.len > 0 { target.text.append(" | "); }
+        target.text.append("undefined");
+    }
+    if target.text.len == 0 { return false; }
+    var input = Diagnostics {};
+    if actual == TYPE_BOOLEAN || (types & actual) != 0 {
+        if !plain_discriminant_literal(source, value.token) || !append_assignment_literal(source, value.token, input) { return false; }
+    } else { append_type(input, actual); }
+    report_assignment_difference(checker, source, path, offset, input.text, target.text, false);
+    return true;
+}
+
 // A primitive element mask cannot represent arrays of objects, tuples, or
 // records. Compare the outer structure before giving up on an unknown mask.
 fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -2263,21 +2324,39 @@ fn nested_record_element(checker: Checker&, source: const u8[:], path: const u8[
     var missing = -1;
     var required = 0;
     var shared = false;
+    var length_type = -1;
     var index = fields.start;
     while index < fields.end {
         let field .= nodes[index];
         if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= index { return false; }
         let name = object_member_name(source, field.token);
+        if name == "length" && field.end == index + 2 { length_type = index + 1; }
         if object_prototype_property(name) || contains_sorted_name(ARRAY_MEMBERS, name) { shared = true; }
         else if !field.optional { required += 1; missing = index; }
         index = field.end;
     }
-    if required == 0 && shared { return false; }
+    if required == 0 && shared && length_type < 0 { return false; }
     var given = Diagnostics {};
     var target = Diagnostics {};
     if !append_nested_array(checker, source, value.left, tuple, given) ||
        !append_jsx_object_annotation(checker, source, checker.declarations, fields, target, 8) { return false; }
-    if required == 0 {
+    if required == 0 && length_type >= 0 {
+        let token = nodes[length_type].token;
+        let kind = primitive_type(source, token);
+        let literal = tuple && token.kind == TokenKind.Number && plain_discriminant_literal(source, token);
+        if !literal && (kind == TYPE_UNKNOWN || kind == TYPE_NUMBER) { return false; }
+        var count = 0;
+        var item = value.left;
+        while item >= 0 { count += 1; item = checker.expressions[item].right; }
+        if literal && tuple_index_position(source, token) == count { return false; }
+        report_assignment_difference(checker, source, path, offset, given.text, target.text, false);
+        let message .= checker.diagnostics;
+        message.text.append("  Types of property 'length' are incompatible.\n    Type '");
+        if literal { format(message.text, count); } else { message.text.append("number"); }
+        message.text.append("' is not assignable to type '");
+        append_token(source, token, message.text);
+        message.text.append("'.\n");
+    } else if required == 0 {
         report_no_shared_properties(checker, source, path, offset, given.text, target.text);
     } else if required == 1 {
         let key = nodes[missing].token;
@@ -2296,30 +2375,89 @@ fn nested_array_target(checker: Checker&, source: const u8[:], path: const u8[:]
     if head.keyof || head.intersection || head.end < context.end { return false; }
     let tuple = head.kind == TypeSyntaxKind.Tuple && head.base_end == context.end;
     if !tuple && !(head.base_end < context.end && nodes[context.end - 1].kind == TypeSyntaxKind.ArraySuffix) { return false; }
+    var length_value = -1;
+    var item = value.left;
+    var excess = -1;
+    var incompatible = false;
+    while item >= 0 {
+        let member .= checker.expressions[item];
+        if member.alternate >= 0 || member.left < 0 || spells(source, member.token, "...") { return false; }
+        let key = object_member_name(source, member.token);
+        let position = tuple_index_position(source, member.token);
+        let numeric = position >= 0;
+        if key != "length" && !numeric {
+            if object_prototype_property(key) || contains_sorted_name(ARRAY_MEMBERS, key) { return false; }
+            excess = item;
+            break;
+        }
+        let literal .= checker.expressions[ungroup(checker.expressions, member.left)];
+        if literal.kind != ExpressionKind.Leaf { return false; }
+        let actual = literal_type(source, literal.token);
+        if actual == TYPE_UNKNOWN { return false; }
+        if key == "length" { length_value = member.left; }
+        let size = if tuple { fixed_tuple_length(nodes, context) } else { -1 };
+        if size >= 0 && key == "length" {
+            var required = 0;
+            var index = context.start + 1;
+            while index < context.end {
+                if !nodes[index].optional { required += 1; }
+                index = nodes[index].end;
+            }
+            let count = if actual == TYPE_NUMBER { tuple_index_position(source, literal.token) } else { -1 };
+            if count < required || count > size {
+                var wanted = Diagnostics {};
+                for n in required..size + 1 {
+                    if n > required { wanted.text.append(" | "); }
+                    format(wanted.text, n);
+                }
+                var supplied = Diagnostics {};
+                if actual == TYPE_NUMBER || actual == TYPE_BOOLEAN { append_token(source, literal.token, supplied.text); }
+                else { append_type(supplied, actual); }
+                report_assignment_difference(checker, source, path, member.token.start, supplied.text, wanted.text, false);
+                incompatible = true;
+            }
+        } else {
+            let target = if key == "length" { TYPE_NUMBER }
+                         else if size >= 0 && position >= size { TYPE_UNDEFINED }
+                         else if tuple { tuple_element_type(checker, source, checker.declarations, nodes,
+                                                           context.start + 1, context.end, member.token, false) }
+                         else if head.base_end + 1 == context.end && head.kind == TypeSyntaxKind.Name {
+                             primitive_type(source, head.token)
+                         } else { TYPE_UNKNOWN };
+            if target != TYPE_UNKNOWN && !assignable(actual, target, checker.strict_null_checks) {
+                seek_diagnostic(checker, source, member.token.start);
+                report_type_mismatch(checker.diagnostics, path, checker.position, actual, target);
+                checker.failed = true;
+                incompatible = true;
+            }
+        }
+        item = member.right;
+    }
+    if incompatible { return true; }
     var expected = Diagnostics {};
     if tuple {
         if !append_tuple_diagnostic(checker, source, context, expected) { return false; }
     } else if !append_jsx_prop_annotation(checker, source, checker.declarations, context, false, expected) { return false; }
-    var item = value.left;
-    while item >= 0 {
-        let member .= checker.expressions[item];
-        if member.alternate >= 0 || member.token.kind == TokenKind.Number || spells(source, member.token, "...") { return false; }
-        let key = object_member_name(source, member.token);
-        if !object_prototype_property(key) && !contains_sorted_name(ARRAY_MEMBERS, key) {
-            seek_diagnostic(checker, source, member.token.start);
-            report_excess_property(checker.diagnostics, path, checker.position, key, expected.text, "");
-            checker.failed = true;
-            return true;
-        }
-        item = member.right;
+    if excess >= 0 {
+        let token = checker.expressions[excess].token;
+        seek_diagnostic(checker, source, token.start);
+        report_excess_property(checker.diagnostics, path, checker.position, source[token.start..token.end], expected.text, "");
+        checker.failed = true;
+        return true;
     }
-    if value.left >= 0 { return false; }
-    if tuple { report_assignment_difference(checker, source, path, offset, "{}", expected.text, false); }
+    var supplied = Diagnostics {};
+    let record = AssignmentRecord { literal: value.left, empty_literal: value.left < 0, contextual_literal: true };
+    if tuple && length_value >= 0 && fixed_tuple_length(nodes, context) >= 0 {
+        let token = checker.expressions[ungroup(checker.expressions, length_value)].token;
+        if !append_assignment_record(checker, source, record, supplied, Span { start: 0, end: 0 },
+                                      length_value, source[token.start..token.end]) { return false; }
+    } else if !append_assignment_record(checker, source, record, supplied) { return false; }
+    if tuple { report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, false); }
     else {
         seek_diagnostic(checker, source, offset);
         append_diagnostic_position(checker.diagnostics, path, checker.position);
-        append_missing_array_properties(checker, checker.diagnostics, "{}", expected.text,
-                                        head.readonly_start >= 0 && head.end == context.end, false);
+        append_missing_array_properties(checker, checker.diagnostics, supplied.text, expected.text,
+                                        head.readonly_start >= 0 && head.end == context.end, false, length_value >= 0);
         checker.failed = true;
     }
     return true;
@@ -2343,6 +2481,96 @@ fn check_nested_literal_element(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+// Even if the literal has the requested number of elements, a mutable
+// array widens its length to number. The enclosing assignment then fails.
+fn check_widened_array_length(checker: Checker&, source: const u8[:], path: const u8[:], context: Span,
+                               first: i64, offset: i64, argument: bool) -> bool {
+    if first < 0 { return false; }
+    let nodes = checker.type_members;
+    let shape = inference_projection(checker, source, nodes, context.start, context.end);
+    if shape.kind != InferenceShapeKind.Array || shape.start + 3 != shape.end { return false; }
+    let head .= nodes[shape.start];
+    let field .= nodes[shape.start + 1];
+    let length = nodes[shape.start + 2].token;
+    if head.kind != TypeSyntaxKind.Object || head.base_end != shape.end || field.kind != TypeSyntaxKind.ObjectProperty ||
+       field.optional || field.end != shape.end || !spells(source, field.token, "length") ||
+       length.kind != TokenKind.Number || !plain_discriminant_literal(source, length) { return false; }
+    let size = tuple_index_position(source, length);
+    var item = first;
+    var distinct = 0;
+    var record = false;
+    var seen: bool[256] = default<bool[256]>();
+    while item >= 0 {
+        let entry .= checker.expressions[item];
+        if entry.left < 0 || spells(source, entry.token, "...") { return false; }
+        let array .= checker.expressions[ungroup(checker.expressions, entry.left)];
+        if array.kind == ExpressionKind.Object && array.left >= 0 {
+            let property .= checker.expressions[array.left];
+            if property.right >= 0 || property.left < 0 || property.alternate >= 0 ||
+               object_member_name(source, property.token) != "length" { return false; }
+            let actual .= checker.expressions[ungroup(checker.expressions, property.left)];
+            if actual.kind != ExpressionKind.Leaf || !discriminant_literal_equal(source, actual.token, length) { return false; }
+            record = true;
+            item = entry.right;
+            continue;
+        }
+        if array.kind != ExpressionKind.Array { return false; }
+        var part = array.left;
+        var count = 0;
+        var types = TYPE_UNKNOWN;
+        while part >= 0 {
+            let element .= checker.expressions[part];
+            if element.left < 0 || spells(source, element.token, "...") { return false; }
+            let child .= checker.expressions[ungroup(checker.expressions, element.left)];
+            let kind = literal_type(source, child.token);
+            if child.kind != ExpressionKind.Leaf || kind == TYPE_UNKNOWN { return false; }
+            types |= kind;
+            count += 1;
+            part = element.right;
+        }
+        if count != size { return false; }
+        if !seen[types] { seen[types] = true; distinct += 1; }
+        item = entry.right;
+    }
+    if distinct == 0 { return false; }
+    var wanted = Diagnostics {};
+    let fields = Span { start: shape.start + 1, end: shape.end };
+    if !append_jsx_object_annotation(checker, source, checker.declarations, fields, wanted, 8) { return false; }
+    var supplied = Diagnostics {};
+    let union = distinct > 1 || record;
+    if union { supplied.text.push('('); }
+    var end = 0;
+    for present, i in seen {
+        if !present { continue; }
+        let kind = i as u8;
+        if end > 0 { supplied.text.append(" | "); }
+        if kind == TYPE_UNKNOWN { supplied.text.append(if checker.strict_null_checks { "never[]" } else { "any[]" }); }
+        else { append_assignment_array(checker, source, supplied, AssignmentArray { array: true, types: kind }); }
+        if end == 0 { end = supplied.text.len; }
+    }
+    if record { supplied.text.append(" | "); supplied.text.append(wanted.text); }
+    let last = supplied.text.len;
+    if union { supplied.text.push(')'); }
+    supplied.text.append("[]");
+    wanted.text.append("[]");
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    let message .= checker.diagnostics;
+    for i in (if union { 2 } else { 1 }) {
+        message.text.append(if i == 0 { "  Type '" } else { "    Type '" });
+        message.text.append(supplied.text[(if union { 1 } else { 0 })..(if i == 0 { last } else { end })]);
+        message.text.append("' is not assignable to type '");
+        message.text.append(wanted.text[..wanted.text.len - 2]);
+        message.text.append("'.\n");
+    }
+    if union { message.text.append("  "); }
+    message.text.append("    Types of property 'length' are incompatible.\n");
+    if union { message.text.append("  "); }
+    message.text.append("      Type 'number' is not assignable to type '");
+    append_token(source, length, message.text);
+    message.text.append("'.\n");
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
@@ -2353,6 +2581,9 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
         if actual != TYPE_UNKNOWN {
             return check_primitive_structure(checker, source, path, owner, context, value, actual, offset, argument);
         }
+        let literal .= checker.expressions[ungroup(checker.expressions, value)];
+        if literal.kind == ExpressionKind.Array &&
+           check_widened_array_length(checker, source, path, context, literal.left, offset, argument) { return true; }
         var view = TypedArraySource {};
         if typed_array_descriptor(checker, source, context, view) {
             return check_typed_array_target(checker, source, path, owner, view, value, offset, argument);
