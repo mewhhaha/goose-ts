@@ -29646,6 +29646,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     let left = if expression.kind == ExpressionKind.NonNullAssertion && expressions[expression.left].kind == ExpressionKind.Leaf {
         check_leaf_expression(checker, source, path, declarations, expressions, owner, expression.left, report, false, true)
+    } else if report && expression.kind == ExpressionKind.TypeAssertion &&
+              expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Object &&
+              check_record_assertion(checker, source, path, owner, expressions[ungroup(expressions, expression.left)], asserted_context,
+                                     if spells(source, token, "as") { expression_start(expressions, expression.left) } else { token.start }) {
+        check_expression(checker, source, path, declarations, expressions, owner, expression.left, report)
     } else {
         check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, asserted_context)
     };

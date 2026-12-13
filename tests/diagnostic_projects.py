@@ -13,6 +13,18 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "scalar_record_assertions": strict_project("""\
+interface Pair { a: number; b: string; }
+const p = { a: 1 } as Pair;
+const q = { a: 1, b: "ok", c: 2 } as Pair;
+const r = <Pair>{ a: null };
+const s = { a: 2, b: undefined } as Pair;
+const t = { c: false } as Pair;
+const u = { a: 3, c: true } as Pair;
+declare class Box { label: string; size?: number; }
+const v = { label: "hi", size: null } as Box;
+const w = { label: "hi", size: undefined } as Box;
+"""),
     "contextual_function_assertions": strict_project("""\
 const a = (v => v) as (x: number) => string;
 const b = <(x: number, y?: string) => string>((n, s) => n);

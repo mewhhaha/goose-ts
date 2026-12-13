@@ -932,6 +932,111 @@ fn scalar_assertion_type(source: const u8[:], members: const TypeSyntax[:], span
     return types;
 }
 
+// Scalar object literals can overlap a target in either direction. Missing
+// fields only prevent the forward comparison, extra fields only the reverse.
+fn check_record_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          literal: const Expression&, target: Span, offset: i64) -> bool {
+    if literal.kind != ExpressionKind.Object || literal.left < 0 || target.start >= target.end { return false; }
+    let record = annotated_record(checker, source, owner, target.start, target.end);
+    let class, _ = class_annotation_origin(checker, source, target.start, target.end);
+    let instance = class >= 0 && checker.all_declarations[class].class_declaration;
+    if !instance && record.fields.start >= record.fields.end { return false; }
+    if instance && (class < checker.declaration_base || class >= checker.declaration_base + checker.declarations.len ||
+                    checker.all_declarations[class].initializer >= 0) { return false; }
+    let expressions = checker.expressions;
+    var display = Diagnostics {};
+    display.text.append("{ ");
+    var field = literal.left;
+    var size = 0;
+    while field >= 0 {
+        let entry .= expressions[field];
+        if entry.alternate >= 0 || entry.left < 0 || entry.token.kind != TokenKind.Identifier { return false; }
+        let index = ungroup(expressions, entry.left);
+        let node .= expressions[index];
+        if node.kind != ExpressionKind.Leaf { return false; }
+        let types = literal_type(source, node.token);
+        if types == TYPE_UNKNOWN && !undefined_guard(checker, source, checker.declarations[owner], expressions, index) { return false; }
+        append_token(source, entry.token, display.text);
+        display.text.append(": ");
+        append_type(display, if types == TYPE_UNKNOWN { TYPE_UNDEFINED } else { types });
+        display.text.append("; ");
+        field = entry.right;
+        size += 1;
+    }
+    display.text.push('}');
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var shared = 0;
+    var conflict = -1;
+    var from = TYPE_UNKNOWN;
+    var to = TYPE_UNKNOWN;
+    var at = if instance { class + 1 } else { record.fields.start };
+    let end = if instance { at + checker.all_declarations[class].class_member_count } else { record.fields.end };
+    while at < end {
+        let name = if instance { checker.all_declarations[at].name } else { checker.type_members[at].token };
+        var optional = false;
+        var expected = TYPE_UNKNOWN;
+        if instance {
+            let member .= checker.all_declarations[at];
+            at += 1;
+            if member.static_member { continue; }
+            if member.computed_key >= 0 || member.function_declaration { return false; }
+            optional = scan_spells(source, name.end, "?");
+            expected = scalar_assertion_type(source, checker.type_members, Span { start: member.type_start, end: member.type_end });
+        } else {
+            let property .= checker.type_members[at];
+            if property.kind != TypeSyntaxKind.ObjectProperty || property.end <= at { return false; }
+            optional = property.optional;
+            let item = assignment_field(checker, source, record, at);
+            if item.array { return false; }
+            expected = item.types;
+            at = property.end;
+        }
+        if expected == TYPE_UNKNOWN || name.kind != TokenKind.Identifier { return false; }
+        let value = object_literal_property(source, expressions, literal.left, object_member_name(source, name));
+        if value < 0 {
+            if !optional {
+                if count < missing.len { missing[count] = Span { start: name.start, end: name.end }; }
+                count += 1;
+            }
+            continue;
+        }
+        shared += 1;
+        let types = literal_type(source, expressions[ungroup(expressions, value)].token);
+        let actual = if types == TYPE_UNKNOWN { TYPE_UNDEFINED } else { types };
+        if optional && checker.strict_null_checks && !checker.exact_optional_property_types &&
+           (actual & TYPE_NULLISH) != 0 { expected |= TYPE_UNDEFINED; }
+        if conflict < 0 && (actual & expected) == 0 && !assignable(actual, expected, checker.strict_null_checks) &&
+           !assignable(expected, actual, checker.strict_null_checks) {
+            conflict = name.start;
+            from = actual;
+            to = expected;
+        }
+    }
+    if conflict < 0 && (count == 0 || size == shared) { return true; }
+    var wanted = Diagnostics {};
+    if !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, wanted) { return false; }
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    report_unrelated_assertion(message, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN, display.text, wanted.text);
+    checker.failed = true;
+    if count > 0 {
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(message, path, checker.position, display.text, wanted.text, source,
+                                           missing[..shown], count - shown, true);
+    } else {
+        message.text.append("  Types of property '");
+        let key = scan(source, conflict);
+        append_token(source, key, message.text);
+        message.text.append("' are incompatible.\n    Type '");
+        append_type(message, from);
+        message.text.append("' is not comparable to type '");
+        append_type(message, to);
+        message.text.append("'.\n");
+    }
+    return true;
+}
+
 // Array's named members, excluding the common Object prototype.
 fn array_member_count(libraries: i64, readonly: bool) -> i64 {
     var count = if readonly { 13 } else { 20 };
