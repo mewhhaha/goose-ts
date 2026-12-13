@@ -21043,7 +21043,8 @@ fn class_field_primitive(checker: Checker&, source: const u8[:], index: i64) -> 
     return if literal.array { TYPE_UNKNOWN } else { literal.types };
 }
 
-fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, target: i64) -> ClassFieldComparison {
+fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, target: i64,
+                        static_side: bool = false) -> ClassFieldComparison {
     var result = ClassFieldComparison {};
     if actual == target || actual < 0 || !checker.all_declarations[actual].class_declaration { return result; }
     collect_class_members(checker, actual);
@@ -21055,13 +21056,13 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
         if !declaration.class_declaration || current == actual { break; }
         for index in current + 1..current + 1 + declaration.class_member_count {
             let field .= checker.all_declarations[index];
-            if field.static_member || field.computed_key >= 0 || field.static_block ||
+            if field.static_member != static_side || field.computed_key >= 0 || field.static_block ||
                scan_spells(source, field.name.end, "?") { continue; }
             let name = object_member_name(source, field.name);
-            if name == "constructor" || object_prototype_property(name) { continue; }
+            if name == "constructor" || object_prototype_property(name) || (static_side && function_object_property(name)) { continue; }
             var found = false;
             for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
-                if member.static_member || member.name != name { continue; }
+                if member.static_member != static_side || member.name != name { continue; }
                 found = true;
                 let expected = class_field_primitive(checker, source, index);
                 let supplied = class_field_primitive(checker, source, member.declaration);
@@ -21085,7 +21086,7 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
         current = heritage.base;
         remaining -= 1;
     }
-    if result.count == 0 { result.restriction = class_restriction(checker, actual, target, false); }
+    if result.count == 0 { result.restriction = class_restriction(checker, actual, target, static_side); }
     return result;
 }
 

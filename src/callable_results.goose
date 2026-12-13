@@ -1136,6 +1136,30 @@ fn constructor_parameter_difference(checker: Checker&, source: const u8[:], supp
     return false;
 }
 
+fn check_static_assignment(checker: Checker&, source: const u8[:], path: const u8[:], origin: i64, target: i64,
+                           offset: i64, argument: bool) -> bool {
+    let comparison = compare_class_fields(checker, source, origin, target, true);
+    let count = comparison.count;
+    if count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 { return false; }
+    var supplied = Diagnostics {};
+    supplied.text.append("typeof ");
+    append_token(source, checker.all_declarations[origin].name, supplied.text);
+    var wanted = Diagnostics {};
+    wanted.text.append("typeof ");
+    append_token(source, checker.all_declarations[target].name, wanted.text);
+    if count > 0 {
+        seek_diagnostic(checker, source, offset);
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, wanted.text,
+                                           source, comparison.missing[..shown], count - shown);
+        checker.failed = true;
+    } else {
+        report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+        append_class_field_difference(checker, source, path, comparison, origin, target, false);
+    }
+    return true;
+}
+
 fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 annotation: Span, value: i64, expected: CallableAnnotation, query: bool,
                                 abstract_target: bool, offset: i64, argument: bool) -> bool {
@@ -1150,6 +1174,7 @@ fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: co
     if query {
         required = queried_class_origin(checker, source, checker.expressions, owner, annotation, false) - checker.declaration_base;
         if required < 0 || required >= checker.declarations.len || required == local { return false; }
+        if check_static_assignment(checker, source, path, origin, required + checker.declaration_base, offset, argument) { return true; }
         let ctor, resolved = class_constructor_signature(checker, source, required);
         if !resolved { return false; }
         target = ctor;

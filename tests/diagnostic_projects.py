@@ -6566,6 +6566,21 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "class_static_assignments": strict_project("""\
+class Base { static kind = 1; static label = ""; }
+class Inherited extends Base {}
+class Unrelated { static kind = true; static label = ""; }
+class Missing { kind = 1; label = ""; }
+class Hidden { private static kind = 1; static label = ""; }
+const valid: typeof Base = Inherited;
+const invalid: typeof Base = Unrelated;
+const absent: typeof Base = Missing;
+const restricted: typeof Base = Hidden;
+const instance: new () => Base = Missing;
+declare function consume(t: typeof Base): void;
+consume(Missing);
+consume(Unrelated);
+"""),
     "class_constructor_assignments": strict_project("""\
 abstract class Base {}
 class Concrete extends Base { constructor(value: number) { super(); } }
