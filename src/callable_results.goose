@@ -31,8 +31,41 @@ fn append_signature_generics(checker: Checker&, source: const u8[:], generics: S
     return true;
 }
 
+struct SignatureScope {
+    bindings: const TypeViewBinding[:] = [],
+    outer: Span = Span { start: 0, end: 0 },
+}
+
+// Signature parameters shadow interface parameters. Keep the declaration
+// index so equal spellings in different scopes do not establish identity.
+fn signature_binding(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                     index: i64, scope: SignatureScope) -> i64 {
+    let nodes = checker.type_members;
+    let token = nodes[index].token;
+    let name = source[token.start..token.end];
+    let local = find_type_parameter(nodes, source, name, signature.generics.start, signature.generics.end);
+    if local >= 0 { return local; }
+    for binding in scope.bindings[scope.outer.start..scope.outer.end] {
+        if spells(source, binding.name, name) {
+            if binding.value.generic >= 0 || signature_atom(checker, binding.value.syntax) { return binding.value.syntax.start; }
+            return -1;
+        }
+    }
+    return index;
+}
+
+fn append_bound_atom(checker: Checker&, source: const u8[:], index: i64, display: Diagnostics&) -> bool {
+    if index < 0 { return false; }
+    if checker.type_members[index].kind == TypeSyntaxKind.TypeParameter {
+        append_token(source, checker.type_members[index].token, display.text);
+        return true;
+    }
+    return append_signature_atom(checker, source, Span { start: index, end: index + 1 }, display);
+}
+
 fn append_simple_signature(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
-                           display: Diagnostics&, declaration: bool = false, allow_rest: bool = false) -> i64, i64 {
+                           display: Diagnostics&, declaration: bool = false, allow_rest: bool = false,
+                           scope: SignatureScope = SignatureScope {}) -> i64, i64 {
     let nodes = checker.type_members;
     var required = 0;
     var count = 0;
@@ -50,11 +83,14 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         if param.optional { display.text.push('?'); } else if !param.rest { required = count + 1; }
         display.text.append(": ");
         let end = if param.rest { param.end - 1 } else { param.end };
-        if !append_signature_atom(checker, source, Span { start: index + 1, end: end }, display) { return -1, -1; }
+        let atom = Span { start: index + 1, end: end };
+        if !signature_atom(checker, atom) { return -1, -1; }
+        let bound = signature_binding(checker, source, signature, atom.start, scope);
+        if !append_bound_atom(checker, source, bound, display) { return -1, -1; }
         if param.rest { display.text.append("[]"); }
-        let types = annotation_member_type(source, nodes[index + 1].token);
+        let types = annotation_member_type(source, nodes[bound].token);
         if param.optional && !param.initialized && checker.strict_null_checks &&
-           types != TYPE_UNKNOWN && types != TYPE_UNDEFINED {
+           (nodes[bound].kind == TypeSyntaxKind.TypeParameter || types != TYPE_UNKNOWN) && types != TYPE_UNDEFINED {
             display.text.append(" | undefined");
         }
         count += 1;
@@ -65,7 +101,9 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         display.text.append("any");
         return required, count;
     }
-    if !append_signature_atom(checker, source, signature.returns, display) { return -1, -1; }
+    if !signature_atom(checker, signature.returns) { return -1, -1; }
+    let result = signature_binding(checker, source, signature, signature.returns.start, scope);
+    if !append_bound_atom(checker, source, result, display) { return -1, -1; }
     return required, count;
 }
 
@@ -200,9 +238,41 @@ fn signature_result_difference(checker: Checker&, source: const u8[:], signature
     return true;
 }
 
+fn variable_mismatch(source: const u8[:], from: Token, to: Token, nullable: bool, accepts: bool,
+                     indent: const u8[:], detail: Diagnostics&) {
+    let name = source[to.start..to.end];
+    var actual = Diagnostics {};
+    append_token(source, from, actual.text);
+    if nullable { actual.text.append(" | undefined"); }
+    detail.text.append(indent);
+    detail.text.append("Type '");
+    detail.text.append(actual.text);
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(name);
+    if accepts { detail.text.append(" | undefined"); }
+    detail.text.append("'.");
+    if nullable == accepts && spells(source, from, name) {
+        detail.text.append(" Two different types with this name exist, but they are unrelated.");
+    }
+    detail.text.push(10);
+    if !accepts {
+        detail.text.append(indent);
+        append_parameter_mismatch(detail, actual.text, name, "");
+    } else if nullable {
+        detail.text.append(indent);
+        detail.text.append("  Type '");
+        append_token(source, from, detail.text);
+        detail.text.append("' is not assignable to type '");
+        detail.text.append(name);
+        detail.text.append(" | undefined'.\n");
+    }
+}
+
 fn signature_parameter_difference(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
                                   expected: CallableAnnotation, minimum: i64, total: i64, count: i64,
-                                  detail: Diagnostics&, method: bool = false) -> bool {
+                                  detail: Diagnostics&, method: bool = false,
+                                  supplied_scope: SignatureScope = SignatureScope {},
+                                  expected_scope: SignatureScope = SignatureScope {}) -> bool {
     let last = expected.parameters.end - 3;
     let variadic = count > 0 && last >= expected.parameters.start &&
                    checker.type_members[last].kind == TypeSyntaxKind.SignatureParameter && checker.type_members[last].rest;
@@ -222,7 +292,28 @@ fn signature_parameter_difference(checker: Checker&, source: const u8[:], signat
         let a .= checker.type_members[left];
         let b .= checker.type_members[right];
         // The caller supplies the target's arguments to the source.
-        if signature_atom_difference(checker, source, right + 1, left + 1, b.optional, a.optional, true, detail, method) {
+        var input = right + 1;
+        var output = left + 1;
+        if supplied_scope.outer.end > 0 || expected_scope.outer.end > 0 {
+            let from = signature_binding(checker, source, expected, input, expected_scope);
+            let to = signature_binding(checker, source, signature, output, supplied_scope);
+            if from < 0 || to < 0 { return false; }
+            let variable_from = checker.type_members[from].kind == TypeSyntaxKind.TypeParameter;
+            let variable_to = checker.type_members[to].kind == TypeSyntaxKind.TypeParameter;
+            if !variable_from { input = from; }
+            if !variable_to { output = to; }
+            let nullable = b.optional && checker.strict_null_checks;
+            let accepts = a.optional && checker.strict_null_checks;
+            if signature.generic_count == 0 && variable_from && variable_to && checker.type_members[from].base_end == from + 1 &&
+               checker.type_members[to].base_end == to + 1 &&
+               (from != to || (nullable && !accepts && !method && checker.strict_function_types)) {
+                append_parameter_conflict(source, a.token, b.token, detail);
+                variable_mismatch(source, checker.type_members[from].token, checker.type_members[to].token,
+                                  nullable, accepts, "    ", detail);
+                return true;
+            }
+        }
+        if signature_atom_difference(checker, source, input, output, b.optional, a.optional, true, detail, method, a.token, b.token) {
             return true;
         }
         if a.rest && b.rest { break; }

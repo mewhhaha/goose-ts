@@ -1596,8 +1596,48 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
     return true;
 }
 
+fn inherited_result_difference(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                               target: CallableAnnotation, supplied_scope: SignatureScope,
+                               expected_scope: SignatureScope, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let a = signature_binding(checker, source, signature, signature.returns.start, supplied_scope);
+    let b = signature_binding(checker, source, target, target.returns.start, expected_scope);
+    if a < 0 || b < 0 { return false; }
+    if nodes[a].kind != TypeSyntaxKind.TypeParameter && nodes[b].kind != TypeSyntaxKind.TypeParameter {
+        return signature_atom_difference(checker, source, a, b, false, false, false, detail);
+    }
+    if nodes[a].kind == TypeSyntaxKind.TypeParameter && nodes[b].kind == TypeSyntaxKind.TypeParameter &&
+       nodes[a].base_end == a + 1 && nodes[b].base_end == b + 1 {
+        if signature.generic_count == 0 && a != b {
+            variable_mismatch(source, nodes[a].token, nodes[b].token, false, false, "  ", detail);
+            return true;
+        }
+        // Contextually instantiate the source signature. A required input
+        // paired with an optional input can infer T | undefined for the result.
+        if checker.strict_null_checks && signature.generic_count == 1 && a == signature.generics.start {
+            var left = signature.parameters.start;
+            var right = target.parameters.start;
+            var nullable = false;
+            while left < signature.parameters.end && right < target.parameters.end {
+                if signature_binding(checker, source, signature, left + 1, supplied_scope) == a {
+                    if signature_binding(checker, source, target, right + 1, expected_scope) != b { return false; }
+                    if !nodes[left].optional && nodes[right].optional { nullable = true; }
+                }
+                left = nodes[left].end;
+                right = nodes[right].end;
+            }
+            if nullable {
+                variable_mismatch(source, nodes[b].token, nodes[b].token, true, false, "  ", detail);
+                return true;
+            }
+        }
+    }
+    return signature_result_difference(checker, source, signature, target, detail);
+}
+
 fn inherited_signature_difference(checker: Checker&, source: const u8[:], supplied: TypeSyntax, expected: TypeSyntax,
-                                  detail: Diagnostics&) -> bool {
+                                  detail: Diagnostics&, supplied_scope: SignatureScope = SignatureScope {},
+                                  expected_scope: SignatureScope = SignatureScope {}) -> bool {
     let signature, creates, abstract_input = assignment_signature(checker, source, Span { start: supplied.base_end, end: supplied.end });
     let target, construct, abstract_target = assignment_signature(checker, source, Span { start: expected.base_end, end: expected.end });
     if creates != construct || abstract_input || abstract_target { return false; }
@@ -1605,14 +1645,14 @@ fn inherited_signature_difference(checker: Checker&, source: const u8[:], suppli
     var left = Diagnostics {};
     var right = Diagnostics {};
     if construct { left.text.append("new "); right.text.append("new "); }
-    let minimum, total = append_simple_signature(checker, source, signature, left, false, true);
-    let _, count = append_simple_signature(checker, source, target, right, false, true);
+    let minimum, total = append_simple_signature(checker, source, signature, left, false, true, supplied_scope);
+    let _, count = append_simple_signature(checker, source, target, right, false, true, expected_scope);
     if minimum < 0 || count < 0 { return false; }
     let method = scan_spells(source, expected.token.end, "(");
     let name = object_member_name(source, expected.token);
     var explanation = Diagnostics {};
     let parameters = signature_parameter_difference(checker, source, signature, target, minimum, total,
-                                                    count, explanation, method);
+                                                    count, explanation, method, supplied_scope, expected_scope);
     if parameters {
         detail.text.append("Types of property '");
         detail.text.append(name);
@@ -1622,7 +1662,7 @@ fn inherited_signature_difference(checker: Checker&, source: const u8[:], suppli
         detail.text.append(right.text);
         detail.text.append("'.\n");
     } else {
-        if !signature_result_difference(checker, source, signature, target, explanation) { return false; }
+        if !inherited_result_difference(checker, source, signature, target, supplied_scope, expected_scope, explanation) { return false; }
         detail.text.append("The types returned by '");
         if construct { detail.text.append("new "); }
         detail.text.append(name);
@@ -1667,6 +1707,7 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
     var from = TYPE_UNKNOWN;
     var to = TYPE_UNKNOWN;
     var parameter_target = -1;
+    var detail = Diagnostics {};
     if previous.branch >= 0 {
         let hidden = (visibility != 0 || access != 0) && (!previous.class_field || !property.class_field ||
                       previous.index != property.index);
@@ -1684,6 +1725,24 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
                    discriminant_literal_equal(source, x, y) { return false; }
             }
         }
+    } else if !property.class_field && !previous.class_field && !previous.overloaded && !optional && !accepts_optional &&
+              left.syntax.start < left.syntax.end && right.syntax.start < right.syntax.end &&
+              (checker.type_members[left.syntax.start].kind == TypeSyntaxKind.Function ||
+               checker.type_members[left.syntax.start].kind == TypeSyntaxKind.GenericFunction) &&
+              (checker.type_members[right.syntax.start].kind == TypeSyntaxKind.Function ||
+               checker.type_members[right.syntax.start].kind == TypeSyntaxKind.GenericFunction) {
+        var bindings: TypeViewBinding[>..] = [];
+        for index in left.bindings.start..left.bindings.end { bindings.push(comparison.bindings[index]); }
+        let split = bindings.len;
+        for index in right.bindings.start..right.bindings.end {
+            let binding = comparison.bindings[index];
+            let value = resolve_type_view(checker, source, binding.value, comparison.bindings);
+            bindings.push(TypeViewBinding { name: binding.name, value: value });
+        }
+        let a = SignatureScope { bindings: bindings, outer: Span { start: 0, end: split } };
+        let b = SignatureScope { bindings: bindings, outer: Span { start: split, end: bindings.len } };
+        if !inherited_signature_difference(checker, source, checker.type_members[previous.index],
+                                           checker.type_members[property.index], detail, a, b) { return false; }
     } else if visibility == 0 {
         let a = resolve_type_view(checker, source, left, comparison.bindings);
         let b = resolve_type_view(checker, source, right, comparison.bindings);
@@ -1734,6 +1793,11 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
     message.text.append(label.text);
     message.text.append("' incorrectly extends interface '");
     message.text.append(parent.text);
+    if detail.text.len > 0 {
+        message.text.append("'.\n  ");
+        message.text.append(detail.text);
+        return true;
+    }
     if visibility == 0 {
         message.text.append("'.\n  Types of property '");
         message.text.append(name);

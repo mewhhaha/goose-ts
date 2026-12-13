@@ -13,6 +13,23 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "inherited_signature_variables": strict_project(
+        """\
+interface Parent<A> { f: (x?: A) => A }
+interface Narrow<B> extends Parent<B> { f: (x: B) => B }
+interface Same<B> extends Parent<B> { f: (x?: B) => B }
+interface Concrete extends Parent<number> { f: (x?: number) => number }
+interface Invalid extends Parent<number> { f: (x?: string) => number }
+interface Method<A> { set(x: A): void }
+interface BoundMethod extends Method<number> { set(value: number): void }
+interface Factory { make: new <T>(x?: T) => T }
+interface Fixed<T> extends Factory { make: new (x?: T) => T }
+interface RequiredInput extends Factory { make: new <U>(x: U) => U }
+interface ValidFactory extends Factory { make: new <U>(x?: U) => U }
+interface Identity { read: <T>() => T }
+interface Outer<T> extends Identity { read: () => T }
+"""
+    ),
     "computed_class_contracts": strict_project(
         """\
 declare const key: unique symbol;

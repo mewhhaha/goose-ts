@@ -38403,7 +38403,8 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
                 } else if previous.branch >= 0 && previous.reference != current.reference {
                     compare_base_members(checker, source, path, owner, name, previous, property, comparison);
                 } else if previous.branch < 0 && current.branch >= 0 &&
-                          checker.declarations[current.declaration].generic_count > 0 && !contains(reported, current.reference) &&
+                          (!simple || checker.declarations[current.declaration].generic_count > 0) &&
+                          !contains(reported, current.reference) &&
                           compare_base_members(checker, source, path, owner, name, previous, property, comparison) {
                     insert(reported, current.reference, true);
                 } else if previous.branch < 0 && compare &&
