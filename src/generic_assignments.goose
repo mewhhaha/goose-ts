@@ -2725,8 +2725,15 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     let object = declared_object_source(checker, source, owner, input);
     var annotation = Span { start: 0, end: 0 };
     let standard = assignment_source_annotation(checker, source, owner, input, annotation);
+    let expression .= checker.expressions[input];
     var supplied = Diagnostics {};
     if standard.len > 0 { supplied.text.append(standard); }
+    else if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.RegExp {
+        supplied.text.append("RegExp");
+    } else if expression.kind == ExpressionKind.Class {
+        supplied.text.append("typeof ");
+        supplied.text.append(static_constructor_name(checker, source, owner, checker.local_classes[expression.alternate]));
+    }
     else if object { supplied.text.append("object"); }
     else if json_reviver_context(checker, source, owner, input) {
         supplied.text.append(if checker.strict_null_checks { "{ source?: string | undefined; }" } else { "{ source?: string; }" });

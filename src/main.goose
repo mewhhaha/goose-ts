@@ -28072,11 +28072,15 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context)
             };
             return_types = actual;
-            if report && expected == TYPE_UNKNOWN && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
-                check_annotated_assignment(checker, source, path, owner, result.start, result.end, expression.left,
-                                           actual, expression_start(expressions, expression.left));
-            } else if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
-                seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+            let returned = ungroup(expressions, expression.left);
+            let body .= expressions[returned];
+            let offset = if body.kind == ExpressionKind.Class && !checker.local_classes[body.alternate].anonymous {
+                checker.local_classes[body.alternate].name.start
+            } else { expression_start(expressions, returned) };
+            let annotation_error = report && result.start < result.end &&
+                check_annotated_assignment(checker, source, path, owner, result.start, result.end, returned, actual, offset);
+            if !annotation_error && actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+                seek_diagnostic(checker, source, offset);
                 report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
             }
@@ -33890,7 +33894,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 else { checker.values[owner].flow.returns_value };
                 if required { grammar_error_at(checker, source, path, statement.token.start, 7030); }
             }
-            let annotation_error = ((!arrow && !generator) || checked == TYPE_NULL || checked == TYPE_UNDEFINED) &&
+            let annotation_error = (!generator || checked == TYPE_NULL || checked == TYPE_UNDEFINED) &&
                 check_annotated_assignment(checker, source, path, owner,
                 result.start, result.end, statement.expression, checked, statement.token.start);
             if !annotation_error && expected != TYPE_UNKNOWN && checked != TYPE_UNKNOWN && !assignable(checked, expected, checker.strict_null_checks) {

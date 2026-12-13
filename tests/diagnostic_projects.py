@@ -6566,6 +6566,19 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "annotated_arrow_results": strict_project("""\
+const record = (): number => ({ cost: 1 });
+const list = (): number => { return ["test"]; };
+const regexp = (): string => /hi/;
+const named = (): number => class Example {};
+const grouped = (): number => (true);
+const literal = (): 1 => 2;
+const callback = (): number => () => 1;
+const valid = (): { id: number } => ({ id: 1 });
+const validList = (): string[] => { return ["test"]; };
+declare function take(value: number): void;
+take(/test/i);
+"""),
     "type_accessor_implementations": strict_project("""\
 interface Invalid {
     get amount(): number { return "wrong"; }
