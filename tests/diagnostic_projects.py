@@ -138,6 +138,8 @@ function outer<U>(value: U) {
     var local = identity(value);
     local.missing;
     identity(identity(value)).unknown;
+    const alias = identity;
+    alias(value).bad;
     identity<any>(value).ok;
 }
 function bounded<U extends { ok: number }>(value: U) {
@@ -147,6 +149,7 @@ function bounded<U extends { ok: number }>(value: U) {
 }
 identity(1).length;
 identity<number>(1).length;
+identity({ x: 1 }).missing;
 const text = identity("hello");
 text.absent;
 """
@@ -161,6 +164,11 @@ select(item => item.length, ["text"]);
 visit([true], item => item.unknown);
 visit([], item => item.unknown);
 first([]).missing;
+first([1, "x"]).unknown;
+first([undefined]).missing;
+first([{ x: 1 }]).missing;
+const empty = first([]);
+empty.missing;
 first([1]).toFixed();
 first(["text"]).missing;
 """

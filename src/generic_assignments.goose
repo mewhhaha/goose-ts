@@ -2203,7 +2203,9 @@ recursive fn primitive_array_input(checker: Checker&, source: const u8[:], owner
     while item >= 0 {
         let entry .= expressions[item];
         if entry.left < 0 || spells(source, entry.token, "...") { return AssignmentArray { array: true }; }
-        let element = evolving_element(source, expressions, entry.left);
+        let element = if owner >= 0 && undefined_guard(checker, source, checker.declarations[owner], expressions, entry.left) {
+            TYPE_UNDEFINED
+        } else { evolving_element(source, expressions, entry.left) };
         if element == TYPE_ALL || (!checker.strict_null_checks && (element & TYPE_NULLISH) != 0) {
             return AssignmentArray { array: true };
         }

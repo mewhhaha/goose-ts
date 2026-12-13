@@ -244,13 +244,35 @@ recursive fn check_literal_member(checker: Checker&, source: const u8[:], path: 
     return TYPE_UNKNOWN;
 }
 
+fn generic_array_result_source(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> i64 {
+    if call.construct || call.alternate != 1 || call.spread_arguments || call.type_arguments > 0 || call.optional { return -1; }
+    let expressions = checker.expressions;
+    let target = result_function_target(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return -1; }
+    let projection = declaration_projection(checker, source, checker.declarations[target]);
+    if !projection.element || projection.nullish != TYPE_UNKNOWN { return -1; }
+    return ungroup(expressions, expressions[call.right].left);
+}
+
 fn literal_result_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          call: const Expression&, token: Token, report: bool) -> u8 {
     let name = object_member_name(source, token);
     if object_prototype_property(name) { return TYPE_UNKNOWN; }
-    let returned, async = inferred_literal_return(checker, source, owner, call);
-    if returned < 0 { return TYPE_UNKNOWN; }
     let expressions = checker.expressions;
+    var returned, async = inferred_literal_return(checker, source, owner, call);
+    if returned < 0 {
+        let argument, factory = inferred_generic_argument(checker, source, checker.declarations, expressions, owner, call);
+        if factory { return TYPE_UNKNOWN; }
+        returned = argument;
+        if returned < 0 {
+            let array = generic_array_result_source(checker, source, owner, call);
+            if array < 0 || expressions[array].kind != ExpressionKind.Array { return TYPE_UNKNOWN; }
+            let element = expressions[array].left;
+            if element < 0 || expressions[element].right >= 0 || spells(source, expressions[element].token, "...") { return TYPE_UNKNOWN; }
+            returned = expressions[element].left;
+        }
+        if returned < 0 { return TYPE_UNKNOWN; }
+    }
     let result .= expressions[ungroup(expressions, returned)];
     if !async && result.kind != ExpressionKind.Object { return TYPE_UNKNOWN; }
     var display = Diagnostics {};
@@ -774,6 +796,10 @@ fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, recei
     if initializer < 0 { return TYPE_UNKNOWN; }
     let initial_index = ungroup(expressions, initializer);
     let value .= expressions[initial_index];
+    if value.kind == ExpressionKind.Call && checker.strict_null_checks {
+        let input = generic_array_result_source(checker, source, owner, value);
+        if input >= 0 && expressions[input].kind == ExpressionKind.Array && expressions[input].left < 0 { return TYPE_NEVER; }
+    }
     if value.kind == ExpressionKind.Leaf && (spells(source, value.token, "null") || spells(source, value.token, "undefined")) {
         return TYPE_NEVER;
     }
@@ -841,7 +867,7 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     }
     // For composite receivers, the primitive mask can still include siblings
     // eliminated by an element or property guard.
-    if missing != types {
+    if missing != types && !(node.kind == ExpressionKind.Call && generic_array_result_source(checker, source, owner, node) >= 0) {
         if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return; }
         let binding = source[node.token.start..node.token.end];
         if (find_parameter(checker, source, checker.declarations[owner], binding) < 0 &&

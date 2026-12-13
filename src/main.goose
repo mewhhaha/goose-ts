@@ -11098,7 +11098,11 @@ fn inferred_generic_argument(checker: Checker&, source: const u8[:], declaration
     if member.has_value {
         signature = imported_generic_result(checker, source, expressions, call, member);
     } else {
-        let local = result_function_target(checker, source, expressions, owner, call.left);
+        var local = result_function_target(checker, source, expressions, owner, call.left);
+        if local < 0 {
+            let alias = prior_const_initializer(checker, source, expressions, owner, ungroup(expressions, call.left), call.token.start);
+            if alias >= 0 { local = result_function_target(checker, source, expressions, owner, alias); }
+        }
         if local < 0 {
             let callee = ungroup(expressions, call.left);
             if call.alternate == 1 && checker.has_imported_binding_properties &&
