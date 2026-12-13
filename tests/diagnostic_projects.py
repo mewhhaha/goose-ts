@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "export_block_variables": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts","values.ts"]}',
+            "values.ts": """\
+export { count, title as label, hidden, nested };
+if (false) { var count = 1; let hidden = 2; }
+try { var title: string = "hello"; } catch {}
+function inner() { var nested = 3; }
+""",
+            "main.ts": """\
+import { count, label } from "./values";
+const good: number = count;
+const bad: string = count;
+const wrong: number = label;
+""",
+        },
+    ),
     "ambient_module_resources": strict_project(
         """\
 declare module "ambient" {

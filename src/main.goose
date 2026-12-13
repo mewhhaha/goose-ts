@@ -851,6 +851,7 @@ struct LocalState {
 }
 
 struct ScopedLocal { index: i64, previous: i64 }
+struct FileVariable { owner: i64, local: i64 }
 
 struct FlowFact {
     value: i64 = -1,
@@ -1623,6 +1624,7 @@ root struct Checker {
     bare_last_writes: HashTable<i64, i64>&,
     reported_bare_variables: HashTable<i64, bool>&,
     scope_names: HashTable<const u8[:], i64>&,
+    file_variables: HashTable<const u8[:], FileVariable>&,
     guard_binding_writes: HashTable<i64, bool>&,
     literal_union_calls: HashTable<i64, bool>&,
     destructured_arrow_slots: HashTable<i64, i64>&,
@@ -43898,6 +43900,13 @@ fn local_export(checker: Checker&, source: const u8[:], name: const u8[:], type_
         if checker.values[index].first_overload < 0 {
             record_exported_value_shape(checker, source, checker.declarations[index], member);
         }
+    } else if !member.has_value && checker.file_variables.count > 0 {
+        let binding = get(checker.file_variables, name);
+        if binding != null {
+            let _, types, _ = local_identity(checker, source, binding.owner, binding.local);
+            member.has_value = true;
+            member.value_type = types;
+        }
     }
     let alias = get(checker.aliases, name);
     if alias != null {
@@ -58062,6 +58071,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var checker_call_argument_slots = HashTable<CallArgumentKey, i64> {};
     var checker_binding_members = HashTable<BindingMemberKey, Span> {};
     var checker_scope_names = HashTable<const u8[:], i64> {};
+    var file_variables = HashTable<const u8[:], FileVariable> {};
     var guard_binding_writes = HashTable<i64, bool> {};
     var literal_union_calls = HashTable<i64, bool> {};
     var tagged_handler_inputs = HashTable<i64, ArrayCallbackContext> {};
@@ -58134,6 +58144,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         captured_arrow_spans: checker_captured_arrow_spans,
         bare_last_writes: bare_last_writes, reported_bare_variables: reported_bare_variables,
         scope_names: checker_scope_names,
+        file_variables: file_variables,
         guard_binding_writes: guard_binding_writes,
         literal_union_calls: literal_union_calls,
         destructured_arrow_slots: destructured_arrow_slots, tagged_handler_inputs: tagged_handler_inputs, field_mapper_inputs: field_mapper_inputs,
@@ -58895,6 +58906,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                                local.type_start, local.type_end);
                 }
                 checker.local_states[local_index].annotation = types;
+                // Top-level var bindings inside blocks outlive the lexical
+                // scope used during binding and can appear in export lists.
+                if checker.is_module && checker.local_states[local_index].file_variable &&
+                   checker.local_states[local_index].merged_variable < 0 {
+                    let name = module_export_name(checker, source, local.name);
+                    insert(checker.file_variables, name, FileVariable { owner: index, local: local_index });
+                }
                 if types == TYPE_UNKNOWN && local.binding_root < 0 {
                     checker.local_states[local_index].annotation_unknown =
                         (local.catch_parameter && checker.unknown_catch && local.type_start == local.type_end) ||
