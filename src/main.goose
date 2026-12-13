@@ -41613,6 +41613,25 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             let declared = spells(source, keyword, "declare");
             let modifier = keyword;
             if declared { keyword = scan(source, keyword.end); }
+            if !declared && (spells(source, keyword, "namespace") || spells(source, keyword, "module") ||
+               spells(source, keyword, "interface") || spells(source, keyword, "type")) {
+                let name = scan(source, keyword.end);
+                let quoted_namespace = name.kind == TokenKind.String && spells(source, keyword, "namespace");
+                if !name.line_break && (name.kind == TokenKind.Number ||
+                   (name.kind == TokenKind.String && !spells(source, keyword, "module"))) {
+                    if exported && !quoted_namespace { recover_syntax(parser, "TS1128: Declaration or statement expected."); }
+                    if quoted_namespace {
+                        parser.recovered.push(ParseIssue { start: name.start, message: "TS1003: Identifier expected." });
+                    } else {
+                        let code = if spells(source, keyword, "type") { 2457 }
+                                   else if spells(source, keyword, "interface") { 2427 } else { 2819 };
+                        parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: code });
+                    }
+                    // The literal is now an expression. A following block starts a new statement.
+                    scan_next(parser, source, keyword.end);
+                    continue;
+                }
+            }
             if declared && spells(source, keyword, "export") {
                 let next = scan(source, keyword.end);
                 if spells(source, next, "namespace") || (spells(source, next, "module") && scan(source, next.end).kind == TokenKind.Identifier) {

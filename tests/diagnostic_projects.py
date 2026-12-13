@@ -13,6 +13,35 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "nested_type_operators": strict_project(
+        """\
+type Keys = keyof keyof keyof Object;
+type MissingName = keyof keyof Missing;
+type Invalid = readonly readonly string[];
+type InvalidKeys = readonly keyof string[];
+type Fine = keyof readonly string[];
+"""
+    ),
+    "literal_declaration_names": strict_project(
+        """\
+namespace 123 {}
+interface 'name' {}
+type 100 {}
+export namespace 42 {}
+export interface 5 {}
+export type 'bad' {}
+"""
+    ),
+    "incomplete_type_alias_recovery": strict_project(
+        """\
+namespace Types { export type X; }
+function inside() { type Local<T>; }
+export type Missing;
+export type Empty = ;
+type NoEquals string;
+type Incomplete<T>
+"""
+    ),
     "inferred_object_property_widening": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

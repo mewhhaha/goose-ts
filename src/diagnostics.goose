@@ -384,7 +384,8 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             else if issue.code == 2431 { message.text.append("TS2431: Enum"); }
             else { message.text.append("TS2457: Type alias"); }
             message.text.append(" name cannot be '");
-            append_token(source, scan(source, issue.start), message.text);
+            let name = scan(source, issue.start);
+            message.text.append(object_member_name(source, name));
             message.text.append("'.\n");
         },
         1009 => { message.text.append("TS1009: Trailing comma not allowed.\n"); },
@@ -407,6 +408,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1332 => { message.text.append("TS1332: A variable whose type is a 'unique symbol' type must be 'const'.\n"); },
         1333 => { message.text.append("TS1333: 'unique symbol' types may not be used on a variable declaration with a binding name.\n"); },
         1335 => { message.text.append("TS1335: 'unique symbol' types are not allowed here.\n"); },
+        1354 => { message.text.append("TS1354: 'readonly' type modifier is only permitted on array and tuple literal types.\n"); },
         17012 => {
             message.text.append("TS17012: '");
             append_token(source, scan(source, issue.start), message.text);

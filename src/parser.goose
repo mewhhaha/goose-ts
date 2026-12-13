@@ -2669,8 +2669,18 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             syntax_error(parser, member.start, "TS1110: Type expected.");
             return false;
         }
-        let keyof = spells(source, member, "keyof");
-        if keyof { member = advance(parser, source); }
+        var keyof = false;
+        // A readonly operator applied to another operator cannot directly
+        // qualify a tuple or array. Leave the innermost operator to the checker.
+        loop {
+            if spells(source, member, "keyof") {
+                keyof = true;
+            } else if spells(source, member, "readonly") && (spells(source, parser.current, "readonly") ||
+                      spells(source, parser.current, "keyof") || spells(source, parser.current, "unique")) {
+                parser.grammar.push(GrammarIssue { start: member.start, code: 1354 });
+            } else { break; }
+            member = advance(parser, source);
+        }
         let unique = spells(source, member, "unique");
         var valid_symbol = false;
         if unique {
@@ -4352,12 +4362,18 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         let name = scan(source, token.end);
         let next = if name.kind == TokenKind.Identifier && !name.line_break { scan(source, name.end) } else { name };
         let generic = spells(source, next, "<");
-        if name.kind == TokenKind.Identifier && !name.line_break && (generic || spells(source, next, "=")) {
+        if name.kind == TokenKind.Identifier && !name.line_break &&
+           (generic || spells(source, next, "=") || spells(source, next, ";")) {
             advance(parser, source);
             advance(parser, source);
             check_type_declaration_name(parser, source, name, 2457);
             let generic_start = parser.type_members.len;
-            if generic && (parse_type_parameters(parser, source) < 0 || !spells(source, parser.current, "=")) { return -1; }
+            if generic && parse_type_parameters(parser, source) < 0 { return -1; }
+            if spells(source, parser.current, ";") {
+                recover_syntax(parser, "TS1005: '=' expected.");
+                return parse_statement(parser, source);
+            }
+            if !spells(source, parser.current, "=") { return -1; }
             advance(parser, source);
             let start = parser.type_members.len;
             if !parse_type_members(parser, source, true, TypeContext.Alias) || !finish_statement(parser, source) { return -1; }
@@ -7386,9 +7402,16 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         check_type_declaration_name(parser, source, name, 2457);
         if !parse_declaration_type_parameters(parser, source, declaration) { return declaration, false; }
         declaration.type_start = parser.type_members.len;
-        if !spells(source, parser.current, "=") { return declaration, false; }
-        advance(parser, source);
-        if !parse_type_members(parser, source, true, TypeContext.Alias) { return declaration, false; }
+        let missing_equal = !spells(source, parser.current, "=");
+        if !missing_equal { advance(parser, source); }
+        if parser.current.kind == TokenKind.End {
+            parser.recovered.push(ParseIssue { start: parser.previous_end, message: "TS1110: Type expected." });
+            if missing_equal { recover_syntax(parser, "TS1005: '=' expected."); }
+        } else {
+            if missing_equal { recover_syntax(parser, "TS1005: '=' expected."); }
+            if spells(source, parser.current, ";") { recover_syntax(parser, "TS1110: Type expected."); }
+            else if !parse_type_members(parser, source, true, TypeContext.Alias) { return declaration, false; }
+        }
         declaration.type_end = parser.type_members.len;
         if parser.recovered.len > 0 && spells(source, parser.current, "[") { return declaration, true; }
     } else {
@@ -7423,7 +7446,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         advance(parser, source);
     } else if parser.current.kind != TokenKind.End && !parser.current.line_break &&
               !((parser.global_augmentation || parser.namespace_body || parser.recovered.len > 0) && spells(source, parser.current, "}")) {
-        if !declaration.qualified_import { return declaration, false; }
+        if !declaration.qualified_import && !declaration.alias { return declaration, false; }
         recover_syntax(parser, "TS1005: ';' expected.");
     }
     parser.continuing_list = false;
