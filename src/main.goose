@@ -19734,7 +19734,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         imported_returned_callable_arity(checker, source, declarations, expressions, owner, callee_index)
     } else { CallableArity {} };
     let recovered_arity = returned_arity.minimum >= 0;
-    let arity_known = signature_known || recovered_arity;
+    let typed_constructor = report && call.construct && !signature_known && !handled_callee &&
+                            call.type_arguments == 0 && !call.spread_arguments &&
+                            typed_array_constructor(checker, source, expressions, owner, callee_index) != TYPE_UNKNOWN;
+    let arity_known = signature_known || recovered_arity || typed_constructor;
+    if typed_constructor {
+        // ES2017 added the empty constructor to the numeric typed arrays.
+        minimum_arguments = if (checker.libraries & LIB_TYPED_ARRAYS_2017) != 0 ||
+                               typed_array_element(source[token.start..token.end]) == TYPE_BIGINT ||
+                               spells(source, token, "Float16Array") { 0 } else { 1 };
+        parameter_count = 3;
+    }
     if recovered_arity {
         minimum_arguments = returned_arity.minimum as i64;
         parameter_count = returned_arity.maximum as i64;
@@ -27723,7 +27733,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     if expression.kind == ExpressionKind.Property {
         if report { check_class_property(checker, source, path, expressions, owner, expression, receiver_annotation); }
-        if report { check_library_member(checker, source, path, owner, expression.left, token); }
+        if report && (checker.libraries & LIB_ES2024) != LIB_ES2024 {
+            check_library_member(checker, source, path, owner, expression.left, token);
+        }
         let receiver .= expressions[expression.left];
         if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "import") {
             if report && !spells(source, token, "meta") {

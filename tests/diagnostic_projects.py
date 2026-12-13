@@ -6575,6 +6575,8 @@ const wrong: string = 7;
 [1, "x"].at(0);
 [1].findLast(value => value === 1);
 new Uint8Array(2).findLastIndex(value => value === 0);
+new Int8Array();
+new Int16Array(1, 2, 3, 4);
 Object.entries({});
 const label = "start";
 label.padEnd(10);
