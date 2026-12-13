@@ -5291,6 +5291,13 @@ namespace Inner {
 type MissingIndex = number["foo"];
 type GoodIndex = string["length"];
 """),
+    "computed_membership_precedence": strict_project("""\
+interface I { [P in "a" | "b"]: number }
+type Mixed = { x: number; [K in "x" | "y"]: boolean };
+"""),
+    "computed_membership_keyof_recovery": strict_project("""\
+interface I { [P in keyof K]?: K[P] }
+"""),
     "mapped_type_extra_members": strict_project("""\
 type Key = "a" | "b";
 type Before = { enabled: boolean; [P in Key]: number };

@@ -37881,7 +37881,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         }
         if syntax.kind == TypeSyntaxKind.ComputedProperty {
             let token = syntax.token;
-            if token.kind != TokenKind.Identifier || syntax.mapped_property { continue; }
+            if token.kind != TokenKind.Identifier || syntax.membership_key { continue; }
             if spells(source, token, "Symbol") && standard_value(checker.libraries, "Symbol") &&
                !contains(checker.symbols, "Symbol") && !contains(checker.imports, "Symbol") &&
                !global_binding(checker, "Symbol").has_value && !lexical_value_in_type(checker, source, token, "Symbol") {
@@ -40625,6 +40625,15 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         while at < parser.grammar.len {
             if parser.grammar[at].code == 1183 && parser.grammar[at].property >= 0 &&
                !parse_type_accessor_body(parser, source, at) { break; }
+            // Computed keys with a lower-precedence operator around 'in' are
+            // value expressions. Parse them outside speculative type parsing.
+            let issue = parser.grammar[at];
+            if (issue.code == 1169 || issue.code == 1170) && issue.property >= 0 && issue.checked_expression < 0 {
+                scan_next(parser, source, parser.type_members[issue.property].token.start);
+                let key = parse_expression(parser, source, 1);
+                if key < 0 { break; }
+                parser.grammar[at].checked_expression = key;
+            }
             at += 1;
         }
         parser.current = last;
@@ -57803,10 +57812,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     if parsed.check_diagnostics {
         for issue in program.grammar[parsed.grammar.start..parsed.grammar.end] {
             if issue.strict_null_only && !checker.strict_null_checks { continue; }
-            if issue.accessor_body >= 0 && declarations.len > 0 {
+            if issue.checked_expression >= 0 && declarations.len > 0 {
                 var owner = 0;
                 while owner + 1 < declarations.len && declarations[owner + 1].statement_start <= issue.start { owner += 1; }
-                check_expression(checker, source, input_path, declarations, expressions, owner, issue.accessor_body, true);
+                check_expression(checker, source, input_path, declarations, expressions, owner, issue.checked_expression, true);
             }
             if issue.code == 7006 || issue.code == 7019 {
                 if checker.no_implicit_any {

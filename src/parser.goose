@@ -225,7 +225,7 @@ struct TypeSyntax {
     abstract_constructor: bool = false,
     assertion_predicate: bool = false,
     index_signature_start: i64 = -1,
-    mapped_property: bool = false,
+    membership_key: bool = false,
     invalid_index_parameter: bool = false,
     duplicate_index_keys: u8 = 0,
     string_index: i64 = -1,
@@ -421,7 +421,7 @@ struct GrammarIssue {
     first_name: i64 = -1,
     previous_property: i64 = -1,
     property: i64 = -1,
-    accessor_body: i64 = -1,
+    checked_expression: i64 = -1,
 }
 struct ParseIssue {
     start: i64,
@@ -3233,8 +3233,31 @@ fn parse_type_accessor_body(parser: Parser&, source: const u8[:], issue: i64) ->
         kind: ExpressionKind.Arrow, token: field.token, right: param, body: body,
         type_start: first, type_end: if setter { first } else { last }, generator_method: true, type_accessor: true,
     });
-    parser.grammar[issue].accessor_body = method;
+    parser.grammar[issue].checked_expression = method;
     return true;
+}
+
+// Outside a mapped type, 'keyof' is an identifier in the computed key
+// expression. The following name starts recovery outside the member list.
+fn recover_keyof_property(parser: Parser&, source: const u8[:], ended_early: bool&) {
+    let operand = scan(source, parser.current.end);
+    if !spells(source, operand, "keyof") { return; }
+    let name = scan(source, operand.end);
+    if name.kind != TokenKind.Identifier { return; }
+    let bracket = scan(source, name.end);
+    if !spells(source, bracket, "]") { return; }
+    if ended_early {
+        parser.recovered.push(ParseIssue { start: name.start, message: "TS1005: ',' expected." });
+        parser.recovered.push(ParseIssue { start: scan(source, bracket.end).start, message: "TS1005: ';' expected." });
+        return;
+    }
+    parser.recovered.push(ParseIssue { start: name.start, message: "TS1005: ']' expected." });
+    var separator = bracket;
+    while spells(source, separator, "]") || spells(source, separator, "?") || spells(source, separator, ":") {
+        parser.recovered.push(ParseIssue { start: separator.start, message: "TS1128: Declaration or statement expected." });
+        separator = scan(source, separator.end);
+    }
+    ended_early = true;
 }
 
 recursive fn parse_property_types(parser: Parser&, source: const u8[:], interface_body: bool = false) -> bool {
@@ -3316,7 +3339,9 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                 }
                 if !spells(source, parser.current, "]") {
                     kind = TypeSyntaxKind.ComputedProperty;
-                    var mapped = spells(source, parser.current, "in");
+                    let membership = spells(source, parser.current, "in");
+                    var mapped = membership;
+                    if membership { recover_keyof_property(parser, source, ended_early); }
                     if interface_body && spells(source, parser.current, "<") {
                         parser.type_members[index].index_signature_start = parser.current.start;
                     }
@@ -3336,10 +3361,11 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                             if signature_binding_end(parser, source, close) < 0 { return false; }
                         }
                     }
-                    parser.type_members[index].mapped_property = mapped;
+                    parser.type_members[index].membership_key = membership;
                     let following = scan(source, parser.current.end);
                     if !mapped || spells(source, following, "(") || spells(source, following, "<") {
-                        parser.grammar.push(GrammarIssue { start: property_start, code: if interface_body { 1169 } else { 1170 } });
+                        parser.grammar.push(GrammarIssue { start: property_start, code: if interface_body { 1169 } else { 1170 },
+                                                          property: if membership && !mapped { index } else { -1 } });
                     } else if !mapped_error {
                         parser.grammar.push(GrammarIssue { start: first_name, code: 7061 });
                         mapped_error = true;
