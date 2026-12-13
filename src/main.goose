@@ -1942,6 +1942,7 @@ root struct Checker {
     arrow_scopes: ArrowScope[>..<] = [],
     local_class_scopes: i64[>..<] = [],
     array_arrow_stack: i64[>..<] = [],
+    collected_record_types: u8[>..<] = [],
     mapped_display: Diagnostics&,
     nested_array_views: ArrayElementProperties[>..] = [],
     promise_callable_stack: i64[>..<] = [],
@@ -22513,6 +22514,11 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
         }
     }
     if incoming.start >= incoming.end && expression.delegated_yield && operand >= 0 {
+        let operation .= expressions[ungroup(expressions, operand)];
+        if operation.kind == ExpressionKind.Call && operation.alternate == 2 {
+            let _, _, discard = effect_all_input(checker, source, owner, operand);
+            if discard { return TYPE_VOID; }
+        }
         let published = imported_delegated_return(checker, source, expressions, owner, operand);
         if published.types != TYPE_UNKNOWN { return published.types; }
         let inferred = inferred_delegated_value(checker, source, expressions, owner, operand, 20);
@@ -28078,9 +28084,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                         TYPE_STRING, source[token.start..token.end]);
             property = member_value_after_narrowing(checker, source, expressions, owner, index, property, true);
         }
-        if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN &&
-           expression.kind == ExpressionKind.Property && receiver_annotation.start == receiver_annotation.end {
-            check_literal_member(checker, source, path, owner, expression.left, token);
+        if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
+           receiver_annotation.start == receiver_annotation.end {
+            property = check_literal_member(checker, source, path, owner, expression.left, token, report);
         }
         if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN &&
            expression.kind == ExpressionKind.Property && checker.union_property_shapes.count > 0 &&

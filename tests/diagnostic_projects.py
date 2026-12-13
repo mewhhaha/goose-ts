@@ -4934,6 +4934,44 @@ function inspect(input: Parameters<M.Plain["service"]["commit"]>[1]) {
 """,
         },
     ),
+    "delegated_collection_results": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true},"files":["main.ts"]}',
+            "service.ts": """\
+export interface Effect<A,E=never,R=never> {
+ readonly "~effect/Effect": { readonly _A: () => A; readonly _E: () => E; readonly _R: () => R };
+ [Symbol.iterator](): Iterator<unknown, A, unknown>;
+}
+export declare const succeed: <T>(value:T)=>Effect<T>;
+export declare namespace All {
+ type Return<Arg, O> = O extends { discard: true } ? Effect<void> :
+   Arg extends readonly Effect<infer A>[] ? Effect<ReadonlyArray<A>> :
+   Effect<{ -readonly [K in keyof Arg]: Arg[K] extends Effect<infer A> ? A : never }>;
+}
+export declare const all: <const Arg extends readonly Effect<unknown>[] | Record<string,Effect<unknown>>, const O extends { readonly concurrency?:number; discard?:boolean }>(arg:Arg, opts?:O)=>All.Return<Arg,O>;
+""",
+            "main.ts": """\
+import * as Effect from './service'
+declare const rows: readonly string[]
+declare const jobs: readonly Effect.Effect<number>[]
+function* run() {
+ const names = yield* Effect.all(rows.map(s=>Effect.succeed(s)))
+ names.map(v=>{const bad:number=v;return v})
+ const values = yield* Effect.all(jobs)
+ values.map(v=>{const bad:string=v;return v})
+ const pair = yield* Effect.all([Effect.succeed(1),Effect.succeed(2)], {concurrency:2})
+ pair.map(v=>{const bad:string=v;return v})
+ const discarded = yield* Effect.all(jobs, {discard:true})
+ discarded.map(v=>v)
+ const record = yield* Effect.all({count:Effect.succeed(42),name:Effect.succeed('x')})
+ const wrong:string = record.count
+ record.map(v=>v)
+}
+""",
+        },
+    ),
     "overloaded_collection_results": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

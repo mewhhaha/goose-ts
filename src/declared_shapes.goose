@@ -1777,7 +1777,9 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
 
 fn declared_array_element(checker: Checker&, source: const u8[:], owner: i64, expression: i64) -> DeclaredType {
     let declared = resolve_declared_type(checker, declared_value_type(checker, source, owner, expression, 12));
-    return declared_array_annotation(checker, nonnull_declared_type(checker, declared));
+    let item = declared_array_annotation(checker, nonnull_declared_type(checker, declared));
+    if item.file >= 0 || declared.file >= 0 { return item; }
+    return collected_effect_element(checker, source, owner, expression);
 }
 
 // A homogeneous tuple, including [T, ...T[]], has a single element view.
