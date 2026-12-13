@@ -13,6 +13,40 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "destructured_source_annotations": strict_project("""\
+declare function unreachable(value: never): never;
+function optional(input: { kind?: "a" }) {
+  const {kind} = input;
+  switch (kind) {
+    case "a": return;
+    case undefined: return;
+    default: unreachable(kind);
+  }
+}
+type Options = { nested: { value: string | null } };
+const options: Options = { nested: { value: "a" } };
+if (options.nested.value) {
+  const { nested: { value: label } } = options;
+  let text: string = label;
+}
+function read(input: { x: number, inner: { y: boolean } }, pairs: [number, string][]) {
+  const { x: renamed, inner: { y } } = input;
+  let a: string = renamed;
+  let b: number = y;
+  for (const [key, value] of pairs) {
+    let name: string = key;
+    let id: number = value;
+  }
+}
+function defaults(items: { enabled: boolean }[]) {
+  for (let { enabled = 0 } of items) { let result: number = enabled; }
+}
+function guarded(input: { x?: number }) {
+  if (input.x !== undefined) { const { x } = input; let result: number = x; }
+  const { x } = input;
+  let result: number = x;
+}
+"""),
     "loop_iterator_values": strict_project("""\
 var target: string;
 for (target of [0, ""].values()) {}
