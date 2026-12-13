@@ -13,6 +13,14 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "assertion_parameter_overlap": strict_project("""\
+function f<T, U>(x: T, y: U) { x as U; y as T; }
+function related<T, U extends T>(x: T, y: U) { x as U; y as T; }
+function sameBound<T extends string, U extends string>(x: T) { x as U; }
+function objects<T extends {}, U extends object>(x: T, y: U) { x as U; y as T; }
+function constrained<T extends number>(n: number) { n as T; "text" as T; }
+function nullish<T extends null | undefined>() { const empty = {}; empty as T; }
+"""),
     "assertion_scalar_overlap": strict_project("""\
 let count = 20;
 const label = "label";

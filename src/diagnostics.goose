@@ -139,6 +139,10 @@ fn report_named_type_mismatch(message: Diagnostics&, path: const u8[:], position
 fn report_parameter_assignment(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                actual: const u8[:], name: const u8[:], constraint: const u8[:]) {
     report_named_type_mismatch(message, path, position, actual, name);
+    append_parameter_mismatch(message, actual, name, constraint);
+}
+
+fn append_parameter_mismatch(message: Diagnostics&, actual: const u8[:], name: const u8[:], constraint: const u8[:]) {
     message.text.append("  '");
     if constraint.len == 0 {
         message.text.append(name);

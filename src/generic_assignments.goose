@@ -639,6 +639,69 @@ fn array_member_count(libraries: i64, readonly: bool) -> i64 {
     return count;
 }
 
+fn check_parameter_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             operand: i64, left: u8, target: i64, offset: i64) {
+    let nodes = checker.type_members;
+    let index = ungroup(checker.expressions, operand);
+    let value .= checker.expressions[index];
+    if value.kind != ExpressionKind.Leaf && value.kind != ExpressionKind.TypeAssertion &&
+       value.kind != ExpressionKind.Object { return; }
+    let start, end, initializer = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    let parameter = assignment_type_parameter(checker, source, start, end);
+    let bound, related, simple = assignment_constraint(checker, source, target, parameter);
+    if related || bound == "never" { return; }
+    let constraint = Span { start: target + 1, end: nodes[target].base_end };
+    let primitive = scalar_assertion_type(source, nodes, constraint);
+    if !simple && primitive == TYPE_UNKNOWN { return; }
+    var actual = Diagnostics {};
+    var compatible = false;
+    if parameter >= 0 {
+        let origin, matches, known = assignment_constraint(checker, source, parameter, target);
+        if matches || origin == "never" { return; }
+        let mask = scalar_assertion_type(source, nodes, Span { start: parameter + 1, end: nodes[parameter].base_end });
+        if !known && mask == TYPE_UNKNOWN { return; }
+        append_token(source, nodes[parameter].token, actual.text);
+        compatible = bound == "unknown" || (origin.len > 0 && origin == bound) ||
+                     (primitive != TYPE_UNKNOWN && mask != TYPE_UNKNOWN && assignable(mask, primitive, checker.strict_null_checks)) ||
+                     (bound == "{}" && (origin == "object" || origin == "Date" ||
+                        (mask != TYPE_UNKNOWN && (mask & TYPE_NULLISH) == 0))) ||
+                     (bound == "object" && (origin == "Date" || origin == "{}"));
+    } else {
+        if constraint.start >= constraint.end || bound == "unknown" { return; }
+        if left != TYPE_UNKNOWN && left != TYPE_NEVER {
+            if (left & primitive) != 0 || (!checker.strict_null_checks && (left & TYPE_NULLISH) != 0) { return; }
+            if bound == "{}" {
+                if left == TYPE_BOOLEAN { return; }
+                compatible = (left & TYPE_NULLISH) == 0;
+            } else if primitive == TYPE_UNKNOWN && bound != "object" && bound != "Date" { return; }
+            append_type(actual, left);
+        } else {
+            let literal = if initializer >= 0 { initializer } else if value.kind == ExpressionKind.Leaf {
+                prior_variable_initializer(checker, source, checker.expressions, owner, index, value.token.start, false)
+            } else { index };
+            if literal < 0 || start < end { return; }
+            let object .= checker.expressions[ungroup(checker.expressions, literal)];
+            if object.kind != ExpressionKind.Object || bound == "object" { return; }
+            if object.left < 0 {
+                if !checker.strict_null_checks || primitive == TYPE_UNKNOWN || (primitive & ~TYPE_NULLISH) != 0 { return; }
+            } else if bound == "{}" { compatible = true; }
+            else if primitive == TYPE_UNKNOWN && bound != "Date" { return; }
+            if !append_closed_index_object(checker, source, checker.expressions, literal, false, actual, 6) { return; }
+        }
+    }
+    let token = nodes[target].token;
+    let name = source[token.start..token.end];
+    var display = Diagnostics {};
+    if compatible {
+        if simple { display.text.append(bound); }
+        else { append_type(display, primitive); }
+    }
+    seek_diagnostic(checker, source, offset);
+    report_unrelated_assertion(checker.diagnostics, path, checker.position, left, TYPE_UNKNOWN, actual.text, name);
+    append_parameter_mismatch(checker.diagnostics, actual.text, name, display.text);
+    checker.failed = true;
+}
+
 fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          operand: i64, left: u8, target: Span, offset: i64) {
     if target.start >= target.end || left == TYPE_NEVER { return; }
@@ -674,7 +737,7 @@ fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[
         if scalar_assertion_type(source, members, Span { start, end }) == TYPE_UNKNOWN { return; }
     } else if value.kind == ExpressionKind.Leaf {
         if literal_type(source, value.token) != left { return; }
-    } else if value.kind != ExpressionKind.Binary && value.kind != ExpressionKind.Call &&
+    } else if value.kind != ExpressionKind.Binary && value.kind != ExpressionKind.Call && value.kind != ExpressionKind.TypeAssertion &&
               value.kind != ExpressionKind.Conditional && value.kind != ExpressionKind.ConstAssertion &&
               value.kind != ExpressionKind.Template && value.kind != ExpressionKind.Unary { return; }
     var actual = Diagnostics {};

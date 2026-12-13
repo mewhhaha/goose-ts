@@ -26069,6 +26069,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             check_type_names(checker, source, path, expression.type_start, expression.type_end);
             let offset = if spells(source, token, "as") { expression_start(expressions, expression.left) } else { token.start };
             let operand .= expressions[ungroup(expressions, expression.left)];
+            let parameter = assignment_type_parameter(checker, source, expression.type_start, expression.type_end);
+            if parameter >= 0 {
+                check_parameter_assertion(checker, source, path, owner, expression.left, left, parameter, offset);
+                return expected;
+            }
             if operand.kind == ExpressionKind.Array {
                 check_collection_assertion(checker, source, path, operand, asserted_context, offset);
             }
