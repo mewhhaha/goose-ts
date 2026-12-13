@@ -657,7 +657,7 @@ fn recover_numeric_identifier(parser: Parser&, source: const u8[:], next: Token)
             return element.end;
         }
         if parser.previous_equals && (element.kind == TokenKind.Number || element.kind == TokenKind.String ||
-           reserved_binding_name(source[element.start..element.end])) {
+           reserved_binding_name(source, element)) {
             parser.recovered.push(ParseIssue { start: element.start, message: "TS1181: Array element destructuring pattern expected." });
             let close = scan(source, element.end);
             if spells(source, close, "]") {
@@ -1952,7 +1952,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 else if spells(source, parser.current, ":") {
                     advance(parser, source);
                     value = parse_expression(parser, source, 1);
-                } else if name.kind == TokenKind.Identifier && literal_type(source, name) == TYPE_UNKNOWN {
+                } else if name.kind == TokenKind.Identifier && !reserved_binding_name(source, name) {
                     value = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: name });
                     value = parse_binding_default(parser, source, value, false);
                 } else {
@@ -3527,7 +3527,7 @@ fn variable_list_continues(parser: Parser&, source: const u8[:], for_initializer
         return false;
     }
     if next.kind == TokenKind.Identifier && !next.line_break && !for_initializer &&
-       !reserved_binding_name(source[next.start..next.end]) {
+       !reserved_binding_name(source, next) {
         recover_syntax(parser, "TS1005: ',' expected.");
         return true;
     }
@@ -3538,7 +3538,9 @@ fn variable_list_continues(parser: Parser&, source: const u8[:], for_initializer
         advance(parser, source);
         return false;
     }
-    if parser.current.kind == TokenKind.End || spells(source, parser.current, ";") || spells(source, parser.current, "}") {
+    let statement = !for_initializer && parser.current.line_break && parser.current.kind == TokenKind.Identifier &&
+                    reserved_binding_name(source, parser.current);
+    if statement || parser.current.kind == TokenKind.End || spells(source, parser.current, ";") || spells(source, parser.current, "}") {
         parser.grammar.push(GrammarIssue { start: comma.start, code: 1009 });
         return false;
     }
@@ -3553,6 +3555,29 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
         name: name, type_start: parser.type_members.len, type_end: parser.type_members.len,
     };
     if name.kind != TokenKind.Identifier { return binding, false; }
+    if !for_initializer && reserved_binding_name(source, name) {
+        parser.recovered.push(ParseIssue { start: name.start, message: "TS1389: '", reserved_end: name.end });
+        // The keyword starts another statement. Diagnose its missing name
+        // or operand before resuming at the next declaration separator.
+        if spells(source, name, "class") || spells(source, name, "try") {
+            recover_syntax(parser, "TS1005: '{' expected.");
+        } else if spells(source, name, "function") || spells(source, name, "enum") ||
+                  ((spells(source, name, "break") || spells(source, name, "continue")) && spells(source, parser.current, "=")) {
+            recover_syntax(parser, "TS1003: Identifier expected.");
+        } else if spells(source, name, "super") {
+            recover_syntax(parser, "TS1034: 'super' must be followed by an argument list or member access.");
+        } else if spells(source, name, "new") || unary_operator(source, name) || spells(source, name, "throw") ||
+                  (spells(source, name, "return") && spells(source, parser.current, "=")) {
+            recover_syntax(parser, "TS1109: Expression expected.");
+        } else if spells(source, parser.current, "=") && (spells(source, name, "var") ||
+                  spells(source, name, "const") || spells(source, name, "extends")) {
+            recover_syntax(parser, "TS1134: Variable declaration expected.");
+            let next = scan(source, parser.current.end);
+            if next.kind == TokenKind.Number || next.kind == TokenKind.String {
+                parser.recovered.push(ParseIssue { start: next.start, message: "TS1134: Variable declaration expected." });
+            }
+        }
+    }
     if source[name.start] == '#' {
         if spells(source, keyword, "let") {
             parser.recovered.push(ParseIssue { start: keyword.start, message: "TS1440: Variable declaration not allowed at this location." });
@@ -3591,7 +3616,7 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
                 if parse_expression(parser, source, 1) < 0 { return binding, false; }
             } else if next.kind != TokenKind.Identifier {
                 recover_syntax(parser, "TS1134: Variable declaration expected.");
-            } else if reserved_binding_name(source[next.start..next.end]) {
+            } else if reserved_binding_name(source, next) {
                 parser.recovered.push(ParseIssue { start: next.start, message: "TS1389: '", reserved_end: next.end });
             }
             if next.kind == TokenKind.Identifier || next.kind == TokenKind.String || next.kind == TokenKind.Number {
@@ -4068,6 +4093,9 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         var last = -1;
         while !spells(source, parser.current, "}") {
             let label = advance(parser, source);
+            if label.escaped {
+                parser.recovered.push(ParseIssue { start: label.start, message: "TS1260: Keywords cannot contain escape characters." });
+            }
             var test = -1;
             if spells(source, label, "case") {
                 if spells(source, parser.current, ":") { recover_syntax(parser, "TS1109: Expression expected."); }
@@ -4365,7 +4393,7 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
 
 fn let_declaration_follows(source: const u8[:], keyword: Token) -> bool {
     let next = scan(source, keyword.end);
-    if next.kind == TokenKind.Identifier { return !reserved_binding_name(source[next.start..next.end]); }
+    if next.kind == TokenKind.Identifier { return !reserved_binding_name(source, next); }
     return spells(source, next, "[") || spells(source, next, "{");
 }
 
@@ -5537,14 +5565,19 @@ fn parse_ambient_import_equals(parser: Parser&, source: const u8[:], binding: To
     return true;
 }
 
-fn reserved_binding_name(name: const u8[:]) -> bool {
-    return name == "break" || name == "case" || name == "catch" || name == "class" || name == "const" ||
-           name == "continue" || name == "debugger" || name == "default" || name == "delete" || name == "do" ||
-           name == "else" || name == "enum" || name == "export" || name == "extends" || name == "false" ||
-           name == "finally" || name == "for" || name == "function" || name == "if" || name == "import" ||
-           name == "in" || name == "instanceof" || name == "new" || name == "null" || name == "return" ||
-           name == "super" || name == "switch" || name == "this" || name == "throw" || name == "true" ||
-           name == "try" || name == "typeof" || name == "var" || name == "void" || name == "while" || name == "with";
+fn reserved_binding_name(source: const u8[:], token: const Token&) -> bool {
+    return spells(source, token, "break") || spells(source, token, "case") || spells(source, token, "catch") ||
+           spells(source, token, "class") || spells(source, token, "const") || spells(source, token, "continue") ||
+           spells(source, token, "debugger") || spells(source, token, "default") || spells(source, token, "delete") ||
+           spells(source, token, "do") || spells(source, token, "else") || spells(source, token, "enum") ||
+           spells(source, token, "export") || spells(source, token, "extends") || spells(source, token, "false") ||
+           spells(source, token, "finally") || spells(source, token, "for") || spells(source, token, "function") ||
+           spells(source, token, "if") || spells(source, token, "import") || spells(source, token, "in") ||
+           spells(source, token, "instanceof") || spells(source, token, "new") || spells(source, token, "null") ||
+           spells(source, token, "return") || spells(source, token, "super") || spells(source, token, "switch") ||
+           spells(source, token, "this") || spells(source, token, "throw") || spells(source, token, "true") ||
+           spells(source, token, "try") || spells(source, token, "typeof") || spells(source, token, "var") ||
+           spells(source, token, "void") || spells(source, token, "while") || spells(source, token, "with");
 }
 
 fn parse_specifiers(parser: Parser&, source: const u8[:], type_only: bool, importing: bool = false) -> bool, bool {
@@ -5570,7 +5603,7 @@ fn parse_specifiers(parser: Parser&, source: const u8[:], type_only: bool, impor
         } else if importing && local.kind == TokenKind.String {
             return false, false;
         }
-        if importing && reserved_binding_name(source[public_name.start..public_name.end]) {
+        if importing && reserved_binding_name(source, public_name) {
             parser.recovered.push(ParseIssue { start: public_name.start, message: "TS1003: Identifier expected." });
         }
         parser.export_specifiers.push(ExportSpecifier {

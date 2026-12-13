@@ -26059,7 +26059,7 @@ recursive fn requires_assignment(checker: Checker&, source: const u8[:], start: 
 fn check_strict_identifier(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, token: Token,
                            binding: bool = false, lexical: bool = false) {
     if owner < 0 || token.kind != TokenKind.Identifier || token.end - token.start < 3 { return; }
-    let name = source[token.start..token.end];
+    let name = module_export_name(checker, source, token);
     let restricted = binding && (name == "eval" || name == "arguments");
     if !restricted && name != "let" && name != "yield" && name != "public" && name != "private" &&
        name != "protected" && name != "package" && name != "static" && name != "interface" && name != "implements" { return; }
@@ -26067,7 +26067,8 @@ fn check_strict_identifier(checker: Checker&, source: const u8[:], path: const u
     if declaration.ambient { return; }
     let class_scope = declaration.class_member || declaration.class_declaration || checker.static_local_class >= 0;
     seek_diagnostic(checker, source, token.start);
-    report_strict_identifier(checker.diagnostics, path, checker.position, name, class_scope, checker.is_module, restricted);
+    report_strict_identifier(checker.diagnostics, path, checker.position, source[token.start..token.end],
+                             class_scope, checker.is_module, restricted);
     if lexical && name == "let" {
         append_diagnostic_position(checker.diagnostics, path, checker.position);
         checker.diagnostics.text.append("TS2480: 'let' is not allowed to be used as a name in 'let' or 'const' declarations.\n");
@@ -37757,7 +37758,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             append_diagnostic_position(message, path, position);
             message.text.append(issue.message);
             if issue.reserved_end >= 0 {
-                message.text.append(source[issue.start..issue.reserved_end]);
+                append_escaped_export_name(source[issue.start..issue.reserved_end], message.text);
                 message.text.append("' is not allowed as a variable declaration name.");
             } else if issue.octal.len > 0 {
                 message.text.append(issue.octal);

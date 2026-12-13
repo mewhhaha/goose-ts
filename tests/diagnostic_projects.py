@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "reserved_after_trailing_comma": strict_project("""\
+var a,
+return;
+"""),
+    "reserved_variable_names": strict_project("""\
+var export;
+var ok;
+var class;
+const \\u0076ar = 1;
+"""),
+    "reserved_escaped_switch": strict_project("""\
+switch (1) { c\\u0061se 1: break; def\\u0061ult: break; }
+"""),
+    "reserved_escaped_binding": strict_project("""\
+const \\u006cet = 1;
+"""),
+    "reserved_object_shorthand": strict_project("""\
+const obj = { class: 1, return: 2, var };
+"""),
     "escaped_keywords": strict_project("""\
 \\u0076ar value = 1;
 f\\u0075nction read() { \\u0072eturn \\u0074rue; }
