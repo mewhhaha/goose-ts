@@ -46,13 +46,14 @@ let LIB_OBJECT_GROUP_BY: i64 = 1 << 41;
 let LIB_MAP_GROUP_BY: i64 = 1 << 42;
 let LIB_JSON_CONTEXT: i64 = 1 << 43;
 let LIB_ITERATOR_HELPERS: i64 = 1 << 44;
+let LIB_ARRAY_INCLUDES: i64 = 1 << 45;
 let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
 let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
 let LIB_INTL_NAMESPACE: i64 = LIB_INTL_VALUES | LIB_INTL_2017 | LIB_INTL_2019 | LIB_INTL_2023 | LIB_INTL_NEXT;
 let LIB_ES2015: i64 = LIB_ES5 | LIB_COLLECTIONS | LIB_PROMISE | LIB_ITERABLE |
                       LIB_REFLECT | LIB_PROXY | LIB_SYMBOL | LIB_ES2015_CORE;
-let LIB_ES2016: i64 = LIB_ES2015 | LIB_INTL_2016;
+let LIB_ES2016: i64 = LIB_ES2015 | LIB_INTL_2016 | LIB_ARRAY_INCLUDES;
 let LIB_ES2017: i64 = LIB_ES2016 | LIB_OBJECT_ENUMERATION | LIB_INTL_2017 | LIB_SHARED_MEMORY | LIB_STRING_PAD;
 let LIB_ES2018: i64 = LIB_ES2017 | LIB_INTL_2018 | LIB_REGEXP_GROUPS;
 let LIB_ES2019: i64 = LIB_ES2018 | LIB_ARRAY_FLAT | LIB_INTL_2019 | LIB_STRING_TRIM;
@@ -96,6 +97,7 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2015.proxy" { return LIB_PROXY; }
     if name == "es2015.reflect" { return LIB_REFLECT; }
     if name == "es2016.intl" { return LIB_INTL_2016; }
+    if name == "es2016.array.include" { return LIB_ARRAY_INCLUDES; }
     if name == "es2017.intl" { return LIB_INTL_2017; }
     if name == "es2018.intl" { return LIB_INTL_2018; }
     if name == "es2018.regexp" { return LIB_REGEXP_GROUPS; }

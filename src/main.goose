@@ -26067,7 +26067,6 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                           expression.type_start, expression.type_end);
         if report {
             check_type_names(checker, source, path, expression.type_start, expression.type_end);
-            let scalar = TYPE_STRING | TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN;
             let offset = if spells(source, token, "as") { expression_start(expressions, expression.left) } else { token.start };
             let operand .= expressions[ungroup(expressions, expression.left)];
             if operand.kind == ExpressionKind.Array {
@@ -26076,32 +26075,20 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if checker.strict_null_checks && (left == TYPE_NULL || left == TYPE_UNDEFINED) {
                 var display = Diagnostics {};
                 let head .= checker.type_members[expression.type_start];
-                let literal = head.token.kind == TokenKind.String && expression.type_start + 1 == expression.type_end;
-                if literal {
-                    display.text.push('"');
-                    display.text.append(object_member_name(source, head.token));
-                    display.text.push('"');
-                }
-                if literal || (expected != TYPE_UNKNOWN && expected != TYPE_NEVER && !assignable(left, expected)) ||
+                let literal = literal_type(source, head.token) != TYPE_UNKNOWN && !spells(source, head.token, "null") &&
+                              expression.type_start + 1 == expression.type_end;
+                let object = expression.type_start + 1 == expression.type_end && spells(source, head.token, "object");
+                if object { display.text.append("object"); }
+                if object || (literal && append_assignment_literal(source, head.token, display)) ||
+                   (expected != TYPE_UNKNOWN && expected != TYPE_NEVER && !assignable(left, expected)) ||
                    (expected == TYPE_UNKNOWN && structural_target(checker, source, asserted_context) &&
                     append_jsx_prop_annotation(checker, source, declarations, asserted_context, false, display)) {
                     seek_diagnostic(checker, source, offset);
                     report_unrelated_assertion(checker.diagnostics, path, checker.position, left, expected, "", display.text);
                     checker.failed = true;
                 }
-            }
-            if left != TYPE_UNKNOWN && (left & (left - 1)) == 0 && (left & scalar) != 0 &&
-               expected != TYPE_UNKNOWN && (expected & (expected - 1)) == 0 &&
-               ((expected & scalar) != 0 || (checker.strict_null_checks && (expected & TYPE_NULLISH) != 0)) &&
-               left != expected && expression.type_start + 1 == expression.type_end &&
-               primitive_type(source, checker.type_members[expression.type_start].token) == expected {
-                let first, end, _ = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
-                let annotated = first + 1 == end && primitive_type(source, checker.type_members[first].token) == left;
-                if annotated || (operand.kind == ExpressionKind.Leaf && literal_type(source, operand.token) == left) {
-                    seek_diagnostic(checker, source, offset);
-                    report_unrelated_assertion(checker.diagnostics, path, checker.position, left, expected);
-                    checker.failed = true;
-                }
+            } else {
+                check_value_assertion(checker, source, path, owner, expression.left, left, asserted_context, offset);
             }
         }
         return expected;

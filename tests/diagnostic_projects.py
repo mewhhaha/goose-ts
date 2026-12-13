@@ -13,6 +13,28 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "assertion_scalar_overlap": strict_project("""\
+let count = 20;
+const label = "label";
+const a = count as string;
+const b = label as 1;
+const c = label as "other";
+const d = count as number | string;
+const e = null as object;
+const f = label as unknown as bigint;
+declare const mixed: string | number;
+const g = mixed as boolean;
+"""),
+    "assertion_collection_overlap": strict_project("""\
+declare const numbers: number[];
+const labels = numbers as string[];
+const bad = numbers as string;
+const record = { x: 1 };
+const scalar = record as boolean;
+const values = record as readonly number[];
+const fn = () => true;
+const n = fn as number;
+"""),
     "nullable_object_closure_writes": strict_project("""\
 function run() {
     let active: { name: string } | null = null;
