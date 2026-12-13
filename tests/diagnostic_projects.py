@@ -6566,6 +6566,21 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "generator_resume_context": strict_project("""\
+declare function take<T>(v: T): void;
+function* build() {
+    const untyped = yield 1;
+    const typed: number = yield 2;
+    let assigned = 0;
+    assigned = yield;
+    yield, take(1);
+    void (yield);
+    take(yield);
+    take<string>(yield);
+    class Inside { [yield 1] = yield 2; }
+    return yield 3;
+}
+"""),
     "computed_class_field_forms": strict_project("""\
 declare const obj: any, key: number;
 declare function getKey(): "literal";

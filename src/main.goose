@@ -1981,6 +1981,8 @@ root struct Checker {
     binding_iteration_source: i64 = -1,
     immediate_function_expression: i64 = -1,
     delegated_operand: i64 = -1,
+    discarded_result: i64 = -1,
+    contextual_result: i64 = -1,
     diagnostics: Diagnostics&,
     diagnostic_lines: i64[>..] = [],
     position: DiagnosticPosition = DiagnosticPosition { offset: 0, line: 1, column: 1 },
@@ -20240,14 +20242,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
             if report && arrow_generic.start < arrow_generic.end && !call.spread_arguments && !invalid_arrow_types {
                 let kind = expressions[ungroup(expressions, argument.left)].kind;
-                if kind == ExpressionKind.Arrow || kind == ExpressionKind.Object || kind == ExpressionKind.Array {
+                if kind == ExpressionKind.Arrow || kind == ExpressionKind.Object || kind == ExpressionKind.Array ||
+                   kind == ExpressionKind.Yield {
                     var parameter = context;
                     if arrow_signature_known && arrow_parameter_index >= 0 {
                         let formal .= expressions[arrow_parameter_index];
                         parameter = Span { start: formal.left, end: formal.alternate };
                     }
                     let bound = call_parameter_bound(checker, source, arrow_generic, call, parameter);
-                    if bound.start < bound.end {
+                    if kind == ExpressionKind.Yield && type_parameter_index(source, checker.type_members, arrow_generic, parameter) >= 0 {
+                        input_context = bound;
+                    } else if bound.start < bound.end {
                         input_context = bound;
                         if call.type_arguments == 0 { input_types.constraint = bound; }
                     } else if kind == ExpressionKind.Arrow && imported_context.start < 0 && array_context.parameters == 0 &&
@@ -20259,8 +20264,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                 }
             }
+            let previous_result = checker.contextual_result;
+            if dynamic_import { checker.contextual_result = ungroup(expressions, argument.left); }
             actual = check_expression(checker, source, path, declarations, expressions, owner, argument.left, report,
                                       input_context, array_context, imported_context, imported_object, input_types);
+            checker.contextual_result = previous_result;
             if arity_error.callable.file >= 0 {
                 let callable = arity_error.callable;
                 report_declared_callback_arity(checker, source, path, ungroup(expressions, argument.left),
@@ -21675,9 +21683,9 @@ fn generator_channels(checker: Checker&, source: const u8[:], annotation: Span) 
     };
 }
 
-// A callable can return a union containing an iterator. Only a unique
-// iterator branch can supply a contextual signature for its callbacks.
-fn contextual_generator_result(checker: Checker&, source: const u8[:], context: Span) -> Span {
+// In a union of synchronous and asynchronous iterators, only the branch
+// matching the function's generator kind supplies its contextual signature.
+fn contextual_generator_result(checker: Checker&, source: const u8[:], context: Span, asynchronous: bool) -> Span {
     let result = callable_annotation(checker, source, context.start, context.end).returns;
     if result.start >= result.end { return context; }
     let span = contextual_type_span(checker, source, result.start, result.end);
@@ -21689,7 +21697,7 @@ fn contextual_generator_result(checker: Checker&, source: const u8[:], context: 
         if part.intersection || part.end <= at || part.end > span.end { return empty; }
         let branch = Span { start: at, end: part.end };
         let element = generator_channels(checker, source, branch).yielded;
-        if element.start < element.end {
+        if element.start < element.end && starts_with(source[part.token.start..part.token.end], "Async") == asynchronous {
             if selected.start < selected.end { return empty; }
             selected = branch;
         }
@@ -22834,6 +22842,42 @@ recursive fn delegated_member_result(checker: Checker&, source: const u8[:], exp
         }
     }
     return CallbackParameter {};
+}
+
+fn discarded_value(source: const u8[:], expressions: const Expression[:], index: i64) -> i64 {
+    var value = ungroup(expressions, index);
+    while expressions[value].kind == ExpressionKind.Binary && spells(source, expressions[value].token, ",") {
+        value = ungroup(expressions, expressions[value].right);
+    }
+    return value;
+}
+
+fn check_yield_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                      index: i64, context: Span, assignment: i64) {
+    if index == checker.discarded_result || index == checker.contextual_result || owner < 0 { return; }
+    if checker.arrow_scopes.len > 0 {
+        let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
+        let function .= checker.expressions[scope.expression];
+        if !function.generator || function.type_start < function.type_end ||
+           scope.generator_context.start < scope.generator_context.end { return; }
+    } else {
+        let function .= checker.declarations[owner];
+        if !function.generator || function.type_start < function.type_end { return; }
+    }
+    if context.start < context.end {
+        if exported_annotation_kind(checker, source, context.start, context.end) != UntypedKind.Any { return; }
+    } else if assignment >= 0 {
+        let init = prior_variable_initializer(checker, source, checker.expressions, owner, ungroup(checker.expressions, assignment),
+                                              checker.expressions[index].token.start, false);
+        if init >= 0 {
+            let value .= checker.expressions[ungroup(checker.expressions, init)];
+            if !spells(source, value.token, "undefined") && !spells(source, value.token, "null") { return; }
+        }
+    }
+    seek_diagnostic(checker, source, checker.expressions[index].token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS7057: 'yield' expression implicitly results in an 'any' type because its containing generator lacks a return-type annotation.\n");
+    checker.failed = true;
 }
 
 recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -24099,7 +24143,10 @@ fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:],
     let enclosing = checker.class_key_scope;
     if class_key { checker.class_key_scope = checker.arrow_scopes.len; }
     checker.computed_key_depth += 1;
+    let previous = checker.contextual_result;
+    if checker.checking_member_key && !field { checker.contextual_result = ungroup(expressions, key); }
     let types = check_expression(checker, source, path, declarations, expressions, owner, key, report);
+    checker.contextual_result = previous;
     checker.computed_key_depth -= 1;
     checker.class_key_scope = enclosing;
     let operand .= expressions[ungroup(expressions, key)];
@@ -27392,6 +27439,10 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
         return result;
     }
     if expression.kind == ExpressionKind.Yield {
+        if report && checker.no_implicit_any && !expression.delegated_yield &&
+           (contextual_types.callback_local < 0 || checker.locals[contextual_types.callback_local].binding_pattern < 0) {
+            check_yield_result(checker, source, path, owner, index, context, contextual_types.assignment_target);
+        }
         if expression.invalid_yield_scope {
             if report && !checker.typescript && expression.left >= 0 {
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, true);
@@ -27753,7 +27804,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             async_function: expression.async_function, generic_start: expression.generic_start,
             generic_end: expression.generic_end, contextual_start: contextual_start,
             generator_context: if expression.generator && annotation.start == annotation.end && context.start < context.end {
-                contextual_generator_result(checker, source, context)
+                contextual_generator_result(checker, source, context, expression.async_function)
             } else { Span { start: 0, end: 0 } },
             contextual_types: contextual_types,
             array_context: array_context,
@@ -28027,12 +28078,18 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         checker.function_test_root = ungroup(expressions, expression.left);
     }
     if expression.kind == ExpressionKind.TypeAssertion { checker.asserted_context = asserted_context; }
+    let discarded = checker.discarded_result;
+    if report && ((expression.kind == ExpressionKind.Unary && spells(source, token, "void")) ||
+                  (expression.kind == ExpressionKind.Binary && spells(source, token, ","))) {
+        checker.discarded_result = discarded_value(source, expressions, expression.left);
+    }
     let left = if expression.kind == ExpressionKind.NonNullAssertion && expressions[expression.left].kind == ExpressionKind.Leaf {
         check_leaf_expression(checker, source, path, declarations, expressions, owner, expression.left, report, false, true)
     } else {
         check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, asserted_context)
     };
     checker.asserted_context = previous_assertion;
+    checker.discarded_result = discarded;
     if expression.kind == ExpressionKind.Conditional {
         checker.function_test_root = previous_test;
         finish_function_tests(checker, source, path, expressions, pending_tests);
@@ -31333,6 +31390,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         var context = Span { start: 0, end: 0 };
         let rhs = expressions[ungroup(expressions, statement.expression)];
         if (operator == '=' || logical) && (rhs.kind == ExpressionKind.Arrow || rhs.kind == ExpressionKind.Conditional ||
+                              rhs.kind == ExpressionKind.Yield ||
                               (rhs.kind == ExpressionKind.Binary && (spells(source, rhs.token, ",") ||
                                logical_operator(source, rhs.token) != LogicalOperator.None)) ||
                               rhs.kind == ExpressionKind.Object || rhs.kind == ExpressionKind.Array) {
@@ -32612,8 +32670,11 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
                 if field { context.element = TYPE_UNDEFINED; }
             }
         }
+        let previous = checker.contextual_result;
+        checker.contextual_result = ungroup(expressions, decorator.left);
         let types = check_expression(checker, source, path, declarations, expressions, owner, decorator.left, true,
                                      Span { start: 0, end: 0 }, context);
+        checker.contextual_result = previous;
         if types == TYPE_NUMBER || types == TYPE_STRING || types == TYPE_BOOLEAN {
             seek_diagnostic(checker, source, expression_start(expressions, decorator.left));
             report_primitive_decorator(checker.diagnostics, path, checker.position, signature, types);
@@ -33928,7 +33989,12 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         }
     } else if report && (statement.kind == StatementKind.Expression || statement.kind == StatementKind.Throw) {
         if statement.expression >= 0 {
+            let previous = checker.discarded_result;
+            if statement.kind == StatementKind.Expression {
+                checker.discarded_result = discarded_value(source, expressions, statement.expression);
+            }
             check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true);
+            checker.discarded_result = previous;
         }
         if statement.kind == StatementKind.Expression && checker.has_assertion_signatures {
             let target = assertion_statement(checker, source, expressions, owner, statement.expression);
