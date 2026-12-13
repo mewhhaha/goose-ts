@@ -43,10 +43,38 @@ fn primitive_binding_member(checker: Checker&, source: const u8[:], path: const 
     }
     if object_prototype_property(name) || contains_sorted_name(primitive_members(primitive), name) { return; }
     let boxed = if primitive == TYPE_STRING { "String" } else if primitive == TYPE_NUMBER { "Number" }
-                else if primitive == TYPE_BOOLEAN { "Boolean" } else { "" };
+                else if primitive == TYPE_BOOLEAN { "Boolean" }
+                else if primitive == TYPE_BIGINT { if standard_type(checker.libraries, "BigInt") { "BigInt" } else { "{}" } }
+                else { "" };
     if boxed.len == 0 || global_binding(checker, boxed).has_type || contains(checker.aliases, boxed) { return; }
     if primitive == TYPE_STRING && numeric_index_property(source, token) { return; }
     missing_binding_member(checker, source, path, token, boxed);
+}
+
+fn check_primitive_loop_pattern(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, types: u8) {
+    if types == TYPE_UNKNOWN || types == TYPE_ALL || types == TYPE_NEVER { return; }
+    var actual = types;
+    if !checker.strict_null_checks {
+        actual &= ~TYPE_NULLISH;
+        if actual == TYPE_UNKNOWN { actual = if (types & TYPE_NULL) != 0 { TYPE_NULL } else { TYPE_UNDEFINED }; }
+    }
+    var next = first;
+    while next >= 0 {
+        let item .= checker.expressions[next];
+        next = item.right;
+        if item.left < 0 || spells(source, item.token, "...") { continue; }
+        let key = binding_key_token(checker.expressions, item);
+        if key.kind == TokenKind.End { continue; }
+        if (actual & (actual - 1)) == 0 {
+            primitive_binding_member(checker, source, path, key, actual);
+            continue;
+        }
+        let name = object_member_name(source, key);
+        if (actual & (TYPE_NULLISH | TYPE_VOID)) == 0 && object_prototype_property(name) { continue; }
+        var display = Diagnostics {};
+        append_type(display, actual);
+        missing_binding_member(checker, source, path, key, display.text);
+    }
 }
 
 fn check_binding_member(checker: Checker&, source: const u8[:], path: const u8[:], annotation: Span, token: Token) {

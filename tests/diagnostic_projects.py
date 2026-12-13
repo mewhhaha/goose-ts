@@ -191,6 +191,19 @@ function rest({a = source, ...rest} = source) { var source; }
 (({x}) => x)({ x: 1, y: 2 });
 """
     ),
+    "iterated_primitive_unions": strict_project(
+        """\
+declare const source: string | number[];
+declare const mixed: string | number[] | symbol[];
+let text: string, key: symbol;
+for (text of source) {}
+for (key of mixed) {}
+for (const {x: a = 1} of [1, 2]) {}
+for (const {length} of [1, "two"]) {}
+for (const {length} of ["one", "two"]) {}
+for (let item of []) { item.toString(); item++; item = 1; }
+"""
+    ),
     "iterator_function_signatures": strict_project(
         """\
 const items = { *[Symbol.iterator](seed: number) { yield seed; } };

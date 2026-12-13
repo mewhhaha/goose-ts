@@ -716,6 +716,8 @@ fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, recei
     }
     let local = local_reference(checker, index);
     if !asserted && local >= 0 && unchanged_nullish_initializer(checker, source, index) { return TYPE_NEVER; }
+    if local >= 0 && checker.strict_null_checks && checker.locals[local].iteration_source >= 0 &&
+       checker.local_states[local].inferred == TYPE_NEVER { return TYPE_NEVER; }
     if local >= 0 && evolving_local_read(checker, source, local, index) {
         return if asserted { TYPE_UNKNOWN } else { evolving_empty_receiver(checker, source, owner, local, index) };
     }

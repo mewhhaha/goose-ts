@@ -34064,6 +34064,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         annotation_error = check_entry_write(checker, source, path, owner, iteration_input, target,
                                              expression_start(expressions, statement.child));
     }
+    if iteration_input >= 0 && (assigned == TYPE_UNKNOWN || target == TYPE_UNKNOWN) &&
+       code == 0 && !annotation_error && target_expression.kind == ExpressionKind.Leaf {
+        annotation_error = check_iterable_union_write(checker, source, path, owner, iteration_input, target_index, target);
+    }
     if operator == '=' && !projected && !for_in && code == 0 && !annotation_error &&
        target_expression.kind == ExpressionKind.Property && statement.expression >= 0 {
         annotation_error = check_typed_member_write(checker, source, path, owner, target_index, statement.expression,
@@ -34125,7 +34129,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                                     expression_start(expressions, statement.child));
         }
     }
-    let mismatch = !annotation_error && target != TYPE_UNKNOWN && assigned != TYPE_UNKNOWN &&
+    let mismatch = !annotation_error && !(update && target == TYPE_NEVER) && target != TYPE_UNKNOWN && assigned != TYPE_UNKNOWN &&
                    !assignable(assigned, target, checker.strict_null_checks);
     let default_mismatch = target != TYPE_UNKNOWN && default_type != TYPE_UNKNOWN && !assignable(default_type, target, checker.strict_null_checks);
     let token = target_expression.token;
@@ -36422,14 +36426,18 @@ fn check_iteration_pattern(checker: Checker&, source: const u8[:], path: const u
         if item.right < 0 && item.left >= 0 && !spells(source, item.token, "...") {
             let input, named, frozen = const_literal_source(checker, source, checker.expressions, owner, item.left);
             check_literal_binding(checker, source, path, owner, pattern, input, !named, frozen, false, 16);
+            return;
         }
-        return;
     }
-    if target.kind != ExpressionKind.Array { return; }
+    if target.kind != ExpressionKind.Array && target.kind != ExpressionKind.Object { return; }
     let types = iteration_binding_type(checker, source, checker.declarations, checker.expressions, owner, LocalDeclaration {
         name: checker.expressions[pattern].token, type_start: 0, type_end: 0,
         iteration_source: statement.expression, await_iteration: statement.iteration_await != IterationAwait.None,
     });
+    if target.kind == ExpressionKind.Object {
+        check_primitive_loop_pattern(checker, source, path, target.left, types);
+        return;
+    }
     let nullable = types == TYPE_NULL || types == TYPE_UNDEFINED;
     var display = Diagnostics {};
     if !empty && !nullable && (types & (TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT | TYPE_VOID | TYPE_NEVER)) == 0 {
@@ -37589,6 +37597,71 @@ fn array_iterator_element(checker: Checker&, source: const u8[:], expressions: c
                               types: if keys { TYPE_NUMBER } else { element }, key: TYPE_NUMBER };
 }
 
+// A union of iterable sources contributes the union of their element types.
+// Symbol has no bit in the primitive mask, so track it separately.
+fn check_iterable_union_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              input: i64, target: i64, expected: u8) -> bool {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    if expected == TYPE_UNKNOWN {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
+        if last != first + 1 || nodes[first].kind != TypeSyntaxKind.Name || !spells(source, nodes[first].token, "symbol") { return false; }
+    }
+    let iterable = iteration_source_annotation(checker, source, checker.declarations, expressions, owner, input);
+    var next = iterable.start;
+    var actual = TYPE_UNKNOWN;
+    var symbol = false;
+    while next < iterable.end {
+        let part .= nodes[next];
+        if part.intersection || part.end <= next || part.end > iterable.end || part.keyof { return false; }
+        if part.kind == TypeSyntaxKind.Name && part.end == next + 1 && spells(source, part.token, "string") {
+            actual |= TYPE_STRING;
+        } else {
+            let element, _ = iterated_element_annotation(checker, source, checker.declarations,
+                Span { start: next, end: part.end }, false);
+            if element.start >= element.end { return false; }
+            let span = contextual_type_span(checker, source, element.start, element.end);
+            var index = span.start;
+            while index < span.end {
+                let item .= nodes[index];
+                if item.kind != TypeSyntaxKind.Name || item.keyof || item.intersection || item.base_end != index + 1 { return false; }
+                if spells(source, item.token, "symbol") { symbol = true; }
+                else {
+                    let types = primitive_type(source, item.token);
+                    if types == TYPE_UNKNOWN || types == TYPE_NEVER || (types & (TYPE_VOID | TYPE_NULLISH)) != 0 { return false; }
+                    actual |= types;
+                }
+                index = item.end;
+            }
+        }
+        next = part.end;
+    }
+    let symbol_target = expected == TYPE_UNKNOWN;
+    if symbol_target && actual == TYPE_UNKNOWN { return false; }
+    if !symbol_target && !symbol && assignable(actual, expected, checker.strict_null_checks) { return false; }
+    seek_diagnostic(checker, source, expressions[target].token.start);
+    if !symbol_target && !symbol {
+        report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+    } else {
+        var from = Diagnostics {};
+        var to = Diagnostics {};
+        append_type(from, actual);
+        if symbol { from.text.append(if from.text.len > 0 { " | symbol" } else { "symbol" }); }
+        if symbol_target { to.text.append("symbol"); } else { append_type(to, expected); }
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, from.text, to.text);
+        if actual != TYPE_UNKNOWN && (symbol || (actual & (actual - 1)) != 0) {
+            let mask = if symbol_target { TYPE_NEVER } else { expected };
+            if !symbol_target && assignable(actual, expected) {
+                checker.diagnostics.text.append("  Type 'symbol' is not assignable to type '");
+                checker.diagnostics.text.append(to.text);
+                checker.diagnostics.text.append("'.\n");
+            } else { append_union_mismatch(checker.diagnostics, actual, mask, true, to.text); }
+        }
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_entry_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, input: i64,
                      target: u8, position: i64) -> bool {
     let expressions = checker.expressions;
@@ -37690,6 +37763,7 @@ fn iteration_binding_type(checker: Checker&, source: const u8[:], declarations: 
         if types == TYPE_STRING && binding.binding_root < 0 { return TYPE_STRING; }
         return TYPE_UNKNOWN;
     }
+    if iterable.left < 0 && !checker.strict_null_checks { return TYPE_UNKNOWN; }
     var result = TYPE_NEVER;
     var next = iterable.left;
     while next >= 0 {
