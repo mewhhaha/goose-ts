@@ -13,6 +13,20 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "throw_end_of_file": strict_project("throw"),
+    "throw_line_break": strict_project("""\
+function fail() {
+  throw /* newline
+  */ new Error("reason");
+}
+throw
+missing;
+"""),
+    "misplaced_shebang": strict_project("""\
+// comment
+#!/usr/bin/env node
+const value: string = 1;
+"""),
     "destructured_source_annotations": strict_project("""\
 declare function unreachable(value: never): never;
 function optional(input: { kind?: "a" }) {

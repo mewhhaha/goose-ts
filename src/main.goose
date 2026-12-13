@@ -32322,7 +32322,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             check_condition(checker, source, path, expressions, owner, statement.expression, operand);
         }
     } else if report && (statement.kind == StatementKind.Expression || statement.kind == StatementKind.Throw) {
-        check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true);
+        if statement.expression >= 0 {
+            check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true);
+        }
         if statement.kind == StatementKind.Expression && checker.has_assertion_signatures {
             let target = assertion_statement(checker, source, expressions, owner, statement.expression);
             if target.predicate.assertion {
@@ -37238,6 +37240,11 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
     var namespace_index = -1;
     var ambient_statements = HashTable<i64, bool> {};
     while parser.current.kind != TokenKind.End || parser.continuing_list || parser.global_augmentation || namespace_index >= 0 {
+        if !parser.continuing_list && spells(source, parser.current, "#") && byte_at(source, parser.current.end) == '!' {
+            recover_syntax(parser, "TS18026: '#!' can only be used at the start of a file.");
+            advance(parser, source);
+            continue;
+        }
         if !parser.continuing_list && parser.ambient_namespace && spells(source, parser.current, ";") {
             let statement = advance(parser, source);
             if !contains(ambient_statements, namespace_index) {

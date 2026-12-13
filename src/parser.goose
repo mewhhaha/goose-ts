@@ -4034,7 +4034,10 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     }
     if spells(source, token, "throw") {
         advance(parser, source);
-        if parser.current.line_break { return -1; }
+        if parser.current.line_break {
+            parser.grammar.push(GrammarIssue { start: token.end, code: 1142 });
+            return add_statement(parser, Statement { kind: StatementKind.Throw, token: token });
+        }
         let expression = parse_sequence(parser, source);
         if expression < 0 || !finish_statement(parser, source) { return -1; }
         return add_statement(parser, Statement {
@@ -4058,7 +4061,8 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     if statement < 0 { return -1; }
     if !finish_statement(parser, source) {
         // Resume at the next block or expression after a misplaced colon.
-        if spells(source, parser.current, "{") {
+        if spells(source, parser.current, "{") ||
+           (parser.recovered.len > 0 && parser.current.kind == TokenKind.Identifier) {
             recover_syntax(parser, "TS1005: ';' expected.");
         } else if spells(source, parser.current, ":") {
             recover_syntax(parser, "TS1005: ';' expected.");
