@@ -13,6 +13,25 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "namespace_callback_writes": strict_project("""\
+type Actions = { run: string };
+declare let outer: Actions;
+namespace Inner {
+    interface Actions {
+        run(n: number): boolean;
+        readonly fixed: (text: string) => void;
+        finish?: (code: number) => void;
+    }
+    declare let actions: Actions;
+    actions.run = "oops";
+    actions.run = n => n > 0;
+    actions.fixed = value => value;
+    actions.finish = undefined;
+    actions.finish = null;
+    outer.run = "valid";
+    outer.run = false;
+}
+"""),
     "inherited_named_interface_properties": strict_project("""\
 interface Point { x: number }
 interface Position3D extends Point { y: number; z: number }

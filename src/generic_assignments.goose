@@ -4357,7 +4357,7 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
 // Compare the nullish constituents separately when the same structural type
 // occurs on both sides. Optional bindings and properties can contribute an
 // implicit undefined even when their annotation has no union syntax.
-fn check_array_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: i64, value: i64, actual: u8, offset: i64) -> bool {
     let expressions = checker.expressions;
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
@@ -4365,15 +4365,28 @@ fn check_array_member_write(checker: Checker&, source: const u8[:], path: const 
     let field .= checker.type_members[first - 1];
     if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 || field.end != last { return false; }
     let array = assignment_array_type(checker, source, first, last);
-    if !array.array { return false; }
     let exact = field.optional && checker.exact_optional_property_types;
     let context = Span { start: first, end: last };
+    let optional_nullish = field.optional && checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED);
+    if !array.array && !optional_nullish {
+        return actual != TYPE_UNKNOWN && check_signature_assignment(checker, source, path, owner, context, value, actual, offset);
+    }
     if actual == TYPE_UNKNOWN && check_nullable_object_assignment(checker, source, path, owner, context, value,
                                                                 offset, field.optional && !exact, false, exact) { return true; }
-    if field.optional && checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
+    if optional_nullish {
         if !exact && actual == TYPE_UNDEFINED { return false; }
         var expected = Diagnostics {};
-        append_assignment_array(checker, source, expected, array);
+        if array.array {
+            append_assignment_array(checker, source, expected, array);
+        } else {
+            let signature, construct, abstract_target = assignment_signature(checker, source, context);
+            if signature.returns.start >= signature.returns.end { return false; }
+            if !exact { expected.text.push('('); }
+            if construct { expected.text.append(if abstract_target { "abstract new " } else { "new " }); }
+            let _, count = append_simple_signature(checker, source, signature, expected, false, true);
+            if count < 0 { return false; }
+            if !exact { expected.text.push(')'); }
+        }
         if !exact { expected.text.append(" | undefined"); }
         seek_diagnostic(checker, source, offset);
         if exact && actual == TYPE_UNDEFINED {

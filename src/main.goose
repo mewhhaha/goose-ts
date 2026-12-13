@@ -2334,6 +2334,21 @@ fn local_parameters_element(checker: Checker&, source: const u8[:], start: i64, 
     return Span { start: parameter.left, end: parameter.alternate };
 }
 
+// An outer binding can be read inside a namespace that shadows its type.
+// Start lookup in the namespace containing the annotation.
+fn annotation_scope(checker: Checker&, token: Token) -> i64 {
+    var owner = checker.type_owner;
+    while owner >= 0 {
+        let parent = checker.declarations[owner].namespace_owner;
+        if parent < 0 { break; }
+        let scope .= checker.declarations[parent];
+        if scope.name.end <= token.start && (scope.namespace_end >= checker.declarations.len ||
+           (scope.namespace_end >= 0 && token.start < checker.declarations[scope.namespace_end].statement_start)) { return owner; }
+        owner = parent;
+    }
+    return -1;
+}
+
 inline fn contextual_type_span(checker: Checker&, source: const u8[:], start: i64, end: i64) -> Span {
     let annotation = Span { start: start, end: end };
     if start >= end { return annotation; }
@@ -2384,6 +2399,8 @@ fn resolve_contextual_aliases(checker: Checker&, source: const u8[:], annotation
             if entry == null { break; }
             let alias .= checker.declarations[entry];
             if !alias.alias || alias.interface_type || alias.generic_count > 0 { break; }
+            let owner = annotation_scope(checker, syntax.token);
+            if owner >= 0 && type_view_target(checker, source, owner, name) != entry { break; }
             target = Span { start: alias.type_start, end: alias.type_end };
         }
         if contains(checker.imports, name) { break; }
@@ -5725,7 +5742,7 @@ fn local_record_declaration(checker: Checker&, source: const u8[:], syntax: Span
 }
 
 fn object_member_span(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                       start: i64, end: i64, allow_generic: bool = false) -> i64, i64 {
+                       start: i64, end: i64, allow_generic: bool = false, scoped: bool = true) -> i64, i64 {
     if start >= end { return 0, 0; }
     var span = contextual_type_span(checker, source, start, end);
     if span.start >= span.end { return 0, 0; }
@@ -5740,11 +5757,11 @@ fn object_member_span(checker: Checker&, source: const u8[:], declarations: cons
     if object.kind == TypeSyntaxKind.Name || (allow_generic && object.kind == TypeSyntaxKind.Generic) {
         let token = object.token;
         let alias = source[token.start..token.end];
-        let entry = get(checker.aliases, alias);
-        if entry == null { return 0, 0; }
-        if contains(checker.imports, alias) || declared_type_parameter(checker, source, alias) ||
+        let binding = type_view_target(checker, source, if scoped { annotation_scope(checker, token) } else { -1 }, alias);
+        if binding < 0 { return 0, 0; }
+        if declared_type_parameter(checker, source, alias) ||
            local_type_alias(checker, alias, token.start) >= 0 { return 0, 0; }
-        let declaration .= declarations[entry];
+        let declaration .= declarations[binding];
         // A class stores heritage arguments here, not the shape of its instances.
         if declaration.class_declaration { return 0, 0; }
         if !allow_generic && declaration.generic_count > 0 { return 0, 0; }
@@ -32702,7 +32719,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     if operator == '=' && !projected && !for_in && code == 0 && target == TYPE_UNKNOWN &&
        target_expression.kind == ExpressionKind.Property && statement.expression >= 0 {
-        annotation_error = check_array_member_write(checker, source, path, owner, target_index, statement.expression,
+        annotation_error = check_typed_member_write(checker, source, path, owner, target_index, statement.expression,
                                                     assigned, expression_start(expressions, statement.child));
     }
     if operator == '=' && !projected && !for_in && code == 0 && target_expression.kind == ExpressionKind.Leaf {
@@ -32927,7 +32944,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         }
         var context = Span { start: 0, end: 0 };
         let rhs = expressions[ungroup(expressions, statement.expression)];
-        if (operator == '=' || logical) && (rhs.kind == ExpressionKind.Arrow || rhs.kind == ExpressionKind.Conditional ||
+        if code != 2540 && (operator == '=' || logical) && (rhs.kind == ExpressionKind.Arrow || rhs.kind == ExpressionKind.Conditional ||
                               rhs.kind == ExpressionKind.Yield ||
                               (rhs.kind == ExpressionKind.Binary && (spells(source, rhs.token, ",") ||
                                logical_operator(source, rhs.token) != LogicalOperator.None)) ||
@@ -32941,7 +32958,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         var types = ContextualTypeArguments { assignment_target: statement.child, assignment_value: statement.expression };
         var callback = Span { start: -1, end: -1 };
         var arity = CallbackArityError {};
-        if property && operator == '=' && rhs.kind == ExpressionKind.Arrow && context.start == context.end {
+        if property && code != 2540 && operator == '=' && rhs.kind == ExpressionKind.Arrow && context.start == context.end {
             let supplied = arrow_call_signature(checker, source, declarations, expressions, rhs);
             callback = assigned_member_callback(checker, source, owner, target_index, arity, if supplied.known { supplied.minimum } else { 0 });
             if callback.start >= 0 {
@@ -47693,7 +47710,9 @@ recursive fn publish_binding_properties(program: Program&, checker: Checker&, so
     var field_owner = checker.type_owner;
     if interface_members { first = resolved.start; }
     else if !tuple {
-        first, last = object_member_span(checker, source, declarations, resolved.start, resolved.end, true);
+        // Resolve namespace members below with their declaring owner so that
+        // recursive publication reuses the correct binding cache entry.
+        first, last = object_member_span(checker, source, declarations, resolved.start, resolved.end, true, false);
         if first == last && resolved.start < resolved.end {
             let syntax .= checker.type_members[resolved.start];
             let nested = field_owner >= 0 && declarations[field_owner].namespace_owner >= 0 &&
