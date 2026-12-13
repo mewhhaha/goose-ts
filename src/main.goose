@@ -21171,6 +21171,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         }
                         result = checker.values[target].annotation;
                         declared_return = function.type_start < function.type_end;
+                        if declared_return && !function.async_function && !function.generator &&
+                           call.type_arguments > 0 && call.type_arguments <= generic_count {
+                            let output = Span { start: function.type_start, end: function.type_end };
+                            let ordinal = type_parameter_index(source, checker.type_members, local_generics, output);
+                            let explicit = explicit_call_type_argument(checker.type_members, call, ordinal);
+                            if explicit.start < explicit.end {
+                                result = resolve_annotation(checker, source, declarations, checker.type_members,
+                                                            explicit.start, explicit.end);
+                            }
+                        }
                         if result == TYPE_UNKNOWN && !declared_return {
                             if report { result = checker.values[target].types; }
                             else { result = infer_value(checker, source, declarations, expressions, target); }

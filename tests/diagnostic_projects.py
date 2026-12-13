@@ -131,6 +131,26 @@ const holder = { unfrozen } as const;
 holder.unfrozen.x = 2;
 """
     ),
+    "forwarded_type_parameter_members": strict_project(
+        """\
+declare function identity<T>(arg: T): T;
+function outer<U>(value: U) {
+    var local = identity(value);
+    local.missing;
+    identity(identity(value)).unknown;
+    identity<any>(value).ok;
+}
+function bounded<U extends { ok: number }>(value: U) {
+    const alias = identity(value);
+    alias.ok;
+    alias.invalid;
+}
+identity(1).length;
+identity<number>(1).length;
+const text = identity("hello");
+text.absent;
+"""
+    ),
     "generic_array_inputs": strict_project(
         """\
 declare function select<T, U>(callback: (item: T) => U, items: T[]): U[];

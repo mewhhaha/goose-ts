@@ -588,14 +588,37 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
     let expressions = checker.expressions;
     let asserted = expressions[root].kind == ExpressionKind.NonNullAssertion;
     let receiver = if asserted { ungroup(expressions, expressions[root].left) } else { root };
-    let node .= expressions[receiver];
-    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return; }
-    var first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
+    // A generic identity call forwards its input type, including type
+    // parameters belonging to the caller. Follow aliases in source order.
     var origin = receiver;
-    if first == last && initial >= 0 {
-        origin = ungroup(expressions, initial);
-        if expressions[origin].kind != ExpressionKind.Leaf || expressions[origin].token.kind != TokenKind.Identifier { return; }
+    var first = 0;
+    var last = 0;
+    var initial = -1;
+    for depth in 16 {
+        let node .= expressions[origin];
+        if node.kind == ExpressionKind.Call {
+            if node.type_arguments > 0 {
+                let target = result_function_target(checker, source, expressions, owner, node.left);
+                if target < 0 || checker.values[target].first_overload >= 0 { return; }
+                let result = declaration_generic_result(checker, source, checker.declarations[target]);
+                let explicit = explicit_call_type_argument(checker.type_members, node, result.parameter);
+                first = explicit.start;
+                last = explicit.end;
+                break;
+            }
+            let argument, factory = inferred_generic_argument(checker, source, checker.declarations, expressions, owner, node);
+            if argument < 0 || factory { return; }
+            origin = argument;
+            continue;
+        }
+        if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return; }
         first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, origin);
+        if first < last { break; }
+        if initial < 0 {
+            initial = prior_variable_initializer(checker, source, expressions, owner, origin, node.token.start, false);
+        }
+        if initial < 0 || expression_start(expressions, initial) >= node.token.start { return; }
+        origin = ungroup(expressions, initial);
     }
     if first >= last { return; }
     // Contextually typed callbacks may refer to a generic signature whose
@@ -616,7 +639,7 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
         let head .= checker.type_members[constraint.start];
         let primitive = resolve_annotation(checker, source, checker.declarations, checker.type_members, constraint.start, constraint.end);
         if primitive != TYPE_UNKNOWN {
-            check_primitive_member(checker, source, path, owner, receiver, primitive & ~TYPE_NULLISH, token, constraint);
+            check_primitive_member(checker, source, path, owner, origin, primitive & ~TYPE_NULLISH, token, constraint);
             return;
         }
         if head.kind == TypeSyntaxKind.Object && head.end == constraint.end {
@@ -645,6 +668,12 @@ fn check_parameter_member(checker: Checker&, source: const u8[:], path: const u8
         var current = fact.value;
         while current >= 0 {
             let flow .= checker.flow_values[current];
+            // A var initializer is recorded as a write at the declaration.
+            // Only later assignments can invalidate the inferred origin.
+            if flow.kind == FlowValueKind.Assignment && i == 0 && origin != receiver {
+                let local = local_reference(checker, receiver);
+                if local >= 0 && flow.left == checker.locals[local].initializer { break; }
+            }
             // Narrowings before a branch join need not hold on both paths.
             if flow.kind == FlowValueKind.Join { break; }
             if flow.kind != FlowValueKind.Narrow || flow.right != -1 || flow.guarded_key >= 0 { return; }
@@ -765,6 +794,17 @@ fn evolving_empty_receiver(checker: Checker&, source: const u8[:], owner: i64, l
     return TYPE_UNKNOWN;
 }
 
+fn generic_call_literal(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> i64 {
+    let expressions = checker.expressions;
+    let input .= expressions[receiver];
+    let index = if input.kind == ExpressionKind.Leaf {
+        prior_const_initializer(checker, source, expressions, owner, receiver, input.token.start)
+    } else { receiver };
+    if index < 0 || expressions[index].kind != ExpressionKind.Call { return -1; }
+    let argument, factory = inferred_generic_argument(checker, source, checker.declarations, expressions, owner, expressions[index]);
+    return if factory { -1 } else { argument };
+}
+
 fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           receiver: i64, types: u8, token: Token, constraint: Span = Span { start: 0, end: 0 },
                           optional: bool = false) {
@@ -810,6 +850,7 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
     let annotation = Span { start: first, end: last };
+    let forwarded = generic_call_literal(checker, source, owner, receiver);
     var display = Diagnostics {};
     // A concrete call result has already instantiated the callee's T.
     // Only a reference to a type parameter can narrow to T & primitive.
@@ -824,7 +865,8 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
             display.text.append(" & ");
             append_type(display, types);
         }
-    } else if !enum_type && !comparison_literal(checker, source, owner, receiver, annotation, display) {
+    } else if !enum_type && !comparison_literal(checker, source, owner, receiver, annotation, display) &&
+              (forwarded < 0 || !comparison_literal(checker, source, owner, forwarded, Span { start: 0, end: 0 }, display)) {
         display.text.clear();
         append_type(display, types);
     }
