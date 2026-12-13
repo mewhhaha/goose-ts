@@ -13,6 +13,23 @@ def strict_project(source):
 
 
 DIAGNOSTIC_PROJECTS = {
+    "tuple_aliases_and_redeclarations": strict_project(
+        """\
+type Pair = [number, string];
+type MaybePair = [number, string?];
+declare let pair: Pair, optional: MaybePair, union: [number, string | number];
+pair = optional;
+optional = pair;
+pair = union;
+declare var short: [number];
+declare var long: [number, number];
+var short = long;
+var long = short;
+declare let items: {}[], singleton: [{}];
+singleton = items;
+items = singleton;
+"""
+    ),
     "tuple_assignment_lengths_and_rest": strict_project(
         """\
 function assign(pair: [number, number], ro: readonly [number, number], list: number[],

@@ -218,24 +218,38 @@ fn variable_key_parameter(checker: Checker&, source: const u8[:], owner: i64, in
     return if head.kind == TypeSyntaxKind.Name && declared_type_parameter(checker, source, name) { name } else { "" };
 }
 
+fn variable_array_annotation(checker: Checker&, source: const u8[:], input: VariableIdentity) -> Span {
+    let expressions = checker.expressions;
+    let span = input.view.syntax;
+    if span.start < span.end || input.initializer < 0 { return span; }
+    let index = ungroup(expressions, input.initializer);
+    let value .= expressions[index];
+    if value.kind == ExpressionKind.TypeAssertion {
+        return Span { start: value.type_start, end: value.type_end };
+    }
+    if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, input.view.owner, index);
+        if first < last && checker.type_members[first].kind == TypeSyntaxKind.Tuple {
+            return Span { start: first, end: last };
+        }
+    }
+    return span;
+}
+
 // Classify inferred values separately from their display. In particular,
 // different class names or signature parameter names do not prove a conflict.
-fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIdentity, display: Diagnostics&)
+fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIdentity, array: Span, display: Diagnostics&)
     -> VariableKind, i64 {
     let span = input.view.syntax;
     let owner = input.view.owner;
     let nodes = checker.type_members;
     let expressions = checker.expressions;
-    // An asserted initializer has the same array type as an explicit annotation.
-    // Normalize both spellings before comparing redeclarations.
-    var array = span;
-    if array.start == array.end && input.initializer >= 0 {
-        let value .= expressions[ungroup(expressions, input.initializer)];
-        if value.kind == ExpressionKind.TypeAssertion {
-            array = Span { start: value.type_start, end: value.type_end };
-        }
-    }
     if array.start < array.end {
+        let head .= nodes[array.start];
+        if head.kind == TypeSyntaxKind.Tuple && !head.keyof && head.base_end == array.end && head.end == array.end {
+            if append_simple_tuple_type(checker, source, array, display.text) { return VariableKind.Array, -1; }
+            display.text.clear();
+        }
         let shape = inference_projection(checker, source, nodes, array.start, array.end);
         if (shape.kind == InferenceShapeKind.Array || shape.kind == InferenceShapeKind.ReadonlyArray) &&
            shape.end == shape.start + 1 {
@@ -445,10 +459,12 @@ fn distinct_instances(checker: Checker&, source: const u8[:], first: i64, second
 
 fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
                      name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
+    let first = variable_array_annotation(checker, source, left);
+    let second = variable_array_annotation(checker, source, right);
     var before = Diagnostics {};
     var after = Diagnostics {};
-    let a, x = describe_variable(checker, source, left, before);
-    let b, y = describe_variable(checker, source, right, after);
+    let a, x = describe_variable(checker, source, left, first, before);
+    let b, y = describe_variable(checker, source, right, second, after);
     if a != b && ((a == VariableKind.Primitive && !definite_primitive(checker, source, left)) ||
                    (b == VariableKind.Primitive && !definite_primitive(checker, source, right))) {
         if (left.types != TYPE_UNKNOWN || left.label.len > 0) && (right.types != TYPE_UNKNOWN || right.label.len > 0) &&
