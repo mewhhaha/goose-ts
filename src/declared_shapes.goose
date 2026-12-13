@@ -1600,6 +1600,36 @@ recursive fn infer_collection_result(checker: Checker&, source: const u8[:], own
     return selected;
 }
 
+// ReturnType<typeof instance.method> retains the declaring module and the
+// type arguments of the receiver, including an awaited factory result.
+recursive fn declared_method_query(checker: Checker&, source: const u8[:], start: i64, remaining: i64) -> DeclaredType {
+    let query .= checker.type_members[start + 1];
+    let key .= checker.type_members[start + 2];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.base_end != start + 3 ||
+       key.kind != TypeSyntaxKind.QueryProperty { return DeclaredType {}; }
+    let name = source[query.token.start..query.token.end];
+    let target = get(checker.symbols, name);
+    if target == null || lexical_value_in_type(checker, source, query.token, name) { return DeclaredType {}; }
+    let declaration .= checker.declarations[target];
+    if declaration.function_declaration || declaration.class_declaration || declaration.binding_leaf { return DeclaredType {}; }
+    var instance = DeclaredType {};
+    if declaration.type_start < declaration.type_end {
+        instance = DeclaredType { file: checker.file_id, syntax: Span { start: declaration.type_start, end: declaration.type_end },
+                                  owner: checker.declaration_base + target };
+    } else if declaration.initializer >= 0 && spells(source, declaration.keyword, "const") {
+        instance = declared_value_type(checker, source, target, declaration.initializer, remaining - 1);
+    }
+    let member = declared_member(checker, instance, object_member_name(source, key.token), -1, remaining - 1);
+    if member.method >= 0 || member.optional { return DeclaredType {}; }
+    return declared_return_projection(checker, member.annotation);
+}
+
+fn declared_return_projection(checker: Checker&, annotation: DeclaredType) -> DeclaredType {
+    let view, signature = declared_callable_type(checker, annotation);
+    if view.file < 0 || signature.generic_count != 0 { return DeclaredType {}; }
+    return declared_type_slice(view, signature.returns.start, signature.returns.end);
+}
+
 recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: i64, expression: i64, remaining: i64) -> DeclaredType {
     if remaining <= 0 { return DeclaredType {}; }
     let expressions = checker.expressions;
@@ -1685,6 +1715,13 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
         let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
         if start < end {
             let query .= checker.type_members[start];
+            if end >= start + 3 && remaining > 1 && builtin_return_type(checker, source, query, end) {
+                let argument = DeclaredType { file: checker.file_id, syntax: Span { start: start + 1, end: end },
+                                              owner: checker.declaration_base + owner };
+                let returned = if end == start + 3 { declared_method_query(checker, source, start, remaining) }
+                               else { declared_return_projection(checker, declared_index_target(checker, argument, remaining - 1)) };
+                if returned.file >= 0 { return returned; }
+            }
             if end == start + 1 && query.kind == TypeSyntaxKind.Query && !query.keyof && local_reference(checker, index) >= 0 {
                 let name = source[query.token.start..query.token.end];
                 let parameter = find_parameter(checker, source, checker.declarations[owner], name);

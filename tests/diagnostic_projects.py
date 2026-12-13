@@ -6566,6 +6566,32 @@ class Example { method() { yield "bad"; } }
 yield value;
 const wrong: string = 7;
 """),
+    "factory_method_return_type": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"module":"esnext","target":"esnext"},"files":["main.ts"]}',
+            "service.ts": """\
+interface Row { id: number }
+export interface Table {
+    lines: (text: string) => Row[][];
+    rows(text: string): Row[];
+    labels(): string[];
+}
+export declare function open(): Promise<Table>;
+""",
+            "main.ts": """\
+import { open, type Table } from "./service";
+const table = await open();
+const show = (lines: ReturnType<typeof table.lines>) =>
+    lines.map(line => line.map(({ id }) => { const bad: string = id; }));
+const read = (rows: ReturnType<Table["rows"]>) =>
+    rows.map(row => { const bad: string = row.id; });
+const labels = (items: ReturnType<typeof table.labels>) =>
+    items.map(label => { const bad: number = label; });
+""",
+        },
+    ),
     "exported_array_result_properties": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
