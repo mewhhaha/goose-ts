@@ -54323,9 +54323,38 @@ fn projected_pipeline_argument(program: Program&, checker: Checker&, source: con
     return pipeline_argument(expressions, stage, step.argument), step;
 }
 
+struct ProjectedUnionArgument {
+    owner: i64 = -1,
+    parameter: i64 = -1,
+    expression: i64 = -1,
+}
+
+fn projected_union_argument(checker: Checker&, source: const u8[:], owner: i64, callee: i64,
+                            call: const Expression&) -> ProjectedUnionArgument {
+    let absent = ProjectedUnionArgument {};
+    let declaration .= checker.declarations[callee];
+    if !declaration.function_declaration || declaration.generic_count != 1 || call.alternate != 1 ||
+       declaration.parameter_start + 1 != declaration.parameter_end { return absent; }
+    let members = checker.type_members;
+    let generic .= members[declaration.generic_start];
+    let parameter .= checker.parameters[declaration.parameter_start];
+    if !generic.const_parameter ||
+       inference_projection(checker, source, members, declaration.generic_start + 1, generic.base_end).kind !=
+           InferenceShapeKind.ReadonlyArray ||
+       parameter.optional || parameter.default_value >= 0 || parameter.rest || parameter.binding >= 0 ||
+       parameter.type_start + 1 != parameter.type_end { return absent; }
+    let annotation .= members[parameter.type_start];
+    if annotation.kind != TypeSyntaxKind.Name || annotation.keyof ||
+       !spells(source, annotation.token, source[generic.token.start..generic.token.end]) { return absent; }
+    let actual = pipeline_argument(checker.expressions, call, 0);
+    if actual < 0 || iteration_expression(checker.expressions, actual).kind != ExpressionKind.Array { return absent; }
+    return ProjectedUnionArgument { owner: owner, parameter: declaration.parameter_start, expression: actual };
+}
+
 recursive fn projected_expression_member(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
                                          owner: i64, index: i64, name: const u8[:], remaining: i64,
-                                         scratch: BindingProperty[>..<]&, tuple_only: bool = false, method: const u8[:] = "") -> CallbackParameter, ProjectedLiteral {
+                                         scratch: BindingProperty[>..<]&, tuple_only: bool = false, method: const u8[:] = "",
+                                         forwarded: ProjectedUnionArgument = ProjectedUnionArgument {}) -> CallbackParameter, ProjectedLiteral {
     let absent = ProjectedLiteral {};
     if remaining == 0 { return CallbackParameter {}, absent; }
     let expressions = checker.expressions;
@@ -54375,9 +54404,10 @@ recursive fn projected_expression_member(program: Program&, checker: Checker&, s
             let binding = module_value_reference(checker, source, expressions, owner, target);
             let arrow, returned = inferred_factory_return(checker, source, binding);
             if returned >= 0 && (arrow < 0 || expression_start(expressions, arrow) < expressions[target].token.start) {
+                let argument = projected_union_argument(checker, source, owner, binding, expression);
                 if arrow >= 0 { push_factory_scope(checker, binding, arrow); }
                 let shape, literal = projected_expression_member(program, checker, source, offset, binding, returned,
-                                                                 name, remaining - 1, scratch, false, method);
+                                                                 name, remaining - 1, scratch, false, method, argument);
                 if arrow >= 0 { checker.arrow_scopes.pop(); }
                 return shape, literal;
             }
@@ -54454,7 +54484,8 @@ recursive fn projected_expression_member(program: Program&, checker: Checker&, s
         } else if recipe.union_elements {
             let first = scratch.len;
             let key = program.sources[recipe.member.start..recipe.member.end];
-            let complete, nominal = append_projected_union_elements(program, checker, source, offset, owner, input, key, remaining - 1, scratch);
+            let complete, nominal = append_projected_union_elements(program, checker, source, offset, owner, input, key,
+                                                                      remaining - 1, scratch, forwarded);
             if complete && scratch.len > first {
                 var mixed = false;
                 for &entry in scratch[first..] {
@@ -54630,12 +54661,20 @@ fn projected_array_union(program: Program&, alternatives: const BindingProperty[
 
 recursive fn append_projected_union_elements(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
                                             owner: i64, input: i64, key: const u8[:], remaining: i64,
-                                            scratch: BindingProperty[>..<]&) -> bool, i32 {
+                                            scratch: BindingProperty[>..<]&,
+                                            forwarded: ProjectedUnionArgument = ProjectedUnionArgument {}) -> bool, i32 {
     if remaining <= 0 { return false, -1; }
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
     let sequence = iteration_expression(expressions, index);
     if sequence.kind == ExpressionKind.Leaf && expressions[index].kind == ExpressionKind.Leaf {
+        if forwarded.parameter >= 0 && sequence.token.kind == TokenKind.Identifier &&
+           local_reference(checker, index) < 0 &&
+           find_parameter(checker, source, checker.declarations[owner],
+                          source[sequence.token.start..sequence.token.end]) == forwarded.parameter {
+            return append_projected_union_elements(program, checker, source, offset, forwarded.owner,
+                                                   forwarded.expression, key, remaining - 1, scratch);
+        }
         let init = prior_const_initializer(checker, source, expressions, owner, index, sequence.token.start);
         // A const binding alone does not freeze the inferred array type.
         // Only a const-asserted array supplies a finite tuple here.
@@ -54657,7 +54696,8 @@ recursive fn append_projected_union_elements(program: Program&, checker: Checker
         let item .= expressions[next];
         if item.left < 0 { return false, -1; }
         if spells(source, item.token, "...") {
-            let ok, single = append_projected_union_elements(program, checker, source, offset, owner, item.left, key, remaining - 1, scratch);
+            let ok, single = append_projected_union_elements(program, checker, source, offset, owner, item.left, key,
+                                                                remaining - 1, scratch, forwarded);
             if !ok { return false, -1; }
             if next == sequence.left && item.right < 0 { nominal = single; }
         } else {
