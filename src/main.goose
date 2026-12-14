@@ -20630,6 +20630,55 @@ fn object_literal_callable(checker: Checker&, source: const u8[:], owner: i64, c
     return if expressions[method].kind == ExpressionKind.Arrow { method } else { -1 };
 }
 
+fn direct_interface_method_arity(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                 owner: i64, callee: const Expression&) -> CallableArity {
+    let empty = CallableArity {};
+    let receiver = ungroup(expressions, callee.left);
+    if expressions[receiver].kind != ExpressionKind.Leaf { return empty; }
+    let binding = module_value_reference(checker, source, expressions, owner, receiver);
+    if binding < 0 { return empty; }
+    let value .= checker.declarations[binding];
+    if value.initializer >= 0 || value.type_start >= value.type_end || value.module_import { return empty; }
+    let syntax = contextual_type_span(checker, source, value.type_start, value.type_end);
+    if syntax.start >= syntax.end { return empty; }
+    let node .= checker.type_members[syntax.start];
+    if (node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Generic) ||
+       node.base_end != syntax.end || node.keyof { return empty; }
+    let name = source[node.token.start..node.token.end];
+    if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, node.token.start) >= 0 { return empty; }
+    let target = type_view_target(checker, source, binding, name);
+    if target < 0 { return empty; }
+    let declaration .= checker.declarations[target];
+    if !declaration.interface_type || declaration.member_start >= 0 || declaration.global_augmentation ||
+       contains(checker.augmentation_heads, checker.declaration_base + target) { return empty; }
+    let shape = declaration_type_shape(checker.type_members, declaration);
+    if interface_heritage_end(checker.type_members, shape.start, shape.end) != shape.start { return empty; }
+    let key = method_access_key(expressions, callee);
+    if key.kind == TokenKind.End { return empty; }
+    let member = object_member_name(source, key);
+    var signature = CallableAnnotation {};
+    var found = false;
+    var at = shape.start;
+    while at < shape.end {
+        let field .= checker.type_members[at];
+        if field.kind == TypeSyntaxKind.ObjectProperty && object_member_name(source, field.token) == member {
+            if found { return empty; }
+            found = true;
+            signature = callable_annotation(checker, source, at + 1, field.end);
+        }
+        at = field.end;
+    }
+    if !found || signature.returns.start >= signature.returns.end { return empty; }
+    var minimum = 0;
+    at = signature.generics.start;
+    while at < signature.generics.end {
+        let parameter .= checker.type_members[at];
+        if parameter.base_end == parameter.end { minimum += 1; }
+        at = parameter.end;
+    }
+    return CallableArity { minimum: minimum as i32, maximum: signature.generic_count as i32 };
+}
+
 fn local_method_target(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                        owner: i64, callee: const Expression&, receiver_type: DeclaredType&,
                        direct_arity_only: bool = false) -> i64 {
@@ -21996,6 +22045,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         }
                     }
                 }
+            }
+        }
+        if !signature_known && !generic_signature && !handled_callee && !call.construct && !checker.javascript &&
+           (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
+            let arity = direct_interface_method_arity(checker, source, expressions, owner, callee);
+            if arity.minimum >= 0 && (call.type_arguments < arity.minimum || call.type_arguments > arity.maximum) {
+                report_generic_call_argument_count(checker.diagnostics, path, position, arity.minimum, arity.maximum,
+                                                   call.type_arguments);
+                checker.failed = true;
             }
         }
         if ((signature_known || call_only_type_arity) && generic_count == 0) || (builtin_map && call.type_arguments != 2) {

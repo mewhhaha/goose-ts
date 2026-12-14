@@ -35,6 +35,34 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "explicit_interface_method_type_arity": (
+        'interface GenericMethod { unrelated: string; f<T, U>(x: T, y: U): void; }\n'
+        'declare var g: GenericMethod;\n'
+        'g.f<number>(1, "");\n'
+        'g.f<number, string, boolean>(1, "");\n'
+        'g.f<number, string>(1, "");\n'
+        'interface Container<T, U> { f(x: T, y: U): void; optional<K = number>(k: K): void; }\n'
+        'declare const c: Container<number, string>;\n'
+        'c.f<number>(1, "");\n'
+        'c.f<number, string>(1, "");\n'
+        'c.optional<number, string>(1);\n'
+        'c.optional<number>(1);\n'
+        'interface Overloads {\n'
+        '  call<T>(x: T): void;\n'
+        '  other: boolean;\n'
+        '  call<T, U>(x: T, y: U): void;\n'
+        '}\n'
+        'declare var o: Overloads;\n'
+        'o.call<number, string>(1, "");\n'
+        'interface Merged { call<T>(x: T): void; }\n'
+        'interface Merged { call<T, U>(x: T, y: U): void; }\n'
+        'declare var m: Merged;\n'
+        'm.call<number, string>(1, "");\n'
+        'interface Base { f<T, U>(x: T, y: U): void; }\n'
+        'interface Derived extends Base { f<T>(x: T): void; }\n'
+        'declare var d: Derived;\n'
+        'd.f<number>(1);\n'
+    ),
     "explicit_constructed_method_type_arity": (
         'class Concrete {\n'
         '  method<T, U>(x: T, y: U): void {}\n'
