@@ -490,10 +490,47 @@ fn declared_handler_argument(checker: Checker&, source: const u8[:], owner: i64,
                               container: DelegationContainer) -> DeclaredType {
     let empty = DeclaredType {};
     if container.parameter < 0 { return empty; }
-    let value = declared_value_type(checker, source, owner, operand, 16);
+    var value = declared_value_type(checker, source, owner, operand, 16);
+    let forwarded = value.file < 0;
+    if forwarded {
+        // An unannotated, parameterless arrow can forward the concrete
+        // carrier from a declared call without synthesizing a function type.
+        let expressions = checker.expressions;
+        let call .= expressions[ungroup(expressions, operand)];
+        if call.kind == ExpressionKind.Call && !call.construct && !call.optional && !call.spread_arguments &&
+           call.type_arguments == 0 && call.alternate == 0 {
+            let at = ungroup(expressions, call.left);
+            let arrow = prior_const_initializer(checker, source, expressions, owner, at, expressions[at].token.start);
+            if arrow >= 0 {
+                let function .= expressions[ungroup(expressions, arrow)];
+                if function.kind == ExpressionKind.Arrow && function.right < 0 && function.body < 0 &&
+                   !function.async_function && !function.generator && function.type_start == function.type_end &&
+                   function.generic_start == function.generic_end &&
+                   expressions[ungroup(expressions, function.left)].kind == ExpressionKind.Call {
+                    value = declared_value_type(checker, source, owner, function.left, 12);
+                }
+            }
+        }
+    }
     let origin, first = declared_generic_reference(checker, value);
     if origin != container.origin { return empty; }
-    return declared_argument_at(checker, value, first, container.parameter);
+    let argument = declared_argument_at(checker, value, first, container.parameter);
+    if forwarded {
+        // Only use inferred wrappers with structural payloads. A nominal
+        // class passed through this route may lose its constructor identity.
+        let view = resolve_declared_type(checker, argument);
+        if view.file < 0 || view.nominal || view.distributed || view.syntax.start >= view.syntax.end { return empty; }
+        let nodes = declared_type_members(checker, view.file);
+        var at = view.syntax.start;
+        while at < view.syntax.end {
+            let node .= nodes[at];
+            if node.kind != TypeSyntaxKind.Object || node.intersection || node.end <= at || node.end > view.syntax.end {
+                return empty;
+            }
+            at = node.end;
+        }
+    }
+    return argument;
 }
 
 fn apply_tagged_handlers(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
@@ -510,7 +547,7 @@ fn apply_tagged_handlers(checker: Checker&, source: const u8[:], expressions: co
         published = wrapped_instance_fields(checker, source, expressions, owner, operand, signature.container);
         if published.start >= published.end {
             let argument = declared_handler_argument(checker, source, owner, operand, signature.container);
-            apply_added_handler(checker, source, expressions, call, signature, argument, cases);
+            apply_declared_handler(checker, source, expressions, call, signature, argument, cases);
             return;
         }
     }
@@ -575,6 +612,55 @@ fn stage_union_arm(checker: Checker&, first: i32, container: DelegationContainer
         selected = DeclaredType { file: file, owner: rule.added_owner, syntax: rule.added_arm };
     }
     return selected;
+}
+
+// A declared union can live in another source file. Carry its bindings
+// into the uniquely identified arm rather than selecting a callback by name.
+fn apply_declared_handler(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                          call: const Expression&, signature: TaggedHandler, argument: DeclaredType, position: i32) {
+    let union = resolve_declared_type(checker, argument);
+    if union.file < 0 || union.distributed { return; }
+    if union.nominal || union.syntax.start >= union.syntax.end ||
+       declared_type_members(checker, union.file)[union.syntax.start].end >= union.syntax.end {
+        apply_added_handler(checker, source, expressions, call, signature, union, position);
+        return;
+    }
+    let cases = pipeline_argument(expressions, call, position);
+    if cases < 0 || expressions[cases].kind != ExpressionKind.Object || expressions[cases].object_spread { return; }
+    let nodes = declared_type_members(checker, union.file);
+    let tag = checker.published_sources[signature.discriminator.start..signature.discriminator.end];
+    var item = expressions[cases].left;
+    while item >= 0 {
+        let field .= expressions[item];
+        item = field.right;
+        if field.left < 0 || field.alternate >= 0 { continue; }
+        let arrow = ungroup(expressions, field.left);
+        if expressions[arrow].kind != ExpressionKind.Arrow { continue; }
+        let name = object_member_name(source, field.token);
+        var selected = DeclaredType {};
+        var at = union.syntax.start;
+        while at < union.syntax.end {
+            let node .= nodes[at];
+            if node.intersection || node.end <= at || node.end > union.syntax.end { selected = DeclaredType {}; break; }
+            let arm = declared_type_slice(union, at, node.end);
+            at = node.end;
+            let key = declared_member(checker, arm, tag, -1, 12);
+            let literal = resolve_declared_type(checker, key.annotation);
+            if key.optional || literal.file < 0 || literal.syntax.end != literal.syntax.start + 1 {
+                selected = DeclaredType {};
+                break;
+            }
+            let token = declared_type_members(checker, literal.file)[literal.syntax.start].token;
+            if token.kind != TokenKind.String { selected = DeclaredType {}; break; }
+            if object_member_name(declared_type_source(checker, literal.file), token) != name { continue; }
+            if selected.file >= 0 { selected = DeclaredType {}; break; }
+            selected = arm;
+        }
+        if selected.file >= 0 && !contains(checker.tagged_handler_inputs, arrow) {
+            let context = remember_declared_type(checker, selected);
+            insert(checker.tagged_handler_inputs, arrow, ArrayCallbackContext { parameters: 1, declared_element: context });
+        }
+    }
 }
 
 fn apply_added_handler(checker: Checker&, source: const u8[:], expressions: const Expression[:],

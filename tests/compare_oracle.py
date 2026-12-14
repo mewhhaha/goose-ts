@@ -8104,6 +8104,39 @@ methods.load().pipe(recover({ missing: e => { const wrong: number = e.path; retu
 """,
         },
     ),
+    "tagged_handlers_from_forwarding_arrow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"types":[],"strict":true,"target":"es2022"},"files":["main.ts"]}',
+            "api.d.ts": """\
+export interface Pipeable {
+    pipe<S, A>(this: S, stage: (self: S) => A): A;
+}
+export interface Job<out A, out E> extends Pipeable {
+    [Symbol.iterator](): Generator<never, A, unknown>;
+    readonly error: E;
+}
+export declare const recover: {
+    <E, Cases extends { [K in Extract<E, { kind: string }>["kind"]]?: (error: Extract<E, { kind: K }>) => number }>(cases: Cases): <A>(job: Job<A, E>) => Job<A, never>;
+    <A, E, Cases extends { [K in Extract<E, { kind: string }>["kind"]]?: (error: Extract<E, { kind: K }>) => number }>(job: Job<A, E>, cases: Cases): Job<A, never>;
+};
+type Error = { kind: "missing", path: string } | { kind: "denied", reason: number };
+export declare function load(): Job<true, Error>;
+export declare const methods: { load(): Job<true, Error>; one(): Job<true, { kind: "missing", path: string }> };
+""",
+            "main.ts": """\
+import { load, methods, recover, type Job } from "./api";
+const wrapper = () => methods.load();
+const one = () => methods.one();
+one().pipe(recover({ missing: e => { const wrong: number = e.path; return 0; } }));
+wrapper().pipe(recover({ missing: e => { const wrong: number = e.path; return 0; } }));
+recover(wrapper(), { denied: e => { const wrong: string = e.reason; return 0; } });
+const numberError = (): Job<true, { kind: "denied", reason: number }> => load() as Job<true, { kind: "denied", reason: number }>;
+numberError().pipe(recover({ denied: e => { const wrong: string = e.reason; return 0; } }));
+""",
+        },
+    ),
     "tagged_option_callback_arguments": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
