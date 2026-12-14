@@ -6829,6 +6829,14 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     parser.await_allowed = outer_await;
                     parser.new_target_allowed = new_target_allowed;
                     if member.initializer < 0 { return false; }
+                    // Untyped readonly ambient fields have separate literal/enum rules.
+                    // An invalid decorator takes precedence over the initializer diagnostic.
+                    if member.ambient && decorators < 0 && abstract_start < 0 && !auto_accessor &&
+                       (!readonly_member || member.type_start < member.type_end) {
+                        parser.grammar.push(GrammarIssue {
+                            start: expression_start(parser.expressions, member.initializer), code: 1039,
+                        });
+                    }
                 }
                 member.local_end = parser.locals.len;
                 if !finish_statement(parser, source) {

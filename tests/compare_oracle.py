@@ -13022,6 +13022,26 @@ function read(flag: boolean): number {
                 'console.log(x, absent, value);\n',
         },
     ),
+    "ambient_class_field_initializers": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2022","noEmit":true,"strict":true},"files":["input.ts"]}',
+            "input.ts":
+                'class Concrete {\n'
+                '  declare field =   1;\n'
+                '  declare readonly typed: number =   1;\n'
+                '  declare static writable = 2;\n'
+                '  declare readonly literal = 3;\n'
+                '  declare noInitializer: number;\n'
+                '  ordinary = 4;\n'
+                '}\n'
+                'declare class Ambient { field = 1; readonly literal = 2; }\n'
+                'const Expression = class { declare [Symbol.toStringTag] = "tag"; };\n'
+                'declare let decorator: any;\n'
+                'class Decorated { @decorator static declare field = 1; }\n',
+        },
+    ),
     "nonambient_generator_signatures": (
         ["-p", "tsconfig.json"],
         "dist",
