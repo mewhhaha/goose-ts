@@ -6537,6 +6537,8 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
     }
     if !spells(source, parser.current, "{") { return false; }
     declaration.class_body_start = parser.current.start;
+    var seen_index_signatures: i64[3] = [-1, -1, -1];
+    let broad_keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];
     advance(parser, source);
     while !spells(source, parser.current, "}") {
         if parser.current.kind == TokenKind.End {
@@ -6694,6 +6696,19 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     index_signature_start: statement_start, argument_end: declaration.class_index_start,
                 });
                 if !parse_index_parameters(parser, source, index, statement_start) { return false; }
+                if !static_member && parser.type_members[index].arguments > 0 {
+                    let keys = broad_index_keys(source, parser.type_members, index + 1, parser.type_members.len);
+                    for slot in broad_keys.len {
+                        let key = broad_keys[slot];
+                        if (keys & key) == 0 { continue; }
+                        let previous = seen_index_signatures[slot];
+                        if previous >= 0 {
+                            parser.type_members[previous].duplicate_index_keys |= key;
+                            parser.type_members[index].duplicate_index_keys |= key;
+                        }
+                        seen_index_signatures[slot] = index;
+                    }
+                }
                 advance(parser, source);
                 if spells(source, parser.current, ":") {
                     advance(parser, source);

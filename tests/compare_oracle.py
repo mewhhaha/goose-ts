@@ -15300,6 +15300,34 @@ function read(flag: boolean): number {
             ),
         },
     ),
+    "duplicate_class_index_signatures": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2022","noEmit":true},"files":["input.ts"]}',
+            "input.ts": (
+                'class Instance<T> {\n'
+                '    readonly [first: number]: T;\n'
+                '    [second: number]: T;\n'
+                '    [third: number]: T;\n'
+                '    static [only: number]: boolean;\n'
+                '}\n'
+                'class Static {\n'
+                '    static [first: symbol]: number;\n'
+                '    static [second: symbol]: number;\n'
+                '    [only: symbol]: string;\n'
+                '}\n'
+                'class Unique { [key: number]: string; static [key: number]: number; }\n'
+                'class Base { [key: string]: number; }\n'
+                'class Derived extends Base { [key: string]: number; }\n'
+                'class UnionKeys {\n'
+                '    [first: number | symbol]: number;\n'
+                '    [second: number | symbol]: number;\n'
+                '}\n'
+            ),
+        },
+    ),
     "class_index_signature_accessibility": (
         ["-p", "tsconfig.json"],
         "dist",
