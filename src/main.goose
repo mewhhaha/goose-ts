@@ -24988,7 +24988,18 @@ recursive fn mapped_pipeline_result(checker: Checker&, source: const u8[:], expr
                                      transform: PipelineTransform, remaining: i64 = 24) -> PipelineInput {
     let empty = CallbackParameter { pipe_origin: input.payload.pipe_origin };
     if remaining == 0 || callback < 0 { return PipelineInput { payload: empty }; }
-    let arrow .= expressions[callback];
+    let named = expressions[callback].kind == ExpressionKind.Leaf;
+    var mapper = callback;
+    var mapper_owner = owner;
+    if named {
+        if transform.fallback || transform.delegated_callback { return PipelineInput { payload: empty }; }
+        // A named mapper was typed at its declaration, not at this call site.
+        mapper = prior_const_initializer(checker, source, expressions, owner, callback, expressions[callback].token.start);
+        if mapper < 0 { return PipelineInput { payload: empty }; }
+        let declaration = module_const_reference(checker, source, expressions, owner, callback);
+        if declaration >= 0 { mapper_owner = declaration; }
+    }
+    let arrow .= expressions[mapper];
     if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator ||
        arrow.generic_start < arrow.generic_end { return PipelineInput { payload: empty }; }
     if transform.fallback {
@@ -25006,8 +25017,8 @@ recursive fn mapped_pipeline_result(checker: Checker&, source: const u8[:], expr
         let annotation = Span { start: arrow.type_start, end: arrow.type_end };
         var result = empty;
         if transform.delegated_callback {
-            if published_pipe_carrier(checker, source, annotation, owner) != transform.carrier { return PipelineInput { payload: empty }; }
-            let payload = delegated_return_view(checker, source, annotation, owner);
+            if published_pipe_carrier(checker, source, annotation, mapper_owner) != transform.carrier { return PipelineInput { payload: empty }; }
+            let payload = delegated_return_view(checker, source, annotation, mapper_owner);
             if payload.syntax.start >= payload.syntax.end { return PipelineInput { payload: empty }; }
             set_callback_annotation(checker, source, payload.syntax, result);
             result.pipe_origin = transform.carrier;
@@ -25021,34 +25032,37 @@ recursive fn mapped_pipeline_result(checker: Checker&, source: const u8[:], expr
     }
     let returned = forwarded_arrow_result(checker, expressions, arrow);
     if returned < 0 { return PipelineInput { payload: empty }; }
-    let context = pipeline_callback_context(checker, input.payload);
+    for scope in checker.arrow_scopes { if scope.expression == mapper { return PipelineInput { payload: empty }; } }
+    let context = if named { Span { start: 0, end: 0 } } else { pipeline_callback_context(checker, input.payload) };
     checker.arrow_scopes.push(ArrowScope {
-        owner: owner, expression: callback, immediately_called: false, first_parameter: arrow.right,
-        contextual_types: ContextualTypeArguments { pipeline_element: input.element_annotation, pipeline_receiver: input.receiver },
+        owner: mapper_owner, expression: mapper, immediately_called: false, first_parameter: arrow.right,
+        contextual_types: if named { ContextualTypeArguments {} } else {
+            ContextualTypeArguments { pipeline_element: input.element_annotation, pipeline_receiver: input.receiver }
+        },
         imported_context: context,
     });
     if transform.delegated_callback {
-        let result = imported_delegated_return(checker, source, expressions, owner, returned, "", remaining - 1);
+        let result = imported_delegated_return(checker, source, expressions, mapper_owner, returned, "", remaining - 1);
         checker.arrow_scopes.pop();
         return PipelineInput { payload: if result.pipe_origin == transform.carrier { result } else { empty } };
     }
     let declarations = checker.declarations;
-    var result = imported_expression_property(checker, source, declarations, expressions, owner, returned);
+    var result = imported_expression_property(checker, source, declarations, expressions, mapper_owner, returned);
     if result.types == TYPE_UNKNOWN && !result.array && result.properties.start == result.properties.end {
-        result.types = check_expression(checker, source, "", declarations, expressions, owner, returned, false);
+        result.types = check_expression(checker, source, "", declarations, expressions, mapper_owner, returned, false);
         if result.types == TYPE_UNKNOWN {
-            let array, element = array_callback_receiver(checker, source, declarations, expressions, owner, returned);
+            let array, element = array_callback_receiver(checker, source, declarations, expressions, mapper_owner, returned);
             result.array = array;
             result.array_element = element;
             if array {
-                let shape = imported_array_element_properties(checker, source, declarations, expressions, owner,
+                let shape = imported_array_element_properties(checker, source, declarations, expressions, mapper_owner,
                                                               returned, 9223372036854775807);
                 result.array_element_properties = shape.fields;
             }
         }
     }
     let annotation = if result.array && input.element_annotation.start < input.element_annotation.end {
-        array_callback_element_annotation(checker, source, declarations, expressions, owner, returned)
+        array_callback_element_annotation(checker, source, declarations, expressions, mapper_owner, returned)
     } else { Span { start: 0, end: 0 } };
     checker.arrow_scopes.pop();
     result.pipe_origin = input.payload.pipe_origin;
