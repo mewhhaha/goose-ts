@@ -1371,7 +1371,14 @@ recursive fn keyed_factory_result(checker: Checker&, source: const u8[:], owner:
         if value < 0 { return DeclaredType {}; }
         actual = caller;
         actual.callback_expression = ungroup(expressions, value);
-        if expressions[actual.callback_expression].kind != ExpressionKind.Arrow { return DeclaredType {}; }
+        let member .= expressions[actual.callback_expression];
+        if member.kind == ExpressionKind.ObjectMethod {
+            let method .= checker.local_classes[member.alternate];
+            if method.accessor != 0 { return DeclaredType {}; }
+            actual.callback_expression = method.method_body;
+        }
+        if actual.callback_expression < 0 ||
+           expressions[actual.callback_expression].kind != ExpressionKind.Arrow { return DeclaredType {}; }
     } else {
         let callable, _ = declared_callable_type(checker, actual);
         if callable.file < 0 { return DeclaredType {}; }

@@ -15289,6 +15289,26 @@ function read(flag: boolean): number {
                        'const wrong: string = Count;\n',
         },
     ),
+    "keyed_wrapper_inferred_method_parameters": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2015","noEmit":true,"strict":true},"files":["input.ts"]}',
+            "input.ts": (
+                'type Fn = (...args: any[]) => any;\n'
+                'interface CallLog<F extends Fn> { calls: Parameters<F>[]; }\n'
+                'declare function log<T, K extends keyof T>(obj: T, key: K): T[K] extends Fn ? CallLog<T[K]> : never;\n'
+                'declare function takesNumber(n: number): void;\n'
+                'declare function takesString(s: string): void;\n'
+                'const obj = { method(input: string): void {}, arrow: (input: number): void => {} };\n'
+                'log(obj, "method").calls.map(([x]) => takesNumber(x));\n'
+                'log(obj, "method").calls.map(([x]) => takesString(x));\n'
+                'log({ method(input: string): void {} }, "method").calls.map(([x]) => takesNumber(x));\n'
+                'log(obj, "arrow").calls.map(([x]) => takesString(x));\n'
+            ),
+        },
+    ),
     "tuple_union_rest_callback_types": (
         ["-p", "tsconfig.json"],
         "dist",
