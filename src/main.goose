@@ -54425,7 +54425,7 @@ recursive fn projected_expression_member(program: Program&, checker: Checker&, s
             if stage.literal.nonnull_tag { return CallbackParameter {}, ProjectedLiteral { nonnull_tag: true }; }
             let field = stage.member;
             var shape, literal = projected_expression_member(program, checker, source, offset, owner, selected,
-                                                            program.sources[field.start..field.end], remaining - 1, scratch);
+                                                            program.sources[field.start..field.end], remaining - 1, scratch, false, "", forwarded);
             literal.method_declaration = if method.len > 0 { stage.method.start as i32 } else { -1 };
             literal.rebuilt = stage.literal.rebuilt;
             shape.pipe_origin = stage.pipe_origin;
@@ -54496,7 +54496,7 @@ recursive fn projected_expression_member(program: Program&, checker: Checker&, s
                     }
                 }
                 return projected_expression_member(program, checker, source, offset, owner, local, name,
-                                                   remaining - 1, scratch, tuple_only, method);
+                                                   remaining - 1, scratch, tuple_only, method, forwarded);
             }
         }
     }
@@ -54743,7 +54743,7 @@ recursive fn append_projected_union_elements(program: Program&, checker: Checker
             if !ok { return false, -1; }
             if next == sequence.left && item.right < 0 { nominal = single; }
         } else {
-            let shape, identity = projected_expression_member(program, checker, source, offset, owner, item.left, key, remaining, scratch);
+            let shape, identity = projected_expression_member(program, checker, source, offset, owner, item.left, key, remaining, scratch, false, "", forwarded);
             if !shape.array && !shape.instance && shape.properties.start >= shape.properties.end &&
                identity.alternatives.start >= identity.alternatives.end { return false, -1; }
             if next == sequence.left && item.right < 0 { nominal = identity.nominal; }
