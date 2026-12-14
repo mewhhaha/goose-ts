@@ -20631,7 +20631,8 @@ fn object_literal_callable(checker: Checker&, source: const u8[:], owner: i64, c
 }
 
 fn local_method_target(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                       owner: i64, callee: const Expression&, receiver_type: DeclaredType&) -> i64 {
+                       owner: i64, callee: const Expression&, receiver_type: DeclaredType&,
+                       direct_arity_only: bool = false) -> i64 {
     let receiver = ungroup(expressions, callee.left);
     let value .= expressions[receiver];
     let key = method_access_key(expressions, callee);
@@ -20663,13 +20664,15 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
     while origin >= checker.declaration_base && origin - checker.declaration_base < checker.declarations.len && remaining > 0 {
         let class = origin - checker.declaration_base;
         let declaration .= checker.declarations[class];
-        if !declaration.class_declaration || (declaration.generic_count > 0 && receiver_type.owner != origin) { return -1; }
+        if !declaration.class_declaration ||
+           (!direct_arity_only && declaration.generic_count > 0 && receiver_type.owner != origin) { return -1; }
         for index in class + 1..class + 1 + declaration.class_member_count {
             let method .= checker.declarations[index];
             if method.static_member != static || method.computed_key >= 0 || object_member_name(source, method.name) != name { continue; }
             if method.overload_signature { continue; }
             if !method.function_declaration || method.accessor != 0 ||
-               (method.generic_count > 0 && !declaration_projection(checker, source, method).active) { return -1; }
+               (!direct_arity_only && method.generic_count > 0 && !declaration_projection(checker, source, method).active) { return -1; }
+            if direct_arity_only && checker.values[index].first_overload >= 0 { return -1; }
             if declaration.ambient {
                 for other in index + 1..class + 1 + declaration.class_member_count {
                     let sibling .= checker.declarations[other];
@@ -20679,6 +20682,7 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
             }
             return index;
         }
+        if direct_arity_only { break; }
         let base = get(checker.class_heritage, origin);
         if base == null { break; }
         origin = base.base;
@@ -21959,6 +21963,35 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                               call.type_arguments > inferred.type_count) {
                             report_generic_call_argument_count(checker.diagnostics, path, position, inferred.minimum_types,
                                                                inferred.type_count, call.type_arguments);
+                            checker.failed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !signature_known && !generic_signature && !handled_callee && !call.construct && !checker.javascript &&
+           checker.has_class_binding && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
+            let receiver .= expressions[ungroup(expressions, callee.left)];
+            if receiver.kind == ExpressionKind.Call && receiver.construct {
+                var ignored_receiver = DeclaredType {};
+                let method = local_method_target(checker, source, expressions, owner, callee, ignored_receiver, true);
+                if method >= 0 {
+                    let declaration .= declarations[method];
+                    let count = declaration.generic_count;
+                    if count == 0 {
+                        report_type_argument_count(checker.diagnostics, path, position, call.type_arguments, false);
+                        checker.failed = true;
+                    } else {
+                        var minimum = 0;
+                        var at = declaration.generic_start;
+                        for _ in count {
+                            let parameter .= checker.type_members[at];
+                            if parameter.base_end == parameter.end { minimum += 1; }
+                            at = parameter.end;
+                        }
+                        if call.type_arguments < minimum || call.type_arguments > count {
+                            report_generic_call_argument_count(checker.diagnostics, path, position, minimum, count,
+                                                               call.type_arguments);
                             checker.failed = true;
                         }
                     }

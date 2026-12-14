@@ -35,6 +35,25 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "explicit_constructed_method_type_arity": (
+        'class Concrete {\n'
+        '  method<T, U>(x: T, y: U): void {}\n'
+        '  optional<T, U = number>(x: T, y: U): void {}\n'
+        '  plain(x: number): void {}\n'
+        '  overloaded<T>(x: T): void;\n'
+        '  overloaded<T, U>(x: T, y: U): void;\n'
+        '  overloaded(x: unknown, y?: unknown): void {}\n'
+        '}\n'
+        '(new Concrete()).method<number>(1, "");\n'
+        '(new Concrete()).method<number, string, boolean>(1, "");\n'
+        '(new Concrete()).method<number, string>(1, "");\n'
+        '(new Concrete()).optional<string>("", 2);\n'
+        '(new Concrete()).optional<string, number, boolean>("", 2);\n'
+        '(new Concrete()).plain<number>(1);\n'
+        '(new Concrete()).overloaded<number, string>(1, "");\n'
+        'class Generic<T, U> { method(x: T, y: U): void {} }\n'
+        '(new Generic()).method<number>(1, "");\n'
+    ),
     "single_generic_object_call_arity": (
         'declare var f: { <T, U>(x: T, y: U): T; };\n'
         'f<number>(1, "");\n'
