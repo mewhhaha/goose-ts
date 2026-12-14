@@ -21934,6 +21934,28 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             report_generic_call_argument_count(checker.diagnostics, path, position, minimum_arrow_types, generic_count,
                                                call.type_arguments);
             checker.failed = true;
+        } else if !signature_known && !generic_signature && !handled_callee && !call.construct &&
+                  !checker.javascript && declarations[owner].namespace_owner < 0 && callee.kind == ExpressionKind.Leaf {
+            let binding = module_value_reference(checker, source, expressions, owner, callee_index);
+            if binding >= 0 {
+                let variable .= declarations[binding];
+                if !variable.binding_leaf && variable.binding_pattern < 0 && variable.initializer >= 0 &&
+                   variable.type_start == variable.type_end && variable.name.start < token.start &&
+                   (spells(source, variable.keyword, "var") || spells(source, variable.keyword, "let")) {
+                    let arrow .= expressions[ungroup(expressions, variable.initializer)];
+                    if arrow.kind == ExpressionKind.Arrow && arrow.binding < 0 && arrow.generic_start < arrow.generic_end {
+                        // An inferred variable keeps this generic signature after compatible writes.
+                        // Use the initializer for arity only, not for the value or result of the call.
+                        let inferred = arrow_call_signature(checker, source, declarations, expressions, arrow);
+                        if inferred.known && (call.type_arguments < inferred.minimum_types ||
+                                              call.type_arguments > inferred.type_count) {
+                            report_generic_call_argument_count(checker.diagnostics, path, position, inferred.minimum_types,
+                                                               inferred.type_count, call.type_arguments);
+                            checker.failed = true;
+                        }
+                    }
+                }
+            }
         }
         if ((signature_known || call_only_type_arity) && generic_count == 0) || (builtin_map && call.type_arguments != 2) {
             report_type_argument_count(checker.diagnostics, path, position, call.type_arguments, builtin_map);

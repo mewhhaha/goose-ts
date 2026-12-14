@@ -35,6 +35,22 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "mutable_module_generic_call_arity": (
+        'var g = <T>() => {};\n'
+        'g<number, number>();\n'
+        'g<number>();\n'
+        'g = <A, B>() => {};\n'
+        'g<number, number>();\n'
+        'let h = <T = string>() => {};\n'
+        'h<number, number>();\n'
+        'h<string>();\n'
+        'h = () => {};\n'
+        'h<number, number>();\n'
+        'let exact: <T, U>() => void = <T>() => {};\n'
+        'exact<number>();\n'
+        'function body() { const g = <T, U>() => {}; g<number, number>(); }\n'
+        'function captured() { g<number, number>(); }\n'
+    ),
     "new_call_only_type_arity": (
         'declare function Make(): void;\n'
         'declare function Make<T>(value: T): void;\n'
