@@ -35,6 +35,17 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "single_generic_object_call_arity": (
+        'declare var f: { <T, U>(x: T, y: U): T; };\n'
+        'f<number>(1, "");\n'
+        'f<number, string, boolean>(1, "");\n'
+        'f<number, string>(1, "");\n'
+        'declare const g: { <T, U = number>(x: T, y: U): T; label: string };\n'
+        'g<string>("", 2);\n'
+        'g<string, number, boolean>("", 2);\n'
+        'declare const both: { <T>(x: T): T; <T, U>(x: T, y: U): T };\n'
+        'both<number, string>(1, "");\n'
+    ),
     "mutable_module_generic_call_arity": (
         'var g = <T>() => {};\n'
         'g<number, number>();\n'
