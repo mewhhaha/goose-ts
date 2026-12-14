@@ -54365,6 +54365,29 @@ fn projected_union_argument(checker: Checker&, source: const u8[:], owner: i64, 
     return ProjectedUnionArgument { owner: owner, parameter: selected, expression: actual };
 }
 
+// Allow a straight const-declaration prefix only for a known tuple-forwarding call.
+fn projected_union_prefixed_return(checker: Checker&, source: const u8[:], callee: i64) -> i64 {
+    let declaration .= checker.declarations[callee];
+    if declaration.body < 0 || declaration.async_function || declaration.generator || declaration.class_member ||
+       declaration.type_start != declaration.type_end || declaration.binding_leaf ||
+       checker.values[callee].first_overload >= 0 || declaration.overload_signature { return -1; }
+    let body .= checker.statements[declaration.body];
+    if body.kind != StatementKind.Block || body.child < 0 { return -1; }
+    var cursor = body.child;
+    var saw_local = false;
+    while cursor >= 0 {
+        let statement .= checker.statements[cursor];
+        if statement.kind == StatementKind.Return && statement.next < 0 && statement.expression >= 0 && saw_local {
+            let returned = ungroup(checker.expressions, statement.expression);
+            return if checker.expressions[returned].kind == ExpressionKind.Call { returned } else { -1 };
+        }
+        if statement.kind != StatementKind.Local || !spells(source, statement.token, "const") { return -1; }
+        saw_local = true;
+        cursor = statement.next;
+    }
+    return -1;
+}
+
 recursive fn projected_expression_member(program: Program&, checker: Checker&, source: const u8[:], offset: i64,
                                          owner: i64, index: i64, name: const u8[:], remaining: i64,
                                          scratch: BindingProperty[>..<]&, tuple_only: bool = false, method: const u8[:] = "",
@@ -54416,9 +54439,14 @@ recursive fn projected_expression_member(program: Program&, checker: Checker&, s
         }
         if expressions[target].kind == ExpressionKind.Leaf {
             let binding = module_value_reference(checker, source, expressions, owner, target);
-            let arrow, returned = inferred_factory_return(checker, source, binding);
+            let arrow, direct = inferred_factory_return(checker, source, binding);
+            let argument = if binding >= 0 {
+                projected_union_argument(checker, source, owner, binding, expression)
+            } else { ProjectedUnionArgument {} };
+            let returned = if direct < 0 && argument.parameter >= 0 {
+                projected_union_prefixed_return(checker, source, binding)
+            } else { direct };
             if returned >= 0 && (arrow < 0 || expression_start(expressions, arrow) < expressions[target].token.start) {
-                let argument = projected_union_argument(checker, source, owner, binding, expression);
                 if arrow >= 0 { push_factory_scope(checker, binding, arrow); }
                 let shape, literal = projected_expression_member(program, checker, source, offset, binding, returned,
                                                                  name, remaining - 1, scratch, false, method, argument);
