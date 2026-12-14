@@ -13022,6 +13022,19 @@ function read(flag: boolean): number {
                 'console.log(x, absent, value);\n',
         },
     ),
+    "ambient_generator_asterisk": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2022","noEmit":true},"files":["input.ts"]}',
+            "input.ts":
+                'declare function* ambientFunction(): any;\n'
+                'declare class AmbientClass { *member(): any; }\n'
+                'declare namespace AmbientNamespace { function* one(): any; function* two(): any; }\n'
+                'function* implemented(): any { yield 1; }\n'
+                'class Implemented { *member(): any { yield 2; } }\n',
+        },
+    ),
     "ambient_overload_declarations": (
         ["-p", "tsconfig.json"],
         "dist",

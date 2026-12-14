@@ -4282,6 +4282,9 @@ fn parse_ambient_variable(parser: Parser&, source: const u8[:], keep_binding: bo
 
 fn parse_ambient_function(parser: Parser&, source: const u8[:], default_name: i64 = -1) -> bool {
     advance(parser, source);
+    if spells(source, parser.current, "*") {
+        parser.grammar.push(GrammarIssue { start: advance(parser, source).start, code: 1221 });
+    }
     let anonymous = default_name >= 0 && (spells(source, parser.current, "(") || spells(source, parser.current, "<"));
     let name = if anonymous { scan(source, default_name) } else { advance(parser, source) };
     if name.kind != TokenKind.Identifier { return false; }
@@ -6661,6 +6664,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         if const_member { parser.grammar.push(GrammarIssue { start: name.start, code: 1248 }); }
         if auto_accessor { parser.has_decorator_syntax = true; }
         let generator = spells(source, name, "*");
+        let generator_start = name.start;
         if generator {
             if !valid_method_name(source, parser.current) {
                 missing_identifier(parser, parser.current, name.end);
@@ -6774,7 +6778,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     }
                 }
                 let invalid_modifier = parser.grammar.len > modifier_issues;
-                if constructor_name && (accessor != 0 || generator) {
+                if generator && declaration.ambient && !invalid_modifier &&
+                   (abstract_start < 0 || declaration.abstract_start >= 0) {
+                    parser.grammar.push(GrammarIssue { start: generator_start, code: 1221 });
+                } else if constructor_name && (accessor != 0 || generator) {
                     parser.grammar.push(GrammarIssue { start: name.start, code: if generator { 1368 } else { 1341 } });
                 }
                 if !parse_function(parser, source, member, optional, false, invalid_modifier) { return false; }
@@ -7462,7 +7469,10 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         keyword = advance(parser, source);
     }
     let generator = spells(source, keyword, "function") && spells(source, parser.current, "*");
-    if generator { advance(parser, source); }
+    if generator {
+        let star = advance(parser, source);
+        if parser.list_ambient { parser.grammar.push(GrammarIssue { start: star.start, code: 1221 }); }
+    }
     if parser.list_exported && spells(source, keyword, "default") && decorators != -2 &&
        spells(source, parser.current, "@") {
         decorators = parse_decorators(parser, source, decorators);
@@ -7766,7 +7776,10 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             declaration.async_function = spells(source, name, "async");
             declaration.keyword = if declaration.async_function { advance(parser, source) } else { name };
             declaration.generator = spells(source, parser.current, "*");
-            if declaration.generator { advance(parser, source); }
+            if declaration.generator {
+                let star = advance(parser, source);
+                if declaration.ambient { parser.grammar.push(GrammarIssue { start: star.start, code: 1221 }); }
+            }
             if parser.current.kind == TokenKind.Identifier {
                 declaration.name = advance(parser, source);
             } else {
