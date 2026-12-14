@@ -58440,6 +58440,21 @@ fn bind_ambient_import(program: Program&, checker: Checker&, source: const u8[:]
     introduced.push(token);
 }
 
+fn ambient_body_has_exported_declaration(members: const TypeSyntax[:], body: Span) -> bool {
+    var at = body.start;
+    while at < body.end {
+        let member .= members[at];
+        if member.ambient_exported &&
+           (member.kind == TypeSyntaxKind.AmbientVariable || member.kind == TypeSyntaxKind.AmbientFunction ||
+            member.kind == TypeSyntaxKind.AmbientClass || member.kind == TypeSyntaxKind.AmbientEnum ||
+            (member.kind == TypeSyntaxKind.AmbientNamespace && ambient_namespace_declares_value(members, member))) {
+            return true;
+        }
+        at = member.end;
+    }
+    return false;
+}
+
 fn check_ambient_qualification(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
                               parsed: ParsedFile, module: Token, at: i64, introduced: Token[>..]&) {
     let item = checker.type_members[at];
@@ -62002,6 +62017,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
         if declaration.ambient_module_body {
             var introduced: Token[>..] = [];
+            let exported_declaration = ambient_body_has_exported_declaration(checker.type_members,
+                Span { start: declaration.type_start, end: declaration.type_end });
             var at = declaration.type_start;
             while at < declaration.type_end {
                 let item = checker.type_members[at];
@@ -62012,6 +62029,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     checker.failed = true;
                 }
                 if item.kind == TypeSyntaxKind.AmbientQualifiedImport || item.kind == TypeSyntaxKind.AmbientExportAssignment {
+                    if item.kind == TypeSyntaxKind.AmbientExportAssignment && exported_declaration {
+                        seek_diagnostic(checker, source, item.argument_end);
+                        report_mixed_export_assignment(checker.diagnostics, input_path, checker.position);
+                        checker.failed = true;
+                    }
                     check_ambient_qualification(program, checker, source, input_path, parsed, declaration.name, at, introduced);
                 } else if item.kind == TypeSyntaxKind.AmbientStarExport {
                     let specifier = checker.type_members[at + 1].token;

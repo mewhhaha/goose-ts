@@ -7171,10 +7171,10 @@ fn parse_ambient_import(parser: Parser&, source: const u8[:], exported: bool, ne
     return !exported && !nested && parse_ambient_module_import(parser, source, keyword, type_only);
 }
 
-fn parse_ambient_export_assignment(parser: Parser&, source: const u8[:]) -> bool {
+fn parse_ambient_export_assignment(parser: Parser&, source: const u8[:], keyword: Token) -> bool {
     let equals = advance(parser, source);
     return parse_ambient_qualified_reference(parser, source, TypeSyntax {
-        kind: TypeSyntaxKind.AmbientExportAssignment, token: equals,
+        kind: TypeSyntaxKind.AmbientExportAssignment, token: equals, argument_end: keyword.start,
     });
 }
 
@@ -7650,7 +7650,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                         continue;
                     }
                     if spells(source, parser.current, "=") {
-                        if !parse_ambient_export_assignment(parser, source) { return declaration, false; }
+                        if !parse_ambient_export_assignment(parser, source, keyword) { return declaration, false; }
                         continue;
                     }
                     if spells(source, parser.current, "default") {

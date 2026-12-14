@@ -13022,6 +13022,26 @@ function read(flag: boolean): number {
                 'console.log(x, absent, value);\n',
         },
     ),
+    "ambient_export_assignment_with_values": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2022","noEmit":true,"strict":true},"files":["input.ts"]}',
+            "input.ts":
+                'declare module "variable" { var n: number; export var q: number; export = n; }\n'
+                'declare module "function" { function n(): void; export = n; export function q(): void; }\n'
+                'declare module "class" { class n {} export class Q {} export = n; }\n'
+                'declare module "enum" { var n: number; export const enum Q { A } export = n; }\n'
+                'declare module "namespace" { var n: number; export namespace Q { function f(): void; } export = n; }\n'
+                'declare module "controls" {\n'
+                '  var n: number; var local: number;\n'
+                '  export interface Type { n: number; } export type Alias = number;\n'
+                '  export namespace Types { interface Type {} }\n'
+                '  namespace Private { export function q(): void; }\n'
+                '  export = n;\n'
+                '}\n',
+        },
+    ),
     "ambient_class_field_initializers": (
         ["-p", "tsconfig.json"],
         "dist",
