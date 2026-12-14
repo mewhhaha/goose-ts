@@ -54293,6 +54293,44 @@ recursive fn pipeline_input_projection(program: Program&, checker: Checker&, sou
     return null;
 }
 
+// Only a directly called formal with a single declared callable signature can
+// supply a pipe carrier here. A generic return must have a known pipe bound.
+fn formal_call_pipe_carrier(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> i32 {
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, receiver)];
+    if call.kind != ExpressionKind.Call || call.optional || call.construct || call.spread_arguments ||
+       call.type_arguments != 0 { return -1; }
+    let target = ungroup(expressions, call.left);
+    let name = expressions[target].token;
+    if expressions[target].kind != ExpressionKind.Leaf || name.kind != TokenKind.Identifier ||
+       local_reference(checker, target) >= 0 { return -1; }
+    let spelling = source[name.start..name.end];
+    if arrow_parameter(checker, source, expressions, owner, spelling) >= 0 { return -1; }
+    let declaration .= checker.declarations[owner];
+    let slot = find_parameter(checker, source, declaration, spelling);
+    if slot < 0 { return -1; }
+    let parameter .= checker.parameters[slot];
+    if parameter.optional || parameter.rest || parameter.binding >= 0 ||
+       parameter.type_start >= parameter.type_end { return -1; }
+    let annotation = callable_annotation(checker, source, parameter.type_start, parameter.type_end);
+    let return_type = annotation.returns;
+    if annotation.generic_count != 0 || return_type.start >= return_type.end { return -1; }
+    let nodes = checker.type_members;
+    let returned .= nodes[return_type.start];
+    if returned.kind == TypeSyntaxKind.Name && returned.end == return_type.end &&
+       returned.base_end == returned.end && !returned.keyof {
+        var index = declaration.generic_start;
+        for ordinal in declaration.generic_count {
+            let generic .= nodes[index];
+            if spells(source, returned.token, source[generic.token.start..generic.token.end]) {
+                return published_pipe_carrier(checker, source, Span { start: index + 1, end: generic.base_end }, owner);
+            }
+            index = generic.end;
+        }
+    }
+    return published_pipe_carrier(checker, source, return_type, owner);
+}
+
 // A unary pipe returns the stage's result. A curried transform can project that result from its own argument.
 fn projected_pipeline_argument(program: Program&, checker: Checker&, source: const u8[:], owner: i64,
                                call: const Expression&, name: const u8[:], method: const u8[:]) -> i64, const ValuePropertyProjection? {
@@ -54304,13 +54342,16 @@ fn projected_pipeline_argument(program: Program&, checker: Checker&, source: con
     if stage.kind != ExpressionKind.Call || stage.optional || stage.construct ||
        stage.spread_arguments { return -1, null; }
     let input = pipeline_input_projection(program, checker, source, owner, receiver, name);
-    if input == null { return -1, null; }
-    let arities = get(checker.pipe_arities, input.pipe_origin as i64);
+    let carrier = if input != null { input.pipe_origin }
+                  else { formal_call_pipe_carrier(checker, source, owner, receiver) };
+    if carrier < 0 { return -1, null; }
+    let arities = get(checker.pipe_arities, carrier as i64);
     if arities == null || (arities & 2) == 0 { return -1, null; }
     let transform .= imported_value_member(checker, source, checker.declarations, expressions, owner, stage.left);
     let step = value_property_recipe(program, transform.value_origin, name, false, method);
     if step == null || !step.curried { return -1, null; }
     if step.receiver_key.start < step.receiver_key.end {
+        if input == null { return -1, null; }
         if step.projects_receiver && stage.type_arguments != 0 { return -1, null; }
         if !same_projection_text(program, input.literal.rebuilt, step.receiver_key) ||
            !same_projection_text(program, step.member, step.name) || input.types == TYPE_UNKNOWN ||
@@ -54318,7 +54359,10 @@ fn projected_pipeline_argument(program: Program&, checker: Checker&, source: con
         return receiver, step;
     }
     if stage.type_arguments != 0 { return -1, null; }
-    if step.projects_receiver { return receiver, step; }
+    if step.projects_receiver {
+        if input == null { return -1, null; }
+        return receiver, step;
+    }
     if step.argument < 0 { return -1, null; }
     return pipeline_argument(expressions, stage, step.argument), step;
 }

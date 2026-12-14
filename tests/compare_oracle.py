@@ -8946,6 +8946,55 @@ methods.load().pipe(recover({ missing: e => { const wrong: number = e.path; retu
             ),
         },
     ),
+    "projected_union_uses_formal_pipe_bound": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"strict":true,"target":"ES2022","noEmit":true},"files":["main.ts"]}',
+            "schema.d.ts": (
+                'interface Pipeable { pipe<A,B=never>(this:A, stage:(value:A)=>B):B }\n'
+                'export interface Value<A> extends Pipeable { readonly output:A }\n'
+                'export declare function tag<const S extends string>(value:S):Value<S>;\n'
+                'export declare function record<F extends Record<string,Value<any>>>(fields:F):Value<{[K in keyof F]:F[K]["output"]}>;\n'
+                'export declare function union<const F extends readonly Value<any>[]>(values:F):Value<{[K in keyof F]:F[K]["output"]}[number]>;\n'
+                'interface Converted<To extends Value<any>,From extends Value<any>> extends Value<To["output"]> { readonly output:To["output"]; readonly input:From }\n'
+                'export declare function convert<To extends Value<any>>(to:To):<From extends Value<any>>(from:From)=>Converted<To,From>;\n'
+            ),
+            "shapes.ts": (
+                'import {tag,record,union,convert,type Value} from "./schema";\n'
+                'const one = record({kind:tag("one")});\n'
+                'const two = record({kind:tag("two")});\n'
+                'const extra = record({kind:tag("extra")});\n'
+                'function forward<const T extends ReadonlyArray<Value<any>>, R extends Value<any>>(input:T, create:()=>R) {\n'
+                '  const mapped = create().pipe(convert(union(input)));\n'
+                '  return union([...input,mapped]);\n'
+                '}\n'
+                'const value = forward([one,two],()=>extra);\n'
+                'export type Result = typeof value.output;\n'
+                'interface Custom { pipe(callback:unknown):typeof extra }\n'
+                'declare const custom:Custom;\n'
+                'function unrelated<const T extends ReadonlyArray<Value<any>>>(input:T, create:()=>Custom) {\n'
+                '  const mapped = create().pipe(convert(union(input)));\n'
+                '  return union([...input,mapped]);\n'
+                '}\n'
+                'const other = unrelated([one,two],()=>custom);\n'
+                'export type CustomResult = typeof other.output;\n'
+            ),
+            "main.ts": (
+                'import type {Result,CustomResult} from "./shapes";\n'
+                'function all(kind:Result["kind"]):boolean {\n'
+                '  switch (kind) { case "one": return true; case "two": return false; }\n'
+                '}\n'
+                'function missing(kind:Result["kind"]):boolean {\n'
+                '  switch (kind) { case "one": return true; }\n'
+                '}\n'
+                'function customMissing(kind:CustomResult["kind"]):boolean {\n'
+                '  switch (kind) { case "one": return true; case "two": return false; }\n'
+                '}\n'
+            ),
+        },
+    ),
     "projected_union_spreads_const_tuples": (
         ["-p", "tsconfig.json"],
         "dist",
