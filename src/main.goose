@@ -54633,7 +54633,17 @@ recursive fn append_projected_union_elements(program: Program&, checker: Checker
                                             scratch: BindingProperty[>..<]&) -> bool, i32 {
     if remaining <= 0 { return false, -1; }
     let expressions = checker.expressions;
-    let sequence = iteration_expression(expressions, input);
+    let index = ungroup(expressions, input);
+    let sequence = iteration_expression(expressions, index);
+    if sequence.kind == ExpressionKind.Leaf && expressions[index].kind == ExpressionKind.Leaf {
+        let init = prior_const_initializer(checker, source, expressions, owner, index, sequence.token.start);
+        // A const binding alone does not freeze the inferred array type.
+        // Only a const-asserted array supplies a finite tuple here.
+        if init >= 0 && expressions[init].kind == ExpressionKind.ConstAssertion &&
+           expressions[ungroup(expressions, expressions[init].left)].kind == ExpressionKind.Array {
+            return append_projected_union_elements(program, checker, source, offset, owner, init, key, remaining - 1, scratch);
+        }
+    }
     if sequence.kind == ExpressionKind.Property {
         let argument = forwarded_property_argument(program, checker, source, owner, sequence, remaining);
         if argument >= 0 {

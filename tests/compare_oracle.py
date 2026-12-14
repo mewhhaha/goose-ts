@@ -8798,6 +8798,38 @@ methods.load().pipe(recover({ missing: e => { const wrong: number = e.path; retu
             ),
         },
     ),
+    "projected_union_spreads_const_tuples": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"strict":true,"target":"ES2022","noEmit":true},"files":["main.ts"]}',
+            "schema.d.ts": (
+                'export interface Value<A> { readonly output: A }\n'
+                'export declare function tag<const S extends string>(value:S): Value<S>;\n'
+                'export declare function record<F extends Record<string, Value<any>>>(fields:F): Value<{[K in keyof F]: F[K]["output"]}>;\n'
+                'export declare function union<const F extends readonly Value<any>[]>(values:F): Value<{[K in keyof F]: F[K]["output"]}[number]>;\n'
+            ),
+            "shapes.ts": (
+                'import {tag,record,union} from "./schema";\n'
+                'const one = record({kind:tag("one")});\n'
+                'const two = record({kind:tag("two")});\n'
+                'const three = record({kind:tag("three")});\n'
+                'const known = [one,two] as const;\n'
+                'const selection = union([...known,three]);\n'
+                'export type Selection = typeof selection.output;\n'
+            ),
+            "main.ts": (
+                'import type {Selection} from "./shapes";\n'
+                'function all(kind:Selection["kind"]): boolean {\n'
+                '  switch (kind) { case "one": return true; case "two": return false; case "three": return true; }\n'
+                '}\n'
+                'function missing(kind:Selection["kind"]): boolean {\n'
+                '  switch (kind) { case "one": return true; case "three": return false; }\n'
+                '}\n'
+            ),
+        },
+    ),
     "projected_spread_union_array_fields": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
