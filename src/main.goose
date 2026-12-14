@@ -20630,10 +20630,10 @@ fn object_literal_callable(checker: Checker&, source: const u8[:], owner: i64, c
     return if expressions[method].kind == ExpressionKind.Arrow { method } else { -1 };
 }
 
-fn direct_interface_method_arity(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                                 owner: i64, callee: const Expression&) -> CallableArity {
-    let empty = CallableArity {};
-    let receiver = ungroup(expressions, callee.left);
+fn direct_bound_interface_shape(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                owner: i64, receiver: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let receiver = ungroup(expressions, receiver);
     if expressions[receiver].kind != ExpressionKind.Leaf { return empty; }
     let binding = module_value_reference(checker, source, expressions, owner, receiver);
     if binding < 0 { return empty; }
@@ -20653,6 +20653,14 @@ fn direct_interface_method_arity(checker: Checker&, source: const u8[:], express
        contains(checker.augmentation_heads, checker.declaration_base + target) { return empty; }
     let shape = declaration_type_shape(checker.type_members, declaration);
     if interface_heritage_end(checker.type_members, shape.start, shape.end) != shape.start { return empty; }
+    return shape;
+}
+
+fn direct_interface_method_arity(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                 owner: i64, callee: const Expression&) -> CallableArity {
+    let empty = CallableArity {};
+    let shape = direct_bound_interface_shape(checker, source, expressions, owner, callee.left);
+    if shape.start >= shape.end { return empty; }
     let key = method_access_key(expressions, callee);
     if key.kind == TokenKind.End { return empty; }
     let member = object_member_name(source, key);
@@ -22073,7 +22081,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 checker.failed = true;
             }
         }
-        if ((signature_known || call_only_type_arity) && generic_count == 0) || (builtin_map && call.type_arguments != 2) {
+        var nongeneric_interface_call = false;
+        if !signature_known && !generic_signature && !handled_callee && !call.construct &&
+           !checker.javascript && callee.kind == ExpressionKind.Leaf {
+            // Type parameters on the interface do not make its call signature generic.
+            let shape = direct_bound_interface_shape(checker, source, expressions, owner, callee_index);
+            let signature = single_object_call_signature(checker, source, shape);
+            nongeneric_interface_call = signature.start < signature.end &&
+                checker.type_members[signature.start].kind == TypeSyntaxKind.Function;
+        }
+        if ((signature_known || call_only_type_arity) && generic_count == 0) ||
+           nongeneric_interface_call || (builtin_map && call.type_arguments != 2) {
             report_type_argument_count(checker.diagnostics, path, position, call.type_arguments, builtin_map);
             checker.failed = true;
         }

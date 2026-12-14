@@ -35,6 +35,32 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "nongeneric_call_signature_on_generic_interface": (
+        'interface Invoke<T> { label: string; (value: T): T; }\n'
+        'declare var invoke: Invoke<number>;\n'
+        'invoke<string>(1);\n'
+        'invoke(1);\n'
+        'declare const invokeAgain: Invoke<string>;\n'
+        'invokeAgain<number>("");\n'
+        'interface Generic<T> { <U>(value: U): U; }\n'
+        'declare const generic: Generic<number>;\n'
+        'generic<string>("");\n'
+        'interface Overloaded<T> { (value: T): T; <U>(value: U): U; }\n'
+        'declare const overloaded: Overloaded<number>;\n'
+        'overloaded<string>("");\n'
+        'interface Joined<T> { (value: T): T; }\n'
+        'interface Joined<T> { <U>(value: U): U; }\n'
+        'declare const joined: Joined<number>;\n'
+        'joined<string>("");\n'
+        'interface Parent { <U>(value: U): U; }\n'
+        'interface Child<T> extends Parent { (value: T): T; }\n'
+        'declare const child: Child<number>;\n'
+        'child<string>("");\n'
+        'interface Hybrid<T> { new <U>(value: U): object; (value: T): T; }\n'
+        'declare const hybrid: Hybrid<number>;\n'
+        'new hybrid<string>("");\n'
+        'function shadow(invoke: <T>(x: T) => T) { invoke<string>(""); }\n'
+    ),
     "non_generic_and_ambient_call_type_arity": (
         'var inferred = (x: number) => { return null; };\n'
         'inferred<string>(1);\n'
