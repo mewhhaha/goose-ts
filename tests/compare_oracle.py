@@ -15202,6 +15202,51 @@ function read(flag: boolean): number {
                        'const wrong: string = Count;\n',
         },
     ),
+    "tuple_union_rest_callback_types": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2015","noEmit":true,"strict":true},"files":["input.ts"]}',
+            "input.ts": (
+                'function plain(source: number[]): void {\n'
+                '    const [head, ...tail] = source;\n'
+                '    tail.map(item => item.toFixed());\n'
+                '    tail.map(item => { const bad: string = item; return bad; });\n'
+                '    const first = (value) => value;\n'
+                '}\n'
+                "type Entry = ['many', ...number[]] | ['one', number];\n"
+                'function tagged(input: Entry | "none") {\n'
+                '    if (!Array.isArray(input)) return;\n'
+                '    const [tag, ...values] = input;\n'
+                '    switch (tag) {\n'
+                "      case 'many':\n"
+                '        return values.map(item => { const bad: string = item; return bad; });\n'
+                "      case 'one':\n"
+                '        return values.every(item => item.toFixed());\n'
+                '    }\n'
+                '}\n'
+                'function heterogeneous(source: [string, number, boolean]): void {\n'
+                '    const [head, ...tail] = source;\n'
+                '    tail.map(item => { const bad: string = item; return bad; });\n'
+                '}\n'
+                "type Mixed = ['text', string] | ['numeric', number];\n"
+                'function union(source: Mixed) {\n'
+                '    const [, ...values] = source;\n'
+                '    return values.map(item => { const wrong: boolean = item; return wrong; });\n'
+                '}\n'
+                "type Same = ['x', ...number[]] | ['y', number, number];\n"
+                'function beyond(source: Same) {\n'
+                '    const [, , ...values] = source;\n'
+                '    return values.map(item => { const wrong: boolean = item; return wrong; });\n'
+                '}\n'
+                'function trueAny(source: any) {\n'
+                '    const [head, ...tuple] = source;\n'
+                '    return tuple.map(item => item);\n'
+                '}\n'
+            ),
+        },
+    ),
     "optional_binding_pattern_implementation_parameters": (
         ["-p", "tsconfig.json"],
         "dist",

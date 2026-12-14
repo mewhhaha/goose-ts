@@ -11674,6 +11674,98 @@ fn inferred_array_initializer(checker: Checker&, source: const u8[:], expression
     return root;
 }
 
+// Project the tail of each tuple alternative at the destructuring site. The
+// discriminant may be consumed by the pattern, so it isn't a callback input.
+recursive fn tuple_rest_callback_elements(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                                          start: i64, end: i64, discarded: i64, guarded: bool, depth: i64) -> bool, u8 {
+    if depth <= 0 { return false, TYPE_UNKNOWN; }
+    let span = contextual_array_type_span(checker, source, start, end, false);
+    if span.start >= span.end { return false, TYPE_UNKNOWN; }
+    var index = span.start;
+    var element = TYPE_NEVER;
+    var known = false;
+    while index < span.end {
+        let syntax .= checker.type_members[index];
+        if syntax.intersection || syntax.end <= index || syntax.end > span.end { return false, TYPE_UNKNOWN; }
+        let part = contextual_type_span(checker, source, index, syntax.end);
+        if part.start >= part.end { return false, TYPE_UNKNOWN; }
+        let head .= checker.type_members[part.start];
+        if head.end < part.end {
+            let array, types = tuple_rest_callback_elements(checker, source, declarations, part.start, part.end,
+                                                            discarded, guarded, depth - 1);
+            if !array { return false, TYPE_UNKNOWN; }
+            known = true;
+            element = union_types(element, types);
+        } else if head.kind == TypeSyntaxKind.Tuple && head.base_end == part.end && !head.keyof &&
+                  head.readonly_start < 0 {
+            var tail = part.start + 1;
+            var skip = discarded;
+            while skip > 0 && tail < part.end {
+                let item .= checker.type_members[tail];
+                // A trailing spread can supply both consumed and retained
+                // elements. A middle spread has no fixed offset.
+                if item.rest {
+                    if item.end != part.end { return false, TYPE_UNKNOWN; }
+                    break;
+                }
+                tail = item.end;
+                skip -= 1;
+            }
+            known = true;
+            let types = tuple_element_type(checker, source, declarations, checker.type_members,
+                                           tail, part.end, head.token, true);
+            element = union_types(element, types);
+        } else {
+            // Only discard known primitive alternatives after a real array guard.
+            if !guarded || head.kind != TypeSyntaxKind.Name ||
+               resolve_annotation(checker, source, declarations, checker.type_members,
+                                  part.start, part.end) == TYPE_UNKNOWN {
+                return false, TYPE_UNKNOWN;
+            }
+        }
+        index = syntax.end;
+    }
+    return known, element;
+}
+
+fn array_rest_callback_receiver(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                                expressions: const Expression[:], owner: i64, index: i64, limit: i64) -> bool, u8 {
+    let local = local_reference(checker, index);
+    if local < 0 { return false, TYPE_UNKNOWN; }
+    let binding .= checker.locals[local];
+    if binding.mutable || binding.binding_root < 0 || binding.binding_source < 0 ||
+       binding.initialization_end > min(limit, expressions[index].token.start) {
+        return false, TYPE_UNKNOWN;
+    }
+    let pattern .= expressions[binding.binding_root];
+    if pattern.kind != ExpressionKind.Array || pattern.type_start != pattern.type_end {
+        return false, TYPE_UNKNOWN;
+    }
+    var next = pattern.left;
+    var discarded = 0;
+    while next >= 0 {
+        let item .= expressions[next];
+        if spells(source, item.token, "...") {
+            if item.right >= 0 || item.left < 0 || expressions[item.left].kind != ExpressionKind.Leaf ||
+               expressions[item.left].token.start != binding.name.start { return false, TYPE_UNKNOWN; }
+            let input = ungroup(expressions, binding.binding_source);
+            if expressions[input].kind != ExpressionKind.Leaf { return false, TYPE_UNKNOWN; }
+            let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, input);
+            let span = contextual_array_type_span(checker, source, first, last, false);
+            if span.start >= span.end || checker.type_members[span.start].end >= span.end {
+                return false, TYPE_UNKNOWN;
+            }
+            let slot = flow_slot(checker, source, declarations[owner], expressions, input);
+            let guarded = slot >= 0 && flow_at(checker, slot, input).array;
+            return tuple_rest_callback_elements(checker, source, declarations, span.start, span.end,
+                                                discarded, guarded, 12);
+        }
+        discarded += 1;
+        next = item.right;
+    }
+    return false, TYPE_UNKNOWN;
+}
+
 recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                      expressions: const Expression[:], owner: i64, receiver: i64,
                                      initializer_limit: i64 = 9223372036854775807, skip_nullish: bool = false, merged_array: MergedSpreadArray? = null) -> bool, u8 {
@@ -12050,9 +12142,14 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
             return true, instantiate_array_return(checker, source, expressions, owner, candidate, shape);
         }
     }
-    if expression.kind == ExpressionKind.Leaf && checker.flow_facts.len > 0 {
-        let slot = flow_slot(checker, source, declarations[owner], expressions, index);
-        if slot >= 0 && flow_at(checker, slot, index).array { return true, TYPE_UNKNOWN; }
+    if expression.kind == ExpressionKind.Leaf {
+        let array, element = array_rest_callback_receiver(checker, source, declarations, expressions,
+                                                          owner, index, initializer_limit);
+        if array { return true, element; }
+        if checker.flow_facts.len > 0 {
+            let slot = flow_slot(checker, source, declarations[owner], expressions, index);
+            if slot >= 0 && flow_at(checker, slot, index).array { return true, TYPE_UNKNOWN; }
+        }
     }
     return false, TYPE_UNKNOWN;
 }
