@@ -646,6 +646,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2574 => { message.text.append("TS2574: A rest element type must be an array type.\n"); },
         1163 => { message.text.append("TS1163: A 'yield' expression is only allowed in a generator body.\n"); },
         1221 => { message.text.append("TS1221: Generators are not allowed in an ambient context.\n"); },
+        1222 => { message.text.append("TS1222: An overload signature cannot be declared as a generator.\n"); },
         1183 => { message.text.append("TS1183: An implementation cannot be declared in ambient contexts.\n"); },
         1187 => { message.text.append("TS1187: A parameter property may not be declared using a binding pattern.\n"); },
         1317 => { message.text.append("TS1317: A parameter property cannot be declared using a rest parameter.\n"); },

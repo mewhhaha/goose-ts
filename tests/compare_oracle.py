@@ -13022,6 +13022,32 @@ function read(flag: boolean): number {
                 'console.log(x, absent, value);\n',
         },
     ),
+    "nonambient_generator_signatures": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2022","noEmit":true},"files":["input.ts"]}',
+            "input.ts":
+                'function* overload(value: string): any;\n'
+                'function* overload(value: number): any;\n'
+                'function* overload(value: any): any { yield value; }\n'
+                'abstract class Abstract {\n'
+                '  abstract *overload(value: string): any;\n'
+                '  abstract *other?(): any;\n'
+                '}\n'
+                'class Concrete {\n'
+                '  *overload(value: string): any;\n'
+                '  *overload(value: any): any { yield value; }\n'
+                '  *optional?(): any;\n'
+                '}\n'
+                'namespace Internal {\n'
+                '  export function* signature(value: string): any;\n'
+                '  export function* signature(value: any): any { yield value; }\n'
+                '}\n'
+                'declare class Ambient { *member(): any; }\n'
+                'declare function* ambient(): any;\n',
+        },
+    ),
     "ambient_generator_asterisk": (
         ["-p", "tsconfig.json"],
         "dist",

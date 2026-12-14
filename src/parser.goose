@@ -5993,7 +5993,8 @@ recursive fn check_setter_returns(parser: Parser&, first: i64) {
 }
 
 fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration&, optional_method: bool = false,
-                  object_method: bool = false, invalid_modifier: bool = false) -> bool {
+                  object_method: bool = false, invalid_modifier: bool = false,
+                  overload_generator_start: i64 = -1) -> bool {
     let previous_top_level_await = parser.top_level_await;
     let previous_static_block = parser.class_static_block;
     let previous_new_target = parser.new_target_allowed;
@@ -6182,6 +6183,9 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         if optional_after_parameters && object_method && literal {
             recover_syntax(parser, "TS1005: ':' expected.");
         }
+    }
+    if overload_generator_start >= 0 && !declaration.ambient && !spells(source, parser.current, "{") {
+        parser.grammar.push(GrammarIssue { start: overload_generator_start, code: 1222 });
     }
     declaration.type_end = if constructor { declaration.type_start } else { parser.type_members.len };
     if declaration.accessor != 0 && invalid_modifier && !spells(source, parser.current, "{") {
@@ -6784,7 +6788,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 } else if constructor_name && (accessor != 0 || generator) {
                     parser.grammar.push(GrammarIssue { start: name.start, code: if generator { 1368 } else { 1341 } });
                 }
-                if !parse_function(parser, source, member, optional, false, invalid_modifier) { return false; }
+                let overload_star = if generator && !constructor_name && !invalid_modifier &&
+                    (abstract_start < 0 || declaration.abstract_start >= 0) { generator_start } else { -1 };
+                if !parse_function(parser, source, member, optional, false, invalid_modifier, overload_star) { return false; }
             } else {
                 if name.kind == TokenKind.String && object_member_name(source, name) == "constructor" {
                     parser.grammar.push(GrammarIssue { start: name.start, code: 18006 });
@@ -7469,10 +7475,8 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         keyword = advance(parser, source);
     }
     let generator = spells(source, keyword, "function") && spells(source, parser.current, "*");
-    if generator {
-        let star = advance(parser, source);
-        if parser.list_ambient { parser.grammar.push(GrammarIssue { start: star.start, code: 1221 }); }
-    }
+    let generator_star = if generator { advance(parser, source).start } else { -1 };
+    if generator && parser.list_ambient { parser.grammar.push(GrammarIssue { start: generator_star, code: 1221 }); }
     if parser.list_exported && spells(source, keyword, "default") && decorators != -2 &&
        spells(source, parser.current, "@") {
         decorators = parse_decorators(parser, source, decorators);
@@ -7776,9 +7780,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
             declaration.async_function = spells(source, name, "async");
             declaration.keyword = if declaration.async_function { advance(parser, source) } else { name };
             declaration.generator = spells(source, parser.current, "*");
-            if declaration.generator {
-                let star = advance(parser, source);
-                if declaration.ambient { parser.grammar.push(GrammarIssue { start: star.start, code: 1221 }); }
+            let default_generator_star = if declaration.generator { advance(parser, source).start } else { -1 };
+            if declaration.generator && declaration.ambient {
+                parser.grammar.push(GrammarIssue { start: default_generator_star, code: 1221 });
             }
             if parser.current.kind == TokenKind.Identifier {
                 declaration.name = advance(parser, source);
@@ -7786,7 +7790,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                 declaration.name = keyword;
                 declaration.anonymous = true;
             }
-            let valid = parse_function(parser, source, declaration);
+            let valid = parse_function(parser, source, declaration, false, false, false, default_generator_star);
             return declaration, valid;
         }
         parser.current = name;
@@ -7900,7 +7904,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         return declaration, valid;
     } else if spells(source, keyword, "function") {
         if !starts_statement { return declaration, false; }
-        let valid = parse_function(parser, source, declaration);
+        let valid = parse_function(parser, source, declaration, false, false, false, generator_star);
         return declaration, valid;
     } else if declaration.alias {
         check_type_declaration_name(parser, source, name, 2457);
