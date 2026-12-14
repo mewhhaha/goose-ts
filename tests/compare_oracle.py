@@ -35,6 +35,15 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "reserved_global_script_namespace": (
+        'namespace globalThis { export const value = 0; }\n'
+        'namespace Outer { export namespace globalThis { export const value = 0; } }\n'
+    ),
+    "reserved_global_script_undefined": 'var undefined = void 0;\n',
+    "reserved_global_module_shadows": (
+        'export {};\nconst globalThis = 0;\nconst undefined = 0;\n'
+        'declare global { interface globalThis {} }\n'
+    ),
     "debugger_statement": "debugger;\nfunction pause(flag: boolean) { if (flag) debugger; }\n",
     "declare_as_value": "function declare(x: number) { return x; }\nconst n = declare(1);\ndeclare(2);\n",
     "import_duplicate_identifier": 'import { x, y as x } from "./absent";\n',

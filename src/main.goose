@@ -61722,6 +61722,19 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_strict_identifier(checker, source, input_path, index, declaration.name,
                 !declaration.alias && !declaration.class_declaration,
                 spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "const"));
+            if parsed.check_diagnostics && declaration.namespace_owner < 0 &&
+               !declaration.ambient_module && !declaration.global_augmentation_marker &&
+               (declaration.binding_pattern < 0 || declaration.binding_leaf) {
+                let name = source[declaration.name.start..declaration.name.end];
+                // Module and namespace locals can shadow the built-ins.
+                // 'undefined' type declarations get their own parser errors.
+                if (name == "globalThis" && !checker.is_module && !declaration.global_augmentation) ||
+                   (name == "undefined" && (!checker.is_module || declaration.global_augmentation) &&
+                    (declaration.namespace_declaration || declaration.function_declaration ||
+                     module_variable_declaration(source, declaration))) {
+                    export_error(checker, source, input_path, declaration.name.start, name, 2397);
+                }
+            }
             if checker.is_module && !declaration.ambient && declaration.namespace_owner < 0 &&
                spells(source, declaration.name, "await") &&
                (declaration.class_declaration || declaration.function_declaration || declaration.binding_leaf ||
