@@ -21111,6 +21111,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var async_function = false;
     var generator = false;
     var construct_arrow = false;
+    var call_only_type_arity = false;
     var nonvoid_construction = false;
     var constructed_class = -1;
     var imported_constructor = ExportedConstructor {};
@@ -21246,8 +21247,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     let first = checker.values[callee_declaration].first_overload;
                     local_overload = first >= 0 && target > first;
                     let function .= declarations[target];
-                    if mismatch.offset < 0 && ((call.construct && function.class_declaration) ||
-                       (!call.construct && function.function_declaration)) && function.generic_count > 0 {
+                    if mismatch.offset < 0 && (function.function_declaration ||
+                       (call.construct && function.class_declaration)) && function.generic_count > 0 {
                         local_generics = Span { start: function.generic_start, end: function.generic_end };
                         if single_input { projection = declaration_projection(checker, source, function); }
                         if !call.construct && call.alternate >= 2 && call.type_arguments == 0 {
@@ -21470,6 +21471,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         } else {
             let callable = contextual_callable_span(checker, source, first, last);
             if callable.start < callable.end { construct_arrow = true; }
+            // If no construct signature is present, 'new' falls back to the
+            // call signature for explicit type-argument arity.
+            if report && call.type_arguments > 0 && first < last && !checker.javascript {
+                let object_start, object_end = object_member_span(checker, source, declarations, first, last);
+                let fallback = if callable.start < callable.end { callable }
+                               else { single_object_call_signature(checker, source, Span { start: object_start, end: object_end }) };
+                let signature = callable_annotation(checker, source, fallback.start, fallback.end);
+                if signature.returns.start < signature.returns.end {
+                    construct_arrow = true;
+                    call_only_type_arity = true;
+                    local_generics = signature.generics;
+                    generic_count = signature.generic_count;
+                }
+            }
             if first == last && !checker.javascript {
                 let target = if initializer >= 0 { ungroup(expressions, initializer) } else { callee_index };
                 let arrow .= expressions[target];
@@ -21920,7 +21935,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                                call.type_arguments);
             checker.failed = true;
         }
-        if (signature_known && generic_count == 0) || (builtin_map && call.type_arguments != 2) {
+        if ((signature_known || call_only_type_arity) && generic_count == 0) || (builtin_map && call.type_arguments != 2) {
             report_type_argument_count(checker.diagnostics, path, position, call.type_arguments, builtin_map);
             checker.failed = true;
         }

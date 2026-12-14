@@ -35,6 +35,17 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "new_call_only_type_arity": (
+        'declare function Make(): void;\n'
+        'declare function Make<T>(value: T): void;\n'
+        'declare function Make<T, U>(value: T): void;\n'
+        'new Make<number, string, boolean>(0);\n'
+        'new Make<number, string>(0);\n'
+        'declare const callable: { (): void };\n'
+        'new callable<number>();\n'
+        'declare const actual: { new <T>(): T; (): void };\n'
+        'new actual<number>();\n'
+    ),
     "reserved_global_script_namespace": (
         'namespace globalThis { export const value = 0; }\n'
         'namespace Outer { export namespace globalThis { export const value = 0; } }\n'
