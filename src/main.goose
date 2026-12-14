@@ -54333,22 +54333,36 @@ fn projected_union_argument(checker: Checker&, source: const u8[:], owner: i64, 
                             call: const Expression&) -> ProjectedUnionArgument {
     let absent = ProjectedUnionArgument {};
     let declaration .= checker.declarations[callee];
-    if !declaration.function_declaration || declaration.generic_count != 1 || call.alternate != 1 ||
-       declaration.parameter_start + 1 != declaration.parameter_end { return absent; }
+    if !declaration.function_declaration || declaration.generic_count == 0 ||
+       call.alternate != declaration.parameter_end - declaration.parameter_start { return absent; }
     let members = checker.type_members;
-    let generic .= members[declaration.generic_start];
-    let parameter .= checker.parameters[declaration.parameter_start];
-    if !generic.const_parameter ||
-       inference_projection(checker, source, members, declaration.generic_start + 1, generic.base_end).kind !=
-           InferenceShapeKind.ReadonlyArray ||
-       parameter.optional || parameter.default_value >= 0 || parameter.rest || parameter.binding >= 0 ||
-       parameter.type_start + 1 != parameter.type_end { return absent; }
-    let annotation .= members[parameter.type_start];
-    if annotation.kind != TypeSyntaxKind.Name || annotation.keyof ||
-       !spells(source, annotation.token, source[generic.token.start..generic.token.end]) { return absent; }
-    let actual = pipeline_argument(checker.expressions, call, 0);
+    let parameters = checker.parameters;
+    var selected = -1;
+    for slot in declaration.parameter_start .. declaration.parameter_end {
+        let parameter .= parameters[slot];
+        if parameter.optional || parameter.default_value >= 0 || parameter.rest || parameter.binding >= 0 {
+            return absent;
+        }
+        if parameter.type_start + 1 != parameter.type_end { continue; }
+        let annotation .= members[parameter.type_start];
+        if annotation.kind != TypeSyntaxKind.Name || annotation.keyof { continue; }
+        var index = declaration.generic_start;
+        for ordinal in declaration.generic_count {
+            let generic .= members[index];
+            if generic.const_parameter &&
+               spells(source, annotation.token, source[generic.token.start..generic.token.end]) &&
+               inference_projection(checker, source, members, index + 1, generic.base_end).kind ==
+                   InferenceShapeKind.ReadonlyArray {
+                if selected >= 0 { return absent; }
+                selected = slot;
+            }
+            index = generic.end;
+        }
+    }
+    if selected < 0 { return absent; }
+    let actual = pipeline_argument(checker.expressions, call, (selected - declaration.parameter_start) as i32);
     if actual < 0 || iteration_expression(checker.expressions, actual).kind != ExpressionKind.Array { return absent; }
-    return ProjectedUnionArgument { owner: owner, parameter: declaration.parameter_start, expression: actual };
+    return ProjectedUnionArgument { owner: owner, parameter: selected, expression: actual };
 }
 
 recursive fn projected_expression_member(program: Program&, checker: Checker&, source: const u8[:], offset: i64,

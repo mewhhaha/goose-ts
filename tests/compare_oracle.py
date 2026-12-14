@@ -8835,6 +8835,43 @@ methods.load().pipe(recover({ missing: e => { const wrong: number = e.path; retu
             ),
         },
     ),
+    "projected_union_forwards_second_const_argument": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"strict":true,"target":"ES2022","noEmit":true},"files":["main.ts"]}',
+            "schema.d.ts": (
+                'export interface Value<A> { readonly output: A }\n'
+                'export declare function tag<const S extends string>(value:S): Value<S>;\n'
+                'export declare function record<F extends Record<string, Value<any>>>(fields:F): Value<{[K in keyof F]: F[K]["output"]}>;\n'
+                'export declare function union<const F extends readonly Value<any>[]>(values:F): Value<{[K in keyof F]: F[K]["output"]}[number]>;\n'
+            ),
+            "shapes.ts": (
+                'import {tag,record,union,type Value} from "./schema";\n'
+                'const one = record({kind:tag("one")});\n'
+                'const two = record({kind:tag("two")});\n'
+                'const extra = record({kind:tag("extra")});\n'
+                'function forward<N, const T extends ReadonlyArray<Value<any>>>(label:N, input:T, strict:boolean) { return union([...input,extra]); }\n'
+                'const left = forward("left",[one],true);\n'
+                'const right = forward(2,[two],false);\n'
+                'export type Left = typeof left.output;\n'
+                'export type Right = typeof right.output;\n'
+            ),
+            "main.ts": (
+                'import type {Left,Right} from "./shapes";\n'
+                'function allLeft(kind:Left["kind"]): boolean {\n'
+                '  switch (kind) { case "one": return true; case "extra": return false; }\n'
+                '}\n'
+                'function allRight(kind:Right["kind"]): boolean {\n'
+                '  switch (kind) { case "two": return true; case "extra": return false; }\n'
+                '}\n'
+                'function missing(kind:Right["kind"]): boolean {\n'
+                '  switch (kind) { case "extra": return false; }\n'
+                '}\n'
+            ),
+        },
+    ),
     "projected_union_spreads_const_tuples": (
         ["-p", "tsconfig.json"],
         "dist",
