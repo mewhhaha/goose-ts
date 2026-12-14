@@ -15289,6 +15289,29 @@ function read(flag: boolean): number {
                        'const wrong: string = Count;\n',
         },
     ),
+    "keyed_wrapper_class_method_parameters": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2015","noEmit":true,"strict":true},"files":["input.ts"]}',
+            "sink.ts": 'export class Sink { write(this: Sink, input: string, count?: number): void {} }\n',
+            "input.ts": (
+                'import { Sink } from "./sink";\n'
+                'type Fn = (...args: any[]) => any;\n'
+                'interface CallLog<F extends Fn> { calls: Parameters<F>[]; }\n'
+                'declare function log<T, K extends keyof T>(obj: T, key: K): T[K] extends Fn ? CallLog<T[K]> : never;\n'
+                'declare function takesNumber(n: number): void;\n'
+                'declare function takesString(s: string): void;\n'
+                'const explicit: Sink = new Sink();\n'
+                'log(Sink.prototype, "write").calls.map(([x, n]) => { takesString(x); if (n !== undefined) takesNumber(n); });\n'
+                'log(Sink.prototype, "write").calls.map(([x]) => takesNumber(x));\n'
+                'log(explicit, "write").calls.map(([x]) => takesNumber(x));\n'
+                'log(new Sink(), "write").calls.map(([x]) => takesNumber(x));\n'
+                'log(explicit, "write").calls.map(([x, n, extra]) => extra);\n'
+            ),
+        },
+    ),
     "keyed_wrapper_inferred_method_parameters": (
         ["-p", "tsconfig.json"],
         "dist",

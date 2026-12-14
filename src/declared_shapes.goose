@@ -12,6 +12,7 @@ struct DeclaredType {
     combined: u8 = TYPE_UNKNOWN,
     array: bool = false,
     callback_expression: i64 = -1,
+    callback_declaration: i64 = -1,
 }
 
 struct DeclaredTypeBinding {
@@ -1333,6 +1334,36 @@ fn keyed_callback_wrapper(checker: Checker&, file: i64, origin: i64) -> i64 {
     return result;
 }
 
+// Preserve the declaring file for a simple class method selected by key.
+fn keyed_class_callback(checker: Checker&, source: const u8[:], owner: i64,
+                        object: i64, receiver: DeclaredType, name: const u8[:]) -> DeclaredType {
+    let expressions = checker.expressions;
+    let expression .= expressions[object];
+    var view = resolve_declared_type(checker, receiver);
+    if view.file < 0 && expression.kind == ExpressionKind.Property && spells(source, expression.token, "prototype") {
+        let origin = class_value_origin(checker, source, expressions, owner, expression.left);
+        if origin < 0 || !checker.all_declarations[origin].class_declaration { return DeclaredType {}; }
+        view = bind_declared_type(checker, DeclaredType { file: checker.file_id }, origin, Span { start: 0, end: 0 });
+    }
+    if view.file < 0 || !view.nominal || !checker.all_declarations[view.owner].class_declaration ||
+       checker.all_declarations[view.owner].generic_count != 0 || name == "constructor" { return DeclaredType {}; }
+    let text = declared_type_source(checker, view.file);
+    let offset = checker.parsed_files[view.file].parameters.start;
+    var method = -1;
+    for index in view.owner + 1..view.owner + 1 + checker.all_declarations[view.owner].class_member_count {
+        let member .= checker.all_declarations[index];
+        if member.static_member || member.computed_key >= 0 || object_member_name(text, member.name) != name { continue; }
+        if method >= 0 || !member.function_declaration || member.accessor != 0 || member.generic_count != 0 ||
+           member.overload_signature || member.rest_parameter { return DeclaredType {}; }
+        for &parameter in checker.all_parameters[offset + member.parameter_start..offset + member.parameter_end] {
+            if parameter.binding >= 0 || parameter.type_start >= parameter.type_end { return DeclaredType {}; }
+        }
+        method = index;
+    }
+    if method < 0 { return DeclaredType {}; }
+    return DeclaredType { file: view.file, owner: method, enclosing: view.owner, callback_declaration: method };
+}
+
 recursive fn keyed_factory_result(checker: Checker&, source: const u8[:], owner: i64, origin: i64,
                                   call: const Expression&, key: i64, remaining: i64) -> DeclaredType {
     if origin < 0 || origin >= checker.all_declarations.len || remaining <= 1 { return DeclaredType {}; }
@@ -1359,7 +1390,10 @@ recursive fn keyed_factory_result(checker: Checker&, source: const u8[:], owner:
     let field = declared_member(checker, receiver, name, -1, 12);
     let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
     var actual = field.annotation;
-    if receiver.file < 0 {
+    let method = keyed_class_callback(checker, source, owner, object, receiver, name);
+    if method.callback_declaration >= 0 {
+        actual = method;
+    } else if receiver.file < 0 {
         var literal = object;
         if expressions[object].kind == ExpressionKind.Leaf {
             literal = prior_const_initializer(checker, source, expressions, owner, object, expressions[object].token.start);
@@ -2135,7 +2169,7 @@ fn declared_parameter_tuple(checker: Checker&, input: DeclaredType) -> DeclaredT
         if test.kind != TypeSyntaxKind.Conditional || test.end != view.syntax.end { break; }
         let subject = resolve_declared_type(checker, declared_type_slice(view, view.syntax.start, head.end));
         if subject.file < 0 { break; }
-        if subject.callback_expression < 0 {
+        if subject.callback_expression < 0 && subject.callback_declaration < 0 {
             if subject.nominal || subject.syntax.start >= subject.syntax.end { break; }
             let value .= declared_type_members(checker, subject.file)[subject.syntax.start];
             if value.kind != TypeSyntaxKind.Function || value.base_end != subject.syntax.end ||
@@ -2165,11 +2199,18 @@ fn check_parameter_tuple_pattern(checker: Checker&, source: const u8[:], path: c
     let argument = resolve_declared_type(checker, declared_wrapper_argument(checker, input, "Parameters"));
     if argument.file < 0 { return; }
     let inferred = argument.callback_expression >= 0;
+    let declaration = argument.callback_declaration;
     var view = argument;
+    view.callback_declaration = -1;
     var next = -1;
     var end = -1;
     if inferred {
         next = checker.expressions[argument.callback_expression].right;
+    } else if declaration >= 0 {
+        let method .= checker.all_declarations[declaration];
+        let base = checker.parsed_files[view.file].parameters.start;
+        next = base + method.parameter_start;
+        end = base + method.parameter_end;
     } else {
         let callable, signature = declared_callable_type(checker, argument);
         if callable.file < 0 || signature.generic_count > 0 { return; }
@@ -2185,7 +2226,9 @@ fn check_parameter_tuple_pattern(checker: Checker&, source: const u8[:], path: c
     var slot = first;
     while next >= 0 && next != end {
         if slot < 0 { return; }
-        let name = if inferred { checker.expressions[next].token } else { members[next].token };
+        let name = if inferred { checker.expressions[next].token }
+                   else if declaration >= 0 { checker.all_parameters[next].name }
+                   else { members[next].token };
         if name.kind != TokenKind.Identifier { return; }
         var optional = false;
         var element = view;
@@ -2195,6 +2238,11 @@ fn check_parameter_tuple_pattern(checker: Checker&, source: const u8[:], path: c
             optional = item.optional;
             element = DeclaredType { file: view.file, owner: view.owner, syntax: Span { start: item.left, end: item.alternate } };
             next = item.right;
+        } else if declaration >= 0 {
+            let item .= checker.all_parameters[next];
+            optional = item.optional || item.default_value >= 0;
+            element = declared_type_slice(view, item.type_start, item.type_end);
+            next += 1;
         } else {
             let item .= members[next];
             if item.rest || item.end <= next || item.end > end { return; }
@@ -2243,6 +2291,23 @@ fn declared_tuple_slot(checker: Checker&, input: DeclaredType, position: i64) ->
                     return DeclaredMember { annotation: slot, optional: item.optional || item.default_value >= 0 };
                 }
                 parameter = item.right;
+                ordinal += 1;
+            }
+            return DeclaredMember { annotation: DeclaredType { file: argument.file, combined: TYPE_UNDEFINED } };
+        }
+        if argument.callback_declaration >= 0 {
+            let method .= checker.all_declarations[argument.callback_declaration];
+            let base = checker.parsed_files[argument.file].parameters.start;
+            let source = declared_type_source(checker, argument.file);
+            var ordinal = 0;
+            var annotation = argument;
+            annotation.callback_declaration = -1;
+            for &item in checker.all_parameters[base + method.parameter_start..base + method.parameter_end] {
+                if spells(source, item.name, "this") { continue; }
+                if ordinal == position {
+                    return DeclaredMember { annotation: declared_type_slice(annotation, item.type_start, item.type_end),
+                                            optional: item.optional || item.default_value >= 0 };
+                }
                 ordinal += 1;
             }
             return DeclaredMember { annotation: DeclaredType { file: argument.file, combined: TYPE_UNDEFINED } };
