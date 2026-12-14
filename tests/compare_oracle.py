@@ -15325,6 +15325,12 @@ function read(flag: boolean): number {
                 '    [first: number | symbol]: number;\n'
                 '    [second: number | symbol]: number;\n'
                 '}\n'
+                'const Inline = class { [first: string]: number; [second: string]: number; };\n'
+                'const Named = class Inner { [first: number]: string; [second: number]: string; };\n'
+                'function local() {\n'
+                '    class Nested { [first: symbol]: number; [second: symbol]: number; }\n'
+                '    return class { [item: string]: number; static [item: string]: string; };\n'
+                '}\n'
             ),
         },
     ),

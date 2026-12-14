@@ -36720,6 +36720,12 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
         check_strict_identifier(checker, source, path, owner, declaration.name, false, false, true);
     }
     check_contract_types(checker, source, path, declaration, declaration.implements_start, declaration.type_end);
+    var signature = declaration.class_index_start;
+    while signature >= 0 {
+        let item = checker.type_members[signature];
+        check_duplicate_index_signature(checker, source, path, item);
+        signature = item.argument_end;
+    }
     if checker.has_decorator_syntax {
         checker.local_class_scopes.push(index);
         check_declaration_decorators(checker, source, path, declarations, expressions, owner, declaration, class_expression);
@@ -40045,6 +40051,10 @@ fn mapped_key_in(source: const u8[:], name: const u8[:], scopes: const MappedKey
 fn check_index_signature_key(checker: Checker&, source: const u8[:], path: const u8[:],
                              signature: TypeSyntax, scopes: const MappedKeyScope[:]) {
     if !signature.invalid_index_parameter { check_index_parameter_type(checker, source, path, signature, scopes); }
+    check_duplicate_index_signature(checker, source, path, signature);
+}
+
+fn check_duplicate_index_signature(checker: Checker&, source: const u8[:], path: const u8[:], signature: TypeSyntax) {
     if signature.duplicate_index_keys != 0 {
         seek_diagnostic(checker, source, signature.index_signature_start);
         let keys: u8[3] = [TYPE_NUMBER, TYPE_STRING, INDEX_SYMBOL_KEY];
