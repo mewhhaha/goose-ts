@@ -21922,9 +21922,21 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         parameter_count = returned_arity.maximum as i64;
         rest_parameter = parameter_count < 0;
     }
+    var unannotated_ambient_var = false;
     if report && call.type_arguments > 0 && !signature_known && overload == -1 &&
-           untyped_call_value(checker, source, declarations, expressions, owner, callee_index,
-                             declarations.len + checker.locals.len + 16) {
+       !checker.javascript && declarations[owner].namespace_owner < 0 && callee.kind == ExpressionKind.Leaf {
+        let binding = module_value_reference(checker, source, expressions, owner, callee_index);
+        if binding >= 0 {
+            let variable .= declarations[binding];
+            unannotated_ambient_var = variable.ambient && !variable.binding_leaf &&
+                variable.binding_pattern < 0 && variable.initializer < 0 &&
+                variable.type_start == variable.type_end && spells(source, variable.keyword, "var");
+        }
+    }
+    if report && call.type_arguments > 0 && !signature_known && overload == -1 &&
+           (unannotated_ambient_var ||
+            untyped_call_value(checker, source, declarations, expressions, owner, callee_index,
+                               declarations.len + checker.locals.len + 16)) {
         let offset = if call.construct { call.token.start } else { expression_start(expressions, call.left) };
         seek_diagnostic(checker, source, offset);
         report_untyped_type_arguments(checker.diagnostics, path, checker.position);
@@ -22004,15 +22016,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                    variable.type_start == variable.type_end && variable.name.start < token.start &&
                    (spells(source, variable.keyword, "var") || spells(source, variable.keyword, "let")) {
                     let arrow .= expressions[ungroup(expressions, variable.initializer)];
-                    if arrow.kind == ExpressionKind.Arrow && arrow.binding < 0 && arrow.generic_start < arrow.generic_end {
-                        // An inferred variable keeps this generic signature after compatible writes.
-                        // Use the initializer for arity only, not for the value or result of the call.
-                        let inferred = arrow_call_signature(checker, source, declarations, expressions, arrow);
-                        if inferred.known && (call.type_arguments < inferred.minimum_types ||
-                                              call.type_arguments > inferred.type_count) {
-                            report_generic_call_argument_count(checker.diagnostics, path, position, inferred.minimum_types,
-                                                               inferred.type_count, call.type_arguments);
+                    if arrow.kind == ExpressionKind.Arrow && arrow.binding < 0 {
+                        // Compatible writes do not replace the signature inferred from the initializer.
+                        // Use it for type-argument arity only, not for the value or result of the call.
+                        if arrow.generic_start == arrow.generic_end {
+                            report_type_argument_count(checker.diagnostics, path, position, call.type_arguments, false);
                             checker.failed = true;
+                        } else {
+                            let inferred = arrow_call_signature(checker, source, declarations, expressions, arrow);
+                            if inferred.known && (call.type_arguments < inferred.minimum_types ||
+                                                  call.type_arguments > inferred.type_count) {
+                                report_generic_call_argument_count(checker.diagnostics, path, position, inferred.minimum_types,
+                                                                   inferred.type_count, call.type_arguments);
+                                checker.failed = true;
+                            }
                         }
                     }
                 }

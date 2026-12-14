@@ -35,6 +35,21 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "non_generic_and_ambient_call_type_arity": (
+        'var inferred = (x: number) => { return null; };\n'
+        'inferred<string>(1);\n'
+        'inferred = <T>(x: number) => { return null; };\n'
+        'inferred<string>(1);\n'
+        'let second = (x: number) => x;\n'
+        'second<string>(1);\n'
+        'let typed: <T>(x: T) => T = (x) => x;\n'
+        'typed<number>(1);\n'
+        'function shadow(inferred: <T>(x: T) => T) { inferred<number>(1); }\n'
+        'declare var ambient;\n'
+        'ambient<number>();\n'
+        'declare var dynamic: any;\n'
+        'dynamic<number>();\n'
+    ),
     "explicit_interface_method_type_arity": (
         'interface GenericMethod { unrelated: string; f<T, U>(x: T, y: U): void; }\n'
         'declare var g: GenericMethod;\n'
