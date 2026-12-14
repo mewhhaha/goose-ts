@@ -15289,6 +15289,31 @@ function read(flag: boolean): number {
                        'const wrong: string = Count;\n',
         },
     ),
+    "annotated_query_property_switch": (
+        ["-p", "tsconfig.json"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"module":"ESNext","moduleResolution":"bundler",'
+                '"target":"ES2022","noEmit":true,"strict":true},"files":["input.ts"]}',
+            "shapes.ts": (
+                'declare const obj: { readonly Type: { kind: "left" } | { kind: "right" } };\n'
+                'export type Shape = typeof obj.Type;\n'
+                'function local(kind: Shape["kind"]): boolean {\n'
+                '    switch (kind) { case "left": return true; case "right": return false; }\n'
+                '}\n'
+            ),
+            "input.ts": (
+                'import type { Shape } from "./shapes";\n'
+                'function imported(kind: Shape["kind"]): boolean {\n'
+                '    switch (kind) { case "left": return true; case "right": return false; }\n'
+                '}\n'
+                'function missing(kind: Shape["kind"]): boolean {\n'
+                '    switch (kind) { case "left": return true; }\n'
+                '}\n'
+            ),
+        },
+    ),
     "keyed_wrapper_class_method_parameters": (
         ["-p", "tsconfig.json"],
         "dist",

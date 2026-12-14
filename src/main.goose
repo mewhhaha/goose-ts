@@ -54845,7 +54845,7 @@ fn projected_type_query(program: Program&, checker: Checker&, source: const u8[:
     if local != null {
         if !direct && value.end != value.start + 1 { return CallbackParameter {}, absent; }
         let declaration .= checker.declarations[local];
-        if !direct && !tuple_only && declaration.type_start < declaration.type_end {
+        if !tuple_only && declaration.type_start < declaration.type_end {
             var active: i64[>..<] = [];
             let fields, tuple = publish_binding_properties(program, checker, source, checker.declarations, offset,
                 Span { start: declaration.type_start, end: declaration.type_end }, active, scratch);
@@ -54970,13 +54970,14 @@ fn publish_referenced_query_properties(program: Program&, checker: Checker&, sou
 }
 
 fn publish_flow_queries(program: Program&, checker: Checker&, source: const u8[:], offset: i64) {
-    if program.value_property_ranges.count == 0 || !checker.is_module { return; }
+    if !checker.is_module { return; }
     // Exhaustiveness is decided while building control flow, before the
     // normal export pass publishes local typeof aliases and their fields.
     var switches = false;
     for &statement in checker.statements {
         if statement.kind == StatementKind.Switch { switches = true; break; }
     }
+    if !switches && program.value_property_ranges.count == 0 { return; }
     var scratch: BindingProperty[>..<] = [];
     let previous = checker.type_owner;
     for &declaration, index in checker.declarations {
