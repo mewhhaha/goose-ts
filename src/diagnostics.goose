@@ -1179,6 +1179,18 @@ fn report_instanceof_operand(message: Diagnostics&, path: const u8[:], position:
     }
 }
 
+fn report_inherited_member_form(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                                code: i64, parent: const u8[:], child: const u8[:], name: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if code == 2423 { "TS2423: Class '" } else { "TS2425: Class '" });
+    message.text.append(parent);
+    message.text.append(if code == 2423 { "' defines instance member function '" } else { "' defines instance member property '" });
+    message.text.append(name);
+    message.text.append("', but extended class '");
+    message.text.append(child);
+    message.text.append(if code == 2423 { "' defines it as instance member accessor.\n" } else { "' defines it as instance member function.\n" });
+}
+
 fn report_override_without_base(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                 name: const u8[:]) {
     append_diagnostic_position(message, path, position);

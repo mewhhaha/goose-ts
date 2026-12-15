@@ -35,6 +35,21 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "inherited_member_form": (
+        'export {};\n'
+        'class Base { m() { return 1; } p!: () => number; static s() { return 1; } }\n'
+        'class Mid extends Base {}\n'
+        'class Child extends Mid {\n'
+        '  get m() { return () => 1; }\n'
+        '  set m(value: () => number) {}\n'
+        '  p(): number;\n'
+        '  p() { return 1; }\n'
+        '  static get s() { return () => 1; }\n'
+        '}\n'
+        'class Valid extends Base { m = () => 1; p = () => 1; }\n'
+        'class WithParameter { constructor(public apply: () => number) {} }\n'
+        'class Method extends WithParameter { apply() { return 1; } }\n'
+    ),
     "recursive_interface_call_specialization": (
         'export {};\n'
         'interface Callable<T> { (value: T): T; child: Callable<boolean>; }\n'

@@ -59742,6 +59742,69 @@ fn inherited_class_member(program: Program&, name: const u8[:], start: i64, stat
     return InheritedMember.Unknown;
 }
 
+// Member form survives even when a property and a method have the same callable type.
+fn check_inherited_member_form(checker: Checker&, source: const u8[:], path: const u8[:],
+                               owner: i64, current: i64, base: i64) {
+    let member .= checker.declarations[current];
+    let child .= checker.declarations[owner];
+    if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len ||
+       child.anonymous || member.static_member || !member.function_declaration || member.computed_key >= 0 {
+        return;
+    }
+    let name = object_member_name(source, member.name);
+    if name.len == 0 || name[0] == '#' || name == "constructor" { return; }
+    let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
+    if visibility == 1 { return; }
+    // A get/set pair and an overload set each represent a single member.
+    for index in owner + 1..current {
+        let earlier .= checker.declarations[index];
+        if !earlier.static_member && !earlier.static_block && earlier.computed_key < 0 &&
+           object_member_name(source, earlier.name) == name { return; }
+    }
+    let parent = checker.declarations[base - checker.declaration_base];
+    if parent.anonymous { return; }
+    var ancestor = base;
+    var remaining = checker.declarations.len;
+    while ancestor >= checker.declaration_base && ancestor < checker.declaration_base + checker.declarations.len &&
+          remaining > 0 {
+        let declaration .= checker.declarations[ancestor - checker.declaration_base];
+        for index in ancestor - checker.declaration_base + 1..ancestor - checker.declaration_base + 1 + declaration.class_member_count {
+            let inherited .= checker.declarations[index];
+            if inherited.static_member || inherited.static_block || inherited.computed_key >= 0 { continue; }
+            let key = object_member_name(source, inherited.name);
+            var code = 0;
+            if inherited.function_declaration && key == "constructor" {
+                if member.accessor != 0 { continue; }
+                for &parameter in checker.parameters[inherited.parameter_start..inherited.parameter_end] {
+                    if parameter.property && spells(source, parameter.name, name) {
+                        let access, _ = member_modifiers(source, parameter.property_start, parameter.name.start);
+                        if access == 1 { return; }
+                        code = 2425;
+                        break;
+                    }
+                }
+                if code == 0 { continue; }
+            } else {
+                if key != name { continue; }
+                let access, _ = member_modifiers(source, inherited.statement_start, inherited.name.start);
+                if access == 1 { return; }
+                if member.accessor != 0 && inherited.accessor == 0 && inherited.function_declaration { code = 2423; }
+                if member.accessor == 0 && inherited.accessor == 0 && !inherited.function_declaration { code = 2425; }
+                if code == 0 { return; }
+            }
+            seek_diagnostic(checker, source, member.name.start);
+            report_inherited_member_form(checker.diagnostics, path, checker.position, code,
+                source[parent.name.start..parent.name.end], source[child.name.start..child.name.end], name);
+            checker.failed = true;
+            return;
+        }
+        let heritage = get(checker.class_heritage, ancestor);
+        if heritage == null || heritage.ends_chain { return; }
+        ancestor = heritage.base;
+        remaining -= 1;
+    }
+}
+
 fn check_class_override(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
                         parent: Declaration, base: i64, without_base: bool, name: Token,
                         modifier: bool, static_member: bool, property_start: i64, abstract: bool = false) {
@@ -62531,6 +62594,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                          checker.values[index].inferred, parent, class_members, false);
             }
             check_static_conflict(checker, source, input_path, current_class, parent, declaration);
+            if class_base >= 0 {
+                check_inherited_member_form(checker, source, input_path, current_class, index, class_base);
+            }
             if parent.class_index_start >= 0 || class_base >= 0 {
                 check_class_index_member(checker, source, input_path, checker.declaration_base + current_class, index);
             }
