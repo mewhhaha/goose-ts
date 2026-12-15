@@ -35,6 +35,20 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "instance_constructor_has_no_typed_call_signature": (
+        "export {};\n"
+        "class Plain {}\n"
+        "declare const p: Plain;\n"
+        "const none: () => void = p.constructor;\n"
+        "const one: (x: number) => void = p.constructor;\n"
+        "const broad: Function = p.constructor;\n"
+        'const bracket: () => void = p["constructor"];\n'
+        "p.constructor();\n"
+        'class Own { ["constructor"] = () => {}; }\n'
+        "const own: () => void = new Own().constructor;\n"
+        "class Derived extends Own {}\n"
+        "const inherited: () => void = new Derived().constructor;\n"
+    ),
     "constructor_visibility_precedes_arguments": (
         "export {};\n"
         "class A { private constructor(x: number) {} static make() { new A(1); } }\n"

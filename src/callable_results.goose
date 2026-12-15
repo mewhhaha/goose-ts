@@ -1725,6 +1725,39 @@ fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+// A class instance inherits Object's Function-valued constructor unless an
+// instance member shadows it. Function does not supply a typed call signature.
+fn check_instance_constructor_signature(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                        value: i64, expected: CallableAnnotation, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let expression .= expressions[ungroup(expressions, value)];
+    if expression.kind == ExpressionKind.Property {
+        if !spells(source, expression.token, "constructor") { return false; }
+    } else if expression.kind == ExpressionKind.Element {
+        let key .= expressions[ungroup(expressions, expression.right)];
+        if key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.String ||
+           object_member_name(source, key.token) != "constructor" { return false; }
+    } else { return false; }
+    let shape = class_receiver_shape(checker, source, expressions, owner, expression.left, true);
+    if shape.origin < 0 || shape.static { return false; }
+    collect_class_members(checker, shape.origin);
+    if !checker.class_members_complete { return false; }
+    for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+        if !member.static_member && member.name == "constructor" { return false; }
+    }
+    var wanted = Diagnostics {};
+    let _, count = append_simple_signature(checker, source, expected, wanted, false, true);
+    if count < 0 { return false; }
+    var signature = Diagnostics {};
+    let _, size = append_simple_signature(checker, source, expected, signature, true, true);
+    if size < 0 { return false; }
+    report_assignment_difference(checker, source, path, offset, "Function", wanted.text, false);
+    checker.diagnostics.text.append("  Type 'Function' provides no match for the signature '");
+    checker.diagnostics.text.append(signature.text);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -1739,6 +1772,10 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
     if expected.returns.start >= expected.returns.end {
         return actual == TYPE_UNKNOWN && check_noncallable_target(checker, source, path, owner, target, value, offset, argument);
     }
+    if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && checker.has_class_binding &&
+       !argument && !construct && element.start == element.end &&
+       checker.type_members[target.start].kind == TypeSyntaxKind.Function &&
+       check_instance_constructor_signature(checker, source, path, owner, value, expected, offset) { return true; }
     var signature = CallableAnnotation {};
     var constructor = false;
     var abstract_source = false;
