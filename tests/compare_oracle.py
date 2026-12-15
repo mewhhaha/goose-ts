@@ -35,6 +35,20 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "explicit_arguments_on_function_subclass": (
+        'export {};\n'
+        'class Extended extends Function {}\n'
+        'declare const fn: Extended;\n'
+        'fn(123);\n'
+        'fn<number>(123);\n'
+        'interface Merged extends Function { <T>(x: T): T }\n'
+        'class Merged extends Function {}\n'
+        'declare const merged: Merged;\n'
+        'merged<number>(123);\n'
+        'function shadow<Extended extends <T>(x: T) => T>(f: Extended) {\n'
+        '    f<number>(1);\n'
+        '}\n'
+    ),
     "explicit_arguments_on_global_function": (
         'export {};\n'
         'declare var invoke: Function;\n'

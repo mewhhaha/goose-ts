@@ -18178,6 +18178,35 @@ fn global_function_call_annotation(checker: Checker&, source: const u8[:], decla
            local_type_alias(checker, "Function", syntax.token.start) < 0;
 }
 
+// Only resolve an unmerged module class with a direct global Function base.
+fn direct_function_subclass_call(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                 owner: i64, target: i64) -> bool {
+    if (checker.libraries & LIB_ES5) == 0 || checker.declarations[owner].namespace_owner >= 0 { return false; }
+    let binding = module_value_reference(checker, source, expressions, owner, target);
+    if binding < 0 { return false; }
+    let value .= checker.declarations[binding];
+    if value.module_import || value.initializer >= 0 || value.type_start >= value.type_end { return false; }
+    let name_span = contextual_type_span(checker, source, value.type_start, value.type_end);
+    if name_span.end != name_span.start + 1 { return false; }
+    let annotation .= checker.type_members[name_span.start];
+    if annotation.kind != TypeSyntaxKind.Name || annotation.keyof || annotation.intersection { return false; }
+    let name = source[annotation.token.start..annotation.token.end];
+    if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, annotation.token.start) >= 0 ||
+       local_class_type_scope(checker, name, annotation.token.start) >= 0 { return false; }
+    let class_index = type_view_target(checker, source, binding, name);
+    if class_index < 0 || !checker.declarations[class_index].class_declaration { return false; }
+    let declaration .= checker.declarations[class_index];
+    if declaration.initializer < 0 || declaration.namespace_owner >= 0 || declaration.global_augmentation ||
+       contains(checker.augmentation_heads, checker.declaration_base + class_index) ||
+       !standard_static_receiver(checker, source, checker.declarations, expressions, class_index,
+                                 declaration.initializer, "Function") { return false; }
+    for &other, index in checker.declarations {
+        if index != class_index && other.interface_type && other.namespace_owner < 0 &&
+           spells(source, other.name, name) { return false; }
+    }
+    return true;
+}
+
 recursive fn untyped_call_value(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                 expressions: const Expression[:], owner: i64, index: i64,
                                 remaining: i64, include_unresolved_imports: bool = false, infer_implicit_bindings: bool = true) -> bool {
@@ -21958,7 +21987,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if report && call.type_arguments > 0 && !signature_known && overload == -1 &&
            (unannotated_ambient_var ||
-            (!call.construct && global_function_call_annotation(checker, source, declarations, expressions, owner, callee_index)) ||
+            (!call.construct &&
+             (global_function_call_annotation(checker, source, declarations, expressions, owner, callee_index) ||
+              direct_function_subclass_call(checker, source, expressions, owner, callee_index))) ||
             untyped_call_value(checker, source, declarations, expressions, owner, callee_index,
                                declarations.len + checker.locals.len + 16)) {
         let offset = if call.construct { call.token.start } else { expression_start(expressions, call.left) };
