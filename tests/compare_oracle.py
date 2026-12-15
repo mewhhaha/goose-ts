@@ -35,6 +35,34 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "instanceof_empty_class_instance": (
+        'export {};\n'
+        'class Plain {}\n'
+        'declare const plain: Plain;\n'
+        'const wrong = {} instanceof plain;\n'
+        'const grouped = {} instanceof (plain);\n'
+        'const ctor = {} instanceof Plain;\n'
+        'declare const dynamic: any;\n'
+        'const allowedAny = {} instanceof dynamic;\n'
+        'class Custom {\n'
+        '    [Symbol.hasInstance](value: unknown) { return true; }\n'
+        '}\n'
+        'declare const custom: Custom;\n'
+        'const allowedCustom = {} instanceof custom;\n'
+        'class Inherited extends Custom {}\n'
+        'declare const inherited: Inherited;\n'
+        'const allowedInherited = {} instanceof inherited;\n'
+        'class Merged {}\n'
+        'interface Merged { [Symbol.hasInstance](value: unknown): boolean; }\n'
+        'declare const merged: Merged;\n'
+        'const allowedMerged = {} instanceof merged;\n'
+        'namespace N {\n'
+        '    class Scoped {}\n'
+        '    declare const scoped: Scoped;\n'
+        '    const scopedWrong = {} instanceof scoped;\n'
+        '    const scopedOK = {} instanceof Scoped;\n'
+        '}\n'
+    ),
     "boxed_number_addition": (
         'export {};\n'
         'declare const a: Number;\n'

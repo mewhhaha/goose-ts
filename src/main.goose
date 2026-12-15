@@ -34483,9 +34483,28 @@ fn builtin_instanceof_target(checker: Checker&, source: const u8[:], declaration
            !contains(checker.imports, name);
 }
 
+// An empty, unmerged class instance has neither a call/construct signature
+// nor a Symbol.hasInstance method. Do not equate its type with its constructor.
+fn empty_instanceof_target(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                           owner: i64, index: i64) -> bool {
+    let receiver = expressions[ungroup(expressions, index)];
+    if receiver.kind != ExpressionKind.Leaf || receiver.token.kind != TokenKind.Identifier ||
+       spells(source, receiver.token, "this") { return false; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if start >= end { return false; }
+    let origin, _ = class_annotation_origin(checker, source, start, end);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len { return false; }
+    let declaration = checker.declarations[local];
+    return declaration.class_declaration && !declaration.ambient && declaration.class_member_count == 0 &&
+           declaration.initializer < 0 && !merged_class_declaration(checker, source, local, false);
+}
+
 fn check_instanceof_operand(checker: Checker&, source: const u8[:], path: const u8[:],
                             expressions: const Expression[:], owner: i64, index: i64, types: u8, left: bool) {
-    if types == TYPE_NEVER || (types == TYPE_UNKNOWN && symbol_source(checker, source, owner, index) == SymbolSource.None) { return; }
+    if types == TYPE_NEVER { return; }
+    if types == TYPE_UNKNOWN && symbol_source(checker, source, owner, index) == SymbolSource.None &&
+       (left || !empty_instanceof_target(checker, source, expressions, owner, index)) { return; }
     seek_diagnostic(checker, source, expression_start(expressions, index));
     report_instanceof_operand(checker.diagnostics, path, checker.position, left);
     checker.failed = true;
