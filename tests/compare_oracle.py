@@ -35,6 +35,17 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "explicit_empty_record_class_base": (
+        "export {};\n"
+        "let missing: {};\n"
+        "class BeforeAssignment extends missing {}\n"
+        "const initialized: {} = {};\n"
+        "class Initialized extends initialized {}\n"
+        "let boxed: {} = class {};\n"
+        "class Annotated extends boxed {}\n"
+        "const Factory: new () => object = class {};\n"
+        "class Valid extends Factory {}\n"
+    ),
     "void_function_class_base": (
         "export {};\n"
         "function Legacy() { this.x = 1; }\n"

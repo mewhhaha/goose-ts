@@ -62553,8 +62553,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     report_invalid_class_base(checker.diagnostics, input_path, checker.position, display.text);
                     checker.failed = true;
                 }
-                if invalid || !check_named_base(checker, source, input_path, base, class_base, true) {
+                let empty_base = !invalid && class_base < 0 && types == TYPE_UNKNOWN &&
+                                 empty_record_class_base(checker, source, expressions[heritage]);
+                if invalid || empty_base || !check_named_base(checker, source, input_path, base, class_base, true) {
                     check_expression(checker, source, input_path, declarations, expressions, index, heritage, true);
+                }
+                // Report the invalid type after checking use before assignment.
+                if empty_base {
+                    seek_diagnostic(checker, source, start);
+                    report_invalid_class_base(checker.diagnostics, input_path, checker.position, "{}");
+                    checker.failed = true;
                 }
                 if (types == TYPE_UNKNOWN || types == TYPE_NEVER) &&
                    !unresolved_class_heritage(checker, source, expressions, heritage) {

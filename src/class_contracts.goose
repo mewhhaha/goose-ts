@@ -746,6 +746,23 @@ fn check_private_base_constructor(checker: Checker&, source: const u8[:], path: 
     checker.failed = true;
 }
 
+fn empty_record_class_base(checker: Checker&, source: const u8[:], base: const Expression&) -> bool {
+    if checker.javascript || base.kind != ExpressionKind.Leaf ||
+       base.token.kind != TokenKind.Identifier || base.type_start != base.type_end { return false; }
+    let name = source[base.token.start..base.token.end];
+    if lexical_namespace_member(checker, source, name, false) >= 0 ||
+       contains(checker.imports, name) || contains(checker.namespace_declarations, name) { return false; }
+    let binding = get(checker.symbols, name);
+    if binding == null { return false; }
+    let declaration .= checker.declarations[binding];
+    if declaration.namespace_owner >= 0 || declaration.binding_leaf ||
+       (!spells(source, declaration.keyword, "var") && !spells(source, declaration.keyword, "let") &&
+        !spells(source, declaration.keyword, "const")) { return false; }
+    let start = declaration.type_start;
+    return declaration.type_end == start + 1 &&
+           checker.type_members[start].kind == TypeSyntaxKind.Object;
+}
+
 // An extends clause parses its base as an expression. Its type arguments
 // still need the same count and constraint checks as a type reference.
 fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
