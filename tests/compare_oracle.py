@@ -35,6 +35,35 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "array_spread_before_overload_rest": (
+        'export {};\n'
+        'declare const nums: number[];\n'
+        'declare const tuple: [number, number];\n'
+        'declare const bad: {\n'
+        '    (a: number, b: number, c: number): void;\n'
+        '    (a: readonly number[]): void;\n'
+        '    (a: number, b: number, ...rest: number[]): void;\n'
+        '};\n'
+        'bad(1, ...nums, 1, ...nums);\n'
+        'bad(1, ...nums);\n'
+        'bad(1, ...tuple);\n'
+        'bad(1, 1, ...nums);\n'
+        'declare const good: {\n'
+        '    (a: number, b: number, c: number): void;\n'
+        '    (a: number, ...rest: number[]): void;\n'
+        '};\n'
+        'good(1, ...nums, 1, ...nums);\n'
+        'declare const mixed: {\n'
+        '    (a: number, ...rest: number[]): void;\n'
+        '    (a: number, b: number, ...rest: number[]): void;\n'
+        '};\n'
+        'mixed(1, ...nums);\n'
+        'declare const opt: {\n'
+        '    (a: number, b: number, c: number): void;\n'
+        '    (a: number, b?: number, ...rest: number[]): void;\n'
+        '};\n'
+        'opt(1, ...nums);\n'
+    ),
     "explicit_arguments_on_function_interface": (
         'export {};\n'
         'interface SubFunc extends Function { prop: number; method(): void; }\n'

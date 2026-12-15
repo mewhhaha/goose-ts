@@ -20952,6 +20952,68 @@ fn report_spread_element(checker: Checker&, source: const u8[:], path: const u8[
     report_assignment_difference(checker, source, path, argument.token.start, actual.text, wanted.text, true);
 }
 
+// If every overload needs a fixed argument at the first array spread,
+// report the arity failure without guessing which overload supplies its type.
+fn check_inline_overload_spread(checker: Checker&, source: const u8[:], path: const u8[:],
+                                owner: i64, callee: i64, call: const Expression&) {
+    let expressions = checker.expressions;
+    let members = checker.type_members;
+    let binding = module_value_reference(checker, source, expressions, owner, callee);
+    if binding < 0 { return; }
+    let declaration .= checker.declarations[binding];
+    if declaration.module_import || declaration.initializer >= 0 { return; }
+    let annotation = contextual_type_span(checker, source, declaration.type_start, declaration.type_end);
+    if annotation.start >= annotation.end { return; }
+    let object .= members[annotation.start];
+    if object.kind != TypeSyntaxKind.Object || object.base_end != annotation.end || object.keyof { return; }
+    var spread = call.right;
+    var position = 0;
+    while spread >= 0 && !spells(source, expressions[spread].token, "...") {
+        position += 1;
+        spread = expressions[spread].right;
+    }
+    if spread < 0 { return; }
+    let input = ungroup(expressions, expressions[spread].left);
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+    let element = array_element_annotation(checker, source, first, last);
+    if element.start >= element.end { return; }
+
+    var signatures = 0;
+    var at = annotation.start + 1;
+    while at < annotation.end {
+        let member .= members[at];
+        if member.kind != TypeSyntaxKind.Function || spells(source, member.token, "new") { return; }
+        let signature = callable_annotation(checker, source, at, member.end);
+        if signature.returns.start >= signature.returns.end { return; }
+        var parameter = first_contextual_parameter(checker, source, signature.parameters.start);
+        var required = 0;
+        var optional = false;
+        while parameter < signature.parameters.end {
+            let item .= members[parameter];
+            // A fixed overload never accepts an array spread. A rest overload
+            // may accept it after its required prefix; leave that path alone.
+            if item.rest {
+                if required <= position { return; }
+                break;
+            }
+            if parameter + 1 >= item.end { return; }
+            if item.optional ||
+               (resolve_annotation(checker, source, checker.declarations, members, parameter + 1, item.end) & TYPE_VOID) != 0 {
+                optional = true;
+            }
+            if !optional { required += 1; }
+            parameter = item.end;
+        }
+        signatures += 1;
+        at = member.end;
+    }
+    if signatures < 2 { return; }
+    seek_diagnostic(checker, source, expressions[spread].token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2556: A spread argument must either have a tuple type or be passed to a rest parameter.\n");
+    checker.failed = true;
+}
+
 // Fixed tuples and contextually typed array literals contribute separate
 // arguments. An unbounded spread can only fill optional and rest positions.
 fn check_spread_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -22053,6 +22115,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     if report && call.spread_arguments && arity_known && !invalid_arrow_types && local_signature && !local_overload {
         check_spread_arguments(checker, source, path, owner, call, if call.construct { call.token.start } else { token.start },
                                parameter_start, minimum_arguments, parameter_count, rest_parameter, local_generics);
+    } else if report && call.spread_arguments && !arity_known && !call.construct && !call.optional &&
+              !checker.javascript && callee.kind == ExpressionKind.Leaf && call.type_arguments == 0 {
+        check_inline_overload_spread(checker, source, path, owner, callee_index, call);
     }
     if report && arity_known && !invalid_arrow_types && !call.spread_arguments && call.alternate < minimum_arguments {
         let offset = if call.construct { call.token.start }
