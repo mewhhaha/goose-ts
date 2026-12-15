@@ -31605,6 +31605,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 return expected;
             }
             if operand.kind == ExpressionKind.Array {
+                check_single_record_array_assertion(checker, source, path, owner, operand, asserted_context);
                 check_collection_assertion(checker, source, path, operand, asserted_context, offset);
             } else if operand.kind == ExpressionKind.Object {
                 check_object_callback_assertion(checker, source, path, owner, operand, asserted_context, offset);

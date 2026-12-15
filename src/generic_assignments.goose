@@ -1371,6 +1371,51 @@ fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+// Compare a fresh singleton record before widening array element types.
+// Multiple elements can supply a common type that permits the assertion.
+fn check_single_record_array_assertion(checker: Checker&, source: const u8[:], path: const u8[:],
+                                       owner: i64, literal: const Expression&, annotation: Span) {
+    if literal.left < 0 { return; }
+    let expressions = checker.expressions;
+    let item .= expressions[literal.left];
+    if item.left < 0 || item.right >= 0 || spells(source, item.token, "...") { return; }
+    let value .= expressions[ungroup(expressions, item.left)];
+    if value.kind != ExpressionKind.Object || value.left < 0 || value.object_spread { return; }
+    let element = array_element_annotation(checker, source, annotation.start, annotation.end);
+    if element.start >= element.end { return; }
+    let members = checker.type_members;
+    let record .= members[element.start];
+    if record.kind != TypeSyntaxKind.Object || record.keyof || record.base_end != element.end { return; }
+    var field = element.start + 1;
+    while field < element.end {
+        let target .= members[field];
+        if target.kind != TypeSyntaxKind.ObjectProperty || target.optional || target.end <= field ||
+           target.token.kind != TokenKind.Identifier ||
+           scalar_assertion_type(source, members, Span { start: field + 1, end: target.end }) == TYPE_UNKNOWN { return; }
+        field = target.end;
+    }
+    var entry = value.left;
+    var excess = -1;
+    while entry >= 0 {
+        let property .= expressions[entry];
+        if property.left < 0 || property.alternate >= 0 || property.token.kind != TokenKind.Identifier { return; }
+        let leaf .= expressions[ungroup(expressions, property.left)];
+        if leaf.kind != ExpressionKind.Leaf { return; }
+        let actual = literal_type(source, leaf.token);
+        if actual == TYPE_UNKNOWN { return; }
+        let name = object_member_name(source, property.token);
+        let start, end = own_property_annotation(checker, source, name, element.start + 1, element.end);
+        if start >= end {
+            if excess < 0 { excess = entry; }
+        } else if !assignable(actual, scalar_assertion_type(source, members, Span { start: start, end: end }),
+                              checker.strict_null_checks) { return; }
+        entry = property.right;
+    }
+    if excess >= 0 {
+        check_excess_property(checker, source, path, owner, element, expressions[excess].token);
+    }
+}
+
 fn check_collection_assertion(checker: Checker&, source: const u8[:], path: const u8[:],
                               literal: const Expression&, annotation: Span, offset: i64) {
     let span = contextual_array_type_span(checker, source, annotation.start, annotation.end);

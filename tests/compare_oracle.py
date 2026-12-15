@@ -35,6 +35,16 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "asserted_single_record_array": (
+        'export {};\n'
+        '<{ id: number; }[]>[{ foo: "s" }];\n'
+        '<{ id: number; }[]>[{ foo: "s" }, {}];\n'
+        '<{ id: number; }[]>[{ foo: "s" }, { id: 1 }];\n'
+        '<{ id: number; }[]>[{ id: 1, foo: "s" }];\n'
+        '<{ id: number; count: number }[]>[{ id: 1, foo: "s" }];\n'
+        '<{ id: number; }[]>[{ id: 1 }];\n'
+        '[{ foo: "s" }] as { id: number; }[];\n'
+    ),
     "instanceof_empty_class_instance": (
         'export {};\n'
         'class Plain {}\n'
