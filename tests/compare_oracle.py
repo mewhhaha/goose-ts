@@ -35,6 +35,21 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "boxed_number_addition": (
+        'export {};\n'
+        'declare const a: Number;\n'
+        'declare const b: Number;\n'
+        'const wrong = a + b;\n'
+        'const grouped = (a) + b;\n'
+        'const concatenated = a + " kg";\n'
+        'const primitive = 1 + 2;\n'
+        'function shadow() {\n'
+        '    type Number = number;\n'
+        '    const a: Number = 1;\n'
+        '    const b: Number = 2;\n'
+        '    return a + b;\n'
+        '}\n'
+    ),
     "class_parameters_in_base_call": (
         'export {};\n'
         'declare function base<T, U = T>(): new () => {};\n'

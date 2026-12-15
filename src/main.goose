@@ -32528,6 +32528,13 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     }
     if precedence == PRECEDENCE_RELATIONAL || spells(source, token, "+") {
         let relational = precedence == PRECEDENCE_RELATIONAL;
+        if !relational && report && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN &&
+           standard_assignment_source(checker, source, owner, ungroup(expressions, expression.left)) == "Number" &&
+           standard_assignment_source(checker, source, owner, ungroup(expressions, expression.right)) == "Number" {
+            seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+            report_incompatible_operator(checker.diagnostics, path, checker.position, "+", "Number", "Number");
+            checker.failed = true;
+        }
         let a = left & ~TYPE_NULLISH;
         let b = right & ~TYPE_NULLISH;
         if report && incompatible_primitive_operator(a, b, relational) {
