@@ -35,6 +35,22 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "private_constructor_access": (
+        "export {};\n"
+        "class Hidden {\n"
+        "  private constructor() {}\n"
+        "  static own() { new Hidden(); }\n"
+        "  method() {\n"
+        "    class Nested { m() { new Hidden(); } }\n"
+        "  }\n"
+        "}\n"
+        "class Other {\n"
+        "  static fail() { new Hidden(); }\n"
+        "}\n"
+        "new Hidden();\n"
+        "class Open { constructor() {} }\n"
+        "new Open();\n"
+    ),
     "protected_constructor_access": (
         "export {};\n"
         "class Base {\n"

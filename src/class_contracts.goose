@@ -721,7 +721,7 @@ fn check_base_call_type_parameters(checker: Checker&, source: const u8[:], path:
 
 // Only direct, non-overloaded class bindings are handled here. Imported and
 // inherited constructors need their own visibility metadata.
-fn check_protected_constructor_access(checker: Checker&, source: const u8[:], path: const u8[:],
+fn check_direct_constructor_access(checker: Checker&, source: const u8[:], path: const u8[:],
                                      owner: i64, target: i64, constructor: i64, offset: i64) {
     if checker.javascript || checker.local_class_scopes.len > 0 || checker.static_local_class >= 0 { return; }
     let class_decl .= checker.declarations[target];
@@ -730,15 +730,23 @@ fn check_protected_constructor_access(checker: Checker&, source: const u8[:], pa
        constructor <= target || constructor > target + class_decl.class_member_count ||
        merged_class_declaration(checker, source, target, false) { return; }
     let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
-    if visibility != 2 { return; }
+    if visibility != 1 && visibility != 2 { return; }
     let enclosing = query_class_owner(checker, owner);
-    if enclosing >= 0 && (enclosing == target ||
+    if enclosing == target || (visibility == 2 && enclosing >= 0 &&
        derives_from_class(checker, checker.declaration_base + enclosing, checker.declaration_base + target)) { return; }
     seek_diagnostic(checker, source, offset);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append("TS2674: Constructor of class '");
+    if visibility == 1 {
+        checker.diagnostics.text.append("TS2673: Constructor of class '");
+    } else {
+        checker.diagnostics.text.append("TS2674: Constructor of class '");
+    }
     checker.diagnostics.text.append(source[class_decl.name.start..class_decl.name.end]);
-    checker.diagnostics.text.append("' is protected and only accessible within the class declaration.\n");
+    if visibility == 1 {
+        checker.diagnostics.text.append("' is private and only accessible within the class declaration.\n");
+    } else {
+        checker.diagnostics.text.append("' is protected and only accessible within the class declaration.\n");
+    }
     checker.failed = true;
 }
 

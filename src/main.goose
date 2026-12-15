@@ -21612,7 +21612,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if report && call.construct && callee.kind == ExpressionKind.Leaf &&
            call.alternate == 0 && call.type_arguments == 0 && constructor >= 0 &&
            declarations[constructor].parameter_start == declarations[constructor].parameter_end {
-            check_protected_constructor_access(checker, source, path, owner, constructed_class, constructor, call.token.start);
+            check_direct_constructor_access(checker, source, path, owner, constructed_class, constructor, call.token.start);
         }
         if signatures.start >= 0 && !call.spread_arguments {
             let selected, mismatch = resolve_local_overload(checker, source, declarations, expressions, owner,
