@@ -35,6 +35,18 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "recursive_interface_call_specialization": (
+        'export {};\n'
+        'interface Callable<T> { (value: T): T; child: Callable<boolean>; }\n'
+        'function check() {\n'
+        '  let text!: Callable<string>;\n'
+        '  const value: string = text("ok");\n'
+        '  text(true);\n'
+        '  let flag!: Callable<boolean>;\n'
+        '  flag(true);\n'
+        '  flag("no");\n'
+        '}\n'
+    ),
     "asserted_single_record_array": (
         'export {};\n'
         '<{ id: number; }[]>[{ foo: "s" }];\n'
