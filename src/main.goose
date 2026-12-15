@@ -20675,7 +20675,7 @@ fn object_literal_callable(checker: Checker&, source: const u8[:], owner: i64, c
 }
 
 fn direct_bound_interface_shape(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                                owner: i64, receiver: i64) -> Span {
+                                owner: i64, receiver: i64, function_base: bool = false) -> Span {
     let empty = Span { start: 0, end: 0 };
     let receiver = ungroup(expressions, receiver);
     if expressions[receiver].kind != ExpressionKind.Leaf { return empty; }
@@ -20688,6 +20688,8 @@ fn direct_bound_interface_shape(checker: Checker&, source: const u8[:], expressi
     let node .= checker.type_members[syntax.start];
     if (node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Generic) ||
        node.base_end != syntax.end || node.keyof { return empty; }
+    if function_base && ((checker.libraries & LIB_ES5) == 0 || node.kind != TypeSyntaxKind.Name ||
+                        node.intersection || checker.declarations[owner].namespace_owner >= 0) { return empty; }
     let name = source[node.token.start..node.token.end];
     if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, node.token.start) >= 0 { return empty; }
     let target = type_view_target(checker, source, binding, name);
@@ -20696,7 +20698,22 @@ fn direct_bound_interface_shape(checker: Checker&, source: const u8[:], expressi
     if !declaration.interface_type || declaration.member_start >= 0 || declaration.global_augmentation ||
        contains(checker.augmentation_heads, checker.declaration_base + target) { return empty; }
     let shape = declaration_type_shape(checker.type_members, declaration);
-    if interface_heritage_end(checker.type_members, shape.start, shape.end) != shape.start { return empty; }
+    let heritage_end = interface_heritage_end(checker.type_members, shape.start, shape.end);
+    if !function_base { return if heritage_end == shape.start { shape } else { empty }; }
+    // A direct subtype of the standard Function is callable without a
+    // signature, unless the subtype declares a signature of its own.
+    if heritage_end != shape.start + 1 || declaration.namespace_owner >= 0 ||
+       declaration.generic_count != 0 || local_class_type_scope(checker, name, node.token.start) >= 0 { return empty; }
+    let base .= checker.type_members[shape.start];
+    if base.kind != TypeSyntaxKind.Name || base.keyof || base.intersection || !spells(source, base.token, "Function") ||
+       contains(checker.imports, "Function") || global_binding(checker, "Function").has_type ||
+       type_view_target(checker, source, target, "Function") >= 0 ||
+       local_type_alias(checker, "Function", base.token.start) >= 0 { return empty; }
+    var field = heritage_end;
+    while field < shape.end {
+        if checker.type_members[field].kind != TypeSyntaxKind.ObjectProperty { return empty; }
+        field = checker.type_members[field].end;
+    }
     return shape;
 }
 
@@ -21985,8 +22002,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 variable.type_start == variable.type_end && spells(source, variable.keyword, "var");
         }
     }
+    var untyped_function_interface = false;
     if report && call.type_arguments > 0 && !signature_known && overload == -1 &&
-           (unannotated_ambient_var ||
+       !call.construct && !checker.javascript && callee.kind == ExpressionKind.Leaf {
+        let shape = direct_bound_interface_shape(checker, source, expressions, owner, callee_index, true);
+        untyped_function_interface = shape.start < shape.end;
+    }
+    if report && call.type_arguments > 0 && !signature_known && overload == -1 &&
+           (unannotated_ambient_var || untyped_function_interface ||
             (!call.construct &&
              (global_function_call_annotation(checker, source, declarations, expressions, owner, callee_index) ||
               direct_function_subclass_call(checker, source, expressions, owner, callee_index))) ||

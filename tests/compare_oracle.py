@@ -35,6 +35,27 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "explicit_arguments_on_function_interface": (
+        'export {};\n'
+        'interface SubFunc extends Function { prop: number; method(): void; }\n'
+        'declare var invoke: SubFunc;\n'
+        'invoke(1);\n'
+        'invoke<number>(1);\n'
+        'invoke<string>();\n'
+        'interface GenericCall extends Function { <T>(x: T): T }\n'
+        'declare const generic: GenericCall;\n'
+        'generic<number>(1);\n'
+        'interface Merged extends Function { label: string }\n'
+        'interface Merged { <T>(x: T): T }\n'
+        'declare const merged: Merged;\n'
+        'merged<string>("");\n'
+        'namespace Local {\n'
+        '    interface Function { <T>(x: T): T }\n'
+        '    interface Child extends Function { label: string }\n'
+        '    declare const child: Child;\n'
+        '    child<number>(1);\n'
+        '}\n'
+    ),
     "missing_builtin_function_members": (
         'export {};\n'
         'class Empty implements Function {}\n'
