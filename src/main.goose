@@ -62534,6 +62534,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 check_class_cycle(checker, source, input_path, checker.declaration_base + index, false, declaration.name);
             }
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
+            check_constructor_overload_visibility(checker, source, input_path, members, declaration.ambient);
             check_missing_abstract_members(checker, source, input_path, declaration, members, class_base);
             if !declaration.anonymous && (declaration.implements_start >= 0 || class_base >= 0) {
                 check_class_contracts(checker, source, input_path, index, class_base);

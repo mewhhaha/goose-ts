@@ -822,6 +822,36 @@ fn check_base_call_type_parameters(checker: Checker&, source: const u8[:], path:
     }
 }
 
+fn check_constructor_overload_visibility(checker: Checker&, source: const u8[:], path: const u8[:],
+                                         members: const Declaration[:], ambient: bool) {
+    if checker.javascript { return; }
+    var first = -1;
+    var last = -1;
+    var implementation = -1;
+    for index in members.len {
+        let member .= members[index];
+        if !is_constructor(source, member) { continue; }
+        if first < 0 { first = index; }
+        // Only handle one contiguous overload group.
+        if implementation >= 0 || (last >= 0 && index != last + 1) { return; }
+        last = index;
+        if member.body >= 0 { implementation = index; }
+    }
+    if first < 0 || first == last || (implementation < 0 && !ambient) { return; }
+    let canonical .= members[if implementation >= 0 { implementation } else { first }];
+    let expected, _ = member_modifiers(source, canonical.statement_start, canonical.name.start);
+    for index in first..last + 1 {
+        let member .= members[index];
+        let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
+        if visibility != expected {
+            seek_diagnostic(checker, source, member.statement_start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2385: Overload signatures must all be public, private or protected.\n");
+            checker.failed = true;
+        }
+    }
+}
+
 // Imported and inherited constructors need their own visibility metadata.
 // A direct overload set has one access level only when its signatures agree.
 fn check_direct_constructor_access(checker: Checker&, source: const u8[:], path: const u8[:],

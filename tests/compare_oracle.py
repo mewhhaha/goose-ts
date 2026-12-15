@@ -35,6 +35,30 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "constructor_overload_visibility": (
+        "export {};\n"
+        "class PrivateImplementation {\n"
+        "  public constructor(a: boolean);\n"
+        "  protected constructor(a: number);\n"
+        "  private constructor(a: string);\n"
+        "  private constructor() {}\n"
+        "}\n"
+        "class PublicImplementation {\n"
+        "  protected constructor(a: number);\n"
+        "  constructor(a: string);\n"
+        "  public constructor() {}\n"
+        "}\n"
+        "declare class Ambient {\n"
+        "  protected constructor(a: number);\n"
+        "  constructor(a: string);\n"
+        "  protected constructor(a: boolean);\n"
+        "}\n"
+        "class Uniform {\n"
+        "  protected constructor(a: number);\n"
+        "  protected constructor(a: string);\n"
+        "  protected constructor() {}\n"
+        "}\n"
+    ),
     "mixin_intersection_accessor_forms": (
         "export {};\n"
         "function getMixin<T extends { new (...args: any[]): {} }>(base: T) {\n"
