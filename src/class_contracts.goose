@@ -719,10 +719,37 @@ fn check_base_call_type_parameters(checker: Checker&, source: const u8[:], path:
     }
 }
 
+fn check_private_base_constructor(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  index: i64, root: Token, end: i64) {
+    let declaration .= checker.declarations[index];
+    var private_constructor = false;
+    for offset in declaration.class_member_count {
+        let member .= checker.declarations[index + 1 + offset];
+        if !is_constructor(source, member) { continue; }
+        let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
+        if visibility != 1 { return; }
+        private_constructor = true;
+    }
+    if !private_constructor { return; }
+    var name: u8[>..] = [];
+    var token = root;
+    while token.start < end && token.end <= end && token.end > token.start {
+        name.append(source[token.start..token.end]);
+        if token.end == end { break; }
+        token = scan(source, token.end);
+    }
+    seek_diagnostic(checker, source, root.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2675: Cannot extend a class '");
+    checker.diagnostics.text.append(name);
+    checker.diagnostics.text.append("'. Class constructor is marked as private.\n");
+    checker.failed = true;
+}
+
 // An extends clause parses its base as an expression. Its type arguments
 // still need the same count and constraint checks as a type reference.
 fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
-                    base: const Expression&, origin: i64) -> bool {
+                    base: const Expression&, origin: i64, check_visibility: bool = false) -> bool {
     if (base.kind != ExpressionKind.Leaf && base.kind != ExpressionKind.Property) ||
        base.token.kind != TokenKind.Identifier { return false; }
     let token = base.token;
@@ -743,6 +770,7 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
         if target >= 0 && checker.declarations[target].class_declaration {
             check_alias_arguments(checker, source, path, checker.declarations[target], usage, checker.type_members,
                                   base.type_start, target, root.start);
+            if check_visibility { check_private_base_constructor(checker, source, path, target, root, token.end); }
             return false;
         }
         if target >= 0 && checker.declarations[target].interface_type {
@@ -767,6 +795,9 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
         let declaration .= checker.all_declarations[resolved];
         check_alias_arguments(checker, source, path, declaration, usage, checker.type_members,
                               base.type_start, resolved - checker.declaration_base);
+        if check_visibility {
+            check_private_base_constructor(checker, source, path, resolved - checker.declaration_base, token, token.end);
+        }
         return false;
     }
     if origin >= 0 || contains(checker.imports, name) || contains(checker.namespace_declarations, name) { return false; }

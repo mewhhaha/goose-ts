@@ -35,6 +35,21 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "private_heritage_constructor": (
+        "export {};\n"
+        "declare namespace A {\n"
+        "  namespace B {\n"
+        "    class Hidden { private constructor(); }\n"
+        "    class Scoped { protected constructor(); }\n"
+        "    class Open { constructor(); }\n"
+        "  }\n"
+        "}\n"
+        "class Bad extends A . B . Hidden {}\n"
+        "class Good extends A.B.Scoped {}\n"
+        "class AlsoGood extends A.B.Open {}\n"
+        "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
+        "class BadLocal extends Local {}\n"
+    ),
     "inherited_member_form": (
         'export {};\n'
         'class Base { m() { return 1; } p!: () => number; static s() { return 1; } }\n'

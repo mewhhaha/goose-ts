@@ -62553,7 +62553,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     report_invalid_class_base(checker.diagnostics, input_path, checker.position, display.text);
                     checker.failed = true;
                 }
-                if invalid || !check_named_base(checker, source, input_path, base, class_base) {
+                if invalid || !check_named_base(checker, source, input_path, base, class_base, true) {
                     check_expression(checker, source, input_path, declarations, expressions, index, heritage, true);
                 }
                 if (types == TYPE_UNKNOWN || types == TYPE_NEVER) &&
