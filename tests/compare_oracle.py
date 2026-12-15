@@ -35,6 +35,21 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "explicit_arguments_on_global_function": (
+        'export {};\n'
+        'declare var invoke: Function;\n'
+        'invoke<string>();\n'
+        'invoke(1, "x");\n'
+        'function caller(f: Function) {\n'
+        '    f<number>();\n'
+        '    f(1);\n'
+        '}\n'
+        'function shadow<Function extends <T>(x: T) => T>(f: Function) {\n'
+        '    f<number>(1);\n'
+        '}\n'
+        'declare const unknown: unknown;\n'
+        'unknown<string>();\n'
+    ),
     "nongeneric_call_signature_on_generic_interface": (
         'interface Invoke<T> { label: string; (value: T): T; }\n'
         'declare var invoke: Invoke<number>;\n'

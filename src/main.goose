@@ -18163,6 +18163,21 @@ fn union_untyped_kind(left: UntypedKind, right: UntypedKind) -> UntypedKind {
     return UntypedKind.None;
 }
 
+// The global Function type allows an untyped call, but is not itself any.
+fn global_function_call_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                                   expressions: const Expression[:], owner: i64, target: i64) -> bool {
+    if (checker.libraries & LIB_ES5) == 0 { return false; }
+    let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, target);
+    let span = contextual_type_span(checker, source, start, end);
+    if span.start >= span.end { return false; }
+    let syntax .= checker.type_members[span.start];
+    return span.end == span.start + 1 && syntax.kind == TypeSyntaxKind.Name && !syntax.keyof &&
+           !syntax.intersection && spells(source, syntax.token, "Function") &&
+           !contains(checker.imports, "Function") && type_view_target(checker, source, owner, "Function") < 0 &&
+           !declared_type_parameter(checker, source, "Function") &&
+           local_type_alias(checker, "Function", syntax.token.start) < 0;
+}
+
 recursive fn untyped_call_value(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                 expressions: const Expression[:], owner: i64, index: i64,
                                 remaining: i64, include_unresolved_imports: bool = false, infer_implicit_bindings: bool = true) -> bool {
@@ -21943,6 +21958,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if report && call.type_arguments > 0 && !signature_known && overload == -1 &&
            (unannotated_ambient_var ||
+            (!call.construct && global_function_call_annotation(checker, source, declarations, expressions, owner, callee_index)) ||
             untyped_call_value(checker, source, declarations, expressions, owner, callee_index,
                                declarations.len + checker.locals.len + 16)) {
         let offset = if call.construct { call.token.start } else { expression_start(expressions, call.left) };
