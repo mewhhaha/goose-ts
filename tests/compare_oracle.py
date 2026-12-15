@@ -35,6 +35,25 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "missing_builtin_function_members": (
+        'export {};\n'
+        'class Empty implements Function {}\n'
+        'class Partial implements Function {\n'
+        '    prototype: any;\n'
+        '    length = 1;\n'
+        '    arguments: any;\n'
+        '    caller = () => {};\n'
+        '    static bind() {}\n'
+        '}\n'
+        'namespace Local {\n'
+        '    interface Function { property: string }\n'
+        '    class Control implements Function { property = ""; }\n'
+        '}\n'
+        'class HasSymbol implements Function {\n'
+        '    apply: any; call: any; bind: any; prototype: any; length = 1; arguments: any; caller: any; name = "";\n'
+        '    [Symbol.hasInstance](v: unknown) { return false; }\n'
+        '}\n'
+    ),
     "explicit_arguments_on_function_subclass": (
         'export {};\n'
         'class Extended extends Function {}\n'

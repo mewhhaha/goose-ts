@@ -1060,6 +1060,79 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+// Missing members of the standard Function shape. Defer cases that would
+// need signature compatibility or an unresolved inherited/computed member.
+fn check_builtin_function_contract(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   owner: i64, entry: i64, next: i64) {
+    let declaration .= checker.declarations[owner];
+    let node .= checker.type_members[entry];
+    if declaration.initializer >= 0 || declaration.class_index_start >= 0 ||
+       (checker.libraries & LIB_ES5) == 0 || node.kind != TypeSyntaxKind.Name ||
+       next != entry + 1 || node.keyof || node.intersection || !spells(source, node.token, "Function") ||
+       contains(checker.imports, "Function") || global_binding(checker, "Function").has_type ||
+       type_view_target(checker, source, owner, "Function") >= 0 ||
+       local_type_alias(checker, "Function", node.token.start) >= 0 { return; }
+
+    let names = "apply call bind prototype length arguments caller name [Symbol.hasInstance]";
+    let fields = ["apply", "call", "bind", "prototype", "length", "arguments", "caller", "name", "[Symbol.hasInstance]"];
+    var missing: Span[9] = default<Span[9]>();
+    var count = 0;
+    var start = 0;
+    let origin = checker.declaration_base + owner;
+    collect_class_members(checker, origin);
+    if !checker.class_members_complete { return; }
+    for index in owner + 1..owner + 1 + declaration.class_member_count {
+        let field .= checker.declarations[index];
+        if !field.static_member && field.computed_key >= 0 { return; }
+    }
+    for name, position in fields {
+        let end = start + name.len;
+        let enabled = (position != 7 || (checker.libraries & LIB_ES2015_CORE) != 0) &&
+                      (position != 8 || (checker.libraries & LIB_WELL_KNOWN_SYMBOLS) != 0);
+        if enabled {
+            var found = false;
+            for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+                if member.static_member || member.name != name { continue; }
+                if position < 3 || member.visibility != 0 || member.declaration < checker.declaration_base ||
+                   member.declaration >= checker.declaration_base + checker.declarations.len { return; }
+                let field .= checker.all_declarations[member.declaration];
+                if scan_spells(source, field.name.end, "?") { return; }
+                if position == 4 || position == 7 {
+                    let actual, method = class_contract_type(checker, source, member.declaration);
+                    let expected = if position == 4 { TYPE_NUMBER } else { TYPE_STRING };
+                    if method || ((actual != expected) &&
+                       !untyped_annotation(checker, source, field.type_start, field.type_end, false)) { return; }
+                }
+                if position == 6 && !field.function_declaration &&
+                   !untyped_annotation(checker, source, field.type_start, field.type_end, false) {
+                    if field.initializer < 0 { return; }
+                    let value .= checker.expressions[ungroup(checker.expressions, field.initializer)];
+                    if value.kind != ExpressionKind.Arrow &&
+                       (checker.strict_null_checks || !spells(source, value.token, "null")) { return; }
+                }
+                found = true;
+                break;
+            }
+            if !found {
+                missing[count] = Span { start: start, end: end };
+                count += 1;
+            }
+        }
+        start = end + 1;
+    }
+    if count == 0 { return; }
+    seek_diagnostic(checker, source, declaration.name.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2420: Class '");
+    append_token(source, declaration.name, message.text);
+    message.text.append("' incorrectly implements interface 'Function'.\n");
+    let shown = if count > 5 { 4 } else { count };
+    report_missing_required_properties(message, path, checker.position, source[declaration.name.start..declaration.name.end],
+                                       "Function", names, missing[..shown], count - shown, true);
+    checker.failed = true;
+}
+
 fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
     var entry = declaration.implements_start;
@@ -1070,6 +1143,8 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
             check_implemented_interface(checker, source, path, owner, target);
         } else if target >= 0 && checker.declarations[target].class_declaration && checker.declarations[target].generic_count == 0 {
             check_implemented_class(checker, source, path, owner, target);
+        } else if target < 0 {
+            check_builtin_function_contract(checker, source, path, owner, entry, next);
         }
         entry = next;
     }
