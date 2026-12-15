@@ -1719,6 +1719,7 @@ root struct Checker {
     define_class_fields: bool = true,
     native_class_fields: bool = true,
     target_year: i64 = 2025,
+    commonjs_class_names: bool = false,
     strict_property_initialization: bool = true,
     unknown_catch: bool = true,
     strict_null_checks: bool = true,
@@ -37023,12 +37024,22 @@ fn check_static_conflict(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+fn check_commonjs_class_name(checker: Checker&, source: const u8[:], path: const u8[:], declaration: Declaration) {
+    if !checker.commonjs_class_names || declaration.ambient || declaration.anonymous ||
+       !spells(source, declaration.name, "Object") { return; }
+    seek_diagnostic(checker, source, declaration.name.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2725: Class name cannot be 'Object' when targeting ES5 and above with module CommonJS.\n");
+    checker.failed = true;
+}
+
 recursive fn check_local_class(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], expressions: const Expression[:],
                                owner: i64, index: i64, class_expression: bool = false,
                                context: Span = Span { start: 0, end: 0 }) {
     let declaration .= checker.local_classes[index];
     let members = local_class_members(checker, index);
+    check_commonjs_class_name(checker, source, path, declaration);
     if !declaration.anonymous {
         check_strict_identifier(checker, source, path, owner, declaration.name, false, false, true);
     }
@@ -60827,6 +60838,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         define_class_fields: program.define_class_fields,
         native_class_fields: program.define_class_fields && (program.target_year < 0 || program.target_year >= 2022),
         target_year: if program.target_year < 0 { 2025 } else { program.target_year },
+        commonjs_class_names: assignment_mode == ModuleAssignmentMode.CommonJS && !declaration_source(input_path) &&
+                              !has_suffix(input_path, ".mts") && !has_suffix(input_path, ".mjs"),
         strict_property_initialization: program.strict_property_initialization,
         unknown_catch: program.unknown_catch,
         strict_null_checks: program.strict_null_checks,
@@ -62351,6 +62364,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         checker.generic_end = declaration.generic_end;
         check_type_names(checker, source, input_path, declaration.generic_start, declaration.generic_end);
         if declaration.class_declaration {
+            check_commonjs_class_name(checker, source, input_path, declaration);
             current_class = index;
             checker.this_class = index;
             checker.has_class_binding = checker.has_class_binding || !declaration.anonymous;

@@ -3176,6 +3176,29 @@ STANDARD_LIBRARY_AVAILABILITY = (
 
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
+    **{
+        f"class_object_name_{module}": (
+            ["-p", "tsconfig.json"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "module": module, "target": "es2015", "noEmit": True,
+                }, "files": ["main.ts"]}),
+                "main.ts": (
+                    'class Object {}\n'
+                    'export {};\n'
+                    'namespace A { class Object {} }\n'
+                    'namespace B { export class Object {} }\n'
+                    'namespace C { export namespace N { export class Object {} } }\n'
+                    'namespace D { export declare class Object {} }\n'
+                    'declare namespace Ambient { export class Object {} }\n'
+                    'function f(){ class Object {} return class Object {}; }\n'
+                    'let x = class Object {};\n'
+                ),
+            },
+        )
+        for module in ("commonjs", "esnext")
+    },
     "nonnull_static_predicate_and_typeof_member": (
         ["-p", "tsconfig.json"],
         "dist",
