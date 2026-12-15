@@ -749,7 +749,7 @@ fn check_private_base_constructor(checker: Checker&, source: const u8[:], path: 
 // An extends clause parses its base as an expression. Its type arguments
 // still need the same count and constraint checks as a type reference.
 fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
-                    base: const Expression&, origin: i64, check_visibility: bool = false) -> bool {
+                    base: const Expression&, origin: i64, top_level: bool = false) -> bool {
     if (base.kind != ExpressionKind.Leaf && base.kind != ExpressionKind.Property) ||
        base.token.kind != TokenKind.Identifier { return false; }
     let token = base.token;
@@ -770,7 +770,7 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
         if target >= 0 && checker.declarations[target].class_declaration {
             check_alias_arguments(checker, source, path, checker.declarations[target], usage, checker.type_members,
                                   base.type_start, target, root.start);
-            if check_visibility { check_private_base_constructor(checker, source, path, target, root, token.end); }
+            if top_level { check_private_base_constructor(checker, source, path, target, root, token.end); }
             return false;
         }
         if target >= 0 && checker.declarations[target].interface_type {
@@ -795,7 +795,7 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
         let declaration .= checker.all_declarations[resolved];
         check_alias_arguments(checker, source, path, declaration, usage, checker.type_members,
                               base.type_start, resolved - checker.declaration_base);
-        if check_visibility {
+        if top_level {
             check_private_base_constructor(checker, source, path, resolved - checker.declaration_base, token, token.end);
         }
         return false;
@@ -803,7 +803,26 @@ fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],
     if origin >= 0 || contains(checker.imports, name) || contains(checker.namespace_declarations, name) { return false; }
     let binding = get(checker.symbols, name);
     if binding != null {
-        if !checker.declarations[binding].enum_declaration { return false; }
+        let declaration .= checker.declarations[binding];
+        if top_level && !checker.javascript && count == 0 && scoped < 0 &&
+           declaration.function_declaration && !declaration.class_member && !declaration.ambient &&
+           !declaration.async_function && !declaration.generator && declaration.body >= 0 &&
+           declaration.parameter_start == declaration.parameter_end && declaration.generic_count == 0 &&
+           !declaration.overload_signature && checker.values[binding].first_overload < 0 {
+            // Call signatures do not make a declaration a valid class base,
+            // even where non-strict new expressions accept legacy functions.
+            let types = infer_value(checker, source, checker.declarations, checker.expressions, binding);
+            if types == TYPE_VOID &&
+               (declaration.type_start == declaration.type_end ||
+                (declaration.type_end == declaration.type_start + 1 &&
+                 spells(source, checker.type_members[declaration.type_start].token, "void"))) {
+                seek_diagnostic(checker, source, token.start);
+                report_invalid_class_base(checker.diagnostics, path, checker.position, "() => void");
+                checker.failed = true;
+                return true;
+            }
+        }
+        if !declaration.enum_declaration { return false; }
         var display: u8[>..] = [];
         display.append("typeof ");
         display.append(name);

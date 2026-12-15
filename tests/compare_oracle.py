@@ -35,6 +35,18 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "void_function_class_base": (
+        "export {};\n"
+        "function Legacy() { this.x = 1; }\n"
+        "new Legacy();\n"
+        "class Invalid extends Legacy {}\n"
+        "function Empty() {}\n"
+        "class InvalidEmpty extends Empty {}\n"
+        "function Explicit(): void {}\n"
+        "class InvalidExplicit extends Explicit {}\n"
+        "function Factory() { return class {}; }\n"
+        "class ValidFactory extends Factory() {}\n"
+    ),
     "private_heritage_constructor": (
         "export {};\n"
         "declare namespace A {\n"
