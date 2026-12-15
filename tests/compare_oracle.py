@@ -35,6 +35,25 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "base_factory_constructor_return_types": (
+        "export {};\n"
+        "interface Box<T> { value: T }\n"
+        "interface Empty<T> {}\n"
+        "interface Same { new (s: string): Box<number>; new (n: number): Box<number>; }\n"
+        "interface Mixed { new (s: string): Box<string>; new (n: number): Box<number>; }\n"
+        "interface Unused { new (s: string): Empty<string>; new (n: number): Empty<number>; }\n"
+        "interface Generic { new <T>(s: T): Box<T>; new (s: string): Box<string>; }\n"
+        "declare function same(): Same;\n"
+        "declare function mixed(): Mixed;\n"
+        "declare function unused(): Unused;\n"
+        "declare function generic(): Generic;\n"
+        "class SameResults extends same() {}\n"
+        "class MixedResults extends mixed() {}\n"
+        "class UnusedResults extends unused() {}\n"
+        "class GenericResults extends generic() {}\n"
+        "declare function literal(): { new (s: string): Box<string>; new (n: number): Box<number> };\n"
+        "class LiteralResults extends literal() {}\n"
+    ),
     "base_factory_constructor_type_arity": (
         "export {};\n"
         "interface Base<T, U> { x: T; y: U }\n"

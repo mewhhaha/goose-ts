@@ -694,12 +694,53 @@ recursive fn base_namespace(checker: Checker&, source: const u8[:], index: i64) 
     return scoped_namespace_member(checker, source, parent, name, false, true, true), root;
 }
 
+// A different type argument alone does not distinguish two instantiations
+// of an interface. Require an observable difference in a required field.
+fn different_base_result_fields(checker: Checker&, source: const u8[:], left: Span, right: Span) -> bool {
+    if left.start >= left.end || right.start >= right.end { return false; }
+    let members = checker.type_members;
+    let a .= members[left.start];
+    let b .= members[right.start];
+    if a.kind != TypeSyntaxKind.Generic || b.kind != TypeSyntaxKind.Generic ||
+       a.base_end != left.end || b.base_end != right.end || a.end != left.end || b.end != right.end ||
+       a.keyof || b.keyof || a.arguments != b.arguments { return false; }
+    let name = source[a.token.start..a.token.end];
+    if !spells(source, b.token, name) { return false; }
+    let origin = type_view_target(checker, source, annotation_scope(checker, a.token), name);
+    if origin < 0 || origin != type_view_target(checker, source, annotation_scope(checker, b.token), name) {
+        return false;
+    }
+    let declaration .= checker.declarations[origin];
+    if !declaration.interface_type || declaration.generic_count != a.arguments { return false; }
+    let shape = declaration_type_shape(members, declaration);
+    let params = Span { start: declaration.generic_start, end: declaration.generic_end };
+    let primitives = TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT;
+    var index = shape.start;
+    while index < shape.end {
+        let field .= members[index];
+        if field.kind == TypeSyntaxKind.ObjectProperty && !field.optional {
+            let ordinal = type_parameter_index(source, members, params, Span { start: index + 1, end: field.end });
+            if ordinal >= 0 {
+                let x = type_argument_view(checker, TypeView { syntax: left, owner: annotation_scope(checker, a.token) }, ordinal).syntax;
+                let y = type_argument_view(checker, TypeView { syntax: right, owner: annotation_scope(checker, b.token) }, ordinal).syntax;
+                if signature_atom(checker, x) && signature_atom(checker, y) {
+                    let one = annotation_member_type(source, members[x.start].token);
+                    let two = annotation_member_type(source, members[y.start].token);
+                    if one != two && (one & primitives) != 0 && (two & primitives) != 0 { return true; }
+                }
+            }
+        }
+        index = field.end;
+    }
+    return false;
+}
+
 // Type arguments after a factory call instantiate the returned constructors,
 // not the factory. Check known own signatures without assuming missing bases
 // or merged interface declarations have no other overloads.
 fn check_base_constructor_type_arity(checker: Checker&, source: const u8[:], path: const u8[:],
                                      owner: i64, base: const Expression&, count: i64, offset: i64) {
-    if checker.javascript || count == 0 || base.kind != ExpressionKind.Call || base.construct || base.optional { return; }
+    if checker.javascript || base.kind != ExpressionKind.Call || base.construct || base.optional { return; }
     let declarations = checker.declarations;
     let first, last, _ = expression_annotation(checker, source, declarations, checker.expressions,
                                                 owner, declarations[owner].initializer);
@@ -727,18 +768,32 @@ fn check_base_constructor_type_arity(checker: Checker&, source: const u8[:], pat
     let start, end = object_member_span(checker, source, declarations, annotation.start, annotation.end);
     var index = start;
     var signatures = 0;
+    var first_result = Span { start: 0, end: 0 };
+    var different_result = false;
     while index < end {
         let signature = construct_signature_at(checker, source, index);
         if signature.marker >= 0 {
             signatures += 1;
-            if count >= signature.minimum_types && count <= signature.generic_count { return; }
+            if count > 0 {
+                if count >= signature.minimum_types && count <= signature.generic_count { return; }
+            } else {
+                if signature.generic_count > 0 { return; }
+                if signatures == 1 { first_result = signature.returned; }
+                else if !different_result {
+                    different_result = different_base_result_fields(checker, source, first_result, signature.returned);
+                }
+            }
         }
         index = checker.type_members[index].end;
     }
-    if signatures == 0 { return; }
+    if signatures == 0 || (count == 0 && !different_result) { return; }
     seek_diagnostic(checker, source, offset);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append("TS2508: No base constructor has the specified number of type arguments.\n");
+    checker.diagnostics.text.append(if count > 0 {
+        "TS2508: No base constructor has the specified number of type arguments.\n"
+    } else {
+        "TS2510: Base constructors must all have the same return type.\n"
+    });
     checker.failed = true;
 }
 
