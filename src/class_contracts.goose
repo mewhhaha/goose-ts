@@ -694,6 +694,31 @@ recursive fn base_namespace(checker: Checker&, source: const u8[:], index: i64) 
     return scoped_namespace_member(checker, source, parent, name, false, true, true), root;
 }
 
+// The type arguments of a factory call are evaluated in the base
+// expression, unlike the arguments of a named base class.
+fn check_base_call_type_parameters(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   declaration: const Declaration&, base: const Expression&) {
+    if base.kind != ExpressionKind.Call || base.construct || base.type_arguments == 0 ||
+       declaration.generic_start >= declaration.generic_end { return; }
+    let members = checker.type_members;
+    var index = base.type_start;
+    while index < base.type_end {
+        let argument .= members[index];
+        let next = argument.argument_end;
+        if next <= index || next > base.type_end { return; }
+        if argument.kind == TypeSyntaxKind.Name && !argument.keyof && argument.end == index + 1 &&
+           next == index + 1 &&
+           find_type_parameter(members, source, source[argument.token.start..argument.token.end],
+                               declaration.generic_start, declaration.generic_end) >= 0 {
+            seek_diagnostic(checker, source, argument.token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2562: Base class expressions cannot reference class type parameters.\n");
+            checker.failed = true;
+        }
+        index = next;
+    }
+}
+
 // An extends clause parses its base as an expression. Its type arguments
 // still need the same count and constraint checks as a type reference.
 fn check_named_base(checker: Checker&, source: const u8[:], path: const u8[:],

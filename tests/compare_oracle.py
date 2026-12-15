@@ -35,6 +35,17 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "class_parameters_in_base_call": (
+        'export {};\n'
+        'declare function base<T, U = T>(): new () => {};\n'
+        'class Real<T> {}\n'
+        'class Valid<T> extends Real<T> {}\n'
+        'class Bad<T> extends base<T>() {}\n'
+        'class BadBoth<T, U> extends base<T, U>() {}\n'
+        'type Outer = string;\n'
+        'class ValidOuter<T> extends base<Outer>() {}\n'
+        'class ValidConcrete<T> extends base<string>() {}\n'
+    ),
     "array_spread_before_overload_rest": (
         'export {};\n'
         'declare const nums: number[];\n'
