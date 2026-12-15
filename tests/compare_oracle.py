@@ -35,6 +35,23 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "constructor_visibility_precedes_arguments": (
+        "export {};\n"
+        "class A { private constructor(x: number) {} static make() { new A(1); } }\n"
+        "class B { protected constructor(x: number) {} static make() { new B(1); } }\n"
+        "class D extends B { static make() { new B(2); } }\n"
+        "new A(1);\n"
+        "new B(2);\n"
+        "new A(\"wrong\");\n"
+        "new B();\n"
+        "new A(missing);\n"
+        "class Hidden {\n"
+        "  private constructor(x: number);\n"
+        "  private constructor(x: any) {}\n"
+        "}\n"
+        "new Hidden();\n"
+        "new Hidden(missing);\n"
+    ),
     "private_constructor_access": (
         "export {};\n"
         "class Hidden {\n"

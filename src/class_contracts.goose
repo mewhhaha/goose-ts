@@ -719,21 +719,29 @@ fn check_base_call_type_parameters(checker: Checker&, source: const u8[:], path:
     }
 }
 
-// Only direct, non-overloaded class bindings are handled here. Imported and
-// inherited constructors need their own visibility metadata.
+// Imported and inherited constructors need their own visibility metadata.
+// A direct overload set has one access level only when its signatures agree.
 fn check_direct_constructor_access(checker: Checker&, source: const u8[:], path: const u8[:],
-                                     owner: i64, target: i64, constructor: i64, offset: i64) {
-    if checker.javascript || checker.local_class_scopes.len > 0 || checker.static_local_class >= 0 { return; }
+                                     owner: i64, target: i64, constructor: i64, signatures: Span,
+                                   offset: i64) -> bool {
+    if checker.javascript || checker.local_class_scopes.len > 0 || checker.static_local_class >= 0 { return false; }
     let class_decl .= checker.declarations[target];
-    let member .= checker.declarations[constructor];
+    let first = if signatures.start >= 0 { signatures.start } else { constructor };
+    let last = if signatures.start >= 0 { signatures.end } else { constructor + 1 };
     if class_decl.namespace_owner >= 0 || class_decl.anonymous || class_decl.generic_count > 0 ||
-       constructor <= target || constructor > target + class_decl.class_member_count ||
-       merged_class_declaration(checker, source, target, false) { return; }
+       first <= target || first >= last || last > target + 1 + class_decl.class_member_count ||
+       merged_class_declaration(checker, source, target, false) { return false; }
+    let member .= checker.declarations[first];
     let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
-    if visibility != 1 && visibility != 2 { return; }
+    if visibility != 1 && visibility != 2 { return false; }
+    for index in first + 1..last {
+        let overload .= checker.declarations[index];
+        let modifier, _ = member_modifiers(source, overload.statement_start, overload.name.start);
+        if modifier != visibility { return false; }
+    }
     let enclosing = query_class_owner(checker, owner);
     if enclosing == target || (visibility == 2 && enclosing >= 0 &&
-       derives_from_class(checker, checker.declaration_base + enclosing, checker.declaration_base + target)) { return; }
+       derives_from_class(checker, checker.declaration_base + enclosing, checker.declaration_base + target)) { return false; }
     seek_diagnostic(checker, source, offset);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
     if visibility == 1 {
@@ -748,6 +756,7 @@ fn check_direct_constructor_access(checker: Checker&, source: const u8[:], path:
         checker.diagnostics.text.append("' is protected and only accessible within the class declaration.\n");
     }
     checker.failed = true;
+    return true;
 }
 
 fn check_private_base_constructor(checker: Checker&, source: const u8[:], path: const u8[:],
