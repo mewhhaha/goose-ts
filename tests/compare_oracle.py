@@ -35,6 +35,25 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "protected_constructor_access": (
+        "export {};\n"
+        "class Base {\n"
+        "  protected constructor() {}\n"
+        "  static own() { new Base(); }\n"
+        "  method() {\n"
+        "    class Nested { m() { new Base(); } }\n"
+        "  }\n"
+        "}\n"
+        "class Derived extends Base {\n"
+        "  public constructor() { super(); }\n"
+        "  static make() { new Base(); }\n"
+        "}\n"
+        "class Foreign {\n"
+        "  static fail() { new Base(); }\n"
+        "}\n"
+        "new Base();\n"
+        "new Derived();\n"
+    ),
     "explicit_empty_record_class_base": (
         "export {};\n"
         "let missing: {};\n"
