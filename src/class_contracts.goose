@@ -728,7 +728,9 @@ fn check_direct_constructor_access(checker: Checker&, source: const u8[:], path:
     let class_decl .= checker.declarations[target];
     let first = if signatures.start >= 0 { signatures.start } else { constructor };
     let last = if signatures.start >= 0 { signatures.end } else { constructor + 1 };
-    if class_decl.namespace_owner >= 0 || class_decl.anonymous || class_decl.generic_count > 0 ||
+    if class_decl.anonymous ||
+       (class_decl.namespace_owner >= 0 &&
+        checker.declarations[owner].namespace_owner != class_decl.namespace_owner) ||
        first <= target || first >= last || last > target + 1 + class_decl.class_member_count ||
        merged_class_declaration(checker, source, target, false) { return false; }
     let member .= checker.declarations[first];
@@ -749,7 +751,18 @@ fn check_direct_constructor_access(checker: Checker&, source: const u8[:], path:
     } else {
         checker.diagnostics.text.append("TS2674: Constructor of class '");
     }
-    checker.diagnostics.text.append(source[class_decl.name.start..class_decl.name.end]);
+    append_token(source, class_decl.name, checker.diagnostics.text);
+    if class_decl.generic_start < class_decl.generic_end {
+        checker.diagnostics.text.push('<');
+        var parameter = class_decl.generic_start;
+        while parameter < class_decl.generic_end {
+            if parameter > class_decl.generic_start { checker.diagnostics.text.append(", "); }
+            let syntax .= checker.type_members[parameter];
+            append_token(source, syntax.token, checker.diagnostics.text);
+            parameter = syntax.end;
+        }
+        checker.diagnostics.text.push('>');
+    }
     if visibility == 1 {
         checker.diagnostics.text.append("' is private and only accessible within the class declaration.\n");
     } else {

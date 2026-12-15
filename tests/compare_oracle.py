@@ -35,6 +35,28 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "generic_namespace_constructor_access": (
+        "export {};\n"
+        "namespace Scope {\n"
+        "    class Hide<T> {\n"
+        "        private constructor(x: T) {}\n"
+        "        static own() { new Hide(0); }\n"
+        "    }\n"
+        "    class Keep<T, U> {\n"
+        "        protected constructor(x: T, y: U) {}\n"
+        '        static own() { new Keep(0, ""); }\n'
+        "    }\n"
+        "    class Child extends Keep<number, string> {\n"
+        '        constructor() { super(0, ""); }\n'
+        '        static inside() { new Keep(1, ""); }\n'
+        "    }\n"
+        "    class Pub<T> { constructor(x: T) {} }\n"
+        "    new Hide(0);\n"
+        '    new Keep(1, "");\n'
+        "    new Pub(0);\n"
+        "    new Hide();\n"
+        "}\n"
+    ),
     "instance_constructor_has_no_typed_call_signature": (
         "export {};\n"
         "class Plain {}\n"
