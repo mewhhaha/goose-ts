@@ -35,6 +35,26 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "base_factory_constructor_type_arity": (
+        "export {};\n"
+        "interface Base<T, U> { x: T; y: U }\n"
+        "interface Variants {\n"
+        "    new (x: string, y: string): Base<string, string>;\n"
+        "    new <T>(x: T): Base<T,T>;\n"
+        "    new <T, U = number>(x: T, y: U): Base<T,U>;\n"
+        "}\n"
+        "declare function create(): Variants;\n"
+        "class Good0 extends create() {}\n"
+        "class Good1 extends create()<number> {}\n"
+        "class Good2 extends create()<string, number> {}\n"
+        "class Wrong3 extends create()<string, number, boolean> {}\n"
+        "declare function defaulted(): { new <T, U=number>(): Base<T,U> };\n"
+        "class Defaulted extends defaulted()<string> {}\n"
+        "declare function noGenerics(): { new (): Base<string,string> };\n"
+        "class WrongPlain extends noGenerics()<string> {}\n"
+        "declare function parameterized<T>(): Variants;\n"
+        "class WrongFactory extends parameterized<number>()<string, number, boolean> {}\n"
+    ),
     "generic_namespace_constructor_access": (
         "export {};\n"
         "namespace Scope {\n"

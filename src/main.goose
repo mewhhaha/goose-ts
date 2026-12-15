@@ -62547,6 +62547,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                              index, heritage, false);
                 let base .= expressions[ungroup(expressions, heritage)];
                 check_base_call_type_parameters(checker, source, input_path, declaration, base);
+                check_base_constructor_type_arity(checker, source, input_path, index, base,
+                                                  declaration.base_call_type_arguments, start);
                 var display = Diagnostics {};
                 var invalid = types != TYPE_UNKNOWN && types != TYPE_NULL && types != TYPE_NEVER;
                 if base.kind == ExpressionKind.Object {

@@ -694,6 +694,54 @@ recursive fn base_namespace(checker: Checker&, source: const u8[:], index: i64) 
     return scoped_namespace_member(checker, source, parent, name, false, true, true), root;
 }
 
+// Type arguments after a factory call instantiate the returned constructors,
+// not the factory. Check known own signatures without assuming missing bases
+// or merged interface declarations have no other overloads.
+fn check_base_constructor_type_arity(checker: Checker&, source: const u8[:], path: const u8[:],
+                                     owner: i64, base: const Expression&, count: i64, offset: i64) {
+    if checker.javascript || count == 0 || base.kind != ExpressionKind.Call || base.construct || base.optional { return; }
+    let declarations = checker.declarations;
+    let first, last, _ = expression_annotation(checker, source, declarations, checker.expressions,
+                                                owner, declarations[owner].initializer);
+    let annotation = contextual_type_span(checker, source, first, last);
+    if annotation.start >= annotation.end { return; }
+    let syntax .= checker.type_members[annotation.start];
+    if syntax.kind != TypeSyntaxKind.Object && syntax.kind != TypeSyntaxKind.Name { return; }
+    if syntax.kind == TypeSyntaxKind.Name {
+        let name = source[syntax.token.start..syntax.token.end];
+        let index = type_view_target(checker, source, annotation_scope(checker, syntax.token), name);
+        if index < 0 { return; }
+        let declaration .= declarations[index];
+        if declaration.interface_type {
+            let shape = declaration_type_shape(checker.type_members, declaration);
+            if shape.start != declaration.type_start || shape.start >= shape.end { return; }
+            let leading = checker.type_members[shape.start].kind;
+            if leading == TypeSyntaxKind.Name || leading == TypeSyntaxKind.Generic ||
+               leading == TypeSyntaxKind.Qualified { return; }
+            for &part, other in declarations {
+                if other != index && part.interface_type &&
+                   part.namespace_owner == declaration.namespace_owner && spells(source, part.name, name) { return; }
+            }
+        }
+    }
+    let start, end = object_member_span(checker, source, declarations, annotation.start, annotation.end);
+    var index = start;
+    var signatures = 0;
+    while index < end {
+        let signature = construct_signature_at(checker, source, index);
+        if signature.marker >= 0 {
+            signatures += 1;
+            if count >= signature.minimum_types && count <= signature.generic_count { return; }
+        }
+        index = checker.type_members[index].end;
+    }
+    if signatures == 0 { return; }
+    seek_diagnostic(checker, source, offset);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2508: No base constructor has the specified number of type arguments.\n");
+    checker.failed = true;
+}
+
 // The type arguments of a factory call are evaluated in the base
 // expression, unlike the arguments of a named base class.
 fn check_base_call_type_parameters(checker: Checker&, source: const u8[:], path: const u8[:],

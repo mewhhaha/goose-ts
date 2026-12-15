@@ -93,6 +93,7 @@ struct Declaration {
     class_body_start: i64 = -1,
     class_body_end: i64 = -1,
     class_index_start: i64 = -1,
+    base_call_type_arguments: i64 = 0,
     implements_start: i64 = -1,
     accessor: u8 = 0,
     async_function: bool = false,
@@ -6508,6 +6509,12 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             if base.kind == ExpressionKind.Leaf || base.kind == ExpressionKind.Property {
                 parser.expressions[declaration.initializer].type_start = first;
                 parser.expressions[declaration.initializer].type_end = parser.type_members.len;
+            } else if base.kind == ExpressionKind.Call && !base.construct {
+                var argument = first;
+                while argument < parser.type_members.len {
+                    declaration.base_call_type_arguments += 1;
+                    argument = parser.type_members[argument].argument_end;
+                }
             }
         }
         if spells(source, parser.current, ",") {
