@@ -35,6 +35,23 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "mixin_intersection_accessor_forms": (
+        "export {};\n"
+        "function getMixin<T extends { new (...args: any[]): {} }>(base: T) {\n"
+        '  return class extends base { get prop(): string { return ""; } };\n'
+        "}\n"
+        "function setMixin<T extends { new (...args: any[]): {} }>(base: T) {\n"
+        "  return class extends base { set prop(v: string) {} };\n"
+        "}\n"
+        'class Get { get prop(): string { return ""; } }\n'
+        "class SetBase { set prop(v: string) {} }\n"
+        'class Pair { get prop(): string { return ""; } set prop(v: string) {} }\n'
+        'class A extends getMixin(SetBase) { get prop(): string { return ""; } }\n'
+        'class B extends setMixin(Get) { get prop(): string { return ""; } }\n'
+        'class C extends getMixin(Get) { get prop(): string { return ""; } }\n'
+        'class D extends getMixin(Pair) { get prop(): string { return ""; } }\n'
+        'class E extends getMixin(SetBase) { get prop(): string { return ""; } set prop(v: string) {} }\n'
+    ),
     "base_factory_constructor_return_types": (
         "export {};\n"
         "interface Box<T> { value: T }\n"

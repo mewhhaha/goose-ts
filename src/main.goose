@@ -62547,6 +62547,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                              index, heritage, false);
                 let base .= expressions[ungroup(expressions, heritage)];
                 check_base_call_type_parameters(checker, source, input_path, declaration, base);
+                if class_base < 0 { check_mixin_accessor_overrides(checker, source, input_path, index, base); }
                 check_base_constructor_type_arity(checker, source, input_path, index, base,
                                                   declaration.base_call_type_arguments, start);
                 var display = Diagnostics {};

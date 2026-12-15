@@ -1190,6 +1190,91 @@ fn check_accessor_overrides(checker: Checker&, source: const u8[:], path: const 
     }
 }
 
+fn own_mixin_accessor_mask(source: const u8[:], members: const Declaration[:], key: const u8[:]) -> u8 {
+    var mask: u8 = 0;
+    for &member in members {
+        if member.static_member || member.static_block { continue; }
+        if member.computed_key >= 0 { return 0; }
+        if object_member_name(source, member.name) != key { continue; }
+        let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
+        if visibility != 0 || member.abstract_start >= 0 || member.accessor == 0 { return 0; }
+        mask |= if member.accessor == 'g' { 1 } else { 2 };
+    }
+    return mask;
+}
+
+// In a mixin intersection, incompatible read/write accessor forms combine
+// as a property. A later accessor cannot override that property.
+fn check_mixin_accessor_overrides(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  call: const Expression&) {
+    let derived .= checker.declarations[owner];
+    if checker.javascript || derived.anonymous || derived.base_call_type_arguments > 0 ||
+       call.kind != ExpressionKind.Call || call.construct || call.optional || call.type_arguments > 0 ||
+       call.alternate != 1 || call.right < 0 || call.spread_arguments { return; }
+    let expressions = checker.expressions;
+    let factory_index = module_value_reference(checker, source, expressions, owner, call.left);
+    if factory_index < 0 { return; }
+    let factory .= checker.declarations[factory_index];
+    if !factory.function_declaration || factory.body < 0 || factory.generic_count != 1 ||
+       factory.async_function || factory.generator || factory.type_start != factory.type_end ||
+       checker.values[factory_index].first_overload >= 0 || factory.parameter_end != factory.parameter_start + 1 { return; }
+    let parameter .= checker.parameters[factory.parameter_start];
+    let params = Span { start: factory.generic_start, end: factory.generic_end };
+    if type_parameter_index(source, checker.type_members, params,
+                            Span { start: parameter.type_start, end: parameter.type_end }) != 0 { return; }
+    let generic .= checker.type_members[params.start];
+    let construct = annotated_constructor(checker, source, checker.declarations, params.start + 1, generic.base_end);
+    if construct.marker < 0 || construct.maximum >= 0 || construct.minimum != 0 { return; }
+    let result = sole_block_return(checker, factory.body);
+    if result < 0 { return; }
+    let returned .= expressions[ungroup(expressions, result)];
+    if returned.kind != ExpressionKind.Class { return; }
+    let mixin .= checker.local_classes[returned.alternate];
+    if !mixin.anonymous || mixin.initializer < 0 { return; }
+    let heritage .= expressions[ungroup(expressions, mixin.initializer)];
+    if heritage.kind != ExpressionKind.Leaf || heritage.type_start < heritage.type_end ||
+       !spells(source, heritage.token, source[parameter.name.start..parameter.name.end]) { return; }
+    let base_index = module_value_reference(checker, source, expressions, owner, expressions[call.right].left);
+    if base_index < 0 { return; }
+    let base .= checker.declarations[base_index];
+    if !base.class_declaration || base.anonymous || base.initializer >= 0 || base.generic_count != 0 { return; }
+    let base_members = checker.declarations[base_index + 1..base_index + 1 + base.class_member_count];
+    let mixin_members = local_class_members(checker, returned.alternate);
+    let first = owner + 1;
+    for index in first..first + derived.class_member_count {
+        let field .= checker.declarations[index];
+        if field.static_member || field.computed_key >= 0 || (field.accessor == 0 && !field.auto_accessor) { continue; }
+        let key = object_member_name(source, field.name);
+        let visibility, _ = member_modifiers(source, field.statement_start, field.name.start);
+        if visibility != 0 || key.len == 0 || key[0] == '#' { continue; }
+        var first_accessor = true;
+        for &earlier in checker.declarations[first..index] {
+            if !earlier.static_member && earlier.accessor != 0 && spells(source, earlier.name, key) {
+                first_accessor = false;
+                break;
+            }
+        }
+        if !first_accessor { continue; }
+        let one = own_mixin_accessor_mask(source, mixin_members, key);
+        let two = own_mixin_accessor_mask(source, base_members, key);
+        if one == 0 || two == 0 || one == two { continue; }
+        seek_diagnostic(checker, source, field.name.start);
+        let message = checker.diagnostics;
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS2611: '");
+        message.text.append(key);
+        message.text.append("' is defined as a property in class '");
+        append_token(source, factory.name, message.text);
+        message.text.append(".(Anonymous class) & ");
+        append_token(source, base.name, message.text);
+        message.text.append("', but is overridden here in '");
+        append_token(source, derived.name, message.text);
+        append_override_arguments(checker, source, derived.generic_start, derived.generic_end);
+        message.text.append("' as an accessor.\n");
+        checker.failed = true;
+    }
+}
+
 struct OverrideType {
     types: u8 = TYPE_UNKNOWN,
     name: const u8[:] = "",
