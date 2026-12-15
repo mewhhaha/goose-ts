@@ -35,6 +35,37 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_mixin_type_parameter": (
+        "function invalid<T extends abstract new (...args: any[]) => object>(base: T) {\n"
+        "    class Derived extends base {}\n"
+        "    return Derived;\n"
+        "}\n"
+        "function allowed<T extends abstract new (...args: any[]) => object>(base: T) {\n"
+        "    abstract class Derived extends base {}\n"
+        "    return Derived;\n"
+        "}\n"
+        "function concrete<T extends new (...args: any[]) => object>(base: T) {\n"
+        "    class Derived extends base {}\n"
+        "    return Derived;\n"
+        "}\n"
+        "function expr<T extends abstract new (...args: any[]) => object>(base: T) {\n"
+        "    return class extends base {};\n"
+        "}\n"
+        "function named<T extends abstract new (...args: any[]) => object>(base: T) {\n"
+        "    return class Named extends base {};\n"
+        "}\n"
+        "function shadowed<T extends abstract new (...args: any[]) => object>(base: T) {\n"
+        "    class Concrete {}\n"
+        "    {\n"
+        "        const base = Concrete;\n"
+        "        class Derived extends base {}\n"
+        "    }\n"
+        "}\n"
+        "function direct(base: abstract new (...args: any[]) => object) {\n"
+        "    class Derived extends base {}\n"
+        "    return Derived;\n"
+        "}\n"
+    ),
     "constructor_overload_visibility": (
         "export {};\n"
         "class PrivateImplementation {\n"

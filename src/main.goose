@@ -37130,6 +37130,33 @@ fn check_commonjs_class_name(checker: Checker&, source: const u8[:], path: const
     checker.failed = true;
 }
 
+// Only a directly referenced parameter of this function is handled here.
+fn has_abstract_mixin_parameter(checker: Checker&, source: const u8[:],
+                                function: const Declaration&, name: Token) -> bool {
+    if !function.function_declaration || function.generic_count == 0 ||
+       checker.arrow_scopes.len != 0 || checker.local_class_scopes.len != 0 ||
+       name.kind != TokenKind.Identifier { return false; }
+    let slot = find_parameter(checker, source, function, source[name.start..name.end]);
+    if slot < 0 { return false; }
+    let parameter .= checker.parameters[slot];
+    if parameter.binding >= 0 || parameter.type_start + 1 != parameter.type_end { return false; }
+    let annotation .= checker.type_members[parameter.type_start];
+    if annotation.kind != TypeSyntaxKind.Name || annotation.keyof ||
+       annotation.base_end != parameter.type_end { return false; }
+    let type_name = source[annotation.token.start..annotation.token.end];
+    var index = function.generic_start;
+    while index < function.generic_end {
+        let item .= checker.type_members[index];
+        if spells(source, item.token, type_name) {
+            if index + 1 >= item.base_end { return false; }
+            let signature = construct_signature_at(checker, source, index + 1);
+            return signature.marker >= 0 && signature.abstract && signature.returned.end == item.base_end;
+        }
+        index = item.end;
+    }
+    return false;
+}
+
 recursive fn check_local_class(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], expressions: const Expression[:],
                                owner: i64, index: i64, class_expression: bool = false,
@@ -37193,6 +37220,15 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
             }
         }
         if declaration.abstract_start < 0 {
+            if binding < 0 && owner >= 0 && expressions[target].kind == ExpressionKind.Leaf &&
+               has_abstract_mixin_parameter(checker, source, declarations[owner], expressions[target].token) {
+                let offset = if declaration.anonymous { declaration.keyword.start }
+                             else { declaration.name.start };
+                seek_diagnostic(checker, source, offset);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2797: A mixin class that extends from a type variable containing an abstract construct signature must also be declared 'abstract'.\n");
+                checker.failed = true;
+            }
             check_missing_abstract_members(checker, source, path, declaration, members, base, class_expression);
         }
     }
