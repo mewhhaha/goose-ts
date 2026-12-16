@@ -35,6 +35,17 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "construct_abstract_factory_parameter": (
+        "abstract class Base { abstract method(): number; }\n"
+        "class Concrete extends Base { method() { return 1; } }\n"
+        "function bad(Factory: typeof Base) { new Factory(); }\n"
+        "function good(Factory: typeof Concrete) { new Factory(); }\n"
+        "function anyFactory(Factory: any) { new Factory(); }\n"
+        "function explicit<T>(Factory: new () => T) { new Factory(); }\n"
+        "function shadow(Base: typeof Concrete, Factory: typeof Base) { new Factory(); }\n"
+        "declare function isCtor(x: unknown): x is typeof Concrete;\n"
+        "function narrowed(Factory: typeof Base) { if (isCtor(Factory)) new Factory(); }\n"
+    ),
     "construct_declared_class_instances": (
         "abstract class Abstract {}\n"
         "class Concrete {}\n"

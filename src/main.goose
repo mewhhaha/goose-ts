@@ -21302,7 +21302,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if !abstract_construct && owner >= 0 {
             let base, mixin = abstract_mixin_base(checker, source, owner, callee_index);
             abstract_construct = base >= 0 ||
-                annotated_abstract_constructor(checker, source, expressions, owner, callee_index) ||
+                annotated_abstract_constructor(checker, source, expressions, owner, callee_index, call.token.start) ||
                 abstract_array_map_constructor(checker, source, expressions, owner, callee_index);
         }
     }
@@ -23624,14 +23624,40 @@ recursive fn class_constructor_annotation(checker: Checker&, source: const u8[:]
 }
 
 fn annotated_abstract_constructor(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                                  owner: i64, index: i64) -> bool {
+                                  owner: i64, index: i64, call_offset: i64) -> bool {
     let target = ungroup(expressions, index);
     let value .= expressions[target];
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier ||
        local_reference(checker, target) >= 0 || checker.declarations[owner].namespace_owner >= 0 { return false; }
     let name = source[value.token.start..value.token.end];
-    if arrow_parameter(checker, source, expressions, owner, name) >= 0 ||
-       find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return false; }
+    if arrow_parameter(checker, source, expressions, owner, name) >= 0 { return false; }
+    let context .= checker.declarations[owner];
+    let parameter = find_parameter(checker, source, context, name);
+    if parameter >= 0 {
+        // At entry a required parameter has its declared type. Avoid
+        // applying that type after an assignment or narrowing branch.
+        if !context.function_declaration || context.class_member || context.body < 0 ||
+           checker.arrow_scopes.len > 0 { return false; }
+        let body .= checker.statements[context.body];
+        let first = if body.kind == StatementKind.Block { body.child } else { context.body };
+        if first < 0 || checker.statements[first].kind != StatementKind.Expression ||
+           checker.statements[first].expression < 0 { return false; }
+        let direct .= expressions[ungroup(expressions, checker.statements[first].expression)];
+        if direct.kind != ExpressionKind.Call || !direct.construct || direct.token.start != call_offset ||
+           ungroup(expressions, direct.left) != target { return false; }
+        let formal .= checker.parameters[parameter];
+        if formal.optional || formal.rest || formal.binding >= 0 || formal.default_value >= 0 ||
+           formal.type_start + 1 != formal.type_end { return false; }
+        let query .= checker.type_members[formal.type_start];
+        if query.kind != TypeSyntaxKind.Query || query.end != formal.type_end ||
+           query.base_end != formal.type_end { return false; }
+        let saved_owner = checker.type_owner;
+        checker.type_owner = owner;
+        let kind = class_constructor_annotation(checker, source,
+            Span { start: formal.type_start, end: formal.type_end }, 12);
+        checker.type_owner = saved_owner;
+        return kind > 0;
+    }
     let symbol = get(checker.symbols, name);
     if symbol == null { return false; }
     let declaration .= checker.declarations[symbol];
@@ -23645,7 +23671,6 @@ fn annotated_abstract_constructor(checker: Checker&, source: const u8[:], expres
     // type constructible. Only handle direct module-level new statements here;
     // a conditional or nested call can depend on narrowing not captured here.
     if checker.has_annotated_predicates || checker.has_assertion_signatures || checker.has_imported_predicates { return false; }
-    let context .= checker.declarations[owner];
     if !context.executable_statement || context.body < 0 { return false; }
     let statement .= checker.statements[context.body];
     if statement.kind != StatementKind.Expression || statement.expression < 0 { return false; }
