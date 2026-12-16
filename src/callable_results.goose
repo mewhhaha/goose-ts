@@ -1676,6 +1676,42 @@ fn assigned_abstract_constructor(checker: Checker&, source: const u8[:], owner: 
     } else { -1 };
 }
 
+// A type query can name an ambient value with a constructor interface,
+// rather than naming the class value itself.
+fn queried_constructor_interface(checker: Checker&, source: const u8[:], owner: i64,
+                                 annotation: Span) -> i64 {
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.end != span.start + 1 { return -1; }
+    let query .= checker.type_members[span.start];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.intersection || query.base_end != span.end { return -1; }
+    let name = source[query.token.start..query.token.end];
+    if visible_local(checker, name) >= 0 || checker.declarations[owner].namespace_owner >= 0 ||
+       arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 ||
+       find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return -1; }
+    let binding = get(checker.symbols, name);
+    if binding == null { return -1; }
+    let value .= checker.declarations[binding];
+    if !value.ambient || value.namespace_owner >= 0 || value.type_end != value.type_start + 1 ||
+       !(spells(source, value.keyword, "var") || spells(source, value.keyword, "let") ||
+         spells(source, value.keyword, "const")) { return -1; }
+    let node .= checker.type_members[value.type_start];
+    if node.kind != TypeSyntaxKind.Name || node.keyof || node.base_end != value.type_end { return -1; }
+    let alias = type_view_declaration(checker, source,
+        TypeView { syntax: Span { start: value.type_start, end: value.type_end }, owner: binding });
+    if alias < 0 { return -1; }
+    let target .= checker.declarations[alias];
+    if !target.interface_type || target.generic_count != 0 || target.namespace_owner >= 0 { return -1; }
+    let shape = declaration_type_shape(checker.type_members, target);
+    let first = interface_heritage_end(checker.type_members, shape.start, shape.end);
+    var index = first;
+    while index < shape.end {
+        let signature = construct_signature_at(checker, source, index);
+        if signature.marker >= 0 && !signature.abstract { return alias; }
+        index = checker.type_members[index].end;
+    }
+    return -1;
+}
+
 fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 annotation: Span, value: i64, expected: CallableAnnotation, query: bool,
                                 abstract_target: bool, offset: i64, argument: bool) -> bool {
@@ -1693,7 +1729,18 @@ fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: co
     var abstract = abstract_target;
     if query {
         required = queried_class_origin(checker, source, checker.expressions, owner, annotation, false) - checker.declaration_base;
-        if required < 0 || required >= checker.declarations.len || required == local { return false; }
+        if required < 0 || required >= checker.declarations.len || required == local {
+            if !direct || checker.declarations[local].abstract_start < 0 { return false; }
+            let target_interface = queried_constructor_interface(checker, source, owner, annotation);
+            if target_interface < 0 { return false; }
+            var supplied = Diagnostics {};
+            supplied.text.append("typeof ");
+            append_token(source, checker.declarations[local].name, supplied.text);
+            let name = checker.declarations[target_interface].name;
+            report_assignment_difference(checker, source, path, offset, supplied.text, source[name.start..name.end], argument);
+            checker.diagnostics.text.append("  Cannot assign an abstract constructor type to a non-abstract constructor type.\n");
+            return true;
+        }
         if !direct && checker.declarations[required].abstract_start >= 0 { return false; }
         if check_static_assignment(checker, source, path, origin, required + checker.declaration_base, offset, argument) { return true; }
         let ctor, resolved = class_constructor_signature(checker, source, required);

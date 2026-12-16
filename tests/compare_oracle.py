@@ -35,6 +35,22 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_class_to_queried_constructor_interface": (
+        "interface Entry { value: number; }\n"
+        "interface Maker { new (): Entry; prototype: Entry; label: string; }\n"
+        "declare var factory: Maker;\n"
+        "abstract class AbstractEntry { value = 1; static label = 'a'; }\n"
+        "class ConcreteEntry { value = 1; static label = 'c'; }\n"
+        "abstract class ProtectedEntry { protected constructor() {} value = 1; static label = 'p'; }\n"
+        "let target: typeof factory;\n"
+        "target = AbstractEntry;\n"
+        "target = ConcreteEntry;\n"
+        "target = ProtectedEntry;\n"
+        "const fromAbstract: typeof factory = AbstractEntry;\n"
+        "let abstractTarget: typeof AbstractEntry;\n"
+        "abstractTarget = factory;\n"
+        "function shadow(factory: any, input: typeof factory) { input = AbstractEntry; }\n"
+    ),
     "abstract_generic_class_diagnostic": (
         "abstract class Base<A, B> { abstract first(): A; abstract second(): B; }\n"
         "class Missing<T extends string = string, U = number> extends Base<T,U> {}\n"
