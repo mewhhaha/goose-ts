@@ -1568,6 +1568,7 @@ struct LocalClassScope {
     class: i64 = -1,
     member: i64 = -1,
     depth: i64 = 0,
+    expression_name: Token = Token { kind: TokenKind.End, start: -1, end: -1, line_break: false },
 }
 
 root struct Checker {
@@ -26371,6 +26372,14 @@ fn check_own_this_property(checker: Checker&, source: const u8[:], path: const u
             continue;
         }
         if key == name {
+            let frame = checker.local_receiver;
+            if frame.expression_name.start >= 0 && !checker.checking_member_key && !static &&
+               member.abstract_start >= 0 && (!member.function_declaration || member.accessor != 0) &&
+               is_constructor(source, field) && checker.arrow_scopes.len == frame.depth + 1 &&
+               checker.arrow_scopes[frame.depth].expression == field.method_body {
+                report_abstract_instance_property(checker, source, path, token, name,
+                                                  source[frame.expression_name.start..frame.expression_name.end]);
+            }
             if !field.function_declaration && checker.class_key_scope == checker.arrow_scopes.len &&
                !scan_spells(source, member.name.end, "?") {
                 let later = member.name.start > token.start;
@@ -26497,12 +26506,18 @@ fn check_abstract_instance_property(checker: Checker&, source: const u8[:], path
     let site .= checker.declarations[owner];
     if !site.class_member || site.static_member ||
        !(is_constructor(source, site) || (!site.function_declaration && site.initializer >= 0)) { return; }
+    report_abstract_instance_property(checker, source, path, token, member.name,
+                                      class_display_name(checker, member.declaring_class));
+}
+
+fn report_abstract_instance_property(checker: Checker&, source: const u8[:], path: const u8[:],
+                                     token: Token, member_name: const u8[:], class_name: const u8[:]) {
     seek_diagnostic(checker, source, token.start);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
     checker.diagnostics.text.append("TS2715: Abstract property '");
-    checker.diagnostics.text.append(member.name);
+    checker.diagnostics.text.append(member_name);
     checker.diagnostics.text.append("' in class '");
-    checker.diagnostics.text.append(class_display_name(checker, member.declaring_class));
+    checker.diagnostics.text.append(class_name);
     checker.diagnostics.text.append("' cannot be accessed in the constructor.\n");
     checker.failed = true;
 }
@@ -31261,7 +31276,16 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     if expression.kind == ExpressionKind.Class {
         if report {
-            check_local_class(checker, source, path, declarations, expressions, owner, expression.alternate, true, context);
+            let binding .= declarations[owner];
+            let class .= checker.local_classes[expression.alternate];
+            var name = Token { kind: TokenKind.End, start: -1, end: -1, line_break: false };
+            if !class.anonymous {
+                name = class.name;
+            } else if binding.initializer >= 0 && ungroup(expressions, binding.initializer) == index &&
+                      binding.binding_pattern < 0 && module_variable_declaration(source, binding) {
+                name = binding.name;
+            }
+            check_local_class(checker, source, path, declarations, expressions, owner, expression.alternate, true, context, name);
         }
         return TYPE_UNKNOWN;
     }
@@ -37416,7 +37440,8 @@ fn has_abstract_mixin_parameter(checker: Checker&, source: const u8[:],
 recursive fn check_local_class(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], expressions: const Expression[:],
                                owner: i64, index: i64, class_expression: bool = false,
-                               context: Span = Span { start: 0, end: 0 }) {
+                               context: Span = Span { start: 0, end: 0 },
+                               expression_name: Token = Token { kind: TokenKind.End, start: -1, end: -1, line_break: false }) {
     let declaration .= checker.local_classes[index];
     let members = local_class_members(checker, index);
     check_commonjs_class_name(checker, source, path, declaration);
@@ -37503,7 +37528,9 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
             check_declaration_decorators(checker, source, path, declarations, expressions, owner, member, class_expression);
             if !member.function_declaration { checker.first_receiver_use = previous_use; }
         }
-        checker.local_receiver = LocalClassScope { class: index, member: index + 1 + offset, depth: checker.arrow_scopes.len };
+        checker.local_receiver = LocalClassScope {
+            class: index, member: index + 1 + offset, depth: checker.arrow_scopes.len, expression_name: expression_name,
+        };
         check_abstract_class_member(checker, source, path, declaration, member, members);
         if member.computed_key >= 0 {
             let previous = checker.checking_member_key;

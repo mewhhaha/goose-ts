@@ -105,6 +105,22 @@ CASES = {
         "}\n"
         "class DeferredChild extends Defer {}\n"
     ),
+    "abstract_property_access_in_class_expression_constructor": (
+        "let Foo = class {\n"
+        "    constructor() { this.bar++; this['bar']; const later = () => this.bar; (() => this.bar)(); }\n"
+        "    abstract bar;\n"
+        "    read() { return this.bar; }\n"
+        "};\n"
+        "let Alias = (class Inner {\n"
+        "    constructor() { this.value; this.read(); }\n"
+        "    abstract value: number;\n"
+        "    abstract read(): number;\n"
+        "});\n"
+        "let Concrete = class {\n"
+        "    value = 0;\n"
+        "    constructor() { this.value++; }\n"
+        "};\n"
+    ),
     "abstract_properties_in_annotated_and_prototype_bindings": (
         "interface Plain { prop: string; toString: () => string }\n"
         "abstract class A {\n"
