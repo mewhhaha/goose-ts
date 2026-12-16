@@ -35,6 +35,14 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "missing_import_equals_preserves_declaration": (
+        "export default abstract class PublicBase {}\n"
+        "default abstract class HiddenBase {}\n"
+        "import abstract class FollowingClass {}\n"
+        "import LostFunction function followingFunction() {}\n"
+        "import LostConst const followingValue = 2;\n"
+        "import LostQualifier Named.Other;\n"
+    ),
     "abstract_class_to_queried_constructor_interface": (
         "interface Entry { value: number; }\n"
         "interface Maker { new (): Entry; prototype: Entry; label: string; }\n"

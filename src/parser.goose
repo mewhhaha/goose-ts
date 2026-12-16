@@ -7869,6 +7869,16 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
                 declaration.qualified_import = true;
                 declaration.name = binding;
                 declaration.type_start = parser.type_members.len;
+                // With a missing '=', a following declaration is not the
+                // imported qualified name. Leave it for the statement parser.
+                if missing_equals && (spells(source, equals, "class") ||
+                   spells(source, equals, "function") || spells(source, equals, "const")) {
+                    let identifier = scan(source, equals.end);
+                    if identifier.kind == TokenKind.Identifier && !identifier.line_break {
+                        declaration.type_end = declaration.type_start;
+                        return declaration, true;
+                    }
+                }
                 if !parse_qualified_reference(parser, source) { return declaration, false; }
                 declaration.type_end = parser.type_members.len;
             }
