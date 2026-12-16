@@ -37512,9 +37512,11 @@ fn check_abstract_class_member(checker: Checker&, source: const u8[:], path: con
                                             if constructor { "constructor" } else { incompatible }, member.function_declaration);
             checker.failed = true;
         }
-        if !constructor && (member.body >= 0 || member.initializer >= 0) {
+        if !constructor && (member.body >= 0 || member.initializer >= 0) &&
+           (member.accessor == 0 || (incompatible.len == 0 && parent.abstract_start >= 0)) {
             seek_diagnostic(checker, source, member.name.start);
-            report_abstract_member_body(checker.diagnostics, path, checker.position, name, member.function_declaration);
+            report_abstract_member_body(checker.diagnostics, path, checker.position, name,
+                                        member.function_declaration, member.accessor != 0);
             checker.failed = true;
         }
     }

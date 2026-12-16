@@ -35,6 +35,24 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_accessor_implementation": (
+        "abstract class Sample {\n"
+        "  abstract get legal(): number;\n"
+        "  abstract set allowed(value: number);\n"
+        "  abstract get invalid(): number { return 1; }\n"
+        "  abstract set invalidSet(value: number) {}\n"
+        "  abstract get ['computed'](): number { return 1; }\n"
+        "  abstract method(): number { return 1; }\n"
+        "  abstract value = 2;\n"
+        "  private abstract get privateAccessor(): number { return 1; }\n"
+        "  static abstract set staticAccessor(value: number) {}\n"
+        "}\n"
+        "class Concrete {\n"
+        "  abstract get invalid(): number { return 1; }\n"
+        "  get legal(): number { return 2; }\n"
+        "}\n"
+        "const Expression = class { abstract get value(): number { return 1; } };\n"
+    ),
     "abstract_constructor_explicit_variable_type": (
         "class Concrete {}\n"
         "abstract class Abstract extends Concrete {}\n"

@@ -2104,8 +2104,12 @@ fn report_abstract_member_modifier(message: Diagnostics&, path: const u8[:], pos
 }
 
 fn report_abstract_member_body(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                              name: const u8[:], method: bool) {
+                              name: const u8[:], method: bool, accessor: bool) {
     append_diagnostic_position(message, path, position);
+    if accessor {
+        message.text.append("TS1318: An abstract accessor cannot have an implementation.\n");
+        return;
+    }
     message.text.append(if method { "TS1245: Method '" } else { "TS1267: Property '" });
     message.text.append(name);
     message.text.append(if method { "' cannot have an implementation because it is marked abstract.\n" }
