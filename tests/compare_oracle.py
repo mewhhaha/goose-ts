@@ -35,6 +35,32 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "merged_interface_conflicts_with_abstract_base": (
+        "abstract class Base { abstract p: number; abstract q: string; abstract r: number }\n"
+        "interface Bad { p: string; q: number }\n"
+        "class Both extends Base { r = 1 }\n"
+        "interface Both extends Bad {}\n"
+        "class Missing extends Base {}\n"
+        "interface Missing extends Bad {}\n"
+        "class Own extends Base { r = 1; p = 1 }\n"
+        "interface Own extends Bad {}\n"
+        "abstract class Middle extends Base {}\n"
+        "class Indirect extends Middle { r = 2 }\n"
+        "interface Indirect extends Bad {}\n"
+        "abstract class Single { abstract p: number }\n"
+        "interface OptionalProp { p?: number }\n"
+        "class OptionalMerge extends Single {}\n"
+        "interface OptionalMerge extends OptionalProp {}\n"
+        "interface ReadOnlyProp { readonly p: number }\n"
+        "class ReadOnlyMerge extends Single {}\n"
+        "interface ReadOnlyMerge extends ReadOnlyProp {}\n"
+        "abstract class Protected { protected abstract p: number }\n"
+        "interface PublicProp { p: number }\n"
+        "class VisibilityMerge extends Protected {}\n"
+        "interface VisibilityMerge extends PublicProp {}\n"
+        "class Unrelated extends Base { r = 2 }\n"
+        "namespace Shadow { export interface Unrelated extends Bad {} }\n"
+    ),
     "merged_interface_satisfies_abstract_property": (
         "abstract class Base { abstract p: number; abstract q: number }\n"
         "interface Props { p: number }\n"

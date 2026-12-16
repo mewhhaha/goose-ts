@@ -59951,23 +59951,62 @@ fn collect_class_members(checker: Checker&, origin: i64, retain_previous: bool =
     }
 }
 
-fn merged_abstract_property(checker: Checker&, merged: Span, field: const Declaration&,
-                            source: const u8[:], syntax: const TypeSyntax[:], name: const u8[:]) -> bool {
-    if merged.start == merged.end || field.function_declaration || field.accessor != 0 ||
+struct MergedAbstractInterface {
+    properties: Span = Span { start: 0, end: 0 },
+    declaration: i64 = -1,
+    class_base: const u8[:] = "",
+    interface_base: const u8[:] = "",
+}
+
+fn single_merged_abstract_interface(checker: Checker&, source: const u8[:], child: const Declaration&,
+                                    direct_parent: const Declaration&, base_name: const u8[:],
+                                    origin: i64, properties: Span) -> MergedAbstractInterface {
+    var result = MergedAbstractInterface { properties: properties };
+    if properties.start == properties.end || direct_parent.anonymous || direct_parent.generic_count != 0 ||
+       child.generic_count != 0 || child.initializer < 0 { return result; }
+    let initializer .= checker.expressions[child.initializer];
+    if initializer.kind != ExpressionKind.Leaf || initializer.token.kind != TokenKind.Identifier ||
+       !spells(source, initializer.token, base_name) { return result; }
+    let declarations = checker.declarations;
+    let child_name = source[child.name.start..child.name.end];
+    let bound = get(checker.aliases, child_name);
+    if bound == null || checker.declaration_base + bound != origin { return result; }
+    var owner = -1;
+    for &part, index in declarations {
+        if part.interface_type && part.namespace_owner < 0 && !part.global_augmentation && spells(source, part.name, child_name) {
+            if owner >= 0 { return result; }
+            owner = index;
+        }
+    }
+    if owner < 0 { return result; }
+    let part .= declarations[owner];
+    if part.generic_count != 0 || part.exported != child.exported || part.type_start + 1 != part.type_end { return result; }
+    let reference .= checker.type_members[part.type_start];
+    if reference.kind != TypeSyntaxKind.Name || reference.keyof { return result; }
+    let target = local_record_declaration(checker, source, Span { start: part.type_start, end: part.type_end }, owner);
+    if target < 0 || !declarations[target].interface_type || declarations[target].generic_count != 0 { return result; }
+    result.declaration = owner;
+    result.class_base = base_name;
+    result.interface_base = source[reference.token.start..reference.token.end];
+    return result;
+}
+
+fn merged_abstract_property(checker: Checker&, merge: const MergedAbstractInterface&, path: const u8[:],
+                            field: const Declaration&, source: const u8[:], syntax: const TypeSyntax[:],
+                            name: const u8[:]) -> bool {
+    if merge.properties.start == merge.properties.end || field.function_declaration || field.accessor != 0 ||
        field.type_end != field.type_start + 1 || scan_spells(source, field.name.end, "?") { return false; }
     let visibility, readonly = member_modifiers(source, field.statement_start, field.name.start);
-    if visibility != 0 || readonly { return false; }
+    if visibility == 1 { return false; }
     let annotation .= syntax[field.type_start];
     if annotation.kind != TypeSyntaxKind.Name || annotation.keyof { return false; }
     let expected = primitive_type(source, annotation.token);
     if expected != TYPE_NUMBER && expected != TYPE_STRING && expected != TYPE_BOOLEAN { return false; }
-    let index = named_binding_property(checker.published_binding_properties, checker.published_sources, merged, name);
+    let index = named_binding_property(checker.published_binding_properties, checker.published_sources, merge.properties, name);
     if index < 0 { return false; }
     let field_type .= checker.published_binding_properties[index];
-    if field_type.optional || field_type.readonly_property || field_type.parameter.types != expected ||
-       field_type.literals.start != field_type.literals.end { return false; }
-    // A published shape is a lookup hint, not proof of identity. With
-    // untracked modifiers or projected types, keep the existing diagnostic.
+    // The projected shape is only a lookup hint. Compare original syntax
+    // so a union, accessor or synthesized property is not accepted.
     let parsed = checker.parsed_files[checker.file_id];
     if field_type.name.start < parsed.source.start || field_type.name.end > parsed.source.end { return false; }
     let local = checker.published_sources[parsed.source.start..parsed.source.end];
@@ -59975,18 +60014,46 @@ fn merged_abstract_property(checker: Checker&, merged: Span, field: const Declar
     for &property in nodes {
         if property.kind != TypeSyntaxKind.ObjectProperty ||
            projected_member_span(parsed.source.start, property.token) != field_type.name { continue; }
-        if property.readonly_property || property.optional || property.object_accessor != 0 ||
-           property.end != property.base_end + 1 { return false; }
+        if property.object_accessor != 0 || property.end != property.base_end + 1 { return false; }
         let property_type .= nodes[property.base_end];
-        return property_type.kind == TypeSyntaxKind.Name && !property_type.keyof && primitive_type(local, property_type.token) == expected;
+        if property_type.kind != TypeSyntaxKind.Name || property_type.keyof { return false; }
+        let supplied = primitive_type(local, property_type.token);
+        if supplied != TYPE_NUMBER && supplied != TYPE_STRING && supplied != TYPE_BOOLEAN { return false; }
+        if supplied == expected && !property.optional && !property.readonly_property && visibility == 0 && !readonly {
+            return !field_type.optional && !field_type.readonly_property && field_type.parameter.types == expected &&
+                   field_type.literals.start == field_type.literals.end;
+        }
+        // Report a conflict before omitting the misleading missing-member
+        // error. The simple case has one interface clause and no own members.
+        if merge.declaration < 0 || !property.optional && property.readonly_property == readonly &&
+           supplied == expected && visibility == 0 { return false; }
+        let derived = checker.declarations[merge.declaration].name;
+        seek_diagnostic(checker, local, derived.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        let message = checker.diagnostics;
+        message.text.append("TS2320: Interface '");
+        append_token(local, derived, message.text);
+        message.text.append("' cannot simultaneously extend types '");
+        message.text.append(merge.class_base);
+        message.text.append("' and '");
+        message.text.append(merge.interface_base);
+        message.text.append("'.\n  Named property '");
+        message.text.append(name);
+        message.text.append("' of types '");
+        message.text.append(merge.class_base);
+        message.text.append("' and '");
+        message.text.append(merge.interface_base);
+        message.text.append("' are not identical.\n");
+        checker.failed = true;
+        return true;
     }
     return false;
 }
 
-fn collect_abstract_requirements(checker: Checker&, source: const u8[:], members: const Declaration[:],
-                                 parameters: const Parameter[:], syntax: const TypeSyntax[:],
+fn collect_abstract_requirements(checker: Checker&, source: const u8[:], path: const u8[:],
+                                 members: const Declaration[:], parameters: const Parameter[:], syntax: const TypeSyntax[:],
                                  seen: HashTable<const u8[:], bool>&, missing: ClassPropertyName[>..<]&,
-                                 merged: Span, inherited: bool = true) {
+                                 merge: const MergedAbstractInterface&, inherited: bool = true) {
     for &member in members {
         if member.static_member || member.computed_key >= 0 { continue; }
         let name = object_member_name(source, member.name);
@@ -59997,7 +60064,7 @@ fn collect_abstract_requirements(checker: Checker&, source: const u8[:], members
                 }
             }
         } else if insert(seen, name, true) && inherited && member.abstract_start >= 0 &&
-                  !merged_abstract_property(checker, merged, member, source, syntax, name) {
+                  !merged_abstract_property(checker, merge, path, member, source, syntax, name) {
             missing.push(ClassPropertyName { name: name });
         }
     }
@@ -60063,8 +60130,9 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
         let own = get(checker.class_heritage, origin);
         if own != null { merged = own.interface_properties; }
     }
-    collect_abstract_requirements(checker, source, members, checker.parameters, checker.type_members,
-                                  seen, missing, empty, false);
+    let no_merge = MergedAbstractInterface {};
+    collect_abstract_requirements(checker, source, path, members, checker.parameters, checker.type_members,
+                                  seen, missing, no_merge, false);
     if mixin >= 0 {
         let added .= checker.declarations[mixin];
         var index = added.type_start;
@@ -60082,6 +60150,7 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
     let direct_parent .= checker.all_declarations[base];
     let base_name = if direct_parent.anonymous { "default" }
                     else { checker.published_sources[base_span.start + direct_parent.name.start..base_span.start + direct_parent.name.end] };
+    let merge = single_merged_abstract_interface(checker, source, declaration, direct_parent, base_name, origin, merged);
     var direct_count = 0;
     ancestor = base;
     remaining = checker.all_declarations.len;
@@ -60091,11 +60160,11 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
         let parsed = checker.parsed_files[heritage.file];
         let parent_source = checker.published_sources[parsed.source.start..parsed.source.end];
         let parent .= checker.all_declarations[ancestor];
-        collect_abstract_requirements(checker, parent_source,
+        collect_abstract_requirements(checker, parent_source, path,
                                       checker.all_declarations[ancestor + 1..ancestor + 1 + parent.class_member_count],
                                       checker.all_parameters[parsed.parameters.start..parsed.parameters.end],
                                       checker.all_type_members[parsed.members.start..parsed.members.end],
-                                      seen, missing, merged);
+                                      seen, missing, merge);
         if ancestor == base { direct_count = missing.len; }
         ancestor = heritage.base;
         remaining -= 1;
