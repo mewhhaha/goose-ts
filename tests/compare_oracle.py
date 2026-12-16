@@ -35,6 +35,29 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_constructor_annotation_unions": (
+        "class ConcreteA { a = 0 }\n"
+        "class ConcreteB { b = 0 }\n"
+        "abstract class AbstractA { x = 0 }\n"
+        "abstract class AbstractB { y = 0 }\n"
+        "type Concrete = typeof ConcreteA | typeof ConcreteB;\n"
+        "type Abstract = typeof AbstractA | typeof AbstractB;\n"
+        "type Mixed = Concrete | Abstract;\n"
+        "declare const a: Mixed;\n"
+        "declare const b: Abstract;\n"
+        "declare const c: Concrete;\n"
+        "new a();\n"
+        "new b();\n"
+        "new c();\n"
+        "function local(a: typeof ConcreteA) { return new a(); }\n"
+        "[ConcreteA, AbstractA, AbstractB].map(cls => new cls());\n"
+        "[AbstractA, ConcreteA].map(cls => new cls());\n"
+        "[AbstractA, AbstractB].map(cls => new cls());\n"
+        "[ConcreteA, ConcreteB].map(cls => new cls());\n"
+        "[ConcreteA, AbstractA].map((cls: abstract new () => object) => cls);\n"
+        "const custom = { map(fn: (c: typeof ConcreteA) => ConcreteA) { return fn(ConcreteA) } };\n"
+        "custom.map(cls => new cls());\n"
+    ),
     "abstract_mixin_factory_result": (
         "interface Extra { x(): void }\n"
         "function make<T extends abstract new (...args: any[]) => object>(base: T): T & (abstract new (...args: any[]) => Extra) {\n"

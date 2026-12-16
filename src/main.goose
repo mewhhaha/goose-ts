@@ -979,6 +979,7 @@ struct ArrayCallbackContext {
     merged_array: MergedSpreadArray = MergedSpreadArray {},
     literal_source: i32 = -1,
     spread_literal_rows: bool = false,
+    abstract_constructor_map: bool = false,
     nested_literal_rows: bool = false,
     declared_element: i32 = -1,
 }
@@ -20373,6 +20374,10 @@ recursive fn set_array_method_context(checker: Checker&, source: const u8[:], pa
         array_context.compare_elements = compare_elements;
         array_context.element = element;
         array_context.literal_source = callee.left as i32;
+        if checker.has_abstract_classes && call.alternate == 1 && spells(source, callee.token, "map") &&
+           expressions[receiver].kind == ExpressionKind.Array {
+            array_context.abstract_constructor_map = literal_array_has_abstract_constructor(checker, source, expressions, owner, receiver);
+        }
         if checker.has_observer_context {
             let observed = observer_value(checker, source, owner, receiver);
             if observed.entries { array_context.observer_element = observed.kind; }
@@ -21296,7 +21301,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         abstract_construct = abstract_class_reference(checker, source, expressions, owner, callee_index);
         if !abstract_construct && owner >= 0 {
             let base, mixin = abstract_mixin_base(checker, source, owner, callee_index);
-            abstract_construct = base >= 0;
+            abstract_construct = base >= 0 ||
+                annotated_abstract_constructor(checker, source, expressions, owner, callee_index) ||
+                abstract_array_map_constructor(checker, source, expressions, owner, callee_index);
         }
     }
     if abstract_construct {
@@ -23519,6 +23526,86 @@ fn class_value_origin(checker: Checker&, source: const u8[:], expressions: const
        arrow_parameter(checker, source, expressions, owner, name) >= 0 ||
        find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return -1; }
     return origin;
+}
+
+fn literal_array_has_abstract_constructor(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                          owner: i64, receiver: i64) -> bool {
+    var entry = expressions[receiver].left;
+    var abstract_member = false;
+    while entry >= 0 {
+        let item .= expressions[entry];
+        if item.left < 0 || spells(source, item.token, "...") { return false; }
+        let target = ungroup(expressions, item.left);
+        if expressions[target].kind != ExpressionKind.Leaf { return false; }
+        let origin = class_value_origin(checker, source, expressions, owner, target);
+        if origin < 0 { return false; }
+        abstract_member = abstract_member || checker.all_declarations[origin].abstract_start >= 0;
+        entry = item.right;
+    }
+    return abstract_member;
+}
+
+fn abstract_array_map_constructor(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                  owner: i64, index: i64) -> bool {
+    if checker.arrow_scopes.len == 0 { return false; }
+    let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
+    if scope.owner != owner || !scope.array_context.abstract_constructor_map || scope.first_parameter < 0 { return false; }
+    let parameter .= expressions[scope.first_parameter];
+    let arrow .= expressions[scope.expression];
+    if arrow.left < 0 || parameter.binding >= 0 || parameter.rest ||
+       parameter.left != parameter.alternate { return false; }
+    let direct .= expressions[ungroup(expressions, arrow.left)];
+    let target .= expressions[index];
+    return direct.kind == ExpressionKind.Call && direct.construct && ungroup(expressions, direct.left) == index &&
+           target.kind == ExpressionKind.Leaf && target.token.kind == TokenKind.Identifier &&
+           spells(source, target.token, source[parameter.token.start..parameter.token.end]);
+}
+
+// Only classify a union if every constituent names a known class value.
+recursive fn class_constructor_annotation(checker: Checker&, source: const u8[:], annotation: Span,
+                                          remaining: i64) -> i64 {
+    if remaining <= 0 || annotation.start >= annotation.end { return -1; }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start >= span.end { return -1; }
+    var cursor = span.start;
+    var abstract_member = false;
+    while cursor < span.end {
+        let part .= checker.type_members[cursor];
+        if part.intersection || part.keyof || part.end <= cursor || part.end > span.end { return -1; }
+        if part.kind == TypeSyntaxKind.Query && part.base_end == cursor + 1 && part.end == part.base_end {
+            let name = source[part.token.start..part.token.end];
+            let entry = get(checker.symbols, name);
+            if entry == null || lexical_value_in_type(checker, source, part.token, name) { return -1; }
+            let declaration .= checker.declarations[entry];
+            if !declaration.class_declaration || declaration.namespace_owner >= 0 { return -1; }
+            abstract_member = abstract_member || declaration.abstract_start >= 0;
+        } else {
+            if cursor == span.start && part.end == span.end { return -1; }
+            let kind = class_constructor_annotation(checker, source, Span { start: cursor, end: part.end }, remaining - 1);
+            if kind < 0 { return -1; }
+            abstract_member = abstract_member || kind > 0;
+        }
+        cursor = part.end;
+    }
+    return if abstract_member { 1 } else { 0 };
+}
+
+fn annotated_abstract_constructor(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                  owner: i64, index: i64) -> bool {
+    let target = ungroup(expressions, index);
+    let value .= expressions[target];
+    if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier ||
+       local_reference(checker, target) >= 0 || checker.declarations[owner].namespace_owner >= 0 { return false; }
+    let name = source[value.token.start..value.token.end];
+    if arrow_parameter(checker, source, expressions, owner, name) >= 0 ||
+       find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return false; }
+    let symbol = get(checker.symbols, name);
+    if symbol == null { return false; }
+    let declaration .= checker.declarations[symbol];
+    if !declaration.ambient || !spells(source, declaration.keyword, "const") ||
+       declaration.namespace_owner >= 0 { return false; }
+    return class_constructor_annotation(checker, source,
+        Span { start: declaration.type_start, end: declaration.type_end }, 12) > 0;
 }
 
 fn abstract_class_reference(checker: Checker&, source: const u8[:], expressions: const Expression[:],
