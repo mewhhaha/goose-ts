@@ -381,6 +381,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
     }
     append_diagnostic_position(message, path, position);
     match issue.code {
+        1106 => { message.text.append("TS1106: The left-hand side of a 'for...of' statement may not be 'async'.\n"); },
         1005 => {
             if issue.first_name >= 0 { message.text.append("TS1005: 'symbol' expected.\n"); }
             else { message.text.append("TS1005: '{' expected.\n"); }

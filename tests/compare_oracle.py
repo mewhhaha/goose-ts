@@ -35,6 +35,16 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "bare_async_for_of_target": (
+        "var async: any, obj: { async: any } = { async: 0 };\n"
+        "for (async of [1]) {}\n"
+        "for (async in { key: 1 }) {}\n"
+        "for ((async) of [1]) {}\n"
+        "for (obj.async of [1]) {}\n"
+        "for (let async of [1]) {}\n"
+        "for (\\u0061sync of [1]) {}\n"
+        "async function run() { for await (async of [1]) {} }\n"
+    ),
     "merged_interface_conflicts_with_abstract_base": (
         "abstract class Base { abstract p: number; abstract q: string; abstract r: number }\n"
         "interface Bad { p: string; q: number }\n"

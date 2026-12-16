@@ -5577,6 +5577,12 @@ recursive fn parse_iteration_loop(parser: Parser&, source: const u8[:], token: T
         initializer = head;
     } else if clause.kind == StatementKind.Expression && clause.next < 0 {
         target = clause.expression;
+        let operand .= parser.expressions[target];
+        // Bare async is reserved here, but not in for-await, bindings, or grouped targets.
+        if kind == StatementKind.ForOf && iteration_await == IterationAwait.None &&
+           operand.kind == ExpressionKind.Leaf && spells(source, operand.token, "async") {
+            parser.grammar.push(GrammarIssue { start: operand.token.start, code: 1106 });
+        }
     } else { return -1; }
     advance(parser, source);
     let iterable = if kind == StatementKind.ForIn { parse_sequence(parser, source) }
