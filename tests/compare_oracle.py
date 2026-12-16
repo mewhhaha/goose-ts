@@ -35,6 +35,20 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_members_in_nonabstract_base": (
+        "class Malformed {\n"
+        "  abstract foo(): void;\n"
+        "  abstract value: number;\n"
+        "}\n"
+        "class Direct extends Malformed {}\n"
+        "class Transitive extends Direct {}\n"
+        "abstract class Intermediate extends Malformed {}\n"
+        "class Concrete extends Intermediate { foo() {} value = 0; }\n"
+        "class Override extends Malformed { foo() {} value = 0; }\n"
+        "class AlreadyImplemented extends Override {}\n"
+        "class WithBody { abstract ready(): boolean { return true; } }\n"
+        "class MustImplement extends WithBody {}\n"
+    ),
     "abstract_accessor_implementation": (
         "abstract class Sample {\n"
         "  abstract get legal(): number;\n"

@@ -43694,6 +43694,7 @@ struct ClassHeritage {
     base: i64,
     ends_chain: bool,
     unresolved_base: bool = false,
+    has_abstract_members: bool = false,
     yieldable_error: bool = false,
     interface_properties: Span = Span { start: 0, end: 0 },
 }
@@ -59619,6 +59620,15 @@ fn record_class_heritage(program: Program&, checker: Checker&, file_id: i64, sou
                          declarations: const Declaration[:], expressions: const Expression[:], index: i64) {
     let declaration = declarations[index];
     var heritage = ClassHeritage { file: file_id, base: -1, ends_chain: declaration.initializer < 0 };
+    if declaration.abstract_start < 0 {
+        for &member in declarations[index + 1..index + 1 + declaration.class_member_count] {
+            if member.abstract_start < 0 || member.static_member || member.computed_key >= 0 { continue; }
+            if member.function_declaration && member.accessor == 0 &&
+               object_member_name(source, member.name) == "constructor" { continue; }
+            heritage.has_abstract_members = true;
+            break;
+        }
+    }
     if declaration.initializer >= 0 {
         let target = expressions[ungroup(expressions, declaration.initializer)];
         if target.kind == ExpressionKind.Leaf && target.token.kind == TokenKind.Identifier {
@@ -59821,6 +59831,7 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
     var remaining = checker.all_declarations.len;
     while ancestor >= 0 && remaining > 0 && checker.all_declarations[ancestor].abstract_start < 0 {
         let heritage = get(checker.class_heritage, ancestor);
+        if heritage != null && heritage.has_abstract_members { break; }
         ancestor = if heritage == null { -1 } else { heritage.base };
         remaining -= 1;
     }
