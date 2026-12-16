@@ -23602,10 +23602,27 @@ fn annotated_abstract_constructor(checker: Checker&, source: const u8[:], expres
     let symbol = get(checker.symbols, name);
     if symbol == null { return false; }
     let declaration .= checker.declarations[symbol];
-    if !declaration.ambient || !spells(source, declaration.keyword, "const") ||
-       declaration.namespace_owner >= 0 { return false; }
-    return class_constructor_annotation(checker, source,
-        Span { start: declaration.type_start, end: declaration.type_end }, 12) > 0;
+    if declaration.namespace_owner >= 0 || declaration.type_start >= declaration.type_end { return false; }
+    let annotation = Span { start: declaration.type_start, end: declaration.type_end };
+    let constant = spells(source, declaration.keyword, "const");
+    if declaration.ambient && constant { return class_constructor_annotation(checker, source, annotation, 12) > 0; }
+    if !constant && !spells(source, declaration.keyword, "let") &&
+       !spells(source, declaration.keyword, "var") { return false; }
+    // A concrete initializer does not make an explicitly abstract constructor
+    // type constructible. Only handle direct module-level new statements here;
+    // a conditional or nested call can depend on narrowing not captured here.
+    if checker.has_annotated_predicates || checker.has_assertion_signatures || checker.has_imported_predicates { return false; }
+    let context .= checker.declarations[owner];
+    if !context.executable_statement || context.body < 0 { return false; }
+    let statement .= checker.statements[context.body];
+    if statement.kind != StatementKind.Expression || statement.expression < 0 { return false; }
+    let direct .= expressions[ungroup(expressions, statement.expression)];
+    if direct.kind != ExpressionKind.Call || !direct.construct || ungroup(expressions, direct.left) != target { return false; }
+    let syntax .= checker.type_members[annotation.start];
+    if syntax.kind != TypeSyntaxKind.Query || syntax.end != annotation.end || syntax.base_end != annotation.end { return false; }
+    let refined = predicate_flow_annotation(checker, source, checker.declarations[owner], expressions, target);
+    if refined.start < refined.end { return false; }
+    return class_constructor_annotation(checker, source, annotation, 12) > 0;
 }
 
 fn abstract_class_reference(checker: Checker&, source: const u8[:], expressions: const Expression[:],

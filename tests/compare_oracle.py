@@ -35,6 +35,33 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_constructor_explicit_variable_type": (
+        "class Concrete {}\n"
+        "abstract class Abstract extends Concrete {}\n"
+        "class Derived extends Abstract {}\n"
+        "var typed: typeof Abstract = Concrete;\n"
+        "let changing: typeof Abstract = Derived;\n"
+        "const fixed: typeof Abstract = Concrete;\n"
+        "declare let ambient: typeof Abstract;\n"
+        "const plain: typeof Concrete = Abstract;\n"
+        "new typed; new changing(); new fixed(); new ambient(); new plain();\n"
+        "typed = Derived; new typed();\n"
+        "function local(typed: typeof Concrete) { return new typed(); }\n"
+        "function shadow() { const typed = Concrete; return new typed(); }\n"
+    ),
+    "abstract_constructor_predicate_controls": (
+        "class Concrete {}\n"
+        "abstract class Abstract {}\n"
+        "declare function concrete(x: typeof Abstract): x is typeof Concrete;\n"
+        "declare function assertConcrete(x: typeof Abstract): asserts x is typeof Concrete;\n"
+        "var typed: typeof Abstract = Concrete;\n"
+        "if (concrete(typed)) { new typed(); }\n"
+        "if (!concrete(typed)) throw Error();\n"
+        "new typed();\n"
+        "var asserted: typeof Abstract = Concrete;\n"
+        "assertConcrete(asserted);\n"
+        "new asserted();\n"
+    ),
     "abstract_constructor_annotation_unions": (
         "class ConcreteA { a = 0 }\n"
         "class ConcreteB { b = 0 }\n"
