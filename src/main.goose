@@ -59952,7 +59952,7 @@ fn collect_class_members(checker: Checker&, origin: i64, retain_previous: bool =
 }
 
 fn collect_abstract_requirements(source: const u8[:], members: const Declaration[:], parameters: const Parameter[:],
-                                 seen: HashTable<const u8[:], bool>&, missing: ClassPropertyName[>..<]&) {
+                                 seen: HashTable<const u8[:], bool>&, missing: ClassPropertyName[>..<]&, inherited: bool = true) {
     for &member in members {
         if member.static_member || member.computed_key >= 0 { continue; }
         let name = object_member_name(source, member.name);
@@ -59962,7 +59962,7 @@ fn collect_abstract_requirements(source: const u8[:], members: const Declaration
                     insert(seen, source[parameter.name.start..parameter.name.end], true);
                 }
             }
-        } else if insert(seen, name, true) && member.abstract_start >= 0 {
+        } else if insert(seen, name, true) && inherited && member.abstract_start >= 0 {
             missing.push(ClassPropertyName { name: name });
         }
     }
@@ -60020,7 +60020,9 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
     if ancestor < 0 || remaining == 0 { return; }
     var seen = HashTable<const u8[:], bool> {};
     var missing: ClassPropertyName[>..<] = [];
-    collect_abstract_requirements(source, members, checker.parameters, seen, missing);
+    // Own abstract declarations already get their own modifier error.
+    // They still shadow the inherited member of the same name.
+    collect_abstract_requirements(source, members, checker.parameters, seen, missing, false);
     if mixin >= 0 {
         let added .= checker.declarations[mixin];
         var index = added.type_start;
@@ -60038,7 +60040,6 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
     let direct_parent .= checker.all_declarations[base];
     let base_name = if direct_parent.anonymous { "default" }
                     else { checker.published_sources[base_span.start + direct_parent.name.start..base_span.start + direct_parent.name.end] };
-    let own_count = missing.len;
     var direct_count = 0;
     ancestor = base;
     remaining = checker.all_declarations.len;
@@ -60050,7 +60051,7 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
         let parent .= checker.all_declarations[ancestor];
         collect_abstract_requirements(parent_source, checker.all_declarations[ancestor + 1..ancestor + 1 + parent.class_member_count],
                                       checker.all_parameters[parsed.parameters.start..parsed.parameters.end], seen, missing);
-        if ancestor == base { direct_count = missing.len - own_count; }
+        if ancestor == base { direct_count = missing.len; }
         ancestor = heritage.base;
         remaining -= 1;
     }
@@ -60063,7 +60064,7 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
     // The reference lists at most four names once six or more direct
     // requirements are missing. Transitive requirements can use a
     // different order, so keep them on the existing reporting path.
-    let abbreviated = own_count == 0 && direct_count == missing.len && missing.len > 5;
+    let abbreviated = direct_count == missing.len && missing.len > 5;
     let shown = if abbreviated { 4 } else { missing.len };
     for index in shown {
         if index > 0 { names.append(", "); }

@@ -35,6 +35,34 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "invalid_own_abstract_members_are_not_inherited": (
+        "abstract class Base {\n"
+        "  abstract prop: string;\n"
+        "  abstract second: number;\n"
+        "  abstract method(): string;\n"
+        "  abstract get label(): string;\n"
+        "}\n"
+        "class InvalidOwn extends Base {\n"
+        "  abstract extra: string;\n"
+        "  abstract unrelated(): number;\n"
+        "  abstract get accessory(): string;\n"
+        "}\n"
+        "class InvalidOverride extends Base {\n"
+        "  abstract prop: string;\n"
+        "  abstract method(): string;\n"
+        "  abstract get label(): string;\n"
+        "}\n"
+        "class Unrelated {\n"
+        "  abstract one: string;\n"
+        "  abstract method(): string;\n"
+        "  abstract get label(): string;\n"
+        "}\n"
+        "class Descendant extends InvalidOverride {}\n"
+        "abstract class Defer extends Base {\n"
+        "  abstract next: string;\n"
+        "}\n"
+        "class DeferredChild extends Defer {}\n"
+    ),
     "abstract_properties_in_annotated_and_prototype_bindings": (
         "interface Plain { prop: string; toString: () => string }\n"
         "abstract class A {\n"
