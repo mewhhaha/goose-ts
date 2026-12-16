@@ -4900,7 +4900,10 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     let decorators = if spells(source, token, "@") { parse_decorators(parser, source) } else { -1 };
     if decorators == -2 { return -1; }
     let start_token = parser.current;
-    let abstract_class = spells(source, start_token, "abstract") && scan_spells(source, start_token.end, "class");
+    let abstract_class = if spells(source, start_token, "abstract") {
+        let next = scan(source, start_token.end);
+        spells(source, next, "class") && (decorators >= 0 || !next.line_break)
+    } else { false };
     if abstract_class || spells(source, start_token, "class") {
         if abstract_class { advance(parser, source); }
         let keyword = advance(parser, source);
@@ -7352,8 +7355,11 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     let starts_statement = !parser.continuing_list;
     var decorators = leading;
     let first = parser.current;
-    let abstract_declaration = spells(source, first, "abstract") &&
-                               (scan_spells(source, first.end, "class") || scan_spells(source, first.end, "interface"));
+    let abstract_declaration = if spells(source, first, "abstract") {
+        let next = scan(source, first.end);
+        spells(source, next, "interface") ||
+        (spells(source, next, "class") && (decorators >= 0 || !next.line_break))
+    } else { false };
     let quoted_module = if spells(source, first, "module") {
         let next = scan(source, first.end);
         (next.kind == TokenKind.String || spells(source, next, "`")) && !next.line_break

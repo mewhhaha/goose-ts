@@ -35,6 +35,26 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_class_line_break": (
+        "abstract /* inline */ class SameLine {}\n"
+        "new SameLine();\n"
+        "abstract\n"
+        "class Ordinary {}\n"
+        "new Ordinary();\n"
+        "abstract /* newline\n"
+        "*/ class FromComment {}\n"
+        "new FromComment();\n"
+        "function local() {\n"
+        "    abstract\n"
+        "    class Local {}\n"
+        "    new Local();\n"
+        "}\n"
+        "function bound(abstract: number) {\n"
+        "    abstract\n"
+        "    class Bound {}\n"
+        "    return new Bound();\n"
+        "}\n"
+    ),
     "abstract_missing_direct_member_list": (
         "abstract class Base5 { abstract m1(): void; abstract m2(): void; abstract m3(): void; abstract m4(): void; abstract m5(): void; }\n"
         "class Child5 extends Base5 {}\n"
