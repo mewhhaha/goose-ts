@@ -1643,10 +1643,47 @@ fn check_static_assignment(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
+// A plain module binding can carry an abstract constructor type without
+// itself being a class value. Resolve the declared query at its source.
+fn assigned_abstract_constructor(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> i64 {
+    if checker.has_assertion_signatures || checker.has_imported_predicates { return -1; }
+    let context .= checker.declarations[owner];
+    if context.namespace_owner >= 0 || context.initializer != value || context.binding_leaf ||
+       context.class_declaration || context.function_declaration || checker.arrow_scopes.len > 0 { return -1; }
+    let index = ungroup(checker.expressions, value);
+    let expression .= checker.expressions[index];
+    if expression.kind != ExpressionKind.Leaf || expression.token.kind != TokenKind.Identifier ||
+       local_reference(checker, index) >= 0 { return -1; }
+    let name = source[expression.token.start..expression.token.end];
+    if find_parameter(checker, source, context, name) >= 0 ||
+       arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 { return -1; }
+    let binding = get(checker.symbols, name);
+    if binding == null { return -1; }
+    let input .= checker.declarations[binding];
+    if input.namespace_owner >= 0 || input.binding_leaf || input.name.start >= expression.token.start ||
+       input.type_start + 1 != input.type_end ||
+       !(spells(source, input.keyword, "const") || spells(source, input.keyword, "let") ||
+         spells(source, input.keyword, "var")) { return -1; }
+    let query .= checker.type_members[input.type_start];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.intersection ||
+       query.end != input.type_end || query.base_end != input.type_end { return -1; }
+    let queried = source[query.token.start..query.token.end];
+    let origin = get(checker.symbols, queried);
+    if origin == null || lexical_value_in_type(checker, source, query.token, queried) { return -1; }
+    let class .= checker.declarations[origin];
+    return if class.class_declaration && class.namespace_owner < 0 && class.abstract_start >= 0 {
+        checker.declaration_base + origin
+    } else { -1 };
+}
+
 fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 annotation: Span, value: i64, expected: CallableAnnotation, query: bool,
                                 abstract_target: bool, offset: i64, argument: bool) -> bool {
-    let origin = class_value_origin(checker, source, checker.expressions, owner, value);
+    var origin = class_value_origin(checker, source, checker.expressions, owner, value);
+    let direct = origin >= 0;
+    if !direct && query && !argument {
+        origin = assigned_abstract_constructor(checker, source, owner, value);
+    }
     let local = origin - checker.declaration_base;
     if local < 0 || local >= checker.declarations.len || !checker.declarations[local].class_declaration { return false; }
     let input, known = class_constructor_signature(checker, source, local);
@@ -1657,6 +1694,7 @@ fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: co
     if query {
         required = queried_class_origin(checker, source, checker.expressions, owner, annotation, false) - checker.declaration_base;
         if required < 0 || required >= checker.declarations.len || required == local { return false; }
+        if !direct && checker.declarations[required].abstract_start >= 0 { return false; }
         if check_static_assignment(checker, source, path, origin, required + checker.declaration_base, offset, argument) { return true; }
         let ctor, resolved = class_constructor_signature(checker, source, required);
         if !resolved { return false; }

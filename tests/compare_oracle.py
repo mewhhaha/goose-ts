@@ -35,6 +35,31 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "assign_abstract_constructor_bindings": (
+        "class Concrete {}\n"
+        "abstract class Abstract {}\n"
+        "declare const ambient: typeof Abstract;\n"
+        "let named: typeof Abstract = Abstract;\n"
+        "var repeated: typeof Abstract = Abstract;\n"
+        "const badAmbient: typeof Concrete = ambient;\n"
+        "const badNamed: typeof Concrete = named;\n"
+        "const badRepeated: typeof Concrete = repeated;\n"
+        "var repeated = Abstract;\n"
+        "const same: typeof Abstract = named;\n"
+        "const regular: typeof Concrete = Concrete;\n"
+        "const concrete: typeof Concrete = regular;\n"
+        "declare const untyped: any;\n"
+        "const good: typeof Concrete = untyped;\n"
+        "function local(named: typeof Concrete) { const ok: typeof Concrete = named; }\n"
+    ),
+    "assign_asserted_constructor_binding": (
+        "abstract class Wide {}\n"
+        "class Narrow extends Wide {}\n"
+        "declare let refined: typeof Wide;\n"
+        "declare function assertNarrow(x: unknown): asserts x is typeof Narrow;\n"
+        "assertNarrow(refined);\n"
+        "const ok: typeof Narrow = refined;\n"
+    ),
     "construct_abstract_factory_parameter": (
         "abstract class Base { abstract method(): number; }\n"
         "class Concrete extends Base { method() { return 1; } }\n"
