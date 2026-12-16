@@ -35,6 +35,22 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "merged_interface_satisfies_abstract_property": (
+        "abstract class Base { abstract p: number; abstract q: number }\n"
+        "interface Props { p: number }\n"
+        "interface InheritedProps extends Props {}\n"
+        "class Inherited extends Base { q = 1 }\n"
+        "interface Inherited extends InheritedProps {}\n"
+        "class Direct extends Base { q = 1 }\n"
+        "interface Direct { p: number }\n"
+        "class Missing extends Base {}\n"
+        "interface Missing extends Props {}\n"
+        "abstract class Intermediate extends Base { q = 2 }\n"
+        "interface Intermediate extends Props {}\n"
+        "class Descendant extends Intermediate {}\n"
+        "namespace Shadow { export interface NoMerge { p: number } }\n"
+        "class NoMerge extends Base { q = 1 }\n"
+    ),
     "invalid_own_abstract_members_are_not_inherited": (
         "abstract class Base {\n"
         "  abstract prop: string;\n"

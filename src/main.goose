@@ -59951,8 +59951,42 @@ fn collect_class_members(checker: Checker&, origin: i64, retain_previous: bool =
     }
 }
 
-fn collect_abstract_requirements(source: const u8[:], members: const Declaration[:], parameters: const Parameter[:],
-                                 seen: HashTable<const u8[:], bool>&, missing: ClassPropertyName[>..<]&, inherited: bool = true) {
+fn merged_abstract_property(checker: Checker&, merged: Span, field: const Declaration&,
+                            source: const u8[:], syntax: const TypeSyntax[:], name: const u8[:]) -> bool {
+    if merged.start == merged.end || field.function_declaration || field.accessor != 0 ||
+       field.type_end != field.type_start + 1 || scan_spells(source, field.name.end, "?") { return false; }
+    let visibility, readonly = member_modifiers(source, field.statement_start, field.name.start);
+    if visibility != 0 || readonly { return false; }
+    let annotation .= syntax[field.type_start];
+    if annotation.kind != TypeSyntaxKind.Name || annotation.keyof { return false; }
+    let expected = primitive_type(source, annotation.token);
+    if expected != TYPE_NUMBER && expected != TYPE_STRING && expected != TYPE_BOOLEAN { return false; }
+    let index = named_binding_property(checker.published_binding_properties, checker.published_sources, merged, name);
+    if index < 0 { return false; }
+    let field_type .= checker.published_binding_properties[index];
+    if field_type.optional || field_type.readonly_property || field_type.parameter.types != expected ||
+       field_type.literals.start != field_type.literals.end { return false; }
+    // A published shape is a lookup hint, not proof of identity. With
+    // untracked modifiers or projected types, keep the existing diagnostic.
+    let parsed = checker.parsed_files[checker.file_id];
+    if field_type.name.start < parsed.source.start || field_type.name.end > parsed.source.end { return false; }
+    let local = checker.published_sources[parsed.source.start..parsed.source.end];
+    let nodes = checker.type_members;
+    for &property in nodes {
+        if property.kind != TypeSyntaxKind.ObjectProperty ||
+           projected_member_span(parsed.source.start, property.token) != field_type.name { continue; }
+        if property.readonly_property || property.optional || property.object_accessor != 0 ||
+           property.end != property.base_end + 1 { return false; }
+        let property_type .= nodes[property.base_end];
+        return property_type.kind == TypeSyntaxKind.Name && !property_type.keyof && primitive_type(local, property_type.token) == expected;
+    }
+    return false;
+}
+
+fn collect_abstract_requirements(checker: Checker&, source: const u8[:], members: const Declaration[:],
+                                 parameters: const Parameter[:], syntax: const TypeSyntax[:],
+                                 seen: HashTable<const u8[:], bool>&, missing: ClassPropertyName[>..<]&,
+                                 merged: Span, inherited: bool = true) {
     for &member in members {
         if member.static_member || member.computed_key >= 0 { continue; }
         let name = object_member_name(source, member.name);
@@ -59962,7 +59996,8 @@ fn collect_abstract_requirements(source: const u8[:], members: const Declaration
                     insert(seen, source[parameter.name.start..parameter.name.end], true);
                 }
             }
-        } else if insert(seen, name, true) && inherited && member.abstract_start >= 0 {
+        } else if insert(seen, name, true) && inherited && member.abstract_start >= 0 &&
+                  !merged_abstract_property(checker, merged, member, source, syntax, name) {
             missing.push(ClassPropertyName { name: name });
         }
     }
@@ -60007,7 +60042,7 @@ fn append_abstract_base_arguments(checker: Checker&, source: const u8[:], declar
 
 fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: const u8[:],
                                   declaration: const Declaration&, members: const Declaration[:],
-                                  base: i64, class_expression: bool = false, mixin: i64 = -1) {
+                                  base: i64, class_expression: bool = false, mixin: i64 = -1, origin: i64 = -1) {
     if base < 0 || declaration.abstract_start >= 0 { return; }
     var ancestor = base;
     var remaining = checker.all_declarations.len;
@@ -60022,7 +60057,14 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
     var missing: ClassPropertyName[>..<] = [];
     // Own abstract declarations already get their own modifier error.
     // They still shadow the inherited member of the same name.
-    collect_abstract_requirements(source, members, checker.parameters, seen, missing, false);
+    let empty = Span { start: 0, end: 0 };
+    var merged = empty;
+    if origin >= 0 && declaration.namespace_owner < 0 && !declaration.anonymous && checker.has_class_interface_merges {
+        let own = get(checker.class_heritage, origin);
+        if own != null { merged = own.interface_properties; }
+    }
+    collect_abstract_requirements(checker, source, members, checker.parameters, checker.type_members,
+                                  seen, missing, empty, false);
     if mixin >= 0 {
         let added .= checker.declarations[mixin];
         var index = added.type_start;
@@ -60049,8 +60091,11 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
         let parsed = checker.parsed_files[heritage.file];
         let parent_source = checker.published_sources[parsed.source.start..parsed.source.end];
         let parent .= checker.all_declarations[ancestor];
-        collect_abstract_requirements(parent_source, checker.all_declarations[ancestor + 1..ancestor + 1 + parent.class_member_count],
-                                      checker.all_parameters[parsed.parameters.start..parsed.parameters.end], seen, missing);
+        collect_abstract_requirements(checker, parent_source,
+                                      checker.all_declarations[ancestor + 1..ancestor + 1 + parent.class_member_count],
+                                      checker.all_parameters[parsed.parameters.start..parsed.parameters.end],
+                                      checker.all_type_members[parsed.members.start..parsed.members.end],
+                                      seen, missing, merged);
         if ancestor == base { direct_count = missing.len; }
         ancestor = heritage.base;
         remaining -= 1;
@@ -62912,7 +62957,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
             check_constructor_overload_visibility(checker, source, input_path, members, declaration.ambient);
             check_abstract_overloads(checker, source, input_path, index);
-            check_missing_abstract_members(checker, source, input_path, declaration, members, class_base);
+            check_missing_abstract_members(checker, source, input_path, declaration, members, class_base,
+                                           false, -1, checker.declaration_base + index);
             if class_base < 0 && checker.has_abstract_classes && declaration.initializer >= 0 &&
                declaration.abstract_start < 0 && !declaration.anonymous {
                 let origin, mixin = abstract_mixin_base(checker, source, index, declaration.initializer);
