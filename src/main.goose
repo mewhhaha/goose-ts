@@ -36962,7 +36962,59 @@ fn overload_property_name(checker: Checker&, source: const u8[:], index: i64) ->
     return literal, literal.len > 0;
 }
 
-fn check_overload_implementation(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+fn same_instance_method(checker: Checker&, source: const u8[:], index: i64, name: const u8[:]) -> bool {
+    let member .= checker.declarations[index];
+    if !member.function_declaration || member.static_member || member.accessor != 0 { return false; }
+    let key, bound = overload_property_name(checker, source, index);
+    return bound && key == name;
+}
+
+fn check_abstract_overloads(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
+    let declarations = checker.declarations;
+    let parent .= declarations[owner];
+    if parent.abstract_start < 0 || parent.ambient { return; }
+    let start = owner + 1;
+    let end = start + parent.class_member_count;
+    var seen = HashTable<const u8[:], bool> {};
+    for index in start..end {
+        let member .= declarations[index];
+        if member.abstract_start < 0 || member.body >= 0 ||
+           !member.function_declaration || member.static_member || member.accessor != 0 { continue; }
+        let name, bound = overload_property_name(checker, source, index);
+        if !bound || name == "constructor" || !insert(seen, name, true) { continue; }
+        var first = -1;
+        var implementation = -1;
+        for entry in start..end {
+            if !same_instance_method(checker, source, entry, name) { continue; }
+            if first < 0 { first = entry; }
+            if declarations[entry].body >= 0 && declarations[entry].abstract_start < 0 { implementation = entry; }
+        }
+        let canonical = if implementation >= 0 { implementation } else { first };
+        if canonical < 0 { continue; }
+        let abstract = declarations[canonical].abstract_start >= 0;
+        var prev = -1;
+        for entry in first..end {
+            if !same_instance_method(checker, source, entry, name) { continue; }
+            let signature .= declarations[entry];
+            if (signature.abstract_start >= 0) != abstract {
+                seek_diagnostic(checker, source, signature.name.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2512: Overload signatures must all be abstract or non-abstract.\n");
+                checker.failed = true;
+            }
+            if prev >= 0 && entry != prev + 1 && declarations[prev].abstract_start >= 0 {
+                seek_diagnostic(checker, source, declarations[prev].name.start);
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS2516: All declarations of an abstract method must be consecutive.\n");
+                checker.failed = true;
+            }
+            prev = entry;
+        }
+    }
+}
+
+fn check_overload_implementation(checker: Checker&, source: const u8[:], path: const u8[:], index: i64,
+                                 current_class: i64) {
     let declarations = checker.declarations;
     let method .= declarations[index];
     let expected, bound = overload_property_name(checker, source, index);
@@ -36977,6 +37029,12 @@ fn check_overload_implementation(checker: Checker&, source: const u8[:], path: c
     }
     if index + 1 < declarations.len {
         let next .= declarations[index + 1];
+        if method.class_member && !method.static_member && current_class >= 0 &&
+           declarations[current_class].abstract_start >= 0 && !declarations[current_class].ambient &&
+           index + 1 <= current_class + declarations[current_class].class_member_count &&
+           next.abstract_start >= 0 && next.body < 0 && same_instance_method(checker, source, index + 1, expected) {
+            return;
+        }
         if next.function_declaration && next.class_member == method.class_member && next.namespace_owner == method.namespace_owner &&
            next.accessor == 0 && !decorated_constructor(source, next) && (!next.ambient || next.overload_signature) {
             let actual, named = overload_property_name(checker, source, index + 1);
@@ -62512,7 +62570,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
         }
         if declaration.overload_signature {
-            check_overload_implementation(checker, source, input_path, index);
+            check_overload_implementation(checker, source, input_path, index, current_class);
         } else if declaration.function_declaration && !declaration.ambient && checker.values[index].first_overload >= 0 {
             for entry in checker.values[index].first_overload..index {
                 let signature .= declarations[entry];
@@ -62713,6 +62771,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
             check_constructor_overload_visibility(checker, source, input_path, members, declaration.ambient);
+            check_abstract_overloads(checker, source, input_path, index);
             check_missing_abstract_members(checker, source, input_path, declaration, members, class_base);
             if class_base < 0 && checker.has_abstract_classes && declaration.initializer >= 0 &&
                declaration.abstract_start < 0 && !declaration.anonymous {

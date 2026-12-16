@@ -35,6 +35,28 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_method_overload_groups": (
+        "abstract class Methods {\n"
+        "  abstract regular(x: number): void;\n"
+        "  regular(x: string): void;\n"
+        "  abstract regular(x: boolean): void;\n"
+        "  regular(x: unknown): void {}\n"
+        "  abstract tail(): void;\n"
+        "  tail(x: number): void;\n"
+        "  head(x: number): void;\n"
+        "  abstract head(): void;\n"
+        "  abstract split(): void;\n"
+        "  intervening = 0;\n"
+        "  abstract split(x: number): void;\n"
+        "  abstract ['computed'](x: number): void;\n"
+        "  ['computed'](x: string): void;\n"
+        "  ['computed'](x: unknown): void {}\n"
+        "  abstract separate(): void;\n"
+        "  static separate(): void {}\n"
+        "  ordinary(x: number): void;\n"
+        "}\n"
+        "abstract class SeparateClass { abstract ordinary(x: number): void; }\n"
+    ),
     "abstract_members_in_nonabstract_base": (
         "class Malformed {\n"
         "  abstract foo(): void;\n"
