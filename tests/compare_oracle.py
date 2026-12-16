@@ -105,6 +105,18 @@ CASES = {
         "}\n"
         "class DeferredChild extends Defer {}\n"
     ),
+    "unrecognized_export_class_prefix": (
+        "declare namespace Box {\n"
+        "  export extension class Item {}\n"
+        "  export typo class Other {}\n"
+        "  export class Valid {}\n"
+        "}\n"
+        "export typo class Top {}\n"
+        "export\n"
+        "typo class Next {}\n"
+        "export abstract class ValidAbstract {}\n"
+        "export type Alias = number;\n"
+    ),
     "invalid_auto_accessor_modifiers": (
         "abstract class Example {\n"
         "  declare accessor first: number;\n"

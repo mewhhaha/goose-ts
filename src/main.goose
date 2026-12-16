@@ -44365,6 +44365,19 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             if spells(source, parser.current, "export") || spells(source, parser.current, "declare") {
                 let modifier = parser.current;
                 let next = scan(source, modifier.end);
+                if spells(source, modifier, "export") && next.kind == TokenKind.Identifier &&
+                   !next.escaped && scan_spells(source, next.end, "class") &&
+                   !class_modifier(source, next) && !spells(source, next, "default") &&
+                   !spells(source, next, "accessor") && !spells(source, next, "async") &&
+                   !spells(source, next, "type") && !spells(source, next, "export") &&
+                   !spells(source, next, "declare") && !spells(source, next, "const") &&
+                   !reserved_binding_name(source, next) {
+                    // Resume at the class after an unrecognized export prefix.
+                    parser.recovered.push(ParseIssue { start: modifier.start, message: "TS1128: Declaration or statement expected." });
+                    parser.recovered.push(ParseIssue { start: next.start, message: "TS1434: Unexpected keyword or identifier." });
+                    scan_next(parser, source, next.end);
+                    continue;
+                }
                 if spells(source, next, source[modifier.start..modifier.end]) && !scan_spells(source, next.end, "=") {
                     let following = scan(source, next.end);
                     if spells(source, next, "export") && (ambient_export_list_follows(following, source) || spells(source, following, "*")) {
