@@ -21692,6 +21692,39 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     if parameter_start < 0 && !handled_callee && call.construct {
         let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
         construct_type = annotated_constructor(checker, source, declarations, first, last, call.alternate, owner, call.right);
+        // Restrict this fallback to a bare module statement, where no
+        // conditional can narrow the declared instance to a constructor.
+        let context .= declarations[owner];
+        if report && construct_type.marker < 0 && !checker.javascript &&
+           context.executable_statement && context.body >= 0 &&
+           checker.statements[context.body].kind == StatementKind.Expression &&
+           checker.statements[context.body].expression >= 0 &&
+           expressions[ungroup(expressions, checker.statements[context.body].expression)].token.start == call.token.start &&
+           callee.kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier &&
+           first + 1 == last && declarations[owner].namespace_owner < 0 &&
+           arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]) < 0 &&
+           local_reference(checker, callee_index) < 0 &&
+           find_parameter(checker, source, declarations[owner], source[token.start..token.end]) < 0 {
+            let syntax .= checker.type_members[first];
+            let binding = get(checker.symbols, source[token.start..token.end]);
+            if binding != null && declarations[binding].ambient &&
+               spells(source, declarations[binding].keyword, "const") &&
+               declarations[binding].type_start == first && declarations[binding].type_end == last &&
+               syntax.kind == TypeSyntaxKind.Name && !syntax.keyof && syntax.end == last {
+                // A plain class type names the instance, not its constructor.
+                let name = source[syntax.token.start..syntax.token.end];
+                let target = type_view_target(checker, source, binding, name);
+                let refined = predicate_flow_annotation(checker, source, declarations[owner], expressions, callee_index);
+                if refined.start == refined.end && target >= 0 && declarations[target].class_declaration &&
+                   declarations[target].generic_count == 0 &&
+                   !merged_class_declaration(checker, source, target, false) {
+                    seek_diagnostic(checker, source, token.start);
+                    report_not_constructable(checker.diagnostics, path, checker.position, name);
+                    checker.failed = true;
+                    handled_callee = true;
+                }
+            }
+        }
         if construct_type.marker >= 0 {
             if construct_type.abstract {
                 if report {

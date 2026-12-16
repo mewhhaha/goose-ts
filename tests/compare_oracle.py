@@ -35,6 +35,27 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "construct_declared_class_instances": (
+        "abstract class Abstract {}\n"
+        "class Concrete {}\n"
+        "declare const a: Abstract;\n"
+        "declare const b: Concrete;\n"
+        "declare const ctor: typeof Concrete;\n"
+        "declare const typed: {new(): Abstract};\n"
+        "declare const untyped: any;\n"
+        "new a();\n"
+        "new b();\n"
+        "new ctor();\n"
+        "new typed();\n"
+        "new untyped();\n"
+        "new Abstract();\n"
+        "function local(a: any) { new a(); }\n"
+        "\ninterface Merged { new (): Concrete }\n"
+        "class Merged {}\n"
+        "declare const merged: Merged; new merged();\n"
+        "declare function isCtor(x: unknown): x is {new(): Concrete};\n"
+        "if (isCtor(b)) new b();\n"
+    ),
     "abstract_method_overload_groups": (
         "abstract class Methods {\n"
         "  abstract regular(x: number): void;\n"
