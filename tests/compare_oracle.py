@@ -105,6 +105,14 @@ CASES = {
         "}\n"
         "class DeferredChild extends Defer {}\n"
     ),
+    "export_import_equals_with_class_modifiers": (
+        "namespace X { interface Member {} }\n"
+        "export public import A = X.Member;\n"
+        "export private import B = X.Member;\n"
+        "export protected import C = X.Member;\n"
+        "export static import D = X.Member;\n"
+        "var used: A;\n"
+    ),
     "abstract_property_access_in_class_expression_constructor": (
         "let Foo = class {\n"
         "    constructor() { this.bar++; this['bar']; const later = () => this.bar; (() => this.bar)(); }\n"

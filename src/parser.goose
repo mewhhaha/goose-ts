@@ -7472,6 +7472,21 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         parser.list_ambient = explicit_declare || parser.declaration_file || parser.global_augmentation || parser.ambient_namespace;
         parser.list_resource = if decorated_pattern { ResourceKind.Sync } else { resource_declaration_kind(source, parser.current) };
         if parser.list_resource == ResourceKind.Async { advance(parser, source); }
+        if parser.list_exported && !explicit_declare {
+            let modifier = parser.current;
+            if !modifier.line_break && (spells(source, modifier, "public") || spells(source, modifier, "private") ||
+               spells(source, modifier, "protected") || spells(source, modifier, "static")) {
+                let import_token = scan(source, modifier.end);
+                if !import_token.line_break && spells(source, import_token, "import") {
+                    let alias = scan(source, import_token.end);
+                    if alias.kind == TokenKind.Identifier && !alias.line_break && scan_spells(source, alias.end, "=") {
+                        // Keep checking the import-equals alias after reporting the invalid modifier.
+                        parser.grammar.push(GrammarIssue { start: modifier.start, code: 1044 });
+                        advance(parser, source);
+                    }
+                }
+            }
+        }
         if parser.current.escaped { recover_syntax(parser, "TS1260: Keywords cannot contain escape characters."); }
         parser.list_keyword = advance(parser, source);
     }
