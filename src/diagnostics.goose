@@ -2168,13 +2168,15 @@ fn report_implicit_any_member(message: Diagnostics&, path: const u8[:], position
 
 fn report_missing_abstract_members(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                    class_name: const u8[:], base_name: const u8[:], names: const u8[:],
-                                   multiple: bool, class_expression: bool) {
+                                   multiple: bool, class_expression: bool, remaining: i64) {
     append_diagnostic_position(message, path, position);
     if class_expression {
-        message.text.append(if multiple { "TS2656: Non-abstract class expression" }
+        message.text.append(if remaining > 0 { "TS2650: Non-abstract class expression" }
+                            else if multiple { "TS2656: Non-abstract class expression" }
                             else { "TS2653: Non-abstract class expression" });
     } else {
-        message.text.append(if multiple { "TS2654: Non-abstract class '" } else { "TS2515: Non-abstract class '" });
+        message.text.append(if remaining > 0 { "TS2655: Non-abstract class '" }
+                            else if multiple { "TS2654: Non-abstract class '" } else { "TS2515: Non-abstract class '" });
         message.text.append(class_name);
         message.text.push('\'');
     }
@@ -2183,6 +2185,11 @@ fn report_missing_abstract_members(message: Diagnostics&, path: const u8[:], pos
         message.text.append(base_name);
         message.text.append("': ");
         message.text.append(names);
+        if remaining > 0 {
+            message.text.append(" and ");
+            format(message.text, remaining);
+            message.text.append(" more");
+        }
     } else {
         message.text.append(" does not implement inherited abstract member ");
         if class_expression { message.text.push('\''); }

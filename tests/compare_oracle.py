@@ -35,6 +35,19 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_missing_direct_member_list": (
+        "abstract class Base5 { abstract m1(): void; abstract m2(): void; abstract m3(): void; abstract m4(): void; abstract m5(): void; }\n"
+        "class Child5 extends Base5 {}\n"
+        "const expr5 = class extends Base5 {};\n"
+        "abstract class Base6 { abstract m1(): void; abstract m2(): void; abstract m3(): void; abstract m4(): void; abstract m5(): void; abstract m6(): void; }\n"
+        "class Child6 extends Base6 {}\n"
+        "const expr6 = class extends Base6 {};\n"
+        "abstract class Base8 { abstract m1(): void; abstract m2(): void; abstract m3(): void; abstract m4(): void; abstract m5(): void; abstract m6(): void; abstract m7(): void; abstract m8(): void; }\n"
+        "class Child8 extends Base8 {}\n"
+        "const expr8 = class extends Base8 {};\n"
+        "class ImplementsOne extends Base6 { m1() {} }\n"
+        "const implementsOne = class extends Base6 { m1() {} };\n"
+    ),
     "assign_abstract_constructor_bindings": (
         "class Concrete {}\n"
         "abstract class Abstract {}\n"

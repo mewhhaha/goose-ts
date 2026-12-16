@@ -59972,6 +59972,8 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
     let direct_parent .= checker.all_declarations[base];
     let base_name = if direct_parent.anonymous { "default" }
                     else { checker.published_sources[base_span.start + direct_parent.name.start..base_span.start + direct_parent.name.end] };
+    let own_count = missing.len;
+    var direct_count = 0;
     ancestor = base;
     remaining = checker.all_declarations.len;
     while ancestor >= 0 && remaining > 0 {
@@ -59982,6 +59984,7 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
         let parent .= checker.all_declarations[ancestor];
         collect_abstract_requirements(parent_source, checker.all_declarations[ancestor + 1..ancestor + 1 + parent.class_member_count],
                                       checker.all_parameters[parsed.parameters.start..parsed.parameters.end], seen, missing);
+        if ancestor == base { direct_count = missing.len - own_count; }
         ancestor = heritage.base;
         remaining -= 1;
     }
@@ -59991,7 +59994,12 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
     let offset = if class_expression { declaration.keyword.start }
                  else if declaration.anonymous { declaration.statement_start } else { token.start };
     var names: u8[>..] = [];
-    for index in missing.len {
+    // The reference lists at most four names once six or more direct
+    // requirements are missing. Transitive requirements can use a
+    // different order, so keep them on the existing reporting path.
+    let abbreviated = own_count == 0 && direct_count == missing.len && missing.len > 5;
+    let shown = if abbreviated { 4 } else { missing.len };
+    for index in shown {
         if index > 0 { names.append(", "); }
         if missing.len > 1 { names.push('\''); }
         names.append(missing[index].name);
@@ -60006,7 +60014,7 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
         display.append(source[token.start..token.end]);
     }
     report_missing_abstract_members(checker.diagnostics, path, checker.position,
-                                    name, if mixin >= 0 { display } else { base_name }, names, missing.len > 1, class_expression);
+                                    name, if mixin >= 0 { display } else { base_name }, names, missing.len > 1, class_expression, missing.len - shown);
     checker.failed = true;
 }
 
