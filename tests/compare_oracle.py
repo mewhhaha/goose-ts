@@ -35,6 +35,12 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_generic_class_diagnostic": (
+        "abstract class Base<A, B> { abstract first(): A; abstract second(): B; }\n"
+        "class Missing<T extends string = string, U = number> extends Base<T,U> {}\n"
+        "class PartlyImplemented extends Base<number,string> { first() { return 1; } }\n"
+        "class Complete extends Base<number,string> { first() { return 1; } second() { return 'ok'; } }\n"
+    ),
     "abstract_class_member_line_break": (
         "class Split {\n"
         "    abstract\n"

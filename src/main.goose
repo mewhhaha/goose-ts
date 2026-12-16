@@ -59939,6 +59939,43 @@ fn collect_abstract_requirements(source: const u8[:], members: const Declaration
     }
 }
 
+fn append_abstract_class_parameters(source: const u8[:], syntax: const TypeSyntax[:],
+                                    declaration: const Declaration&, display: u8[>..]&) {
+    var index = declaration.generic_start;
+    while index < declaration.generic_end {
+        let parameter .= syntax[index];
+        if parameter.kind != TypeSyntaxKind.TypeParameter || parameter.end <= index { return; }
+        if index == declaration.generic_start { display.push('<'); } else { display.append(", "); }
+        append_token(source, parameter.token, display);
+        index = parameter.end;
+    }
+    if declaration.generic_start < declaration.generic_end { display.push('>'); }
+}
+
+fn append_abstract_base_arguments(checker: Checker&, source: const u8[:], declaration: const Declaration&,
+                                 display: u8[>..]&) {
+    if declaration.initializer < 0 { return; }
+    let base .= checker.expressions[declaration.initializer];
+    if base.kind != ExpressionKind.Leaf && base.kind != ExpressionKind.Property { return; }
+    if base.type_start >= base.type_end { return; }
+    // Only print arguments whose spelling is already canonical.
+    // Aliases and compound types need a resolved type display.
+    let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    for index in base.type_start..base.type_end {
+        let argument .= checker.type_members[index];
+        if argument.kind != TypeSyntaxKind.Name || argument.keyof || argument.argument_end != index + 1 { return; }
+        let name = source[argument.token.start..argument.token.end];
+        if primitive_type(source, argument.token) == TYPE_UNKNOWN &&
+           !contains_sorted_name("any object symbol unknown", name) &&
+           type_parameter_index(source, checker.type_members, generics, Span { start: index, end: index + 1 }) < 0 { return; }
+    }
+    for index in base.type_start..base.type_end {
+        if index == base.type_start { display.push('<'); } else { display.append(", "); }
+        append_token(source, checker.type_members[index].token, display);
+    }
+    display.push('>');
+}
+
 fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: const u8[:],
                                   declaration: const Declaration&, members: const Declaration[:],
                                   base: i64, class_expression: bool = false, mixin: i64 = -1) {
@@ -60006,15 +60043,22 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
         if missing.len > 1 { names.push('\''); }
     }
     seek_diagnostic(checker, source, offset);
+    var child_display: u8[>..] = [];
+    child_display.append(name);
+    if !declaration.anonymous && !class_expression && mixin < 0 {
+        append_abstract_class_parameters(source, checker.type_members, declaration, child_display);
+    }
     var display: u8[>..] = [];
+    display.append(base_name);
     if mixin >= 0 {
         let token = checker.declarations[mixin].name;
-        display.append(base_name);
         display.append(" & ");
         display.append(source[token.start..token.end]);
+    } else if !direct_parent.anonymous && direct_parent.generic_start < direct_parent.generic_end {
+        append_abstract_base_arguments(checker, source, declaration, display);
     }
     report_missing_abstract_members(checker.diagnostics, path, checker.position,
-                                    name, if mixin >= 0 { display } else { base_name }, names, missing.len > 1, class_expression, missing.len - shown);
+                                    child_display, display, names, missing.len > 1, class_expression, missing.len - shown);
     checker.failed = true;
 }
 
