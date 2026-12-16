@@ -6619,7 +6619,8 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                spells(source, parser.current, "*") || spells(source, parser.current, "@")) {
             if parser.current.line_break &&
                (spells(source, name, "async") || spells(source, name, "accessor") ||
-                spells(source, name, "declare") || spells(source, name, "const")) { break; }
+                spells(source, name, "declare") || spells(source, name, "const") ||
+                spells(source, name, "abstract")) { break; }
             if static_member && spells(source, name, "static") {
                 parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
             }

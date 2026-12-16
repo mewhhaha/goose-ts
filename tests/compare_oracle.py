@@ -35,6 +35,26 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_class_member_line_break": (
+        "class Split {\n"
+        "    abstract\n"
+        "    work() { return 1; }\n"
+        "}\n"
+        "class FromComment {\n"
+        "    abstract /* newline\n"
+        "    */ work() { return 2; }\n"
+        "}\n"
+        "abstract class Stacked {\n"
+        "    public abstract\n"
+        "    work() {}\n"
+        "}\n"
+        "class Computed {\n"
+        "    abstract\n"
+        "    ['work']() {}\n"
+        "}\n"
+        "abstract class SameLine { abstract work(): void; }\n"
+        "class Invalid { abstract work(): void; }\n"
+    ),
     "abstract_class_line_break": (
         "abstract /* inline */ class SameLine {}\n"
         "new SameLine();\n"
