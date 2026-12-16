@@ -133,22 +133,22 @@ fn binding_input_is_any(checker: Checker&, source: const u8[:], owner: i64, inpu
 }
 
 fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                       pattern: const Expression&, input: i64, annotation: Span) {
+                       pattern: const Expression&, input: i64, annotation: Span, abstract_only: bool = false) {
     if !checker.has_class_binding || pattern.left < 0 || owner < 0 { return; }
     let expressions = checker.expressions;
     var origin = -1;
     var static = false;
-    var this_receiver = false;
+    let index = if input >= 0 { ungroup(expressions, input) } else { -1 };
+    let this_receiver = index >= 0 && expressions[index].kind == ExpressionKind.Leaf &&
+                        spells(source, expressions[index].token, "this");
+    if abstract_only && (!this_receiver || class_this_owner(checker, source, expressions, owner) < 0) { return; }
     if annotation.start < annotation.end {
         let annotated, _ = class_annotation_origin(checker, source, annotation.start, annotation.end);
         origin = annotated;
     } else if input >= 0 {
-        let index = ungroup(expressions, input);
-        let receiver .= expressions[index];
-        if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this") {
+        if this_receiver {
             let parent = class_this_owner(checker, source, expressions, owner);
             if parent < 0 { return; }
-            this_receiver = true;
             origin = checker.declaration_base + parent;
             static = checker.declarations[owner].static_member;
         } else {
@@ -163,8 +163,8 @@ fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
     }
     if origin < 0 { return; }
     let interface = !static && checker.all_declarations[origin].interface_type;
-    if !interface && (!checker.all_declarations[origin].class_declaration ||
-       checker.all_declarations[origin].anonymous || !contains(checker.class_heritage, origin)) { return; }
+    if (interface && abstract_only) || (!interface && (!checker.all_declarations[origin].class_declaration ||
+       checker.all_declarations[origin].anonymous || !contains(checker.class_heritage, origin))) { return; }
     var next = pattern.left;
     while next >= 0 {
         let item .= expressions[next];
@@ -172,7 +172,8 @@ fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
         if item.left < 0 || spells(source, item.token, "...") { continue; }
         let name = if item.alternate >= 0 { computed_context_name(checker, source, expressions, owner, item.alternate) }
                    else { object_member_name(source, item.token) };
-        if name.len == 0 || object_prototype_property(name) { continue; }
+        let prototype = object_prototype_property(name);
+        if name.len == 0 || (prototype && (!this_receiver || static || interface)) { continue; }
         if interface {
             var budget = 32;
             check_interface_visibility(checker, source, path, item.token, owner, origin, name, budget);
@@ -185,13 +186,13 @@ fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
             if this_receiver {
                 check_abstract_instance_property(checker, source, path, owner, item.token, member);
             }
-            if member.visibility != 0 {
+            if !abstract_only && !prototype && member.visibility != 0 {
                 check_member_visibility(checker, source, path, item.token, owner, origin, member, false);
             }
             found = true;
             break;
         }
-        if found || static || !checker.class_members_complete || checker.all_declarations[origin].generic_count != 0 { continue; }
+        if found || static || prototype || abstract_only || !checker.class_members_complete || checker.all_declarations[origin].generic_count != 0 { continue; }
         if checker.has_class_indexes {
             let _, covered = class_index_type(checker, source, origin, static, TYPE_STRING, name);
             if covered { continue; }
@@ -375,6 +376,9 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
             let single = nonnull_union_constituent(checker, source, annotation);
             if single.start < single.end { annotation = single; }
         }
+    }
+    if context.start < context.end && input >= 0 {
+        check_class_pattern(checker, source, path, owner, expressions[pattern], input, context, true);
     }
     check_object_binding_properties(checker, source, path, checker.declarations, expressions, owner, pattern, annotation);
 }

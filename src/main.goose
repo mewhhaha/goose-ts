@@ -26491,7 +26491,7 @@ fn append_constructed_arguments(checker: Checker&, source: const u8[:], local: i
 fn check_abstract_instance_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                     owner: i64, token: Token, member: ClassPropertyName) {
     if checker.arrow_scopes.len != 0 || checker.checking_member_key || checker.static_block_depth >= 0 ||
-       member.static_member || member.declaration < 0 { return; }
+       checker.local_receiver.class >= 0 || member.static_member || member.declaration < 0 { return; }
     let slot .= checker.all_declarations[member.declaration];
     if slot.abstract_start < 0 || (slot.function_declaration && slot.accessor == 0) { return; }
     let site .= checker.declarations[owner];
@@ -26593,7 +26593,8 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     let parsed = checker.parsed_files[heritage.file];
     let class_source = checker.published_sources[parsed.source.start..parsed.source.end];
     let name = source[access.token.start..access.token.end];
-    if object_prototype_property(name) ||
+    let prototype = object_prototype_property(name);
+    if (prototype && (!this_receiver || static)) ||
        (static && (name == "prototype" || name == "name" || name == "length" ||
                    name == "apply" || name == "bind" || name == "call" ||
                    name == "arguments" || name == "caller")) { return; }
@@ -26603,6 +26604,10 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         if candidate.name != name && !escaped_member_match(candidate.name, name) { continue; }
         var member = candidate;
         if member.static_member == static {
+            if prototype {
+                check_abstract_instance_property(checker, source, path, owner, access.token, member);
+                return;
+            }
             let key = checker.class_key_member >= 0 && checker.arrow_scopes.len == checker.class_key_scope &&
                       !checker.declarations[checker.class_key_member].function_declaration;
             let site .= checker.declarations[owner];
@@ -26654,7 +26659,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         }
         static_match = member.static_member;
     }
-    if !checker.class_members_complete { return; }
+    if prototype || !checker.class_members_complete { return; }
     if checker.has_class_indexes {
         let _, covered = class_index_type(checker, source, origin, static, TYPE_STRING, name);
         if covered {

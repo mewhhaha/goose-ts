@@ -35,6 +35,38 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_properties_in_annotated_and_prototype_bindings": (
+        "interface Plain { prop: string; toString: () => string }\n"
+        "abstract class A {\n"
+        "  abstract prop: string;\n"
+        "  abstract toString: () => string;\n"
+        "  constructor(other: A) {\n"
+        "    this.toString;\n"
+        "    const { prop: own, toString: ownFn }: A = this;\n"
+        "    const { prop: inferred, toString: inferredFn } = this;\n"
+        "    let target: () => string; ({ toString: target } = this);\n"
+        "    const { prop: asPlain, toString: fn }: Plain = this;\n"
+        "    const { prop: asAny, toString: fn2 }: any = this;\n"
+        "    const { prop: away, toString: otherFn }: A = other;\n"
+        "    const { prop: viaAssert } = this as A;\n"
+        "    let prop: string;\n"
+        "    ({ prop } = this as Plain);\n"
+        "    ({ prop } = this as A);\n"
+        "  }\n"
+        "}\n"
+        "class C extends A {\n"
+        "  prop = 'ok'; toString = () => 'ok';\n"
+        "  constructor(other: A) {\n"
+        "    super(other);\n"
+        "    let {prop, toString}: A = this;\n"
+        "    let {prop: own}: C = this;\n"
+        "    this.toString;\n"
+        "  }\n"
+        "}\n"
+        "class NoOverride {\n"
+        "  constructor() { this.toString(); let { toString } = this; }\n"
+        "}\n"
+    ),
     "abstract_properties_during_instance_initialization": (
         "abstract class Base {\n"
         "  abstract prop: string;\n"
