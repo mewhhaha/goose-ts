@@ -1015,10 +1015,11 @@ fn modifier_order_issue(source: const u8[:], first: i64, token: Token) -> Gramma
         else if prior == name && name != "static" { code = 1030; }
         else if prior == "override" && name == "declare" { code = 1040; }
         else if (prior == "declare" && name == "override") ||
-                (prior == "accessor" && name == "readonly") ||
-                (prior == "readonly" && name == "accessor") { code = 1243; }
+                (prior == "accessor" && (name == "readonly" || name == "declare")) ||
+                ((prior == "readonly" || prior == "declare") && name == "accessor") { code = 1243; }
         else if (access && (prior == "static" || (prior == "abstract" && name != "private"))) ||
                 ((access || name == "static" || name == "abstract") && prior == "override") ||
+                (name == "abstract" && prior == "accessor") ||
                 ((access || name == "static" || name == "override") &&
                  (prior == "readonly" || prior == "async" || prior == "accessor")) { code = 1029; }
         if code != 0 { return GrammarIssue { start: token.start, code: code, first_name: previous.start }; }
@@ -6775,7 +6776,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             }
             let optional = !parser.current.line_break && spells(source, parser.current, "?");
             if ambient_syntax { parser.type_members[marker].optional = optional; }
-            if optional { advance(parser, source); }
+            let optional_start = if optional { advance(parser, source).start } else { -1 };
             if spells(source, parser.current, "(") || spells(source, parser.current, "<") {
                 let constructor = constructor_name || (name.kind == TokenKind.String &&
                                   object_member_name(source, name) == "constructor");
@@ -6803,6 +6804,9 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     (abstract_start < 0 || declaration.abstract_start >= 0) { generator_start } else { -1 };
                 if !parse_function(parser, source, member, optional, false, invalid_modifier, overload_star) { return false; }
             } else {
+                if auto_accessor && optional_start >= 0 && parser.grammar.len == modifier_issues {
+                    parser.grammar.push(GrammarIssue { start: optional_start, code: 1276 });
+                }
                 if name.kind == TokenKind.String && object_member_name(source, name) == "constructor" {
                     parser.grammar.push(GrammarIssue { start: name.start, code: 18006 });
                 }
@@ -7349,6 +7353,24 @@ fn parse_ambient_enum(parser: Parser&, source: const u8[:]) -> bool {
 fn async_declaration_keyword(source: const u8[:], token: Token) -> bool {
     return !token.line_break && (spells(source, token, "function") || spells(source, token, "interface") ||
            spells(source, token, "class") || (spells(source, token, "type") && scan(source, token.end).kind == TokenKind.Identifier));
+}
+
+fn invalid_accessor_declaration_follows(source: const u8[:], offset: i64) -> bool {
+    let next = scan(source, offset);
+    if next.line_break { return false; }
+    if spells(source, next, "import") {
+        let target = scan(source, next.end);
+        return target.kind == TokenKind.String || target.kind == TokenKind.Identifier ||
+               spells(source, target, "{") || spells(source, target, "*");
+    }
+    if spells(source, next, "type") {
+        let name = scan(source, next.end);
+        return !name.line_break && name.kind == TokenKind.Identifier;
+    }
+    return spells(source, next, "class") || spells(source, next, "interface") ||
+           spells(source, next, "namespace") || spells(source, next, "enum") ||
+           spells(source, next, "var") || spells(source, next, "function") ||
+           spells(source, next, "export");
 }
 
 fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Declaration, bool {

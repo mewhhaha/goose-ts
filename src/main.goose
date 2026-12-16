@@ -44351,6 +44351,12 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             (parser.declaration_file || parser.global_augmentation || spells(source, parser.current, "declare") ||
             spells(source, parser.current, "export")) &&
            namespace_index < 0 && parse_ambient_jsx_namespace(parser, source, syntax) { continue; }
+        if !parser.continuing_list && spells(source, parser.current, "accessor") &&
+           invalid_accessor_declaration_follows(source, parser.current.end) {
+            // Recover at declaration level so namespaces still bind normally.
+            let modifier = advance(parser, source);
+            parser.grammar.push(GrammarIssue { start: modifier.start, code: 1275 });
+        }
         let decorator_locals = parser.locals.len;
         let leading = if !parser.continuing_list && spells(source, parser.current, "@") {
             parse_decorators(parser, source)

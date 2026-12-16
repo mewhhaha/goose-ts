@@ -503,6 +503,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1247 => { message.text.append("TS1247: A type literal property cannot have an initializer.\n"); },
         1248 => { message.text.append("TS1248: A class member cannot have the 'const' keyword.\n"); },
         1275 => { message.text.append("TS1275: 'accessor' modifier can only appear on a property declaration.\n"); },
+        1276 => { message.text.append("TS1276: An 'accessor' property cannot be declared optional.\n"); },
         1030 => {
             let modifier = scan(source, issue.start);
             message.text.append("TS1030: '");

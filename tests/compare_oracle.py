@@ -105,6 +105,23 @@ CASES = {
         "}\n"
         "class DeferredChild extends Defer {}\n"
     ),
+    "invalid_auto_accessor_modifiers": (
+        "abstract class Example {\n"
+        "  declare accessor first: number;\n"
+        "  accessor declare second: number;\n"
+        "  accessor abstract third: number;\n"
+        "  accessor fourth?: any;\n"
+        "  accessor normal = 1;\n"
+        "}\n"
+        "accessor class InvalidClass {}\n"
+        "accessor namespace Space { export interface Member {} }\n"
+        "accessor import Alias = Space.Member;\n"
+        "accessor export { Example };\n"
+        "let accessor = 1;\n"
+        "accessor;\n"
+        "accessor\nclass AfterNewline {}\n"
+        "let member = { accessor: 1 };\n"
+    ),
     "export_import_equals_with_class_modifiers": (
         "namespace X { interface Member {} }\n"
         "export public import A = X.Member;\n"
