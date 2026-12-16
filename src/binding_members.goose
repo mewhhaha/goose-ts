@@ -138,6 +138,7 @@ fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
     let expressions = checker.expressions;
     var origin = -1;
     var static = false;
+    var this_receiver = false;
     if annotation.start < annotation.end {
         let annotated, _ = class_annotation_origin(checker, source, annotation.start, annotation.end);
         origin = annotated;
@@ -147,6 +148,7 @@ fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
         if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this") {
             let parent = class_this_owner(checker, source, expressions, owner);
             if parent < 0 { return; }
+            this_receiver = true;
             origin = checker.declaration_base + parent;
             static = checker.declarations[owner].static_member;
         } else {
@@ -180,6 +182,9 @@ fn check_class_pattern(checker: Checker&, source: const u8[:], path: const u8[:]
         var found = false;
         for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
             if member.static_member != static || (member.name != name && !escaped_member_match(member.name, name)) { continue; }
+            if this_receiver {
+                check_abstract_instance_property(checker, source, path, owner, item.token, member);
+            }
             if member.visibility != 0 {
                 check_member_visibility(checker, source, path, item.token, owner, origin, member, false);
             }

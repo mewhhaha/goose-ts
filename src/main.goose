@@ -26486,6 +26486,27 @@ fn append_constructed_arguments(checker: Checker&, source: const u8[:], local: i
     return true;
 }
 
+// TypeScript's constructor diagnostic also applies to direct uses in
+// instance field initializers, but not inside a nested function body.
+fn check_abstract_instance_property(checker: Checker&, source: const u8[:], path: const u8[:],
+                                    owner: i64, token: Token, member: ClassPropertyName) {
+    if checker.arrow_scopes.len != 0 || checker.checking_member_key || checker.static_block_depth >= 0 ||
+       member.static_member || member.declaration < 0 { return; }
+    let slot .= checker.all_declarations[member.declaration];
+    if slot.abstract_start < 0 || (slot.function_declaration && slot.accessor == 0) { return; }
+    let site .= checker.declarations[owner];
+    if !site.class_member || site.static_member ||
+       !(is_constructor(source, site) || (!site.function_declaration && site.initializer >= 0)) { return; }
+    seek_diagnostic(checker, source, token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2715: Abstract property '");
+    checker.diagnostics.text.append(member.name);
+    checker.diagnostics.text.append("' in class '");
+    checker.diagnostics.text.append(class_display_name(checker, member.declaring_class));
+    checker.diagnostics.text.append("' cannot be accessed in the constructor.\n");
+    checker.failed = true;
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     if !checker.has_class_binding && checker.local_receiver.class < 0 { return; }
@@ -26619,6 +26640,9 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                     let scope .= checker.declarations[local];
                     if scope.class_body_start < access.token.start && access.token.start < scope.class_body_end { return; }
                 }
+            }
+            if this_receiver {
+                check_abstract_instance_property(checker, source, path, owner, access.token, member);
             }
             if member.visibility != 0 || source[access.token.start] == '#' || (super_receiver && member.declaration >= 0) {
                 check_member_visibility(checker, source, path, access.token, owner, origin, member, super_receiver);

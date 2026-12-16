@@ -35,6 +35,31 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_properties_during_instance_initialization": (
+        "abstract class Base {\n"
+        "  abstract prop: string;\n"
+        "  abstract cb: (v: string) => void;\n"
+        "  abstract get label(): string;\n"
+        "  abstract method(): void;\n"
+        "  constructor(other: Base, p = this.prop) {\n"
+        "    this.prop = p; this.cb(this.label); this.method();\n"
+        "    other.cb(other.prop); this['prop'];\n"
+        "    const later = () => this.prop; (() => this.prop)();\n"
+        "    let {prop, ['label']: label} = this; ({ prop, 'label': label } = this);\n"
+        "  }\n"
+        "  field = this.prop;\n"
+        "  later = () => this.prop;\n"
+        "  read() { return this.prop; }\n"
+        "}\n"
+        "abstract class Child extends Base {\n"
+        "  cb = (v: string) => {};\n"
+        "  constructor(other: Base) { super(other); this.cb(this.prop); }\n"
+        "}\n"
+        "class Concrete extends Child {\n"
+        "  prop = ''; get label() { return ''; } method() {}\n"
+        "  constructor(other: Base) { super(other); this.cb(this.prop); }\n"
+        "}\n"
+    ),
     "missing_import_equals_preserves_declaration": (
         "export default abstract class PublicBase {}\n"
         "default abstract class HiddenBase {}\n"
