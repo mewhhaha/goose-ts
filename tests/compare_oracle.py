@@ -35,6 +35,27 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "abstract_mixin_factory_result": (
+        "interface Extra { x(): void }\n"
+        "function make<T extends abstract new (...args: any[]) => object>(base: T): T & (abstract new (...args: any[]) => Extra) {\n"
+        "  abstract class Mixed extends base { x() {} }\n"
+        "  return Mixed;\n"
+        "}\n"
+        "class Concrete {}\n"
+        "abstract class AbstractBase { abstract method(): void; }\n"
+        "const MC = make(Concrete);\n"
+        "const MA = make(AbstractBase);\n"
+        "new MC();\n"
+        "new MA();\n"
+        "class DoesNotImplement extends MA {}\n"
+        "class Implements extends MA { method() {} }\n"
+        "abstract class AbstractDerived extends MA {}\n"
+        "new Implements();\n"
+        "interface Override { method(): void }\n"
+        "declare function implementsMethod<T extends abstract new (...args: any[]) => object>(base: T): T & (abstract new (...args: any[]) => Override);\n"
+        "const MM = implementsMethod(AbstractBase);\n"
+        "class AlreadyProvided extends MM {}\n"
+    ),
     "abstract_mixin_type_parameter": (
         "function invalid<T extends abstract new (...args: any[]) => object>(base: T) {\n"
         "    class Derived extends base {}\n"

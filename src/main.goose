@@ -21291,8 +21291,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        effect_abort_controller(checker, source, expressions, owner, callee_index) {
         checker.effect_call_sites.push(EffectCallSite { offset: call.token.start, api: EffectApi.AbortController });
     }
-    if report && call.construct && checker.has_abstract_classes &&
-       abstract_class_reference(checker, source, expressions, owner, callee_index) {
+    var abstract_construct = false;
+    if report && call.construct && checker.has_abstract_classes {
+        abstract_construct = abstract_class_reference(checker, source, expressions, owner, callee_index);
+        if !abstract_construct && owner >= 0 {
+            let base, mixin = abstract_mixin_base(checker, source, owner, callee_index);
+            abstract_construct = base >= 0;
+        }
+    }
+    if abstract_construct {
         seek_diagnostic(checker, source, call.token.start);
         report_abstract_construction(checker.diagnostics, path, checker.position);
         checker.failed = true;
@@ -59702,7 +59709,7 @@ fn collect_abstract_requirements(source: const u8[:], members: const Declaration
 
 fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: const u8[:],
                                   declaration: const Declaration&, members: const Declaration[:],
-                                  base: i64, class_expression: bool = false) {
+                                  base: i64, class_expression: bool = false, mixin: i64 = -1) {
     if base < 0 || declaration.abstract_start >= 0 { return; }
     var ancestor = base;
     var remaining = checker.all_declarations.len;
@@ -59715,6 +59722,17 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
     var seen = HashTable<const u8[:], bool> {};
     var missing: ClassPropertyName[>..<] = [];
     collect_abstract_requirements(source, members, checker.parameters, seen, missing);
+    if mixin >= 0 {
+        let added .= checker.declarations[mixin];
+        var index = added.type_start;
+        while index < added.type_end {
+            let member .= checker.type_members[index];
+            if member.kind == TypeSyntaxKind.ObjectProperty {
+                insert(seen, object_member_name(source, member.token), true);
+            }
+            index = member.end;
+        }
+    }
     let base_heritage = get(checker.class_heritage, base);
     if base_heritage == null { return; }
     let base_span = checker.parsed_files[base_heritage.file].source;
@@ -59747,8 +59765,15 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
         if missing.len > 1 { names.push('\''); }
     }
     seek_diagnostic(checker, source, offset);
+    var display: u8[>..] = [];
+    if mixin >= 0 {
+        let token = checker.declarations[mixin].name;
+        display.append(base_name);
+        display.append(" & ");
+        display.append(source[token.start..token.end]);
+    }
     report_missing_abstract_members(checker.diagnostics, path, checker.position,
-                                    name, base_name, names, missing.len > 1, class_expression);
+                                    name, if mixin >= 0 { display } else { base_name }, names, missing.len > 1, class_expression);
     checker.failed = true;
 }
 
@@ -62572,6 +62597,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
             check_constructor_overload_visibility(checker, source, input_path, members, declaration.ambient);
             check_missing_abstract_members(checker, source, input_path, declaration, members, class_base);
+            if class_base < 0 && checker.has_abstract_classes && declaration.initializer >= 0 &&
+               declaration.abstract_start < 0 && !declaration.anonymous {
+                let origin, mixin = abstract_mixin_base(checker, source, index, declaration.initializer);
+                if origin >= 0 { check_missing_abstract_members(checker, source, input_path, declaration, members, origin, false, mixin); }
+            }
             if !declaration.anonymous && (declaration.implements_start >= 0 || class_base >= 0) {
                 check_class_contracts(checker, source, input_path, index, class_base);
             }

@@ -1220,6 +1220,63 @@ fn check_accessor_overrides(checker: Checker&, source: const u8[:], path: const 
     }
 }
 
+// The intersection retains the argument's constructor, including its
+// abstractness. The second constructor contributes only the instance shape.
+fn abstract_mixin_base(checker: Checker&, source: const u8[:], owner: i64,
+                       value: i64) -> i64, i64 {
+    if checker.javascript || checker.declarations[owner].namespace_owner >= 0 { return -1, -1; }
+    let expressions = checker.expressions;
+    let alias = module_const_reference(checker, source, expressions, owner, value);
+    if alias < 0 { return -1, -1; }
+    let binding .= checker.declarations[alias];
+    if binding.initializer < 0 || binding.binding_leaf || binding.type_start != binding.type_end ||
+       binding.namespace_owner >= 0 { return -1, -1; }
+    let call .= expressions[ungroup(expressions, binding.initializer)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.type_arguments != 0 ||
+       call.alternate != 1 || call.right < 0 || call.spread_arguments { return -1, -1; }
+    let factory_index = module_value_reference(checker, source, expressions, alias, call.left);
+    if factory_index < 0 { return -1, -1; }
+    let factory .= checker.declarations[factory_index];
+    if !factory.function_declaration || factory.generic_count != 1 || factory.namespace_owner >= 0 ||
+       factory.async_function || factory.generator || checker.values[factory_index].first_overload >= 0 ||
+       factory.parameter_end != factory.parameter_start + 1 || factory.type_start >= factory.type_end {
+        return -1, -1;
+    }
+    let generic = Span { start: factory.generic_start, end: factory.generic_end };
+    let param .= checker.parameters[factory.parameter_start];
+    let nodes = checker.type_members;
+    if param.binding >= 0 || param.optional || param.rest ||
+       type_parameter_index(source, nodes, generic, Span { start: param.type_start, end: param.type_end }) != 0 {
+        return -1, -1;
+    }
+    let bound = annotated_constructor(checker, source, checker.declarations, generic.start + 1, nodes[generic.start].base_end);
+    if bound.marker < 0 || !bound.abstract || bound.maximum >= 0 || bound.minimum != 0 { return -1, -1; }
+    let end = factory.type_end;
+    let first = Span { start: factory.type_start, end: factory.type_start + 1 };
+    if first.end >= end || type_parameter_index(source, nodes, generic, first) != 0 ||
+       !nodes[first.end].intersection || nodes[first.end].kind != TypeSyntaxKind.Group ||
+       nodes[first.end].end != end || nodes[first.end].base_end != end { return -1, -1; }
+    let extra = construct_signature_at(checker, source, first.end + 1);
+    if extra.marker < 0 || !extra.abstract || extra.maximum >= 0 || extra.minimum != 0 ||
+       extra.generic_count != 0 || extra.returned.start + 1 != end || extra.returned.end != end {
+        return -1, -1;
+    }
+    let added .= nodes[extra.returned.start];
+    if added.kind != TypeSyntaxKind.Name || added.keyof || added.token.kind != TokenKind.Identifier { return -1, -1; }
+    let extra_name = source[added.token.start..added.token.end];
+    let mixin = type_view_target(checker, source, factory_index, extra_name);
+    if mixin < 0 { return -1, -1; }
+    let shape .= checker.declarations[mixin];
+    if !shape.interface_type || shape.generic_count != 0 || shape.namespace_owner >= 0 ||
+       interface_heritage_end(nodes, shape.type_start, shape.type_end) != shape.type_start { return -1, -1; }
+    let argument = module_value_reference(checker, source, expressions, alias, expressions[call.right].left);
+    if argument < 0 { return -1, -1; }
+    let base .= checker.declarations[argument];
+    if !base.class_declaration || base.anonymous || base.abstract_start < 0 ||
+       base.generic_count != 0 || base.namespace_owner >= 0 { return -1, -1; }
+    return checker.declaration_base + argument, mixin;
+}
+
 fn own_mixin_accessor_mask(source: const u8[:], members: const Declaration[:], key: const u8[:]) -> u8 {
     var mask: u8 = 0;
     for &member in members {
