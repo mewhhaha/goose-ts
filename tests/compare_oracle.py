@@ -990,6 +990,26 @@ CASES = {
         "    return Derived;\n"
         "}\n"
     ),
+    "function_modifiers_export": "export function f(): void; function f() {}\n",
+    "function_modifiers_local": "function f(): void; export function f() {}\n",
+    "function_modifiers_default": "function f(): void; export default function f() {}\n",
+    "function_modifiers_namespace": (
+        "namespace N { function f(): void; export function f(x: string): void; export function f(x?: string) {} }\n"
+    ),
+    "function_modifiers_mixed": (
+        "declare function f(): void; export function f(x: string): void; function f(x?: string) {}\n"
+    ),
+    "function_modifiers_ambient": (
+        "function f(): void; declare function f(x: string): void; function f(x?: string) {}\n"
+    ),
+    "function_modifiers_signatures": "declare function f(): void; export declare function f(s: string): void;\n",
+    "function_modifiers_both": "declare function f(): void; export function f() {}\n",
+    "function_modifiers_exported_group": (
+        "export function f(): void; export declare function f(s: string): void; function f(s?: string) {}\n"
+    ),
+    "function_modifiers_missing": "function f(): void; export function f(x: string): void;\n",
+    "function_modifiers_matching": "export function f(): void; export function f() {}\n",
+    "function_modifiers_method": "class C { f(): void; f?(x: number): void; f(x?: number) {} }\n",
     "method_optional_interface": "interface C { f?(): void; f(x: number): void; }\n",
     "method_optional_generic": "let c: { f<T>(x: T): T; f?<T>(x: T): T; };\n",
     "method_optional_alias": "type C = { f(): void; g(): void; f?(): void; };\n",

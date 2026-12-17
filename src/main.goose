@@ -393,6 +393,7 @@ struct AliasState {
     types: u8 = TYPE_UNKNOWN,
     duplicate_name: bool = false,
     inconsistent_export: bool = false,
+    exported_overload_ambient_error: bool = false,
     merge_error: i32 = 0,
     parameter_source: i32 = -1,
     merged_required: i32 = -1,
@@ -39643,6 +39644,52 @@ fn check_abstract_overloads(checker: Checker&, source: const u8[:], path: const 
     }
 }
 
+fn bind_function_overload_modifiers(checker: Checker&, source: const u8[:]) {
+    let declarations = checker.declarations;
+    var next = 0;
+    while next < declarations.len {
+        let first = next;
+        next += 1;
+        let head .= declarations[first];
+        if !head.function_declaration || head.class_member || head.anonymous ||
+           (head.namespace_owner >= 0 && declarations[head.namespace_owner].ambient) { continue; }
+        let name = source[head.name.start..head.name.end];
+        var implementation = if head.body >= 0 { first } else { -1 };
+        while next < declarations.len {
+            let item .= declarations[next];
+            if !item.function_declaration || item.class_member || item.anonymous ||
+               item.namespace_owner != head.namespace_owner || !spells(source, item.name, name) { break; }
+            if item.body >= 0 {
+                if implementation >= 0 { break; }
+                implementation = next;
+            }
+            next += 1;
+        }
+        if next == first + 1 { continue; }
+        let canonical .= declarations[if implementation >= 0 { implementation } else { first }];
+        // The parser also marks bodyless non-ambient signatures as ambient.
+        let ambient = canonical.ambient && !canonical.overload_signature;
+        var first_export = -1;
+        for index in first..next {
+            let signature .= declarations[index];
+            let prior = checker.alias_states[index].merge_error;
+            if prior != 0 && prior != 2384 { continue; }
+            if signature.exported != canonical.exported {
+                checker.alias_states[index].merge_error = 2383;
+                // The exported signatures also form their own overload set.
+                if signature.exported {
+                    if first_export < 0 { first_export = index; }
+                    let original .= declarations[first_export];
+                    checker.alias_states[index].exported_overload_ambient_error =
+                        (original.ambient && !original.overload_signature) != (signature.ambient && !signature.overload_signature);
+                }
+            } else if (signature.ambient && !signature.overload_signature) != ambient {
+                checker.alias_states[index].merge_error = 2384;
+            }
+        }
+    }
+}
+
 fn check_overload_implementation(checker: Checker&, source: const u8[:], path: const u8[:], index: i64,
                                  current_class: i64) {
     let declarations = checker.declarations;
@@ -39666,7 +39713,7 @@ fn check_overload_implementation(checker: Checker&, source: const u8[:], path: c
             return;
         }
         if next.function_declaration && next.class_member == method.class_member && next.namespace_owner == method.namespace_owner &&
-           next.accessor == 0 && !decorated_constructor(source, next) && (!next.ambient || next.overload_signature) {
+           next.accessor == 0 && !decorated_constructor(source, next) {
             let actual, named = overload_property_name(checker, source, index + 1);
             if named && expected == actual {
                 if next.static_member == method.static_member { return; }
@@ -39677,7 +39724,7 @@ fn check_overload_implementation(checker: Checker&, source: const u8[:], path: c
                 checker.failed = true;
                 return;
             }
-            if named && !next.overload_signature {
+            if named && !next.ambient && !next.overload_signature {
                 report_implementation_name(checker, source, path, next.name, method.name);
                 return;
             }
@@ -65430,6 +65477,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
     }
 
+    if parsed.check_diagnostics { bind_function_overload_modifiers(checker, source); }
     checker.type_bindings_complete = !parsed.has_global_augmentation && default_exports == 0;
     if checker.namespace_declarations.count > 0 { bind_local_namespace_aliases(checker, source); }
     if qualified_imports.len > 0 || checker.namespace_declarations.count > 0 {
@@ -66330,6 +66378,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 export_error(checker, source, input_path, name.start, source[name.start..name.end], 2323);
             }
             export_error(checker, source, input_path, name.start, source[name.start..name.end], code);
+            if checker.alias_states[index].exported_overload_ambient_error {
+                export_error(checker, source, input_path, name.start, source[name.start..name.end], 2384);
+            }
         }
         if declaration.namespace_owner < 0 && checker.namespace_declarations.count > 0 &&
            !declaration.class_member && !declaration.export_list && !declaration.module_import {

@@ -1814,6 +1814,7 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     format(message.text, code);
     if code == 2300 { message.text.append(": Duplicate identifier '"); }
     else if code == 2323 { message.text.append(": Cannot redeclare exported variable '"); }
+    else if code == 2383 { message.text.append(": Overload signatures must all be exported or non-exported.\n"); return; }
     else if code == 2384 { message.text.append(": Overload signatures must all be ambient or non-ambient.\n"); return; }
     else if code == 2393 { message.text.append(": Duplicate function implementation.\n"); return; }
     else if code == 2397 { message.text.append(": Declaration name conflicts with built-in global identifier '"); }
