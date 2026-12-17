@@ -285,6 +285,133 @@ fn check_index_contract(checker: Checker&, source: const u8[:], path: const u8[:
     }
 }
 
+// Return the value annotation of a single index signature, substituting
+// the type argument at the use site when the signature returns a parameter.
+fn assignment_index_value(checker: Checker&, source: const u8[:], annotation: Span) -> i64, u8 {
+    let nodes = checker.type_members;
+    let head .= nodes[annotation.start];
+    if head.end != annotation.end || head.base_end != annotation.end || head.keyof { return -1, TYPE_UNKNOWN; }
+    if head.kind == TypeSyntaxKind.Object {
+        let at = annotation.start + 1;
+        if at >= annotation.end { return -1, TYPE_UNKNOWN; }
+        let signature .= nodes[at];
+        if signature.kind != TypeSyntaxKind.IndexSignature || signature.end != annotation.end ||
+           signature.arguments != 1 || signature.invalid_index_parameter ||
+           !signature_atom(checker, Span { start: signature.base_end, end: signature.end }) { return -1, TYPE_UNKNOWN; }
+        return signature.base_end, broad_index_keys(source, nodes, at + 1, signature.base_end);
+    }
+    let origin, arguments = class_annotation_origin(checker, source, annotation.start, annotation.end);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len { return -1, TYPE_UNKNOWN; }
+    let value, key = own_contract_index(checker, source, local);
+    if value < 0 { return -1, TYPE_UNKNOWN; }
+    let declaration .= checker.declarations[local];
+    if declaration.generic_count == 0 && arguments.start == arguments.end { return value, key; }
+    if declaration.generic_count != 1 || !signature_atom(checker, arguments) ||
+       !spells(source, nodes[declaration.generic_start].token, object_member_name(source, nodes[value].token)) {
+        return -1, TYPE_UNKNOWN;
+    }
+    return arguments.start, key;
+}
+
+fn append_index_assignment_type(checker: Checker&, source: const u8[:], at: i64, value: i64,
+                                key: u8, message: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[at];
+    if head.kind == TypeSyntaxKind.Object {
+        return append_index_target(checker, source, nodes[at + 1], key, message);
+    }
+    if head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic { return false; }
+    append_token(source, head.token, message.text);
+    if head.arguments == 1 {
+        message.text.push('<');
+        append_token(source, nodes[value].token, message.text);
+        message.text.push('>');
+    }
+    return true;
+}
+
+fn check_index_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          wanted: Span, input: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    if expressions[index].kind != ExpressionKind.Leaf || expressions[index].token.kind != TokenKind.Identifier {
+        return false;
+    }
+    let to, key = assignment_index_value(checker, source, wanted);
+    if to < 0 || (key != TYPE_NUMBER && key != TYPE_STRING) { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if first >= last { return false; }
+    let from, provided = assignment_index_value(checker, source, Span { start: first, end: last });
+    if from < 0 || provided != key { return false; }
+    let nodes = checker.type_members;
+    let actual = object_member_name(source, nodes[from].token);
+    let target = object_member_name(source, nodes[to].token);
+    if actual == target || actual == "any" || actual == "never" || target == "any" || target == "unknown" { return false; }
+    let function .= checker.declarations[owner];
+    let source_parameter = find_type_parameter(nodes, source, actual, function.generic_start, function.generic_end);
+    let target_parameter = find_type_parameter(nodes, source, target, function.generic_start, function.generic_end);
+    var given = from;
+    var required = to;
+    if source_parameter >= 0 || target_parameter >= 0 {
+        if source_parameter >= 0 && target_parameter >= 0 { return false; }
+        let bound = parameter_constraint(checker, if source_parameter >= 0 { source_parameter } else { target_parameter });
+        if !signature_atom(checker, bound) { return false; }
+        if source_parameter >= 0 { given = bound.start; }
+        else { required = bound.start; }
+    }
+    let concrete = object_member_name(source, nodes[given].token);
+    let expected = object_member_name(source, nodes[required].token);
+    var missing: Span[5] = default<Span[5]>();
+    let count, compatible = index_record_fields(checker, source, owner, given, required, missing);
+    let scalar = primitive_type(source, nodes[required].token);
+    let record = local_record_declaration(checker, source, Span { start: given, end: given + 1 }, owner);
+    let to_scalar = (scalar == TYPE_STRING || scalar == TYPE_NUMBER || scalar == TYPE_BOOLEAN) &&
+                    record >= 0 && checker.declarations[record].interface_type;
+    if !to_scalar && (count < 0 || (count == 0 && target_parameter < 0)) { return false; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_index_assignment_type(checker, source, first, from, key, right) ||
+       !append_index_assignment_type(checker, source, wanted.start, to, key, left) { return false; }
+    report_assignment_difference(checker, source, path, offset, right.text, left.text, false);
+    let message = checker.diagnostics;
+    // Two instantiations of the same generic compare their arguments directly.
+    let same = nodes[first].kind == TypeSyntaxKind.Generic && nodes[wanted.start].kind == TypeSyntaxKind.Generic &&
+               spells(source, nodes[first].token, object_member_name(source, nodes[wanted.start].token));
+    let indent = if same { "  " } else { "    " };
+    if !same {
+        message.text.append("  '");
+        append_type(message, key);
+        message.text.append("' index signatures are incompatible.\n");
+    }
+    message.text.append(indent);
+    if target_parameter >= 0 || source_parameter >= 0 {
+        message.text.append("Type '");
+        message.text.append(actual);
+        message.text.append("' is not assignable to type '");
+        message.text.append(target);
+        message.text.append("'.\n");
+        message.text.append(indent);
+        if target_parameter >= 0 {
+            append_parameter_mismatch(message, actual, target, if compatible { expected } else { "" });
+            return true;
+        }
+        message.text.append("  ");
+    }
+    if to_scalar || primitive_type(source, nodes[given].token) != TYPE_UNKNOWN {
+        message.text.append("Type '");
+        message.text.append(concrete);
+        message.text.append("' is not assignable to type '");
+        message.text.append(expected);
+        message.text.append("'.\n");
+    } else {
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(message, "", checker.position, concrete, expected, source,
+                                           missing[..shown], count - shown, false, true);
+    }
+    return true;
+}
+
 fn class_index_difference(checker: Checker&, source: const u8[:], origin: i64, base: i64) -> const u8[:], u8, u8 {
     if checker.all_declarations[origin].class_index_start >= 0 {
         let keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];

@@ -2764,6 +2764,56 @@ CASES = {
         'dict = plain;\n'
         'dict = row;\n'
     ),
+    "index_pair_class": (
+        'interface Item { id: number }\n'
+        'interface Row extends Item { name: string }\n'
+        'interface Entry extends Row { code: string }\n'
+        'class Table { [key: number]: Row }\n'
+        'declare let table: Table;\n'
+        'declare let wide: { [n: number]: Item };\n'
+        'declare let narrow: { [n: number]: Entry };\n'
+        'table = wide; wide = table; table = narrow; narrow = table;\n'
+    ),
+    "index_pair_interface": (
+        'interface Item { id: number }\n'
+        'interface Row extends Item { name: string }\n'
+        'interface Table<T extends Item> { [key: string]: T }\n'
+        'declare let table: Table<Item>;\n'
+        'declare let rows: { [n: string]: Row };\n'
+        'table = rows; rows = table;\n'
+    ),
+    "index_pair_constraint": (
+        'interface Item { id: number }\n'
+        'interface Row extends Item { name: string }\n'
+        'namespace Store {\n'
+        '    class Table<T extends Item> { [key: number]: T }\n'
+        '    function copy<T extends Item>() {\n'
+        '        let table!: Table<T>;\n'
+        '        let rows!: { [n: number]: Row };\n'
+        '        let same!: { [n: number]: T };\n'
+        '        table = rows; rows = table; table = same; same = table;\n'
+        '    }\n'
+        '}\n'
+    ),
+    "index_pair_instantiations": (
+        'interface Item { id: number }\n'
+        'interface Row extends Item { name: string }\n'
+        'class Store<U extends Item> { [key: string]: U }\n'
+        'function assign<T extends Item>() {\n'
+        '    let source!: Store<T>;\n'
+        '    let rows!: Store<Row>;\n'
+        '    source = rows; rows = source;\n'
+        '}\n'
+    ),
+    "index_pair_scalar": (
+        'interface Row { name: string }\n'
+        'interface Table<T extends Row> { [key: string]: T }\n'
+        'function copy<T extends Row>() {\n'
+        '    let table!: Table<T>;\n'
+        '    let words!: { [n: string]: string };\n'
+        '    table = words; words = table;\n'
+        '}\n'
+    ),
     "index_signature_member_compatibility": 'type Text = string;\n'
                                             'export interface Invalid {\n'
                                             '    count?: number;\n'
