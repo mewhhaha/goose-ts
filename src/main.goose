@@ -18210,6 +18210,44 @@ fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
+fn named_signature_accepts(checker: Checker&, source: const u8[:], actual: Span, expected: Span) -> bool {
+    let from, _ = class_annotation_origin(checker, source, actual.start, actual.end);
+    let to, _ = class_annotation_origin(checker, source, expected.start, expected.end);
+    let base = checker.declaration_base;
+    let end = base + checker.declarations.len;
+    if from == to || from < base || to < base || from >= end || to >= end { return true; }
+    let a .= checker.all_declarations[from];
+    let b .= checker.all_declarations[to];
+    if a.generic_count > 0 || b.generic_count > 0 { return true; }
+    if a.class_declaration && b.class_declaration { return instance_assignable(checker, source, from, to); }
+    if !a.interface_type || !b.interface_type { return true; }
+    var supplied: i64[>..<] = [];
+    var required: i64[>..<] = [];
+    if !constraint_interface_fields(checker, source, from, supplied) ||
+       !constraint_interface_fields(checker, source, to, required) { return true; }
+    let nodes = checker.type_members;
+    for index in required {
+        let field .= nodes[index];
+        let key = object_member_name(source, field.token);
+        if object_prototype_property(key) { continue; }
+        var found = false;
+        for other in supplied {
+            let member .= nodes[other];
+            if object_member_name(source, member.token) != key { continue; }
+            if member.optional && !field.optional { return false; }
+            let input = ambient_primitive_type(source, nodes, other + 1, member.end);
+            let target = ambient_primitive_type(source, nodes, index + 1, field.end);
+            if input != TYPE_UNKNOWN && target != TYPE_UNKNOWN && !assignable(input, target, checker.strict_null_checks) {
+                return false;
+            }
+            found = true;
+            break;
+        }
+        if !found && !field.optional { return false; }
+    }
+    return true;
+}
+
 // Compare the parameter and result types in the direction required by the
 // signature relation. An unresolved annotation cannot prove a mismatch.
 recursive fn signature_accepts(checker: Checker&, source: const u8[:], actual: Span, expected: Span,
@@ -18228,6 +18266,10 @@ recursive fn signature_accepts(checker: Checker&, source: const u8[:], actual: S
        left.end == left.base_end && right.end == right.base_end && plain_discriminant_literal(source, right.token) {
         return a == TYPE_UNKNOWN || a == TYPE_NEVER || (plain_discriminant_literal(source, left.token) &&
                object_member_name(source, left.token) == object_member_name(source, right.token));
+    }
+    if left.kind == TypeSyntaxKind.Name && right.kind == TypeSyntaxKind.Name &&
+       actual.start + 1 == actual.end && expected.start + 1 == expected.end && a == TYPE_UNKNOWN && b == TYPE_UNKNOWN {
+        return named_signature_accepts(checker, source, actual, expected);
     }
     if left.kind != TypeSyntaxKind.Object || right.kind != TypeSyntaxKind.Object ||
        left.base_end != left.end || right.base_end != right.end { return true; }
@@ -18250,6 +18292,37 @@ recursive fn signature_accepts(checker: Checker&, source: const u8[:], actual: S
     return true;
 }
 
+fn overload_parameter_accepts(checker: Checker&, source: const u8[:], a: Span, b: Span,
+                              input: u8, target: u8, strict: bool) -> bool {
+    let nodes = checker.type_members;
+    if a.start < a.end && b.start < b.end && nodes[a.start].kind == TypeSyntaxKind.Function &&
+       nodes[b.start].kind == TypeSyntaxKind.Function {
+        // The implementation must only pass values accepted by the callback
+        // from the overload, even when ordinary parameters are bivariant.
+        let left = callable_annotation(checker, source, a.start, a.end);
+        let right = callable_annotation(checker, source, b.start, b.end);
+        var i = left.parameters.start;
+        var j = right.parameters.start;
+        while i < left.parameters.end && j < right.parameters.end {
+            let x .= nodes[i];
+            let y .= nodes[j];
+            if x.rest || y.rest || x.optional || y.optional ||
+               spells(source, x.token, "this") || spells(source, y.token, "this") { break; }
+            let value = ambient_primitive_type(source, nodes, j + 1, y.end);
+            let accepted = ambient_primitive_type(source, nodes, i + 1, x.end);
+            if accepted != TYPE_UNKNOWN {
+                if j + 2 == y.end && spells(source, nodes[j + 1].token, "unknown") { return false; }
+                if value != TYPE_UNKNOWN && !signature_accepts(checker, source, Span { start: j + 1, end: y.end },
+                    Span { start: i + 1, end: x.end }, value, accepted) { return false; }
+            }
+            i = x.end;
+            j = y.end;
+        }
+    }
+    return signature_accepts(checker, source, a, b, input, target) ||
+           (!strict && signature_accepts(checker, source, b, a, target, input));
+}
+
 fn overload_compatible(checker: Checker&, source: const u8[:], index: i64, implementation: i64) -> bool {
     let declared .= checker.declarations[index];
     let body .= checker.declarations[implementation];
@@ -18269,8 +18342,7 @@ fn overload_compatible(checker: Checker&, source: const u8[:], index: i64, imple
         var target = checker.parameter_types[start + offset];
         if left.default_value >= 0 && input != TYPE_UNKNOWN { input |= TYPE_UNDEFINED; }
         if right.default_value >= 0 && target != TYPE_UNKNOWN { target |= TYPE_UNDEFINED; }
-        if !signature_accepts(checker, source, a, b, input, target) &&
-           (strict || !signature_accepts(checker, source, b, a, target, input)) { return false; }
+        if !overload_parameter_accepts(checker, source, a, b, input, target, strict) { return false; }
     }
     if declared.type_start == declared.type_end || body.generator || body.async_function { return true; }
     let a = Span { start: declared.type_start, end: declared.type_end };
@@ -40074,8 +40146,7 @@ fn block_overload_compatible(checker: Checker&, source: const u8[:], signature: 
         let b = Span { start: y.left, end: y.alternate };
         let input = resolve_annotation(checker, source, checker.declarations, checker.type_members, a.start, a.end);
         let target = resolve_annotation(checker, source, checker.declarations, checker.type_members, b.start, b.end);
-        if !signature_accepts(checker, source, a, b, input, target) &&
-           (checker.strict_function_types || !signature_accepts(checker, source, b, a, target, input)) { return false; }
+        if !overload_parameter_accepts(checker, source, a, b, input, target, checker.strict_function_types) { return false; }
         left = x.right;
         right = y.right;
     }

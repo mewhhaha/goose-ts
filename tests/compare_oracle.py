@@ -9505,6 +9505,37 @@ custom.map(value => value);
         },
     ),
     **{
+        f"overload_relation_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"strict": strict, "target": "es2015"}}),
+                "index.ts": (
+                    'interface Base { base: {} }\n'
+                    'interface A extends Base { a: {} }\n'
+                    'interface B extends Base { b: {} }\n'
+                    'interface AB extends A { b: {} }\n'
+                    'class C { private x = 1 } class D extends C {} class E { private x = 1 }\n'
+                    + f'function f(x: {param}): {result};\n'
+                    + f'function f(x: {target}): {actual} {{ throw 0; }}\n'
+                ),
+            },
+        )
+        for name, strict, param, target, result, actual in (
+            ("siblings", False, '"a"', "string", "A", "B"),
+            ("private", True, '"a"', "string", "D", "E"),
+            ("inherited", True, "D", "C", "C", "D"),
+            ("structural", True, "AB", "B", "A", "AB"),
+            ("input", True, "B", "AB", "void", "void"),
+            ("bivariant", False, "B", "AB", "void", "void"),
+            ("fields", True, "A", "B", "void", "void"),
+            ("callback_literal", False, '(s: "a") => number', "(s: string) => number", "void", "void"),
+            ("callback_wide", True, "(s: string) => number", '(s: "a") => number', "void", "void"),
+            ("callback_union", True, "(s: number) => void", "(s: string | number) => void", "void", "void"),
+            ("callback_any", True, "(s: string) => void", "(s: any) => void", "void", "void"),
+        )
+    },
+    **{
         f"literal_property_name_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
