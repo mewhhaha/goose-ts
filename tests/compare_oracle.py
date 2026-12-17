@@ -1092,6 +1092,28 @@ CASES = {
         'class Child extends Base { run(input?: string) {} }\n'
         'declare const child: Child; const base: Base = child;\n'
     ),
+    "instance_member_specialization": (
+        'class Base<T> { data!: T; }\n'
+        'class Derived<U> extends Base<string> { extra!: U; }\n'
+        'class Forward<U> extends Base<U> {}\n'
+        'declare let src: Derived<number>, f: Forward<number>;\n'
+        'declare let n: Base<number>, s: Base<string>;\n'
+        'n = src; s = src; n = f; s = f;\n'
+    ),
+    "instance_member_structure": (
+        'class Box<T> { data!: T; next!: Box<Box<T>>; }\n'
+        'class Other<T> { data!: T; next!: Other<Other<T>>; }\n'
+        'let a = new Box<number>(); let b = new Other<string>();\n'
+        'a = b; a = new Other<number>();\n'
+        'const ok: Box<string> = b;\n'
+    ),
+    "instance_member_override": (
+        'class Base<T> { x!: T; }\n'
+        'class Middle extends Base<number> { declare x: any; }\n'
+        'class Outer<T> extends Middle { declare x: T; }\n'
+        'declare let n: Base<number>, wide: Middle, text: Outer<string>;\n'
+        'n = wide; n = text;\n'
+    ),
     "generic_instance_annotated": (
         'class Box<T> { #value!: T; }\n'
         'declare let a: Box<number>, b: Box<string>, other: Box<number>;\n'

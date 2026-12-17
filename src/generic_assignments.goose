@@ -745,25 +745,40 @@ fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u
     if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
     let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     var actual = TYPE_UNKNOWN;
+    var instance = -1;
     if start < end && !node.construct {
         let other, inputs = class_annotation_origin(checker, source, start, end);
-        if other != origin { return false; }
+        instance = other;
         actual = instance_primitive_argument(checker, source, inputs);
     } else {
         var initial = if node.construct { index } else { initializer };
         if initial < 0 { initial = prior_variable_initializer(checker, source, expressions, owner, index, node.token.start, false); }
         if initial < 0 { return false; }
         let call .= expressions[ungroup(expressions, initial)];
-        if !call.construct || class_value_origin(checker, source, expressions, owner, call.left) != origin { return false; }
-        actual = constructed_primitive_argument(checker, source, local, call);
+        if !call.construct { return false; }
+        instance = class_value_origin(checker, source, expressions, owner, call.left);
+        let slot = instance - checker.declaration_base;
+        if slot < 0 || slot >= checker.declarations.len { return false; }
+        actual = constructed_primitive_argument(checker, source, slot, call);
     }
-    if actual == expected || (actual != TYPE_NUMBER && actual != TYPE_STRING && actual != TYPE_BOOLEAN && actual != TYPE_BIGINT) ||
-       !instance_exposes_parameter(checker, source, local) { return false; }
+    if instance < checker.declaration_base || instance >= checker.declaration_base + checker.declarations.len ||
+       (actual != TYPE_NUMBER && actual != TYPE_STRING && actual != TYPE_BOOLEAN && actual != TYPE_BIGINT) { return false; }
+    if instance == origin && (actual == expected || !instance_exposes_parameter(checker, source, local)) { return false; }
+    let supplied .= checker.all_declarations[instance];
+    if !supplied.class_declaration || supplied.generic_count != 1 { return false; }
     let name = source[class.name.start..class.name.end];
     var from = Diagnostics {};
     var to = Diagnostics {};
-    append_collection_type(from, name, false, TYPE_UNKNOWN, actual);
+    append_collection_type(from, source[supplied.name.start..supplied.name.end], false, TYPE_UNKNOWN, actual);
     append_collection_type(to, name, false, TYPE_UNKNOWN, expected);
+    if instance != origin {
+        let fields = compare_class_fields(checker, source, instance, origin, false, ContractOverrides {}, actual, expected);
+        if fields.count > 0 || fields.restriction.supplied >= 0 || fields.optional_source >= 0 ||
+           fields.incompatible < 0 { return false; }
+        report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
+        append_class_field_difference(checker, source, path, fields, instance, origin, false);
+        return true;
+    }
     report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
     checker.diagnostics.text.append("  Type '");
     append_type(checker.diagnostics, actual);

@@ -24411,17 +24411,53 @@ fn class_field_primitive(checker: Checker&, source: const u8[:], index: i64) -> 
     return if literal.array { TYPE_UNKNOWN } else { literal.types };
 }
 
+// Resolve an instance field against the class that introduced it. Each
+// extends clause can forward the current argument or replace it.
+fn instantiated_field_type(checker: Checker&, source: const u8[:], index: i64, origin: i64, argument: u8) -> u8 {
+    let plain = class_field_primitive(checker, source, index);
+    if plain != TYPE_UNKNOWN || argument == TYPE_UNKNOWN || index < checker.declaration_base ||
+       index >= checker.declaration_base + checker.declarations.len { return plain; }
+    let field .= checker.all_declarations[index];
+    if field.function_declaration || field.type_start + 1 != field.type_end { return plain; }
+    var current = origin;
+    var types = argument;
+    for _ in checker.declarations.len {
+        if current < checker.declaration_base || current >= checker.declaration_base + checker.declarations.len { break; }
+        let class .= checker.all_declarations[current];
+        if class.generic_count != 1 { break; }
+        let generic = Span { start: class.generic_start, end: class.generic_end };
+        if current < index && index <= current + class.class_member_count {
+            if type_parameter_index(source, checker.type_members, generic,
+                                    Span { start: field.type_start, end: field.type_end }) == 0 { return types; }
+            break;
+        }
+        let heritage = get(checker.class_heritage, current);
+        if heritage == null || heritage.base < 0 || class.initializer < 0 { break; }
+        let base .= checker.expressions[class.initializer];
+        if base.kind != ExpressionKind.Leaf { break; }
+        let input = Span { start: base.type_start, end: base.type_end };
+        if type_parameter_index(source, checker.type_members, generic, input) != 0 {
+            types = instance_primitive_argument(checker, source, input);
+            if types == TYPE_UNKNOWN { break; }
+        }
+        current = heritage.base;
+    }
+    return plain;
+}
+
 fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, target: i64,
-                        static_side: bool = false, overrides: ContractOverrides = ContractOverrides {}) -> ClassFieldComparison {
+                        static_side: bool = false, overrides: ContractOverrides = ContractOverrides {},
+                        input: u8 = TYPE_UNKNOWN, output: u8 = TYPE_UNKNOWN) -> ClassFieldComparison {
     var result = ClassFieldComparison {};
     if actual == target || actual < 0 || !checker.all_declarations[actual].class_declaration { return result; }
     collect_class_members(checker, actual);
     if !checker.class_members_complete && (static_side || !known_instance_keys(checker, source, actual)) { return result; }
-    return compare_instance_members(checker, source, actual, target, checker.class_members_range, static_side, overrides);
+    return compare_instance_members(checker, source, actual, target, checker.class_members_range, static_side, overrides, input, output);
 }
 
 fn compare_instance_members(checker: Checker&, source: const u8[:], actual: i64, target: i64, members: Span,
-                            static_side: bool, overrides: ContractOverrides) -> ClassFieldComparison {
+                            static_side: bool, overrides: ContractOverrides,
+                            input: u8 = TYPE_UNKNOWN, output: u8 = TYPE_UNKNOWN) -> ClassFieldComparison {
     var result = ClassFieldComparison {};
     var current = target;
     var remaining = checker.declarations.len;
@@ -24439,8 +24475,8 @@ fn compare_instance_members(checker: Checker&, source: const u8[:], actual: i64,
             for &member in checker.class_members[members.start..members.end] {
                 if member.static_member != static_side || member.name != name { continue; }
                 found = true;
-                let expected = class_field_primitive(checker, source, index);
-                let supplied = class_field_primitive(checker, source, member.declaration);
+                let expected = instantiated_field_type(checker, source, index, target, output);
+                let supplied = instantiated_field_type(checker, source, member.declaration, actual, input);
                 if result.optional_source < 0 && supplied == expected &&
                    (expected == TYPE_STRING || expected == TYPE_NUMBER || expected == TYPE_BOOLEAN) &&
                    checker.strict_null_checks && !checker.exact_optional_property_types &&
