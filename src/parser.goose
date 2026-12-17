@@ -1323,9 +1323,8 @@ fn jsx_namespace_suffix(parser: Parser&, source: const u8[:], end: i64) {
     }
 }
 
-// Unclosed elements are discovered inside out. Keep their diagnostics
-// in source order so the position scanner only has to move forward.
-fn order_opening_tag_issue(parser: Parser&, first_issue: i64) {
+// Keep diagnostics in source order so the position scanner only moves forward.
+fn insert_last_parse_issue(parser: Parser&, first_issue: i64) {
     var i = parser.recovered.len - 1;
     while i > first_issue {
         let previous = parser.recovered[i - 1];
@@ -1541,7 +1540,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
         } else {
             parser.recovered.push(ParseIssue { start: name_start, message: "TS17008: JSX element '", jsx_name: tag, jsx_unclosed: true });
         }
-        order_opening_tag_issue(parser, first_issue);
+        insert_last_parse_issue(parser, first_issue);
         if !nested { parser.recovered.push(ParseIssue { start: at, message: "TS1005: '</' expected." }); }
     }
     add_jsx_part(parser, first, last, start, at, -1);
@@ -1743,10 +1742,25 @@ recursive fn parse_template(parser: Parser&, source: const u8[:], first: Token, 
         if head < 0 { head = chunk; }
         else { parser.expressions[tail].right = chunk; }
         tail = chunk;
+        parser.previous_end = end;
         scan_next(parser, source, end);
         if !substitution { break; }
+        if spells(source, parser.current, "}") {
+            recover_syntax(parser, "TS1109: Expression expected.");
+            start = parser.current.start;
+            at = parser.current.end;
+            continue;
+        }
         let value = parse_sequence(parser, source);
-        if value < 0 { return -1; }
+        if value < 0 {
+            // Trailing trivia separates a missing operand from the missing brace.
+            if parser.current.kind == TokenKind.End && parser.error_start >= 0 &&
+               parser.error_start < parser.current.start && parser.error_message == "TS1109: Expression expected." {
+                parser.recovered.push(ParseIssue { start: parser.error_start, message: parser.error_message });
+                return syntax_error(parser, parser.current.start, "TS1005: '}' expected.");
+            }
+            return -1;
+        }
         if !spells(source, parser.current, "}") {
             return syntax_error(parser, parser.current.start, "TS1005: '}' expected.");
         }
@@ -1874,6 +1888,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         parser.current.kind = TokenKind.RegExp;
     }
     if parser.current.kind == TokenKind.Invalid { recover_literal(parser, source); }
+    // Missing operands are anchored before any trailing whitespace or comments.
+    if parser.current.kind == TokenKind.End {
+        return syntax_error(parser, parser.previous_end, "TS1109: Expression expected.");
+    }
     var first = advance(parser, source);
     if first.escaped {
         if spells(source, first, "var") || spells(source, first, "const") {
@@ -2532,7 +2550,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if first.kind == TokenKind.Invalid && first.end == first.start + 1 {
             return syntax_error(parser, first.start, "TS1127: Invalid character.");
         }
-        if first.kind == TokenKind.End || spells(source, first, ">") || spells(source, first, "=") ||
+        if spells(source, first, ">") || spells(source, first, "=") ||
            spells(source, first, "||") || spells(source, first, "&&") || spells(source, first, "*") ||
            spells(source, first, ")") || spells(source, first, "]") ||
            spells(source, first, ";") || spells(source, first, "}") || spells(source, first, ",") {
@@ -5600,8 +5618,15 @@ fn parse_simple_statement(parser: Parser&, source: const u8[:], allow_local: boo
     }
     if parsed.kind == ExpressionKind.Assignment {
         let target = parser.expressions[parsed.left];
-        if target.kind == ExpressionKind.Unary && spells(source, target.token, "await") {
-            parser.recovered.push(ParseIssue { start: parsed.token.start, message: "TS1005: ';' expected." });
+        // A parenthesized expression can reach the assignment checker. An
+        // ungrouped operator expression ends the statement before the '='.
+        if target.kind == ExpressionKind.Unary || target.kind == ExpressionKind.Binary ||
+           target.kind == ExpressionKind.Update || target.kind == ExpressionKind.ConstAssertion ||
+           assignment_assertion(target.kind) {
+            let message = if parsed.token.line_break { "TS1128: Declaration or statement expected." }
+                          else if !allow_local && !for_initializer { "TS1005: ')' expected." }
+                          else { "TS1005: ';' expected." };
+            parser.recovered.push(ParseIssue { start: parsed.token.start, message: message });
         }
         return add_statement(parser, Statement {
             kind: StatementKind.Assignment, token: target.token,

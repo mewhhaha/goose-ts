@@ -45114,7 +45114,11 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         parser.current = last;
     }
     if parser.error_start >= 0 {
+        // The scanner may already have reported a conflict marker past a missing operand.
+        var insertion = parser.recovered.len;
+        while insertion > 0 && parser.recovered[insertion - 1].start > parser.error_start { insertion -= 1; }
         parser.recovered.push(ParseIssue { start: parser.error_start, message: parser.error_message });
+        insert_last_parse_issue(parser, insertion);
     }
     if parser.recovered.len > 0 {
         var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };

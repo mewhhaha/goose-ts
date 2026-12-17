@@ -1219,6 +1219,24 @@ CASES = {
     "syntax_unterminated_comment": 'const x = 1; /* unfinished\n',
     "syntax_number_exponent": 'const n = 1e+;\n',
     "syntax_missing_member_eof": 'const value = window.  \n',
+    "expression_recovery_unary_eof": "const value = 2 % !!!\r\n",
+    "expression_recovery_template_open": "tag`value=${1} left=${",
+    "expression_recovery_template_empty": "tag`value=${ } left=${  ",
+    "expression_recovery_template_operand": "const text = `value=${1 + // end\n",
+    "expression_recovery_conflict": "const value = 1 +\n<<<<<<< HEAD",
+    "expression_recovery_assignment_eof": "[a, b] = // missing input\n",
+    "expression_recovery_invalid_assignment": (
+        "let a: any, b: any;\n"
+        "'key' in a = b;\n"
+        "a + b *= 1;\n"
+        "!a = 1; a as any = b;\n"
+        "a + b\n= 2;\n"
+    ),
+    "expression_recovery_parenthesized_assignment": (
+        "let x: number = 0;\n"
+        "(x as any) = false;\n"
+        "(x + 1) = 2;\n"
+    ),
     "syntax_missing_query_member": 'let x: typeof A.;\n',
     "syntax_missing_rest_name": 'function f(...  ) {}\n',
     "syntax_missing_arrow_rest_name": 'const f = (...) => true;\n',
