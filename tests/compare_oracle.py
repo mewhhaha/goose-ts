@@ -919,6 +919,28 @@ CASES = {
         'const g: Label = x => { if (x === 1) return "a"; else return; };\n'
         'const h: Label = x => { if (x === 1) return "a"; else return undefined; };\n'
     ),
+    "query_namespace_function": (
+        'namespace Labels { export function label(x: number): string { return x.toFixed(); } }\n'
+        'const valid: typeof Labels.label = n => n.toFixed();\n'
+        'const result: typeof Labels.label = n => n;\n'
+        'const param: typeof Labels.label = n => { const s: string = n; return ""; };\n'
+    ),
+    "query_namespace_nested": (
+        'declare namespace N { namespace Detail { function show(x: number): string; } }\n'
+        'function show(x: string): number { return 1; }\n'
+        'const valid: typeof N.Detail.show = n => n.toFixed();\n'
+        'const invalid: typeof N.Detail.show = n => n.trim();\n'
+    ),
+    "query_namespace_variable": (
+        'namespace N { export const label: (n: number) => string = x => ""; }\n'
+        'const valid: typeof N.label = x => x.toFixed();\n'
+        'const invalid: typeof N.label = x => { return 1; };\n'
+    ),
+    "query_namespace_arity": (
+        'declare namespace N { function label(x: number, y?: string): string; }\n'
+        'const valid: typeof N.label = (n, s) => n.toFixed();\n'
+        'const invalid: typeof N.label = (a, b, c) => "";\n'
+    ),
     "signature_array_inference": (
         'declare let id: { <T>(x: T): T }; declare let empty: { <S>(): S[] };\n'
         'id = empty;\n'

@@ -4,6 +4,7 @@ struct QueryCallbackResult {
     types: u8 = TYPE_UNKNOWN,
     response: bool = false,
     required: i64 = 0,
+    local_symbol: i64 = -1,
     signature: const u8[:] = "",
     parameters: Span = Span { start: 0, end: 0 },
 }
@@ -17,18 +18,32 @@ fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, an
     if query.kind != TypeSyntaxKind.Query || query.keyof || query.end != span.end ||
        query.base_end != span.end || query.arguments != 0 { return absent; }
     let global = spells(source, query.token, "globalThis") && span.start + 2 == span.end;
-    if !global && span.start + 1 != span.end { return absent; }
+    let qualified = !global && span.start + 1 < span.end;
     let token = if global { checker.type_members[span.start + 1].token } else { query.token };
     let name = source[token.start..token.end];
     let start = checker.imported_context_types.len;
     if !global {
         if contains(checker.imports, name) || find_parameter(checker, source, checker.declarations[owner], name) >= 0 ||
            arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 { return absent; }
-        let symbol = flow_value_binding(checker, source, checker.declarations[owner], name);
+        let symbol = if qualified {
+            local_qualified_member(checker, source, checker.type_members, query.token, span.start + 1, span.end, false)
+        } else { flow_value_binding(checker, source, checker.declarations[owner], name) };
+        if qualified && symbol < 0 { return absent; }
         if symbol >= 0 {
             let declaration .= checker.declarations[symbol];
             if declaration.function_declaration {
                 if declaration.generic_count > 0 || checker.values[symbol].first_overload >= 0 { return absent; }
+                // Qualified lookup can return the first signature, including in a merged namespace.
+                if qualified && declaration.namespace_owner >= 0 && declaration.body < 0 {
+                    let member = source[declaration.name.start..declaration.name.end];
+                    for &other, i in checker.declarations {
+                        if i != symbol && other.function_declaration && !other.class_member &&
+                           exported_namespace_child(checker.declarations, other) && spells(source, other.name, member) &&
+                           same_namespace_scope(source, checker.declarations, declaration.namespace_owner, other.namespace_owner) {
+                            return absent;
+                        }
+                    }
+                }
                 let first = runtime_parameters(source, checker.parameters, declaration);
                 result.types = ambient_primitive_type(source, checker.type_members, declaration.type_start, declaration.type_end);
                 for param in checker.parameters[first..declaration.parameter_end] {
@@ -52,7 +67,8 @@ fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, an
                     index = param.end;
                 }
             }
-            return Span { start: start, end: checker.imported_context_types.len };
+            result.local_symbol = symbol;
+            return query_callback_parameters(checker, arrow, result, start);
         }
     }
     if name == "fetch" && (standard_web_declaration(checker, name, "/@types/node/web-globals/fetch.d.ts", true) ||
@@ -88,9 +104,13 @@ fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, an
             checker.imported_context_types.push(CallbackParameter { types: types });
         }
     }
+    return query_callback_parameters(checker, arrow, result, start);
+}
+
+fn query_callback_parameters(checker: Checker&, arrow: const Expression&, result: QueryCallbackResult&, start: i64) -> Span {
     let end = checker.imported_context_types.len;
     result.parameters = Span { start: start, end: end };
-    if !checker.imported_context_types[end - 1].rest {
+    if start == end || !checker.imported_context_types[end - 1].rest {
         var next = arrow.right;
         var required = 0;
         while next >= 0 {
@@ -98,9 +118,9 @@ fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, an
             if !parameter.rest && !parameter.optional && parameter.default_value < 0 { required += 1; }
             next = parameter.right;
         }
-        if required > end - start { result.required = required; return absent; }
+        if required > end - start { result.required = required; return Span { start: -1, end: -1 }; }
     }
-    return Span { start: start, end: end };
+    return result.parameters;
 }
 
 fn request_parameter(checker: Checker&, source: const u8[:], owner: i64, root: i64) -> RequestParameter, bool {
@@ -219,7 +239,7 @@ fn append_query_arrow(checker: Checker&, source: const u8[:], arrow: const Expre
 
 fn check_query_callback_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                index: i64, inferred: u8, result: QueryCallbackResult) {
-    if result.types == TYPE_VOID || inferred == TYPE_NEVER { return; }
+    if (result.types == TYPE_VOID && result.required == 0) || inferred == TYPE_NEVER { return; }
     let expressions = checker.expressions;
     let arrow .= expressions[index];
     let concise = arrow.body < 0;
@@ -253,7 +273,7 @@ fn check_query_callback_result(checker: Checker&, source: const u8[:], path: con
     if response { returns.text.append("Response"); } else { append_type(returns, actual); }
     if promise { returns.text.push('>'); }
     let expected = if result.response { "Promise<Response>" } else { primitive_name(result.types) };
-    if concise && mismatch {
+    if concise && mismatch && result.required == 0 {
         let offset = expression_start(expressions, arrow.left);
         if response && result.response {
             seek_diagnostic(checker, source, offset);
@@ -271,10 +291,23 @@ fn check_query_callback_result(checker: Checker&, source: const u8[:], path: con
         return;
     }
     let declaration .= checker.declarations[owner];
-    if result.signature.len == 0 || declaration.initializer < 0 || ungroup(expressions, declaration.initializer) != index { return; }
+    if declaration.initializer < 0 || ungroup(expressions, declaration.initializer) != index { return; }
     var display = Diagnostics {};
     if !append_query_arrow(checker, source, arrow, result, returns.text, display) { return; }
-    report_assignment_difference(checker, source, path, declaration.name.start, display.text, result.signature, false);
+    var wanted = Diagnostics {};
+    if result.local_symbol >= 0 {
+        let target .= checker.declarations[result.local_symbol];
+        if target.function_declaration {
+            if !append_local_function_signature(checker, source, target, false, wanted) { return; }
+        } else {
+            let callable = callable_annotation(checker, source, target.type_start, target.type_end);
+            if callable.returns.start >= callable.returns.end { return; }
+            let _, maximum = append_simple_signature(checker, source, callable, wanted, false, true);
+            if maximum < 0 { return; }
+        }
+    } else if result.signature.len > 0 { wanted.text.append(result.signature); }
+    else { return; }
+    report_assignment_difference(checker, source, path, declaration.name.start, display.text, wanted.text, false);
     if result.required > 0 {
         checker.diagnostics.text.append("  Target signature provides too few arguments. Expected ");
         format(checker.diagnostics.text, result.required);

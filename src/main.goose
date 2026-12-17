@@ -26539,9 +26539,10 @@ fn append_iterator_union(checker: Checker&, source: const u8[:], value: Iterator
 
 // Distinguish a generator function from the iterable returned by calling it.
 // Only infer a signature here for straight-line bodies with known values.
-fn append_iteration_signature(checker: Checker&, source: const u8[:], declaration: const Declaration&,
-                              method: bool, display: Diagnostics&) -> bool {
-    if declaration.generic_count != 0 || declaration.async_function || declaration.body < 0 { return false; }
+fn append_local_function_signature(checker: Checker&, source: const u8[:], declaration: const Declaration&,
+                                   method: bool, display: Diagnostics&) -> bool {
+    if declaration.generic_count != 0 || declaration.async_function ||
+       (declaration.body < 0 && declaration.type_start == declaration.type_end) { return false; }
     display.text.push('(');
     for i in declaration.parameter_start..declaration.parameter_end {
         let parameter .= checker.parameters[i];
@@ -26692,10 +26693,10 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
     var inferred = Diagnostics {};
     if class.origin < 0 && label.len == 0 {
         if function >= 0 {
-            if !append_iteration_signature(checker, source, checker.declarations[function], false, inferred) { return; }
+            if !append_local_function_signature(checker, source, checker.declarations[function], false, inferred) { return; }
         } else if method >= 0 {
             inferred.text.append("{ [Symbol.iterator]");
-            if !append_iteration_signature(checker, source, checker.local_classes[method], true, inferred) { return; }
+            if !append_local_function_signature(checker, source, checker.local_classes[method], true, inferred) { return; }
             inferred.text.append("; }");
         } else if target.kind == ExpressionKind.Object {
             let record = AssignmentRecord { literal: target.left, contextual_literal: kind == IterationKind.Assignment };
