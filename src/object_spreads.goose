@@ -1,5 +1,188 @@
 enum SpreadField { Unknown, Required, Optional, Missing, Untyped }
 
+// Falsy constituents can be ignored in a union with a spreadable type.
+// On their own they do not supply an object.
+enum SpreadType { Object, Falsy, Primitive, Any, Unknown }
+
+fn combine_spread_types(left: SpreadType, right: SpreadType, intersection: bool) -> SpreadType {
+    if left == SpreadType.Any || right == SpreadType.Any { return SpreadType.Any; }
+    if intersection {
+        if left == SpreadType.Unknown { return right; }
+        if right == SpreadType.Unknown { return left; }
+        if left == SpreadType.Falsy || right == SpreadType.Falsy { return SpreadType.Falsy; }
+    } else {
+        if left == SpreadType.Unknown || right == SpreadType.Unknown { return SpreadType.Unknown; }
+        if left == SpreadType.Falsy { return right; }
+        if right == SpreadType.Falsy { return left; }
+    }
+    if left == SpreadType.Primitive || right == SpreadType.Primitive { return SpreadType.Primitive; }
+    return SpreadType.Object;
+}
+
+recursive fn spread_annotation(checker: Checker&, source: const u8[:], input: Span, depth: i64,
+                               allowed: u8 = TYPE_ALL) -> SpreadType {
+    if depth <= 0 || input.start >= input.end { return SpreadType.Object; }
+    let span = contextual_array_type_span(checker, source, input.start, input.end);
+    if span.start >= span.end { return SpreadType.Object; }
+    let head .= checker.type_members[span.start];
+    if head.end < span.end {
+        var result = SpreadType.Falsy;
+        var term = SpreadType.Object;
+        var at = span.start;
+        while at < span.end {
+            let part .= checker.type_members[at];
+            if part.end <= at || part.end > span.end || part.kind == TypeSyntaxKind.Conditional { return SpreadType.Object; }
+            let next = spread_annotation(checker, source, Span { start: at, end: part.end }, depth - 1, allowed);
+            if part.intersection { term = combine_spread_types(term, next, true); }
+            else {
+                if at != span.start { result = combine_spread_types(result, term, false); }
+                term = next;
+            }
+            at = part.end;
+        }
+        return combine_spread_types(result, term, false);
+    }
+    if head.keyof { return SpreadType.Primitive; }
+    if head.kind == TypeSyntaxKind.Template && head.base_end == span.end {
+        return if byte_at(source, head.token.end) == '`' { SpreadType.Falsy } else { SpreadType.Primitive };
+    }
+    if head.kind != TypeSyntaxKind.Name { return SpreadType.Object; }
+    let token = head.token;
+    if head.base_end < span.end {
+        let key = literal_type_index(checker, head.base_end, span.end);
+        if key.kind == TokenKind.End || head.base_end + 2 != span.end { return SpreadType.Object; }
+        let parameter = index_parameter_binding(checker, source, source[token.start..token.end]);
+        if parameter < 0 { return SpreadType.Object; }
+        let constraint = parameter_constraint(checker, parameter);
+        let start, end = property_annotation(checker, source, checker.declarations, key, constraint.start, constraint.end);
+        return spread_annotation(checker, source, Span { start: start, end: end }, depth - 1, allowed);
+    }
+    if spells(source, token, "any") { return SpreadType.Any; }
+    if spells(source, token, "unknown") { return SpreadType.Unknown; }
+    let types = annotation_member_type(source, token);
+    if (types != TYPE_UNKNOWN && (types & allowed) == 0) || (types & (TYPE_VOID | TYPE_NULLISH | TYPE_NEVER)) != 0 ||
+       literal_token_truthiness(source, token) == 0 {
+        return SpreadType.Falsy;
+    }
+    if types != TYPE_UNKNOWN || spells(source, token, "symbol") { return SpreadType.Primitive; }
+    let parameter = index_type_parameter(checker, source, span.start, span.end);
+    if parameter >= 0 {
+        let constraint = spread_annotation(checker, source, parameter_constraint(checker, parameter), depth - 1, allowed);
+        return if constraint == SpreadType.Any { SpreadType.Unknown } else { constraint };
+    }
+    if checker.has_enum_bindings && enum_annotation_reference(checker, source, span).origin >= 0 {
+        return SpreadType.Primitive;
+    }
+    return SpreadType.Object;
+}
+
+fn object_spread_initializer(expressions: const Expression[:], index: i64) -> bool {
+    if index < 0 { return false; }
+    let init .= expressions[ungroup(expressions, index)];
+    return init.kind == ExpressionKind.Object || init.kind == ExpressionKind.Array ||
+           init.kind == ExpressionKind.Arrow || init.construct;
+}
+
+// A typeof object test and an equality test against null both retain the
+// null bit. Only the former also retains the nonprimitive constituents.
+fn spread_object_guard(checker: Checker&, source: const u8[:], index: i64, flow: i64) -> bool {
+    var at = flow;
+    while at >= 0 {
+        let fact .= checker.flow_values[at];
+        if fact.kind == FlowValueKind.MemberNarrow {
+            if fact.mask == TYPE_NULL && same_guarded_path(checker, source, checker.expressions, fact.right, index) {
+                return fact.structural;
+            }
+        } else if fact.kind != FlowValueKind.Narrow { break; }
+        at = fact.left;
+    }
+    return false;
+}
+
+fn invalid_object_spread(checker: Checker&, source: const u8[:], owner: i64, index: i64, actual: u8) -> bool {
+    let expressions = checker.expressions;
+    let value .= expressions[index];
+    let start, end, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    let annotation = Span { start: start, end: end };
+    let member = value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element;
+    let flow = if member { member_flow_value(checker, source, expressions, owner, index) } else { -1 };
+    let allowed = narrow_member_nullish_type(checker, source, expressions, index, flow, TYPE_ALL, 32, false, true);
+    let kind = spread_annotation(checker, source, annotation, 16, allowed);
+    if kind == SpreadType.Any { return false; }
+    if unknown_binding_type(checker, source, checker.declarations, expressions, owner, index) == UnknownBindingType.Unknown ||
+       symbol_source(checker, source, owner, index) != SymbolSource.None { return true; }
+    // For a declared unknown, the binding check already consulted the guards.
+    // Reapplying its annotation would discard a successful object narrowing.
+    if value.kind == ExpressionKind.Leaf && kind == SpreadType.Unknown &&
+       annotation_is_unknown(checker, source, annotation) { return actual != TYPE_UNKNOWN; }
+    if member {
+        if enum_member_reference(checker, source, expressions, owner, index).found { return true; }
+        if allowed == TYPE_NULL || allowed == 0 { return !spread_object_guard(checker, source, index, flow); }
+        if (allowed & ~(TYPE_NULLISH | TYPE_VOID)) == 0 ||
+           allowed == TYPE_STRING || allowed == TYPE_NUMBER || allowed == TYPE_BOOLEAN || allowed == TYPE_BIGINT { return true; }
+        if kind == SpreadType.Unknown && (allowed & TYPE_NULLISH) != TYPE_NULLISH { return false; }
+    }
+    if start >= end { return actual != TYPE_UNKNOWN; }
+    if value.kind == ExpressionKind.Leaf && kind != SpreadType.Unknown {
+        var slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+        if slot < 0 { slot = module_binding_flow_slot(checker, source, checker.declarations[owner], expressions, index); }
+        if slot >= 0 {
+            let flow = flow_at(checker, slot, index);
+            if flow.value >= 0 {
+                let write .= checker.flow_values[flow.value];
+                if write.kind == FlowValueKind.Assignment && write.operator == '=' &&
+                   object_spread_initializer(expressions, write.left) { return false; }
+                if actual != TYPE_UNKNOWN { return true; }
+                let narrowed = narrow_nullish_type(checker, source, owner, flow.value, TYPE_ALL);
+                if narrowed != TYPE_ALL && narrowed != 0 {
+                    return narrowed == TYPE_NUMBER || narrowed == TYPE_STRING || narrowed == TYPE_BOOLEAN || narrowed == TYPE_BIGINT;
+                }
+                return kind != SpreadType.Object;
+            }
+        }
+        let init = if initial >= 0 { ungroup(expressions, initial) }
+                   else { prior_variable_initializer(checker, source, expressions, owner, index, value.token.start, false) };
+        if object_spread_initializer(expressions, init) { return false; }
+    }
+    return actual != TYPE_UNKNOWN || kind != SpreadType.Object;
+}
+
+// Rest assignment writes a target. A literal on the right also asks the
+// pattern for a contextual type, which rejects a nested binding pattern.
+recursive fn check_object_rest_target(checker: Checker&, source: const u8[:], path: const u8[:],
+                                     owner: i64, target: i64, value: i64, whole: bool) -> bool {
+    let expressions = checker.expressions;
+    let index = assignment_operand(expressions, target);
+    let operand .= expressions[index];
+    if assignment_default(source, operand) || assignment_assertion(operand.kind) { return false; }
+    let position = expression_start(expressions, target);
+    if assignment_pattern(operand.kind) {
+        var input = if value >= 0 { ungroup(expressions, value) } else { -1 };
+        if input >= 0 && assignment_pattern(expressions[input].kind) {
+            grammar_error_at(checker, source, path, position, 2501);
+        }
+        if target == index {
+            if whole && input >= 0 && operand.kind == ExpressionKind.Array {
+                if expressions[input].kind == ExpressionKind.Leaf {
+                    input = prior_variable_initializer(checker, source, expressions, owner, input, position, true, false, false, true);
+                }
+                var display = Diagnostics {};
+                if input >= 0 && append_closed_index_object(checker, source, expressions, input, false, display, 8, owner) {
+                    seek_diagnostic(checker, source, position);
+                    report_non_iterable(checker.diagnostics, path, checker.position, display.text, false);
+                    checker.failed = true;
+                }
+            }
+            return false;
+        }
+    }
+    let optional = optional_assignment_target(expressions, index);
+    if !optional && valid_assignment_target(source, expressions, target) { return false; }
+    check_expression(checker, source, path, checker.declarations, expressions, owner, target, true);
+    grammar_error_at(checker, source, path, position, if optional { 2778 } else { 2701 });
+    return true;
+}
+
 let MERGED_SPREAD_PROPERTY: i64 = -2;
 
 struct MergedSpreadArray {

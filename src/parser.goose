@@ -5493,11 +5493,11 @@ recursive fn valid_assignment_pattern(source: const u8[:], expressions: const Ex
             let target .= expressions[member.left];
             let rest = spells(source, member.token, "...");
             let defaulted = assignment_default(source, target);
-            if rest && defaulted && pattern.kind == ExpressionKind.Object { return false; }
             let destination = if defaulted { target.left } else { member.left };
-            if !valid_assignment_target(source, expressions, destination) &&
-               ((rest && pattern.kind == ExpressionKind.Object) ||
-                !valid_assignment_pattern(source, expressions, destination)) { return false; }
+            // The checker diagnoses invalid object rest targets at the operand.
+            if !(rest && pattern.kind == ExpressionKind.Object) &&
+               !valid_assignment_target(source, expressions, destination) &&
+               !valid_assignment_pattern(source, expressions, destination) { return false; }
         }
         next = member.right;
     }

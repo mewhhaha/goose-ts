@@ -13046,9 +13046,11 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
         target = ungroup(expressions, expressions[target].left);
     }
     let slot = flow_slot(checker, source, function, expressions, target);
-    if slot < 0 && mask != TYPE_ALL && (checker.strict_null_checks || structural ||
+    if slot < 0 && instance_constructor >= 0 {
+        narrow_member_reference(checker, source, function, expressions, target, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID), false, true);
+    } else if slot < 0 && mask != TYPE_ALL && (checker.strict_null_checks || structural ||
        (mask & ~TYPE_NULLISH) != (TYPE_ALL & ~TYPE_NULLISH)) {
-        narrow_member_reference(checker, source, function, expressions, target, mask);
+        narrow_member_reference(checker, source, function, expressions, target, mask, false, structural);
     }
     if slot < 0 { return; }
     let fact = checker.flow_facts[slot];
@@ -13138,7 +13140,8 @@ fn same_guarded_path(checker: Checker&, source: const u8[:], expressions: const 
 }
 
 fn narrow_member_reference(checker: Checker&, source: const u8[:], function: const Declaration&,
-                           expressions: const Expression[:], target: i64, mask: u8, array: bool = false) {
+                           expressions: const Expression[:], target: i64, mask: u8, array: bool = false,
+                           structural: bool = false) {
     let part .= expressions[target];
     if part.kind != ExpressionKind.Property && part.kind != ExpressionKind.Element { return; }
     let root = guarded_path_root(checker, source, expressions, target);
@@ -13156,7 +13159,7 @@ fn narrow_member_reference(checker: Checker&, source: const u8[:], function: con
         scope = if depth == 0 { -1 } else { checker.arrow_scopes[depth - 1].expression as i32 };
     }
     checker.flow_values.push(FlowValue { kind: FlowValueKind.MemberNarrow, left: fact.value, array_guard_scope: scope,
-                                         right: target, mask: mask });
+                                         right: target, mask: mask, structural: structural });
     fact.value = value;
     write_flow(checker, slot, fact);
 }
@@ -23444,7 +23447,10 @@ fn check_bigint_operator(checker: Checker&, source: const u8[:], path: const u8[
 fn literal_truthiness(source: const u8[:], expressions: const Expression[:], index: i64) -> i64 {
     let expression = expressions[ungroup(expressions, index)];
     if expression.kind != ExpressionKind.Leaf { return -1; }
-    let token = expression.token;
+    return literal_token_truthiness(source, expression.token);
+}
+
+fn literal_token_truthiness(source: const u8[:], token: Token) -> i64 {
     if spells(source, token, "true") { return 1; }
     if spells(source, token, "false") || spells(source, token, "null") { return 0; }
     if token.kind == TokenKind.String {
@@ -28368,10 +28374,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 }
                 check_callable_result(checker, source, path, expressions, owner, member.left,
                                       property_context, member.token.start, contextual_types);
-                if actual == TYPE_UNKNOWN && expression.kind == ExpressionKind.Object &&
-                   spells(source, member.token, "...") &&
-                   unknown_binding_type(checker, source, declarations, expressions, owner,
-                                        ungroup(expressions, member.left)) == UnknownBindingType.Unknown {
+                if spread && expression.kind == ExpressionKind.Object &&
+                   invalid_object_spread(checker, source, owner, ungroup(expressions, member.left), actual) {
                     seek_diagnostic(checker, source, member.token.start);
                     report_nonobject_spread(checker.diagnostics, path, checker.position);
                     checker.failed = true;
@@ -34899,16 +34903,20 @@ fn member_value_after_narrowing(checker: Checker&, source: const u8[:], expressi
     return (types & ~selected) | narrowed_member_mask(checker, source, expressions, owner, index, selected, include_primitive);
 }
 
-fn narrowed_member_mask(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                        owner: i64, index: i64, selected: u8, preserve: bool) -> u8 {
+fn member_flow_value(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                     owner: i64, index: i64) -> i64 {
     let root = guarded_path_root(checker, source, expressions, index);
     let slot = if root < 0 { -1 }
                else if root < checker.saved_facts.len &&
                        checker.saved_facts[root].slot >= 0 { checker.saved_facts[root].slot }
                else { saved_flow_slot(checker, source, checker.declarations[owner], expressions, root) };
-    if slot < 0 { return selected; }
-    return narrow_member_nullish_type(checker, source, expressions, index, flow_at(checker, slot, root).value,
-                                      selected, 32, false, preserve);
+    return if slot < 0 { -1 } else { flow_at(checker, slot, root).value };
+}
+
+fn narrowed_member_mask(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                        owner: i64, index: i64, selected: u8, preserve: bool) -> u8 {
+    let value = member_flow_value(checker, source, expressions, owner, index);
+    return narrow_member_nullish_type(checker, source, expressions, index, value, selected, 32, false, preserve);
 }
 
 fn saved_flow_slot(checker: Checker&, source: const u8[:], function: const Declaration&,
@@ -35417,6 +35425,11 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                     } else if target.trailing_comma_offset >= 0 {
                         grammar_error_at(checker, source, path, target.trailing_comma_offset, 1013);
                     }
+                    if target.kind == ExpressionKind.Object &&
+                       check_object_rest_target(checker, source, path, owner, member.left, initializer, target.left == next) {
+                        next = member.right;
+                        continue;
+                    }
                 }
                 var context = Span { start: 0, end: 0 };
                 if projected < 0 && annotation.start < annotation.end && !spells(source, member.token, "...") {
@@ -35572,7 +35585,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     let property = target_expression.kind == ExpressionKind.Property || target_expression.kind == ExpressionKind.Element;
     let receiver = target_expression.kind == ExpressionKind.Leaf && spells(source, target_expression.token, "this");
-    if receiver || !valid_assignment_target(source, expressions, statement.child) {
+    let projected_assertion = projected && assignment_assertion(target_expression.kind) &&
+                              valid_assignment_target(source, expressions, erased_assignment_operand(expressions, target_index));
+    if receiver || (!projected_assertion && !valid_assignment_target(source, expressions, statement.child)) {
         let left = check_expression(checker, source, path, declarations, expressions, owner, statement.child, report && !receiver);
         if report {
             seek_diagnostic(checker, source, expression_start(expressions, statement.child));
@@ -63486,7 +63501,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         // guard. The nonprimitive keyword object would narrow to never.
         if parsed.has_flow {
             for &test in expressions {
-                if test.kind != ExpressionKind.Unary || !spells(source, test.token, "typeof") { continue; }
+                let spread = test.kind == ExpressionKind.ObjectMember && spells(source, test.token, "...");
+                if !spread && (test.kind != ExpressionKind.Unary || !spells(source, test.token, "typeof")) { continue; }
+                if test.left < 0 { continue; }
                 let input = ungroup(expressions, test.left);
                 let value .= expressions[input];
                 if value.kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { continue; }
@@ -63494,7 +63511,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
-                if annotation.start >= annotation.end {
+                if spread {
+                    // Track assignments to a mixed union before spreading it.
+                    if annotation.start >= annotation.end || type_members[annotation.start].end >= annotation.end ||
+                       (!spells(source, declaration.keyword, "var") && !spells(source, declaration.keyword, "let")) { continue; }
+                } else if annotation.start >= annotation.end {
                     if declaration.initializer < 0 ||
                        expressions[ungroup(expressions, declaration.initializer)].kind != ExpressionKind.Array { continue; }
                 } else if !object_operand_annotation(checker, source, symbol, annotation, false) { continue; }

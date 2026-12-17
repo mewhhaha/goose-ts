@@ -1825,6 +1825,39 @@ CASES = {
         'function nullable(values: number[] | undefined) {\n'
         '    return (values ?? []).map(value => value + 1);\n'
         '}\n',
+    "spread_nonobject_constraints":
+        'function invalid<T extends string | number[]>(x: T) { return { ...x }; }\n'
+        'function valid<T extends object | undefined>(x: T) { return { ...x }; }\n'
+        'function mixed<T>(x: T & undefined, y: T | T & undefined) { return { ...x, ...y }; }\n'
+        'function indexed<T extends { key: string }>(x: T["key"], k: keyof T) { return { ...x, ...k }; }\n',
+    "spread_nonobject_values":
+        'enum E { first }\n'
+        'declare const e: E, count: number, flag: boolean, maybe: object | false;\n'
+        'const value = { ...count, ...e, ...flag, ...maybe, ...null, ...undefined, ...[1] };\n'
+        'type Digit = `${number}`;\n'
+        '(["4"] as Digit[]).map(function (item) { return { ...item }; });\n',
+    "spread_nonobject_flow":
+        'function narrowed(a: { p: unknown }) {\n'
+        '    if (typeof a.p === "object") return { ...a.p };\n'
+        '    if (typeof a.p === "string") return { ...a.p };\n'
+        '}\n'
+        'function copy(input: { item?: string | { n: number } }) {\n'
+        '    return typeof input.item === "object" && input.item !== null ? { ...input.item } : {};\n'
+        '}\n'
+        'function check(x: unknown, y: object | number) {\n'
+        '    if (x && typeof x === "object") { const narrowed = { ...x }; }\n'
+        '    if (typeof y === "number") return { ...y };\n'
+        '    return { ...y };\n'
+        '}\n'
+        'let value: object | number = 1; value = {}; const first = { ...value };\n'
+        'value = 2; const second = { ...value };\n',
+    "spread_nonobject_rest_target":
+        'let record = { count: 1 };\n'
+        '({ ...record.count + record.count } = record);\n'
+        'function f() { let x: any = 0; return { ...x }; }\n',
+    "spread_nonobject_rest_patterns":
+        '({ ...{} } = {}); ({ ...([]) } = {}); ({ ...[] } = {});\n'
+        'let box: any; ({ ...box?.key } = {});\n',
     "spread_collection_callback_context":
         'type Row = { label: string };\n'
         'export function check(groups: ReadonlyMap<string, Row[]>, rows: Set<Row>) {\n'
