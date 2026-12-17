@@ -990,6 +990,33 @@ CASES = {
         "    return Derived;\n"
         "}\n"
     ),
+    "namespace_overload_ambient": (
+        "declare namespace M { export function f(): void; } namespace M { export function f() {} }\n"
+    ),
+    "namespace_overload_implicit": (
+        "declare namespace M { function f(): void; } namespace M { export function f() {} }\n"
+    ),
+    "namespace_overload_reverse": (
+        "namespace M { export function f() {} } declare namespace M { function f(x: string): void; }\n"
+    ),
+    "namespace_overload_explicit": (
+        "namespace M { export declare function f(): void; } namespace M { export function f() {} }\n"
+    ),
+    "namespace_overload_group": (
+        "declare namespace M { function f(): void; }\n"
+        "namespace M { export function f(): void; export function f() {} }\n"
+    ),
+    "namespace_overload_nested": (
+        "declare namespace A { namespace B { function f(): void; } }\n"
+        "namespace A { export namespace B { export function f() {} } }\n"
+    ),
+    "namespace_overload_empty_body": "namespace N { export function f() {} }\n",
+    "namespace_overload_parameter": "namespace N { export function f(N: number) {} }\n",
+    "namespace_overload_private": "declare namespace M { function f(): void; } namespace M { function f() {} }\n",
+    "namespace_overload_distinct": "declare namespace M { function f(): void; } namespace N { export function f() {} }\n",
+    "namespace_overload_matching": (
+        "declare namespace M { function f(): void; } declare namespace M { function f(x: string): void; }\n"
+    ),
     "function_modifiers_export": "export function f(): void; function f() {}\n",
     "function_modifiers_local": "function f(): void; export function f() {}\n",
     "function_modifiers_default": "function f(): void; export default function f() {}\n",

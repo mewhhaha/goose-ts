@@ -64276,6 +64276,12 @@ fn bind_namespace_value_pair(checker: Checker&, source: const u8[:], first: i64,
     }
 }
 
+struct MergedNamespaceMember {
+    value_index: i64 = -1,
+    type_index: i64 = -1,
+    first_function: i64 = -1,
+}
+
 // Namespace blocks have separate locals but share their exported members.
 // A merged class contributes its static side to that same value space.
 fn bind_merged_namespace_members(checker: Checker&, source: const u8[:]) {
@@ -64286,7 +64292,7 @@ fn bind_merged_namespace_members(checker: Checker&, source: const u8[:]) {
     for &space, index in declarations {
         if !space.namespace_declaration { continue; }
         let outer = space.namespace_owner;
-        let parent = if outer < 0 || !space.exported { outer } else { owners[outer] };
+        let parent = if exported_namespace_child(declarations, space) { owners[outer] } else { outer };
         let key = ScopedMemberName { owner: parent, name: source[space.name.start..space.name.end] };
         owners[index] = get_or_insert(scopes, key, index);
     }
@@ -64306,12 +64312,12 @@ fn bind_merged_namespace_members(checker: Checker&, source: const u8[:]) {
             insert(statics, ScopedMemberName { owner: space, name: object_member_name(source, field.name) }, slot);
         }
     }
-    var exports = HashTable<ScopedMemberName, ScopedMembers> {};
+    var exports = HashTable<ScopedMemberName, MergedNamespaceMember> {};
     var imports = HashTable<ScopedMemberName, i64> {};
     for &item, index in declarations {
         let parent = item.namespace_owner;
         if parent < 0 || item.class_member || item.executable_statement || item.export_list ||
-           item.binding_pattern >= 0 || item.overload_signature { continue; }
+           item.binding_pattern >= 0 { continue; }
         let name = source[item.name.start..item.name.end];
         if item.qualified_import {
             let first: i64 = get_or_insert(imports, ScopedMemberName { owner: parent, name: name }, index);
@@ -64321,11 +64327,20 @@ fn bind_merged_namespace_members(checker: Checker&, source: const u8[:]) {
             }
             continue;
         }
-        if item.module_import || (!item.exported && (!declarations[parent].ambient ||
-           declarations[parent].namespace_explicit_exports)) { continue; }
+        if item.module_import || !exported_namespace_child(declarations, item) { continue; }
         let scope = owners[parent];
         let key = ScopedMemberName { owner: scope, name: name };
-        var members .= get_or_insert(exports, key, ScopedMembers {});
+        var members .= get_or_insert(exports, key, MergedNamespaceMember {});
+        if item.function_declaration {
+            // An implementation in another block does not replace the first signature.
+            if members.first_function < 0 { members.first_function = index; }
+            let first .= declarations[members.first_function];
+            if first.namespace_owner != parent &&
+               (first.ambient && !first.overload_signature) != (item.ambient && !item.overload_signature) {
+                checker.alias_states[index].merge_error = 2384;
+            }
+            if item.overload_signature { continue; }
+        }
         if item.alias || item.class_declaration {
             let prior = members.type_index;
             if prior < 0 { members.type_index = index; }
@@ -64616,7 +64631,8 @@ fn emit_file(program: Program&, checker: Checker&, parsed: const ParsedFile&, so
     var namespace_scratch = NamespaceScratch {};
     var namespace_spans: Span[>..] = [];
     var namespace_text: u8[>..] = [];
-    if checker.namespace_qualifiers.len > 0 {
+    // A namespace containing only empty functions may have no expressions to qualify.
+    if checker.namespace_declarations.count > 0 {
         reserve_namespace_parameters(source, declarations, parameters, locals, program.preserve_const_enums,
                                      namespace_spans, namespace_text);
         for &declaration in declarations {
