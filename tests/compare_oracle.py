@@ -5695,6 +5695,30 @@ STANDARD_LIBRARY_AVAILABILITY = (
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
     **{
+        f"namespace_path_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "module": "commonjs",
+                }, "files": ["src/main.test.ts"]}),
+                "src/main.test.ts": source,
+            },
+        )
+        for case, source in {
+            "local": "namespace N { export interface T {} } let x: N.Hidden;\n",
+            "unexported": "export {}; namespace N { export interface T {} } let x: N.Hidden;\n",
+            "exported": "export namespace N { interface Hidden {} } let x: N.Hidden;\n",
+            "nested": "export namespace N { export namespace M { export const v = 1; } } let x: N.M.Hidden;\n",
+            "suggestion": "export namespace N { export interface Hiden {} } let x: N.Hidden;\n",
+            "alias": "export namespace N { export interface T {} } import V = N.Hidden;\n",
+            "hidden_alias": (
+                "export namespace A { export interface T {} }\n"
+                "export namespace N { import B = A.T; export let item: B; } let x: N.B;\n"
+            ),
+        }.items()
+    },
+    **{
         f"declaration_private_{case}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

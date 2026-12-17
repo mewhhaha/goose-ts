@@ -45119,10 +45119,28 @@ fn check_standard_namespace_type(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
-recursive fn append_namespace_path(checker: Checker&, source: const u8[:], index: i64, display: u8[>..]&) {
+fn append_quoted_module_path(directory: const u8[:], path: const u8[:], output: u8[>..]&) {
+    var end = path.len;
+    let extensions: const u8[:][7] = [".d.ts", ".d.mts", ".d.cts", ".ts", ".tsx", ".mts", ".cts"];
+    for suffix in extensions {
+        if has_suffix(path, suffix) { end -= suffix.len; break; }
+    }
+    output.push('"');
+    append_relative_path(directory, path[..end], output);
+    output.push('"');
+}
+
+recursive fn append_namespace_path(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   index: i64, display: u8[>..]&) {
     let space .= checker.declarations[index];
     if exported_namespace_child(checker.declarations, space) {
-        append_namespace_path(checker, source, space.namespace_owner, display);
+        append_namespace_path(checker, source, path, space.namespace_owner, display);
+        display.push('.');
+    } else if space.namespace_owner < 0 && space.exported && checker.is_module {
+        var cwd: u8[>..] = [];
+        if checker.cwd.len == 0 && !absolute_path(path) { append_working_directory(cwd); }
+        let directory = if cwd.len > 0 { cwd[..] } else { checker.cwd };
+        append_quoted_module_path(directory, path, display);
         display.push('.');
     }
     append_token(source, space.name, display);
@@ -45182,7 +45200,7 @@ fn check_local_namespace_type(checker: Checker&, source: const u8[:], path: cons
             return;
         }
     }
-    if parent >= 0 { append_namespace_path(checker, source, parent, display); }
+    if parent >= 0 { append_namespace_path(checker, source, path, parent, display); }
     else {
         append_token(source, root, display);
         for index in first..last - 1 {
@@ -62261,15 +62279,8 @@ fn append_qualified_namespace_name(program: Program&, resolver: PackageResolver&
     } else if dependency >= 0 {
         let file = program.files[dependency];
         let path = program.paths[file.start..file.end];
-        var end = path.len;
-        let extensions: const u8[:][7] = [".d.ts", ".d.mts", ".d.cts", ".ts", ".tsx", ".mts", ".cts"];
-        for suffix in extensions {
-            if has_suffix(path, suffix) { end -= suffix.len; break; }
-        }
-        output.push('"');
         read_working_directory(resolver);
-        append_relative_path(resolver.cwd, path[..end], output);
-        output.push('"');
+        append_quoted_module_path(resolver.cwd, path, output);
     } else { output.append(fallback); }
 }
 
@@ -62485,7 +62496,7 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
                 var scope: u8[>..] = [];
                 let local = entry.origin - checker.declaration_base;
                 if local >= 0 && local < checker.declarations.len {
-                    append_namespace_path(checker, source, local, scope);
+                    append_namespace_path(checker, source, path, local, scope);
                 } else { scope.append(name); }
                 seek_diagnostic(checker, source, token.start);
                 report_missing_namespace_member(checker.diagnostics, path, checker.position, scope, member);
@@ -62505,7 +62516,9 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
     } else if declaration.type_start + 1 < declaration.type_end && (imported == null || !imported.unresolved) {
         var scope: u8[>..] = [];
         let dependency = if imported == null { -1 } else { imported.member.namespace_file };
-        append_qualified_namespace_name(program, resolver, dependency, name, scope);
+        if imported == null && space_root >= 0 {
+            append_namespace_path(checker, source, path, space_root, scope);
+        } else { append_qualified_namespace_name(program, resolver, dependency, name, scope); }
         for index in declaration.type_start + 1..declaration.type_end {
             let member = checker.type_members[index].token;
             var prefix = declaration;
