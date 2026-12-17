@@ -1752,6 +1752,34 @@ CASES = {
         'class ValidOuter<T> extends base<Outer>() {}\n'
         'class ValidConcrete<T> extends base<string>() {}\n'
     ),
+    "spread_fixed_loop": (
+        'let f = () => {}; let x;\n'
+        'while (1) { x = ~f(...x); }\n'
+    ),
+    "spread_fixed_primitive": (
+        'function f() {} let x; x = 1; f(...x);\n'
+    ),
+    "spread_fixed_arrow": (
+        'const f = () => 1; declare const values: number[];\n'
+        'f(...values); f(...[]); f(...[1]);\n'
+    ),
+    "spread_fixed_annotation": (
+        'declare const f: () => void; declare const pair: [string, number];\n'
+        'f(...pair); f(...[]);\n'
+    ),
+    "spread_fixed_const_tuple": (
+        'let f = function() {}; const values = [1] as const; f(...values);\n'
+    ),
+    "spread_fixed_required": (
+        'let f = (x: number) => x; declare const values: number[];\n'
+        'f(...values); f(...[]); f(...[1]);\n'
+    ),
+    "spread_fixed_tuple": (
+        'const f = (x: number) => x; declare const t: [number]; f(...t);\n'
+    ),
+    "spread_fixed_rest": (
+        'let f = (...args: number[]) => args; declare const values: number[]; f(...values);\n'
+    ),
     "array_spread_before_overload_rest": (
         'export {};\n'
         'declare const nums: number[];\n'

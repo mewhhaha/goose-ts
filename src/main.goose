@@ -21721,8 +21721,13 @@ fn non_tuple_spread(checker: Checker&, source: const u8[:], owner: i64, input: i
         return item.kind == TypeSyntaxKind.Name && (spells(source, item.token, "any") ||
                annotation_member_type(source, item.token) != TYPE_UNKNOWN);
     }
-    // An unresolved name acts like any. A bound value without an annotation
-    // may still have an inferred tuple type.
+    // Flow can establish a primitive even when the binding has no annotation,
+    // for example after a write on the preceding loop iteration.
+    if owner >= 0 {
+        let inferred = check_expression(checker, source, "", checker.declarations, checker.expressions, owner, input, false);
+        if inferred != TYPE_UNKNOWN && inferred != TYPE_NEVER { return true; }
+    }
+    // An unresolved name acts like any. Other bindings may still be tuples.
     let name = source[node.token.start..node.token.end];
     return owner >= 0 && name != "this" && name != "arguments" &&
            local_reference(checker, input) < 0 && arrow_parameter(checker, source, checker.expressions, owner, name) < 0 &&
@@ -21732,7 +21737,7 @@ fn non_tuple_spread(checker: Checker&, source: const u8[:], owner: i64, input: i
 }
 
 fn spread_parameter_type(checker: Checker&, source: const u8[:], start: i64, size: i64, rest: bool, slot: i64) -> u8 {
-    if size == 0 { return TYPE_UNKNOWN; }
+    if size == 0 || start < 0 { return TYPE_UNKNOWN; }
     if rest && slot >= size - 1 {
         let last .= checker.parameters[start + size - 1];
         let tuple = contextual_array_type_span(checker, source, last.type_start, last.type_end);
@@ -23203,9 +23208,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     let required = if expanded.minimum > 0 { parameter_count - 1 + expanded.minimum as i64 } else { minimum_arguments };
     let maximum = if expanded.maximum >= 0 { parameter_count - 1 + expanded.maximum as i64 }
                   else if rest_parameter { -1 } else { parameter_count };
-    if report && call.spread_arguments && arity_known && !invalid_arrow_types && local_signature && !local_overload {
+    // Fixed arrow and annotated signatures have known arity but no entries
+    // in the declaration parameter table. Tuple widths still apply.
+    let fixed_callable = !call.construct && !rest_parameter && minimum_arguments == parameter_count &&
+                         (arrow_signature_known || annotation_parameter >= 0);
+    if report && call.spread_arguments && arity_known && !invalid_arrow_types && !local_overload &&
+       (local_signature || fixed_callable) {
         check_spread_arguments(checker, source, path, owner, call, if call.construct { call.token.start } else { token.start },
-                               parameter_start, minimum_arguments, parameter_count, rest_parameter, local_generics, expanded);
+                               if local_signature { parameter_start } else { -1 }, minimum_arguments, parameter_count,
+                               rest_parameter, local_generics, expanded);
     } else if report && call.spread_arguments && !arity_known && !call.construct && !call.optional &&
               !checker.javascript && callee.kind == ExpressionKind.Leaf && call.type_arguments == 0 {
         check_inline_overload_spread(checker, source, path, owner, callee_index, call);
