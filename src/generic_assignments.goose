@@ -2369,6 +2369,80 @@ fn assignment_class(checker: Checker&, source: const u8[:], span: Span) -> i64, 
     return checker.declaration_base + local, array, frozen;
 }
 
+// A class instance has no primitive type mask. Keep its identity when
+// projecting an iterator into individual destinations and a final rest array.
+fn check_iterator_instance_target(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  owner: i64, index: i64, instance: i64, rest: bool) {
+    let expressions = checker.expressions;
+    let item .= expressions[index];
+    if item.kind != ExpressionKind.Leaf { return; }
+    let name = class_display_name(checker, instance);
+    if name.len == 0 || checker.all_declarations[instance].generic_count != 0 { return; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    var target = assignment_array_type(checker, source, start, end);
+    let unchecked = !rest && checker.strict_null_checks && checker.no_unchecked_indexed_access;
+    var wanted = Diagnostics {};
+    if target.types == TYPE_UNKNOWN {
+        let required, array, frozen = assignment_class(checker, source, Span { start: start, end: end });
+        if required < 0 { return; }
+        if !unchecked {
+            if rest == array && instance >= checker.declaration_base && instance < checker.declaration_base + checker.declarations.len {
+                check_instance_assignment(checker, source, path, instance, required, item.token.start, false, array, false, frozen);
+            }
+            return;
+        }
+        if frozen { wanted.text.append("readonly "); }
+        append_token(source, checker.all_declarations[required].name, wanted.text);
+        if array { wanted.text.append("[]"); }
+    } else {
+        if (target.types & (TYPE_VOID | TYPE_NEVER | TYPE_NULLISH)) != 0 { return; }
+        append_assignment_array(checker, source, wanted, target);
+    }
+    // Aliases label the outer error. Nested diagnostics use the underlying array.
+    let alias = target.alias >= 0;
+    target.alias = -1;
+    if !rest && !unchecked && target.array {
+        if augmented_array(checker) { return; }
+        collect_class_members(checker, instance);
+        if !checker.class_members_complete { return; }
+        let range = checker.class_members_range;
+        var length = false;
+        var shared = false;
+        for &member in checker.class_members[range.start..range.end] {
+            if member.static_member { continue; }
+            if member.name == "length" { length = true; }
+            else if contains_sorted_name(ARRAY_MEMBERS, member.name) { shared = true; }
+        }
+        if shared { return; }
+        if alias {
+            report_assignment_difference(checker, source, path, item.token.start, name, wanted.text, false);
+            wanted.text.clear();
+            append_assignment_array(checker, source, wanted, target);
+        } else {
+            seek_diagnostic(checker, source, item.token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+        }
+        append_missing_array_properties(checker, checker.diagnostics, name, wanted.text, target.frozen, alias, length);
+        checker.failed = true;
+        return;
+    }
+    var supplied = Diagnostics {};
+    supplied.text.append(name);
+    if rest { supplied.text.append("[]"); }
+    if unchecked { supplied.text.append(" | undefined"); }
+    report_assignment_difference(checker, source, path, item.token.start, supplied.text, wanted.text, false);
+    if unchecked || (rest && target.array) {
+        let message = checker.diagnostics;
+        message.text.append("  Type '");
+        message.text.append(if unchecked { "undefined" } else { name });
+        message.text.append("' is not assignable to type '");
+        if unchecked && alias { append_assignment_array(checker, source, message, target); }
+        else if unchecked { message.text.append(wanted.text); }
+        else { append_type(message, target.types); }
+        message.text.append("'.\n");
+    }
+}
+
 fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, offset: i64, argument: bool) -> bool {
     let target, array, frozen = assignment_class(checker, source, context);

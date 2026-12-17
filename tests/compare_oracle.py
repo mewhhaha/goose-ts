@@ -5423,6 +5423,54 @@ export const deliberate = Effect.gen(function* () {
                 '}\n',
         },
     ),
+    "assignment_iterator_instances": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts":
+                'class Base { id = 1; }\n'
+                'class Item extends Base { label = ""; }\n'
+                'class Sequence {\n'
+                '    next() { return { value: new Item(), done: false }; }\n'
+                '    [Symbol.iterator]() { return this; }\n'
+                '}\n'
+                'let base: Base, item: Item, items: Item[], text: string, words: string[];\n'
+                '[base, item, ...items] = new Sequence();\n'
+                '[text, ...words] = new Sequence();\n'
+                '[words, ...text] = new Sequence();\n'
+                'type Words = string[]; let alias: Words;\n'
+                '[alias] = new Sequence();\n'
+                'class Strings extends Array<string> {}\n'
+                'class Lists {\n'
+                '    next() { return { value: new Strings(), done: false }; }\n'
+                '    [Symbol.iterator]() { return this; }\n'
+                '}\n'
+                '[words, alias] = new Lists();\n'
+                'const fixed: string = ""; [fixed] = new Sequence();\n'
+                'function read(local: number, rest: readonly boolean[]) {\n'
+                '    [, local, ...rest] = new Sequence();\n'
+                '}\n',
+        },
+    ),
+    "assignment_iterator_instances_unchecked": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015",'
+                             '"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts":
+                'class Entry { data = 1; }\n'
+                'class Entries {\n'
+                '    next() { return { value: new Entry(), done: false }; }\n'
+                '    [Symbol.iterator]() { return this; }\n'
+                '}\n'
+                'type Words = string[]; let alias: Words;\n'
+                'let text: string, words: string[], entry: Entry, entries: Entry[];\n'
+                '[text, alias, entry, ...words] = new Entries();\n'
+                '[...entries] = new Entries();\n',
+        },
+    ),
     "switch_indexed_literals_unchecked": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

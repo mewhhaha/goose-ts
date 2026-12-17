@@ -24431,7 +24431,7 @@ fn class_receiver_shape(checker: Checker&, source: const u8[:], expressions: con
 struct ClassIteratorResult {
     types: u8 = TYPE_UNKNOWN,
     symbol: bool = false,
-    object_value: bool = false,
+    instance: i64 = -1,
     invalid_class: i64 = -1,
     required_input: u8 = TYPE_UNKNOWN,
     missing_value: u8 = 0,
@@ -24543,7 +24543,9 @@ fn class_iterator_result(checker: Checker&, source: const u8[:], expressions: co
                 let item = iteration_expression(expressions, field);
                 if slot == 0 && methods[1] < 0 && methods[2] < 0 && item.kind == ExpressionKind.Call {
                     result.symbol = symbol_factory(checker, source, methods[slot], field);
-                    result.object_value = item.construct && class_value_origin(checker, source, expressions, methods[slot], item.left) >= 0;
+                    if item.construct {
+                        result.instance = class_value_origin(checker, source, expressions, methods[slot], item.left);
+                    }
                 }
                 types = union_types(types, if item.kind == ExpressionKind.Leaf { literal_type(source, item.token) } else { TYPE_UNKNOWN });
                 continue;
@@ -30904,7 +30906,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             let assignment_type = if annotation != TYPE_UNKNOWN { annotation } else { types };
             let object_iteration = pending && !asserted && checker.strict_null_checks && assignment_type == TYPE_UNKNOWN &&
                                    binding.iteration_source >= 0 && binding.binding_root < 0 && !binding.property_iteration &&
-                                   class_iterator_result(checker, source, expressions, owner, binding.iteration_source).object_value;
+                                   class_iterator_result(checker, source, expressions, owner, binding.iteration_source).instance >= 0;
             let unassigned = !asserted && (before || pending) &&
                              (object_iteration || requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type)) &&
                              !has_query_cycle(checker, source, binding.name, binding.type_start, binding.type_end, owner, local);
@@ -34935,11 +34937,15 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
             if array >= 0 { literal = expressions[array]; frozen = true; }
         }
         var element_type = TYPE_UNKNOWN;
+        var element_instance = -1;
         if target.kind == ExpressionKind.Array && initializer >= 0 && length < 0 {
             // The element span of T[] excludes the array suffix. Resolve it
             // through the collection shape before projecting the assignment.
             if annotation.start < annotation.end {
                 element_type = array_annotation_shape(checker, source, declarations, annotation.start, annotation.end).types;
+            } else if literal.kind == ExpressionKind.Call && literal.construct {
+                let result = class_iterator_result(checker, source, expressions, owner, initializer);
+                if result.required_input == TYPE_UNKNOWN { element_instance = result.instance; }
             } else if literal.kind == ExpressionKind.Leaf {
                 let prior = prior_variable_initializer(checker, source, expressions, owner, ungroup(expressions, initializer),
                                                         literal.token.start, false);
@@ -34999,8 +35005,15 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                 let item = if length >= 0 && position >= length && !spells(source, member.token, "...") {
                     ASSIGNMENT_MISSING_SOURCE
                 } else { projected };
+                let rest = spells(source, member.token, "...");
+                let before = checker.diagnostics.text.len;
                 check_assignment_pattern(checker, source, path, declarations, expressions, owner, member.left, item, context,
-                                         -1, iterable, pattern, if spells(source, member.token, "...") { TYPE_UNKNOWN } else { element_type }, frozen);
+                                         -1, iterable, pattern, if rest { TYPE_UNKNOWN } else { element_type }, frozen);
+                // Check the projected instance only after validating the write (e.g. const).
+                if element_instance >= 0 && (!rest || member.right < 0) && checker.diagnostics.text.len == before {
+                    check_iterator_instance_target(checker, source, path, owner, assignment_operand(expressions, member.left),
+                                                   element_instance, rest);
+                }
             }
             next = member.right;
             position += 1;
