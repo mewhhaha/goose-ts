@@ -3234,9 +3234,106 @@ recursive fn unique_interpolation_signature(checker: Checker&, input: DeclaredTy
     return selected, false;
 }
 
+// Follow the return annotation of a single call signature through chained
+// template tags. Leave overloads and generic instantiation to the call checker.
+recursive fn template_receiver_type(checker: Checker&, source: const u8[:], owner: i64, input: i64, depth: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if depth <= 0 { return empty; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let node .= expressions[index];
+    if node.kind == ExpressionKind.Leaf {
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        return if start >= 0 { Span { start: start, end: end } } else { empty };
+    }
+    if node.kind != ExpressionKind.TaggedTemplate && node.kind != ExpressionKind.Property &&
+       node.kind != ExpressionKind.Element { return empty; }
+    let base = template_receiver_type(checker, source, owner, node.left, depth - 1);
+    if base.start >= base.end { return empty; }
+    let first, last = object_member_span(checker, source, checker.declarations, base.start, base.end);
+    if first >= last { return empty; }
+    if node.kind == ExpressionKind.TaggedTemplate {
+        let field = single_object_call_signature(checker, source, Span { start: first, end: last });
+        if field.start >= field.end || node.type_arguments > 0 { return empty; }
+        let call = callable_annotation(checker, source, field.start, field.end);
+        return if call.generic_count == 0 { call.returns } else { empty };
+    }
+    let key = member_key(expressions, index, true);
+    if key.kind == TokenKind.End { return empty; }
+    let name = object_member_name(source, key);
+    let start, end = own_property_annotation(checker, source, name, first, last);
+    if start < end { return Span { start: start, end: end }; }
+    if node.kind != ExpressionKind.Element { return empty; }
+    let kind = if key.kind == TokenKind.Number { TYPE_NUMBER } else { TYPE_STRING };
+    return index_read_annotation(checker, source, checker.declarations, base.start, base.end, kind, true, name);
+}
+
+fn template_tag_rest(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                     tag: const Expression&) -> u8 {
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, tag.left);
+    let node .= expressions[input];
+    let span = template_receiver_type(checker, source, owner, input, 16);
+    var origin = -1;
+    var token = node.token;
+    if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        origin = class_value_origin(checker, source, expressions, owner, input);
+        if origin < 0 && span.start + 1 == span.end {
+            origin = queried_class_origin(checker, source, expressions, owner, span, false);
+            token = checker.type_members[span.start].token;
+        }
+    }
+    var name = Diagnostics {};
+    if origin >= checker.declaration_base && origin < checker.declaration_base + checker.declarations.len &&
+       checker.all_declarations[origin].class_declaration {
+        name.text.append("typeof ");
+        append_token(source, token, name.text);
+    } else {
+        if span.start + 1 != span.end { return TYPE_UNKNOWN; }
+        let nodes = checker.type_members;
+        let head .= nodes[span.start];
+        if head.kind != TypeSyntaxKind.Name || head.keyof { return TYPE_UNKNOWN; }
+        let target = local_record_declaration(checker, source, span, owner);
+        if target < 0 { return TYPE_UNKNOWN; }
+        let declaration .= checker.declarations[target];
+        if declaration.generic_count > 0 { return TYPE_UNKNOWN; }
+        if declaration.interface_type {
+            let fields = declaration_type_shape(nodes, declaration);
+            let signature = single_object_call_signature(checker, source, fields);
+            if signature.start < signature.end {
+                if tag.type_arguments > 0 { return TYPE_UNKNOWN; }
+                let call = callable_annotation(checker, source, signature.start, signature.end);
+                let first = call.parameters.start;
+                let end = call.parameters.end;
+                if call.generic_count > 0 || first >= end || nodes[first].end != first + 2 ||
+                   !template_array_type(checker, source, nodes[first + 1]) { return TYPE_UNKNOWN; }
+                let rest = nodes[first].end;
+                if rest >= end || nodes[rest].end != end || !nodes[rest].rest { return TYPE_UNKNOWN; }
+                let element = array_element_annotation(checker, source, rest + 1, end);
+                if element.start + 1 != element.end { return TYPE_UNKNOWN; }
+                return primitive_type(source, nodes[element.start].token);
+            }
+            var at = fields.start;
+            while at < fields.end {
+                let part .= nodes[at];
+                if part.kind != TypeSyntaxKind.ObjectProperty && part.kind != TypeSyntaxKind.IndexSignature &&
+                   !((part.kind == TypeSyntaxKind.Function || part.kind == TypeSyntaxKind.GenericFunction) &&
+                     spells(source, part.token, "new")) { return TYPE_UNKNOWN; }
+                at = part.end;
+            }
+        } else if !declaration.class_declaration || declaration.initializer >= 0 { return TYPE_UNKNOWN; }
+        append_token(source, head.token, name.text);
+    }
+    seek_diagnostic(checker, source, expression_start(expressions, tag.left));
+    report_object_not_callable(checker.diagnostics, path, checker.position, name.text);
+    checker.failed = true;
+    return TYPE_UNKNOWN;
+}
+
 fn check_template_interpolations(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                   tag: const Expression&) {
     let expressions = checker.expressions;
+    var expected = template_tag_rest(checker, source, path, owner, tag);
     var context = DeclaredTemplateContext {};
     var found_context = false;
     var rest = false;
@@ -3272,9 +3369,15 @@ fn check_template_interpolations(checker: Checker&, source: const u8[:], path: c
         }
         let contextual = ContextualTypeArguments { declared_callback: callback.start >= 0 };
         let input = if contextual.declared_callback { root } else { substitution };
-        check_expression(checker, source, path, checker.declarations, expressions, owner, input, true,
-                         Span { start: 0, end: 0 }, EMPTY_ARRAY_CALLBACK_CONTEXT, callback,
-                         Span { start: 0, end: 0 }, contextual);
+        let actual = check_expression(checker, source, path, checker.declarations, expressions, owner, input, true,
+                                      Span { start: 0, end: 0 }, EMPTY_ARRAY_CALLBACK_CONTEXT, callback,
+                                      Span { start: 0, end: 0 }, contextual);
+        if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+            seek_diagnostic(checker, source, expression_start(expressions, substitution));
+            report_argument_type(checker.diagnostics, path, checker.position, actual, expected);
+            checker.failed = true;
+            expected = TYPE_UNKNOWN;
+        }
         chunk = expressions[chunk].right;
         position += 1;
     }

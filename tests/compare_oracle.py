@@ -1114,6 +1114,23 @@ CASES = {
         'let initialized: Box | boolean; initialized = new Box(); out = initialized;\n'
         'class Empty {} let value: Empty | number; let compatible: Empty = value;\n'
     ),
+    "template_tag_class": (
+        'class Factory {} declare const ctor: typeof Factory;\n'
+        'Factory`a`; (ctor)`b`; function shadow(Factory: any) { Factory`ok`; }\n'
+    ),
+    "template_tag_construct": (
+        'interface Make { new(): number; new(x: string): string }\n'
+        'declare const construct: Make; construct`a${1}b`;\n'
+    ),
+    "template_tag_hybrid": (
+        'interface Both { new(): string; (s: TemplateStringsArray, ...args: number[]): string }\n'
+        'declare const both: Both; both`ok${2}`;\n'
+    ),
+    "template_tag_rest": (
+        'interface Tag { (s: TemplateStringsArray, ...args: boolean[]): Tag; next: Tag; [n: number]: Tag }\n'
+        'declare const t: Tag; t`ok${true}`; t`a${1}b${2}`; t.next`${false}${1}`;\n'
+        't``[0].next`${1}`; t`${2}`["next"].next`${3}`;\n'
+    ),
     "template_array_literal": (
         'declare function tag(x: TemplateStringsArray, ...args: number[]): void;\n'
         'tag({}); tag({ length: 2 }); tag([]); tag(["a"]);\n'
