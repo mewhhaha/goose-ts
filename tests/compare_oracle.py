@@ -85,6 +85,20 @@ CASES = {
         "const valid: Flags = { ['a' + 'b']: false };\n"
         "const fixed: Flags = { ['known']: 3 };\n"
     ),
+    "contextual_keyword_of": (
+        "for (var of of) {}\n"
+        "for (let of /* separator */ of) {}\n"
+        "for (const of of) {}\n"
+        "for (const of of [1]) { of.toFixed(); }\n"
+        "for (let of in { n: 1 }) {}\n"
+    ),
+    "contextual_keyword_interface": (
+        "var interface: number, Flag: string;\n"
+        "interface\nFlag\n{}\n"
+        "namespace Scope { interface /*\n*/ Flag\n{} }\n"
+        "interface State\n{ ready: boolean }\n"
+    ),
+    "contextual_keyword_interface_unknown": "interface\nUnknown\n{}\n",
     "bare_async_for_of_target": (
         "var async: any, obj: { async: any } = { async: 0 };\n"
         "for (async of [1]) {}\n"

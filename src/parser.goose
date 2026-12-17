@@ -5489,7 +5489,10 @@ fn parse_simple_statement(parser: Parser&, source: const u8[:], allow_local: boo
         var empty = spells(source, separator, ";") || (for_initializer && spells(source, separator, "in"));
         if for_initializer && spells(source, separator, "of") {
             let next = scan(source, separator.end);
-            empty = next.kind == TokenKind.Identifier && !spells(source, next, "of") && !spells(source, next, "in");
+            // In "of of)" the last identifier is the iterable. With an operand
+            // after the second "of", the first one is the binding instead.
+            empty = next.kind == TokenKind.Identifier && !spells(source, next, "in") &&
+                    (!spells(source, next, "of") || scan_spells(source, next.end, ")"));
         }
         if empty {
             parser.grammar.push(GrammarIssue { start: keyword.end, code: 1123 });
@@ -7479,6 +7482,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         let name = scan(source, first.end);
         type_alias = name.kind == TokenKind.Identifier && !name.line_break;
     }
+    let interface_declaration = spells(source, first, "interface") && !scan(source, first.end).line_break;
     var starts_async = false;
     if spells(source, first, "async") {
         let next = scan(source, first.end);
@@ -7503,7 +7507,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     if starts_statement && decorators != -2 && (ambient_string || !parser.declaration_file) &&
        !spells(source, first, "export") && !spells(source, first, "default") && !import_declaration &&
        !declare_modifier && !spells(source, first, "function") && !starts_async &&
-       !type_alias && !spells(source, first, "interface") && !spells(source, first, "class") && !abstract_declaration && !quoted_module &&
+       !type_alias && !interface_declaration && !spells(source, first, "class") && !abstract_declaration && !quoted_module &&
        !spells(source, first, "const") && !spells(source, first, "enum") &&
        (!spells(source, first, "let") || !let_declaration_follows(source, first)) && !spells(source, first, "var") &&
        !decorated_pattern && resource_declaration_kind(source, first) == ResourceKind.None {
