@@ -683,7 +683,8 @@ fn all_unused_renames(source: const u8[:], expressions: const Expression[:], roo
 }
 
 recursive fn check_signature_elements(checker: Checker&, source: const u8[:], path: const u8[:],
-                                       expressions: const Expression[:], root: i64, scope: const TypeSyntax[:], implicit: bool) {
+                                       expressions: const Expression[:], root: i64, scope: const TypeSyntax[:],
+                                       implicit: bool, owner: i64 = -1) {
     let pattern .= expressions[root];
     var next = pattern.left;
     while next >= 0 {
@@ -695,10 +696,11 @@ recursive fn check_signature_elements(checker: Checker&, source: const u8[:], pa
         let index = if initialized { target.left } else { item.left };
         let value .= expressions[index];
         if value.kind != ExpressionKind.Leaf {
-            check_signature_elements(checker, source, path, expressions, index, scope, implicit);
+            check_signature_elements(checker, source, path, expressions, index, scope, implicit, owner);
             continue;
         }
         let name = value.token;
+        if owner >= 0 { check_strict_identifier(checker, source, path, owner, name, true); }
         let rename = pattern.kind == ExpressionKind.Object && item.token.start != name.start;
         if rename && !signature_uses_binding(source, scope, name) {
             var key = item.token;

@@ -9505,6 +9505,25 @@ custom.map(value => value);
         },
     ),
     **{
+        f"strict_signature_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2015"}}',
+                "index.ts": source,
+            },
+        )
+        for name, source in (
+            ("method", "class C { f(...arguments: number[]): void; f(...xs: number[]) {} }\n"),
+            ("constructor", "class C { constructor(eval: string); constructor(x: string) {} }\n"),
+            ("abstract", "abstract class C { abstract f(arguments: number): void; g?(yield: string): void; }\n"),
+            ("function", "function f(arguments: number): void; function f(x: number) {}\n"),
+            ("module", "export function f(eval: number): void; export function f(x: number) {}\n"),
+            ("pattern", "class C { f({arguments}: {arguments: number}): void; f(x: any) {} }\n"),
+            ("ambient", "declare class C { f(arguments: string): void; } declare function g(eval: number): void;\n"),
+        )
+    },
+    **{
         f"rest_parameter_shape_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

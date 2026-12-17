@@ -31757,7 +31757,13 @@ fn check_strict_identifier(checker: Checker&, source: const u8[:], path: const u
     if !restricted && name != "let" && name != "yield" && name != "public" && name != "private" &&
        name != "protected" && name != "package" && name != "static" && name != "interface" && name != "implements" { return; }
     let declaration .= checker.declarations[owner];
-    if declaration.ambient && !(restricted && module_variable_declaration(source, declaration)) { return; }
+    // The parser also marks bodyless signatures as ambient for emit. Their
+    // bindings still follow the strict mode of the surrounding declaration.
+    if declaration.ambient && !declaration.overload_signature &&
+       !(restricted && module_variable_declaration(source, declaration)) {
+        let parent = query_class_owner(checker, owner);
+        if parent < 0 || checker.declarations[parent].ambient || !declaration.function_declaration { return; }
+    }
     let class_scope = local_class || declaration.class_member || declaration.class_declaration ||
                       checker.static_local_class >= 0 || checker.local_class_scopes.len > 0;
     seek_diagnostic(checker, source, token.start);
@@ -66077,7 +66083,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     check_query_cycle(checker, source, input_path, parameter.name, parameter.type_start, parameter.type_end, index);
                 }
                 if parameter.binding >= 0 && declaration.body < 0 {
-                    check_signature_elements(checker, source, input_path, expressions, parameter.binding, members, false);
+                    check_signature_elements(checker, source, input_path, expressions, parameter.binding, members, false, index);
                 }
                 check_pattern_expressions(checker, source, input_path, declarations, expressions, index, parameter.binding,
                                           Span { start: parameter.type_start, end: parameter.type_end },
