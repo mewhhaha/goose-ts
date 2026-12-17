@@ -1156,7 +1156,7 @@ fn check_override_kind(checker: Checker&, source: const u8[:], path: const u8[:]
             if checker.strict_null_checks {
                 for &member in checker.declarations[owner + 1..owner + 1 + derived.class_member_count] {
                     if member.body < 0 || !decorated_constructor(source, member) { continue; }
-                    let flow = constructor_field_flow(source, checker.statements, checker.expressions, member.body, key, field.computed_key);
+                    let flow = constructor_field_flow(source, checker, checker.expressions, member.body, key, field.computed_key);
                     if flow == FieldFlow.Initialized || flow == FieldFlow.Unsupported { return; }
                 }
             }

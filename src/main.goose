@@ -38659,38 +38659,94 @@ fn same_key_reference(source: const u8[:], expressions: const Expression[:], fir
     }
 }
 
-recursive fn constructor_field_flow(source: const u8[:], statements: const Statement[:],
+recursive fn writes_field_target(source: const u8[:], expressions: const Expression[:],
+                                 index: i64, name: const u8[:], computed: i64) -> bool {
+    if index < 0 { return false; }
+    let target .= expressions[assignment_operand(expressions, index)];
+    if assignment_default(source, target) {
+        return writes_field_target(source, expressions, target.left, name, computed);
+    }
+    if assignment_pattern(target.kind) {
+        var next = target.left;
+        while next >= 0 {
+            let member .= expressions[next];
+            if writes_field_target(source, expressions, member.left, name, computed) { return true; }
+            next = member.right;
+        }
+        return false;
+    }
+    if target.kind != ExpressionKind.Property && target.kind != ExpressionKind.Element { return false; }
+    let receiver .= expressions[ungroup(expressions, target.left)];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "this") { return false; }
+    if target.kind == ExpressionKind.Property { return object_member_name(source, target.token) == name; }
+    if target.right < 0 { return false; }
+    if computed >= 0 && same_key_reference(source, expressions, computed, target.right) { return true; }
+    let key .= expressions[ungroup(expressions, target.right)];
+    return key.kind == ExpressionKind.Leaf && (key.token.kind == TokenKind.String || key.token.kind == TokenKind.Number) &&
+           object_member_name(source, key.token) == name;
+}
+
+// Follow expressions evaluated on every path. A default in a destructuring
+// pattern is conditional, but the write to its destination is unconditional.
+recursive fn expression_writes_field(source: const u8[:], expressions: const Expression[:],
+                                     index: i64, name: const u8[:], computed: i64) -> bool {
+    if index < 0 { return false; }
+    let value .= expressions[ungroup(expressions, index)];
+    if value.kind == ExpressionKind.Assignment {
+        let operator = assignment_operator(source, value.token);
+        if (operator == '=' || operator == '|' || operator == '?') &&
+           writes_field_target(source, expressions, value.left, name, computed) { return true; }
+        return operator == '=' && expression_writes_field(source, expressions, value.right, name, computed);
+    }
+    if value.kind == ExpressionKind.Binary && spells(source, value.token, ",") {
+        return expression_writes_field(source, expressions, value.left, name, computed) ||
+               expression_writes_field(source, expressions, value.right, name, computed);
+    }
+    if value.kind == ExpressionKind.Conditional {
+        return expression_writes_field(source, expressions, value.left, name, computed) ||
+               (expression_writes_field(source, expressions, value.right, name, computed) &&
+                expression_writes_field(source, expressions, value.alternate, name, computed));
+    }
+    return false;
+}
+
+recursive fn constructor_field_flow(source: const u8[:], checker: Checker&,
                                     expressions: const Expression[:], index: i64, name: const u8[:], computed: i64,
                                     infer: bool = false) -> FieldFlow {
     if index < 0 { return FieldFlow.Pending; }
+    let statements = checker.statements;
     let statement .= statements[index];
     if statement.kind == StatementKind.Block {
         var next = statement.child;
         while next >= 0 {
-            let flow = constructor_field_flow(source, statements, expressions, next, name, computed, infer);
+            let flow = constructor_field_flow(source, checker, expressions, next, name, computed, infer);
             if flow != FieldFlow.Pending { return flow; }
             next = statements[next].next;
         }
     } else if statement.kind == StatementKind.If {
-        let yes = constructor_field_flow(source, statements, expressions, statement.child, name, computed, infer);
-        let no = constructor_field_flow(source, statements, expressions, statement.alternate, name, computed, infer);
+        let yes = constructor_field_flow(source, checker, expressions, statement.child, name, computed, infer);
+        let no = constructor_field_flow(source, checker, expressions, statement.alternate, name, computed, infer);
         // Even a conditional assignment can supply a type for an unannotated field.
         if infer && (yes == FieldFlow.Initialized || no == FieldFlow.Initialized) { return FieldFlow.Initialized; }
         if yes == FieldFlow.EarlyReturn || no == FieldFlow.EarlyReturn { return FieldFlow.EarlyReturn; }
         if yes == FieldFlow.Unsupported || no == FieldFlow.Unsupported { return FieldFlow.Unsupported; }
         if yes == no { return yes; }
-    } else if statement.kind == StatementKind.Assignment && statement.assignment_operator == '=' {
-        let target .= expressions[ungroup(expressions, statement.child)];
-        if target.kind == ExpressionKind.Property && object_member_name(source, target.token) == name &&
-           spells(source, expressions[target.left].token, "this") { return FieldFlow.Initialized; }
-        if target.kind == ExpressionKind.Element && spells(source, expressions[target.left].token, "this") && target.right >= 0 {
-            let key .= expressions[ungroup(expressions, target.right)];
-            if computed >= 0 && same_key_reference(source, expressions, computed, target.right) { return FieldFlow.Initialized; }
-            if key.kind == ExpressionKind.Leaf && (key.token.kind == TokenKind.String || key.token.kind == TokenKind.Number) &&
-               object_member_name(source, key.token) == name { return FieldFlow.Initialized; }
+    } else if statement.kind == StatementKind.Assignment {
+        let operator = statement.assignment_operator;
+        if (operator == '=' || operator == '|' || operator == '?') &&
+           writes_field_target(source, expressions, statement.child, name, computed) { return FieldFlow.Initialized; }
+        if operator == '=' && expression_writes_field(source, expressions, statement.expression, name, computed) {
+            return FieldFlow.Initialized;
         }
+    } else if statement.kind == StatementKind.Local {
+        for &local in checker.locals[statement.child..statement.alternate] {
+            if local.binding_owner == statement.token.start &&
+               expression_writes_field(source, expressions, local.initializer, name, computed) { return FieldFlow.Initialized; }
+        }
+    } else if statement.kind == StatementKind.Expression || statement.kind == StatementKind.Return {
+        if expression_writes_field(source, expressions, statement.expression, name, computed) { return FieldFlow.Initialized; }
+        if statement.kind == StatementKind.Return { return FieldFlow.EarlyReturn; }
     } else if statement.kind == StatementKind.Throw { return FieldFlow.Initialized; }
-    else if statement.kind == StatementKind.Return { return FieldFlow.EarlyReturn; }
     else if statement.kind == StatementKind.Switch || statement.kind == StatementKind.Try ||
             statement.kind == StatementKind.DoWhile { return FieldFlow.Unsupported; }
     return FieldFlow.Pending;
@@ -39022,7 +39078,7 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
         for &member in members {
             if member.body < 0 { continue; }
             if (field.static_member && member.static_block) || (!field.static_member && decorated_constructor(source, member)) {
-                let flow = constructor_field_flow(source, checker.statements, expressions, member.body, lookup, computed, true);
+                let flow = constructor_field_flow(source, checker, expressions, member.body, lookup, computed, true);
                 if flow == FieldFlow.Initialized || flow == FieldFlow.Unsupported { return; }
             }
         }
@@ -39040,7 +39096,7 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
     if field_accepts_undefined(checker, source, annotation) { return; }
     for &member in members {
         if member.body >= 0 && decorated_constructor(source, member) {
-            let flow = constructor_field_flow(source, checker.statements, expressions, member.body, lookup, computed);
+            let flow = constructor_field_flow(source, checker, expressions, member.body, lookup, computed);
             if flow == FieldFlow.Initialized || flow == FieldFlow.Unsupported { return; }
             break;
         }

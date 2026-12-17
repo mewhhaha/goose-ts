@@ -6863,6 +6863,27 @@ function outer<A>() {
         },
     ),
     **{
+        f"constructor_field_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "main.ts": f"class C {{ {fields} constructor(a: any, other: C) {{ {body} }} }}\n",
+            },
+        )
+        for name, fields, body in (
+            ("private", "readonly #x: number;", "({ key: this.#x } = a);"),
+            ("nested", "x: number; y: number;", "({ p: [this.x, this.y = 1] } = a);"),
+            ("returned", "x: number;", "return (this.x = a);"),
+            ("sequence", "x: number; y: number;", "let z = this.x = a; return (this.y = a, this);"),
+            ("logical", "x: number; y: number; z: number;", "this.x ||= 1; this.y ??= 2; this.z &&= 3;"),
+            ("conditional", "x: number;", "a ? this.x = 1 : this.x = 2;"),
+            ("other", "x: number;", "({ key: other.x } = a);"),
+            ("partial", "x: number;", "if (a) return this; this.x = 1;"),
+            ("deferred", "x: number;", "let f = () => this.x = 1;"),
+        )
+    },
+    **{
         f"generic_assignment_arity_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
