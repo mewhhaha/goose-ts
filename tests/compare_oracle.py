@@ -93,6 +93,18 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "indexed_function_cycle": "function cycle() { return [cycle][0](); }\n",
+    "indexed_function_repeated": "function f() { return [f, f][1](); }\n",
+    "indexed_function_annotated": "function f(): number { return [f][0](); }\n",
+    "indexed_function_shadow": "function f(f: () => number) { return [f][0](); }\n",
+    "indexed_function_reference": "function f() { return [f][0]; }\n",
+    "indexed_function_arity": "function f(n: number) { return [f][0](); }\n",
+    "indexed_function_grouped": "function f(n: number) { return ([f][0])(); }\n",
+    "indexed_function_result": (
+        "function size() { return 2; }\n"
+        "const bad: string = [size]['0']();\n"
+        "const good: number = [size][0]();\n"
+    ),
     "direct_recursive_returns": (
         "function count(n: number) { if (!n) return 0; return count(n - 1); }\n"
         "function forever<T>(n: T) { return (forever(n)); }\n"

@@ -22164,6 +22164,28 @@ fn check_primitive_invocation(checker: Checker&, source: const u8[:], path: cons
     }
 }
 
+// A numeric read from an array literal has the array's element type, even
+// outside the literal's bounds. Reuse a signature only for a single binding.
+fn indexed_function_target(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                           owner: i64, access: const Expression&) -> i64 {
+    if access.kind != ExpressionKind.Element || access.right < 0 || checker.no_unchecked_indexed_access { return -1; }
+    let array .= expressions[ungroup(expressions, access.left)];
+    if array.kind != ExpressionKind.Array { return -1; }
+    let key .= expressions[ungroup(expressions, access.right)];
+    if key.kind != ExpressionKind.Leaf || tuple_index_position(source, key.token) < 0 { return -1; }
+    var target = -1;
+    var next = array.left;
+    while next >= 0 {
+        let item .= expressions[next];
+        if item.left < 0 || spells(source, item.token, "...") { return -1; }
+        let binding = result_function_target(checker, source, expressions, owner, item.left);
+        if binding < 0 || (target >= 0 && target != binding) { return -1; }
+        target = binding;
+        next = item.right;
+    }
+    return target;
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -22726,9 +22748,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
     }
     var method_receiver = DeclaredType {};
-    if checker.has_class_binding && parameter_start < 0 && !handled_callee && !call.construct &&
+    if parameter_start < 0 && !handled_callee && !call.construct &&
        (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) && call.type_arguments == 0 {
-        var target = local_method_target(checker, source, expressions, owner, callee, method_receiver);
+        var target = indexed_function_target(checker, source, expressions, owner, callee);
+        if target < 0 && checker.has_class_binding {
+            target = local_method_target(checker, source, expressions, owner, callee, method_receiver);
+        }
         if target >= 0 && checker.values[target].first_overload >= 0 {
             let selected, mismatch = resolve_local_overload(checker, source, declarations, expressions, owner, call, target);
             if mismatch.offset >= 0 {
@@ -23223,8 +23248,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if report && arity_known && !invalid_arrow_types && !call.spread_arguments && call.alternate < required {
         let offset = if call.construct { call.token.start }
-                     else if callee.kind == ExpressionKind.Arrow { expression_start(expressions, call.left) }
-                     else if callee.kind == ExpressionKind.Element || (recovered_arity && callee.kind == ExpressionKind.Call) {
+                     else if callee.kind == ExpressionKind.Arrow || callee.kind == ExpressionKind.Element {
+                         expression_start(expressions, call.left)
+                     } else if recovered_arity && callee.kind == ExpressionKind.Call {
                          expression_start(expressions, callee_index)
                      } else { token.start };
         seek_diagnostic(checker, source, offset);
