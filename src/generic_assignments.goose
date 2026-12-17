@@ -6235,10 +6235,66 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     return true;
 }
 
+fn undefined_query_target(checker: Checker&, source: const u8[:], first: i64) -> bool {
+    let head = checker.type_members[first];
+    return head.kind == TypeSyntaxKind.Query && head.end == first + 1 && !head.keyof &&
+           spells(source, head.token, "undefined") &&
+           resolve_type_query(checker, source, checker.declarations, checker.type_members, head, first + 1) == TYPE_UNDEFINED;
+}
+
+fn check_void_input(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                    value: i64, offset: i64, target: u8) -> bool {
+    if owner < 0 || (target != TYPE_VOID && target != TYPE_UNDEFINED) { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let node .= expressions[index];
+    if check_class_primitive_target(checker, source, path, owner, index, target, offset) { return true; }
+    var start = 0;
+    var end = 0;
+    if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        start = first;
+        end = last;
+    }
+    var supplied = Diagnostics {};
+    if node.kind == ExpressionKind.Object {
+        if !append_closed_index_object(checker, source, expressions, index, false, supplied, 8, owner, "", true) {
+            return false;
+        }
+    } else if node.kind == ExpressionKind.Array && node.left < 0 && checker.strict_null_checks {
+        supplied.text.append("never[]");
+    } else if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        if start < end {
+            let origin, _ = class_annotation_origin(checker, source, start, end);
+            if start + 1 != end || origin < 0 || !checker.all_declarations[origin].interface_type ||
+               !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, index) { return false; }
+            append_token(source, checker.type_members[start].token, supplied.text);
+        } else if enum_value_origin(checker, source, expressions, owner, index) >= 0 {
+            supplied.text.append("typeof ");
+            append_token(source, node.token, supplied.text);
+        } else {
+            let space = local_namespace_receiver(checker, source, checker.declarations[owner], expressions, owner, index);
+            if space < 0 || !instantiated_namespace(checker, source, space) { return false; }
+            supplied.text.append("typeof ");
+            append_token(source, node.token, supplied.text);
+        }
+    } else { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, primitive_name(target), false);
+    return true;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
     let nodes = checker.type_members;
+    if actual == TYPE_UNKNOWN && !argument && target.start + 1 == target.end {
+        let head = nodes[target.start];
+        if undefined_query_target(checker, source, target.start) {
+            return check_void_input(checker, source, path, owner, value, offset, TYPE_UNDEFINED);
+        }
+        if head.kind == TypeSyntaxKind.Name && !head.keyof &&
+           check_void_input(checker, source, path, owner, value, offset, primitive_type(source, head.token)) { return true; }
+    }
     if nodes[target.start].kind != TypeSyntaxKind.Name { return false; }
     let resolved = contextual_type_span(checker, source, target.start, target.end);
     if resolved.start >= resolved.end { return false; }
@@ -6414,7 +6470,8 @@ fn check_symbol_assignment(checker: Checker&, source: const u8[:], path: const u
 fn class_primitive_source(checker: Checker&, source: const u8[:], owner: i64,
                          value: i64, primitive: u8) -> i64, bool {
     if !checker.has_class_binding || value < 0 || owner < 0 ||
-       (primitive != TYPE_STRING && primitive != TYPE_BOOLEAN && primitive != TYPE_NUMBER && primitive != TYPE_BIGINT) {
+       (primitive != TYPE_STRING && primitive != TYPE_BOOLEAN && primitive != TYPE_NUMBER && primitive != TYPE_BIGINT &&
+        primitive != TYPE_UNDEFINED && primitive != TYPE_VOID) {
         return -1, false;
     }
     let expressions = checker.expressions;
@@ -7031,6 +7088,7 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
         let expected .= checker.type_members[first];
         let label = source[expected.token.start..expected.token.end];
         if expected.kind == TypeSyntaxKind.Object && expected.end == first + 1 { "{}" }
+        else if undefined_query_target(checker, source, first) { "undefined" }
         else if expected.kind != TypeSyntaxKind.Name || expected.keyof || expected.token.kind != TokenKind.Identifier ||
                 (target < 0 && label != "object" && label != "Object" && primitive_type(source, expected.token) == TYPE_UNKNOWN) { "" }
         else { label }

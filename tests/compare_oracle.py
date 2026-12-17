@@ -1092,6 +1092,22 @@ CASES = {
         'class Child extends Base { run(input?: string) {} }\n'
         'declare const child: Child; const base: Base = child;\n'
     ),
+    "void_input_classes": (
+        'class C { x = 1; } interface I { x: number; }\n'
+        'declare let c: C, i: I; let v: void;\n'
+        'v = C; v = c; v = new C(); v = i; v = undefined;\n'
+    ),
+    "void_input_members": (
+        'enum E { A } namespace N { export const n = 1; }\n'
+        'let x: typeof undefined; x = N; x = E; x = { run() {} };\n'
+        'let y: void; y = E; y = { run() {} };\n'
+    ),
+    "void_input_generic": (
+        'var x: typeof undefined; var y: void;\n'
+        'function fn<T>(value: T) { x = value; y = value; }\n'
+        'x = fn; y = fn;\n'
+        'declare const anything: any; x = anything; y = anything;\n'
+    ),
     "primitive_binding_undefined_query": (
         'let a: typeof undefined = null; a = 1; a = undefined;\n'
         'let text = "x"; let truth = true;\n'

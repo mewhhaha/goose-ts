@@ -1135,9 +1135,9 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
         if !inferred_target || !append_signature_generics(checker, source,
             Span { start: arrow.generic_start, end: arrow.generic_end }, display) { return false; }
     }
-    display.text.push('(');
     var result = TYPE_UNKNOWN;
     if arrow.kind == ExpressionKind.Arrow {
+        display.text.push('(');
         if arrow.generator || (arrow.async_function && (!returned_type || inferred_target || arrow.type_start < arrow.type_end)) {
             return false;
         }
@@ -1219,8 +1219,10 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
         let target = result_function_target(checker, source, expressions, owner, index);
         if target < 0 { return false; }
         let fn_decl .= checker.declarations[target];
-        if fn_decl.generator || fn_decl.async_function || fn_decl.generic_count != 0 ||
-           checker.values[target].first_overload >= 0 { return false; }
+        if fn_decl.generator || fn_decl.async_function || checker.values[target].first_overload >= 0 { return false; }
+        if fn_decl.generic_count != 0 && !append_signature_generics(checker, source,
+            Span { start: fn_decl.generic_start, end: fn_decl.generic_end }, display) { return false; }
+        display.text.push('(');
         for slot in fn_decl.parameter_start..fn_decl.parameter_end {
             let item .= checker.parameters[slot];
             if item.rest || item.binding >= 0 || item.default_value >= 0 || item.optional { return false; }
@@ -1502,6 +1504,11 @@ fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64,
         return true;
     }
     if head.end != target.end || head.keyof { return false; }
+    if undefined_query_target(checker, source, target.start) {
+        info.primitives = TYPE_UNDEFINED;
+        display.text.append("undefined");
+        return true;
+    }
     if head.kind == TypeSyntaxKind.Tuple && head.base_end == target.end {
         if target.start + 1 < target.end && nodes[target.start + 1].rest && nodes[target.start + 1].end == target.end {
             let rest = assignment_array_type(checker, source, target.start + 2, target.end);
