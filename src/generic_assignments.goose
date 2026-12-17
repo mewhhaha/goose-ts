@@ -1538,6 +1538,88 @@ fn check_fixed_tuple_assertion(checker: Checker&, source: const u8[:], path: con
     else { append_collection_assertion_difference(message, actual, expected, count, position); }
 }
 
+fn assertion_interface(checker: Checker&, source: const u8[:], owner: i64, at: i64) -> AssignmentRecord {
+    let token = checker.type_members[at].token;
+    let name = source[token.start..token.end];
+    let record = annotated_record(checker, source, owner, at, at + 1);
+    if record.interface_index < 0 || record.parameters.start != record.parameters.end ||
+       other_named_interface(checker, name, checker.declarations[record.interface_index].name.start) {
+        return AssignmentRecord {};
+    }
+    return record;
+}
+
+// An assertion can succeed in either direction. A missing source key rules out
+// the reverse relation only if no constituent of the target supplies it.
+fn check_interface_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             index: i64, target: Span, expected: u8, offset: i64) {
+    let nodes = checker.type_members;
+    let primitive = signature_atom(checker, target) && primitive_type(source, nodes[target.start].token) == expected &&
+                      (expected == TYPE_NUMBER || expected == TYPE_STRING || expected == TYPE_BOOLEAN);
+    if !primitive && (expected != TYPE_UNKNOWN || nodes[target.start].kind != TypeSyntaxKind.Name) { return; }
+    let actual = literal_reference_annotation(checker, source, owner, index);
+    if !signature_atom(checker, actual) { return; }
+    let record = assertion_interface(checker, source, owner, actual.start);
+    if record.interface_index < 0 { return; }
+    let token = nodes[actual.start].token;
+    let label = source[token.start..token.end];
+    var at = interface_heritage_end(nodes, record.fields.start, record.fields.end);
+    var reverse_missing = false;
+    while at < record.fields.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at { return; }
+        at = field.end;
+        if field.optional || field.token.kind != TokenKind.Identifier { continue; }
+        let name = object_member_name(source, field.token);
+        if object_prototype_property(name) { continue; }
+        if primitive {
+            if contains_sorted_name(primitive_members(expected), name) { continue; }
+            seek_diagnostic(checker, source, offset);
+            report_unrelated_assertion(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, expected, label);
+            checker.failed = true;
+            return;
+        }
+        let presence, _ = object_property_presence(checker, source, checker.declarations, target, name, 12);
+        if presence == PropertyPresence.Missing { reverse_missing = true; break; }
+    }
+    if !reverse_missing { return; }
+    var display = Diagnostics {};
+    if !append_intersection_property_type(checker, source, checker.declarations, target, display) { return; }
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var required = target.start;
+    for i in target.start..target.end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.end != i + 1 { return; }
+        let wanted = assertion_interface(checker, source, owner, i);
+        if wanted.interface_index < 0 { return; }
+        if count > 0 { continue; }
+        required = i;
+        at = wanted.fields.start;
+        while at < wanted.fields.end {
+            let field .= nodes[at];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at ||
+               field.token.kind != TokenKind.Identifier { return; }
+            at = field.end;
+            if field.optional { continue; }
+            let name = object_member_name(source, field.token);
+            let presence, _ = object_property_presence(checker, source, checker.declarations, actual, name, 12);
+            if presence == PropertyPresence.Unknown { return; }
+            if presence != PropertyPresence.Missing { continue; }
+            if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
+            count += 1;
+        }
+    }
+    if count == 0 { return; }
+    let part = nodes[required].token;
+    let shown = if count > 5 { 4 } else { count };
+    seek_diagnostic(checker, source, offset);
+    report_unrelated_assertion(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN, label, display.text);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, label, source[part.start..part.end],
+                                       source, missing[..shown], count - shown, true);
+    checker.failed = true;
+}
+
 fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          operand: i64, left: u8, target: Span, offset: i64) {
     if target.start >= target.end || left == TYPE_NEVER { return; }
@@ -1553,6 +1635,9 @@ fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[
     }
     let object = target.start + 1 == target.end && spells(source, head.token, "object");
     let expected = scalar_assertion_type(source, members, target);
+    if left == TYPE_UNKNOWN && node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        check_interface_assertion(checker, source, path, owner, index, target, expected, offset);
+    }
     let array = assignment_array_type(checker, source, target.start, target.end);
     if !array.array && !object && expected == TYPE_UNKNOWN { return; }
     if !checker.strict_null_checks && ((expected & TYPE_NULLISH) != 0 || (left & TYPE_NULLISH) != 0) { return; }

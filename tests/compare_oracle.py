@@ -1752,6 +1752,24 @@ CASES = {
         'class ValidOuter<T> extends base<Outer>() {}\n'
         'class ValidConcrete<T> extends base<string>() {}\n'
     ),
+    "interface_cast_number": "interface A { x: number } let v: A = { x: 1 }; const n = <number>v;\n",
+    "interface_cast_boolean": "interface A { x: number } declare const v: A; const n = v as boolean;\n",
+    "interface_cast_length": "interface A { length: number } declare const v: A; const n = v as string;\n",
+    "interface_cast_unrelated": (
+        "interface A { x: number } interface B { y: number; z: string }\n"
+        "declare const v: A; const b = v as B;\n"
+    ),
+    "interface_cast_intersection": (
+        "interface A { x: number } interface B extends A { y: number } interface C { z: number }\n"
+        "declare const v: B; const a = <A & C>v; const c = v as C;\n"
+    ),
+    "interface_cast_related": (
+        "interface A { x: number } interface B extends A { y: number } interface C { z: number }\n"
+        "declare const v: A; const a = v as B; const b = v as A & C; const c = v as number | B;\n"
+    ),
+    "interface_cast_optional": (
+        "interface A { x: number } interface B { z?: number } declare const v: A; const b = v as B;\n"
+    ),
     "spread_fixed_loop": (
         'let f = () => {}; let x;\n'
         'while (1) { x = ~f(...x); }\n'
