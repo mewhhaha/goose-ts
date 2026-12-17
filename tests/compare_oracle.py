@@ -6863,6 +6863,25 @@ function outer<A>() {
         },
     ),
     **{
+        f"private_name_access_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "main.ts": source,
+            },
+        )
+        for name, source in (
+            ("outside", "declare const a: any, u: unknown; a.#x; u.#y = 1;\n"),
+            ("unresolved", "missing.#x = 1; class C { #x = 0; f() { missing.#x; missing.#y; } }\n"),
+            ("prototype", "function F() {} F.prototype.#x = 1;\n"),
+            ("method", "class C { #x = 0; f(a: any, u: unknown) { a.#x; u.#x; a.#y; u.#y; } }\n"),
+            ("nested", "class C { #x = 0; f() { class D { f(u: unknown) { u.#x; u.#z; } } } }\n"),
+            ("narrowed", "function f(x: unknown) { if (typeof x === 'string') x.#y; }\n"),
+            ("optional", "declare const a: any; a?.#x;\n"),
+        )
+    },
+    **{
         f"private_method_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

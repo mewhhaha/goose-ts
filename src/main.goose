@@ -27642,6 +27642,45 @@ fn nested_private_name(checker: Checker&, source: const u8[:], name: const u8[:]
     return false;
 }
 
+fn dynamic_private_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            owner: i64, root: i64, binding: UnknownBindingType) -> bool {
+    if binding != UnknownBindingType.Other { return binding == UnknownBindingType.Unknown; }
+    let receiver .= expressions[root];
+    if receiver.kind == ExpressionKind.Property && spells(source, receiver.token, "prototype") {
+        let function = module_value_reference(checker, source, expressions, owner, receiver.left);
+        return function >= 0 && checker.declarations[function].function_declaration;
+    }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, root);
+    if first < last { return first + 1 == last && spells(source, checker.type_members[first].token, "any"); }
+    if receiver.kind != ExpressionKind.Leaf || receiver.token.kind != TokenKind.Identifier ||
+       local_reference(checker, root) >= 0 { return false; }
+    // An unresolved identifier has the error type, which behaves like any here.
+    let name = source[receiver.token.start..receiver.token.end];
+    return !standard_value(checker.libraries, name) && !global_binding(checker, name).has_value &&
+           !contains(checker.symbols, name) && !contains(checker.imports, name) &&
+           arrow_parameter(checker, source, expressions, owner, name) < 0 &&
+           find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
+           lexical_namespace_member(checker, source, name, false) < 0 &&
+           enclosing_local_class(checker, source, receiver.token, root) < 0 &&
+           name != "this" && name != "super";
+}
+
+fn check_dynamic_private_name(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, token: Token) {
+    let name = source[token.start..token.end];
+    if nested_private_name(checker, source, name) { return; }
+    let parent = query_class_owner(checker, owner);
+    if parent >= 0 {
+        let last = parent + 1 + checker.declarations[parent].class_member_count;
+        if declares_private_name(source, checker.declarations[parent + 1..last], name) { return; }
+    } else if checker.local_class_scopes.len == 0 {
+        grammar_error_at(checker, source, path, token.start, 18016);
+        return;
+    }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, "any");
+    checker.failed = true;
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     if !checker.has_class_binding && checker.local_receiver.class < 0 { return; }
@@ -27695,21 +27734,6 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             }
         }
-    }
-    if origin < 0 && source[access.token.start] == '#' && !access.optional &&
-       annotation.start + 1 == annotation.end && spells(source, checker.type_members[annotation.start].token, "any") {
-        // An any receiver still requires a private name in lexical scope.
-        let name = source[access.token.start..access.token.end];
-        if nested_private_name(checker, source, name) { return; }
-        let parent = query_class_owner(checker, owner);
-        if parent >= 0 {
-            let last = parent + 1 + checker.declarations[parent].class_member_count;
-            if declares_private_name(source, checker.declarations[parent + 1..last], name) { return; }
-        }
-        seek_diagnostic(checker, source, access.token.start);
-        report_missing_property(checker.diagnostics, path, checker.position, name, "any");
-        checker.failed = true;
-        return;
     }
     if origin < 0 || origin >= checker.all_declarations.len { return; }
     if !checker.all_declarations[origin].class_declaration {
@@ -33359,6 +33383,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let binding = if left == TYPE_UNKNOWN { unknown_binding_type(checker, source, declarations, expressions, owner, root) }
                           else { UnknownBindingType.Other };
             if binding == UnknownBindingType.Unknown && !expression.optional { check_key = false; }
+            if left == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property && !expression.optional &&
+               source[token.start] == '#' && dynamic_private_receiver(checker, source, expressions, owner, root, binding) {
+                check_dynamic_private_name(checker, source, path, owner, token);
+            }
             let root_kind = expressions[root].kind;
             if left == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property && root_kind == ExpressionKind.Leaf {
                 let key = guarded_unknown_key(checker, source, owner, root);
