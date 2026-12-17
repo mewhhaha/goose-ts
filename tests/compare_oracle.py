@@ -9536,6 +9536,33 @@ custom.map(value => value);
         )
     },
     **{
+        f"member_name_conflict_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "index.ts": source,
+            },
+        )
+        for name, source in (
+            ("radix", "class C { 0b11 = ''; 3 = ''; }\n"),
+            ("computed", 'interface I { 1_000: number; [1000]: number }\n'),
+            ("decimal", 'class C { 1e1 = 2; "10" = 3; }\n'),
+            ("fraction", 'class C { .5 = 1; 5e-1 = 2; "0.50" = 3; }\n'),
+            ("binding", 'class C { constructor(public [[a]]: any[], public [[b]]: any[]) {} }\n'),
+            ("bound_duplicate", 'class C { constructor(public [a]: any[], public [a]: any[]) {} }\n'),
+            ("escaped", 'interface I { ["\\u0061"]: number; a: number }\n'),
+            ("identifier", 'class C { a = 1; \\u0061 = 1; }\n'),
+            ("static", 'class C { static 0xf = 1; 15 = 2; "015" = 3; }\n'),
+            ("method", 'interface I { a(): string }\ninterface I { a: string }\n'),
+            ("reverse", 'interface I { a: () => string }\ninterface I { a(): string }\n'),
+            ("optional", 'interface I { a?(): string }\ninterface I { "a": string }\n'),
+            ("group", 'interface I { a(): string; a(x: number): number }\ninterface I { a: string }\n'),
+            ("overloads", 'interface I { a(): string }\ninterface I { a(x: number): number }\n'),
+            ("repeated", 'interface I { a: string }\ninterface I { a: number }\n'),
+        )
+    },
+    **{
         f"literal_property_name_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

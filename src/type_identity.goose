@@ -761,6 +761,52 @@ fn check_property_redeclaration(checker: Checker&, source: const u8[:], path: co
     checker.failed = true;
 }
 
+struct MergedMemberKinds {
+    method: i64 = -1,
+    property: i64 = -1,
+}
+
+fn check_merged_member_kinds(checker: Checker&, source: const u8[:], path: const u8[:], group: const i64[:]) {
+    var kinds = HashTable<const u8[:], MergedMemberKinds> {};
+    var names: Token[>..] = [];
+    var bytes: u8[>..] = [];
+    for offset in group.len {
+        let owner = group[group.len - 1 - offset];
+        let part .= checker.declarations[owner];
+        if !part.interface_type { continue; }
+        var next = interface_heritage_end(checker.type_members, part.type_start, part.type_end);
+        while next < part.type_end {
+            let index = next;
+            let field .= checker.type_members[index];
+            next = field.end;
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 { continue; }
+            let token = type_property_token(source, field);
+            var separator = scan(source, token.end);
+            if spells(source, separator, "?") { separator = scan(source, separator.end); }
+            let method = spells(source, separator, "(") || spells(source, separator, "<");
+            if !method && !spells(source, separator, ":") { continue; }
+            let name, symbol = member_binding_key(source, token, bytes);
+            if symbol { continue; }
+            names.push(token);
+            let kind: MergedMemberKinds& = get_or_insert(kinds, name, MergedMemberKinds {});
+            if method {
+                if kind.method < 0 { kind.method = owner; }
+                continue;
+            }
+            if kind.property < 0 { kind.property = owner; }
+        }
+    }
+    // Include all overloads that preceded a conflicting property declaration.
+    for token in names {
+        let name, _ = member_binding_key(source, token, bytes);
+        let kind = get(kinds, name);
+        if kind == null || kind.method < 0 || kind.property < 0 || kind.method == kind.property { continue; }
+        seek_diagnostic(checker, source, token.start);
+        report_name_error(checker.diagnostics, path, checker.position, source[token.start..token.end], 2300);
+        checker.failed = true;
+    }
+}
+
 fn check_merged_properties(checker: Checker&, source: const u8[:], path: const u8[:], group: const i64[:],
                            merged: HashTable<i64, bool>&) {
     var fields = HashTable<const u8[:], PropertyBinding> {};
@@ -839,6 +885,7 @@ fn merge_interface_declarations(checker: Checker&, source: const u8[:], path: co
             }
             if group.len > 1 {
                 merge_parameter_group(checker, source, group);
+                check_merged_member_kinds(checker, source, path, group);
                 check_merged_properties(checker, source, path, group, merged);
             }
             head = previous[head];

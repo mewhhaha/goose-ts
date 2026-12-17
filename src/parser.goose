@@ -3820,6 +3820,65 @@ fn property_binding_key(source: const u8[:], token: Token) -> const u8[:], bool 
     return source[property.start..property.end], true;
 }
 
+// Avoid the arbitrary-precision decimal parser on the recursive grammar path.
+// With both operands exact, scaling below needs just one floating-point rounding.
+fn numeric_member_key(source: const u8[:], key: Token, bytes: u8[>..]&) -> bool {
+    let integer = tuple_index_position(source, key);
+    if integer >= 0 { format(bytes, integer); return true; }
+    if numeric_radix(source, key.start) != 10 { return false; }
+    var digits = 0;
+    var fraction = false;
+    var places = 0;
+    var at = key.start;
+    while at < key.end {
+        let byte = source[at];
+        at += 1;
+        if byte == '_' { continue; }
+        if byte == '.' { fraction = true; continue; }
+        if byte == 'e' || byte == 'E' { break; }
+        if !decimal_digit(byte) || digits > 900719925474099 { return false; }
+        digits = digits * 10 + (byte - '0');
+        if fraction { places += 1; }
+    }
+    if digits > 9007199254740991 { return false; }
+    let negative = at < key.end && source[at] == '-';
+    if negative || (at < key.end && source[at] == '+') { at += 1; }
+    var exponent = 0;
+    while at < key.end {
+        let byte = source[at];
+        at += 1;
+        if byte == '_' { continue; }
+        if !decimal_digit(byte) || exponent > 100000 { return false; }
+        exponent = exponent * 10 + (byte - '0');
+    }
+    let power = (if negative { -exponent } else { exponent }) - places;
+    if power < -22 || power > 22 { return false; }
+    var scale = 1.0;
+    for _ in (if power < 0 { -power } else { power }) { scale *= 10.0; }
+    let value = digits as f64;
+    emit_enum_number(if power < 0 { value / scale } else { value * scale }, bytes);
+    return true;
+}
+
+// Compare property values but keep the original tokens for diagnostics.
+fn member_binding_key(source: const u8[:], token: Token, bytes: u8[>..]&) -> const u8[:], bool {
+    let name, symbol = property_binding_key(source, token);
+    if symbol { return name, true; }
+    let key = if source[token.start] == '[' { scan(source, token.start + 1) } else { token };
+    let start = bytes.len;
+    if key.kind == TokenKind.Number {
+        if numeric_member_key(source, key, bytes) { return bytes[start..], false; }
+    } else {
+        for byte in name {
+            if byte == '\\' {
+                if append_escaped_export_name(name, bytes) { return bytes[start..], false; }
+                break;
+            }
+        }
+    }
+    return name, false;
+}
+
 fn type_property_token(source: const u8[:], field: const TypeSyntax&) -> Token {
     if field.arguments > 0 { return property_name_token(source, field.token.start - field.arguments); }
     return field.token;
@@ -3836,6 +3895,7 @@ fn check_duplicate_properties(parser: Parser&, source: const u8[:], first: i64) 
     if first >= members.len || members[first].end == members.len { return; }
     var seen = HashTable<const u8[:], PropertyBinding> {};
     var symbols = HashTable<const u8[:], PropertyBinding> {};
+    var bytes: u8[>..] = [];
     var next = first;
     while next < members.len {
         let index = next;
@@ -3844,7 +3904,7 @@ fn check_duplicate_properties(parser: Parser&, source: const u8[:], first: i64) 
         if field.kind != TypeSyntaxKind.ObjectProperty && field.kind != TypeSyntaxKind.ComputedProperty { continue; }
         let token = type_property_token(source, field);
         if spells(source, token, "[") { continue; }
-        let name, symbol = property_binding_key(source, token);
+        let name, symbol = member_binding_key(source, token, bytes);
         let binding: PropertyBinding& = if symbol { get_or_insert(symbols, name, PropertyBinding { first: index }) }
                                         else { get_or_insert(seen, name, PropertyBinding { first: index }) };
         let original = binding.first;
@@ -6894,11 +6954,12 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
     let first = parser.class_members.len - declaration.class_member_count;
     var seen = HashTable<const u8[:], ClassBinding> {};
     var symbols = HashTable<const u8[:], ClassBinding> {};
+    var bytes: u8[>..] = [];
     var names: Token[>..] = [];
     for &member, offset in parser.class_members[first..] {
         if member.static_member != static_side || member.static_block { continue; }
         if member.computed_key >= 0 && property_name_token(source, member.name.start).end != member.name.end { continue; }
-        let name, symbol = property_binding_key(source, member.name);
+        let name, symbol = member_binding_key(source, member.name, bytes);
         names.push(member.name);
         let group: ClassBinding& = if symbol { get_or_insert(symbols, name, ClassBinding { first: member.name.start }) }
                                    else { get_or_insert(seen, name, ClassBinding { first: member.name.start }) };
@@ -6929,9 +6990,11 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
             if member.body >= 0 { group.implementations += 1; }
             if !static_side && name == "constructor" {
                 for &parameter in parser.parameters[member.parameter_start..member.parameter_end] {
-                    if !parameter.property { continue; }
+                    // A binding pattern has no single name to add to the class.
+                    if !parameter.property || parameter.binding >= 0 { continue; }
                     names.push(parameter.name);
-                    let field: ClassBinding& = get_or_insert(seen, object_member_name(source, parameter.name),
+                    let property, _ = member_binding_key(source, parameter.name, bytes);
+                    let field: ClassBinding& = get_or_insert(seen, property,
                                                             ClassBinding { first: parameter.name.start });
                     field.fields += 1;
                 }
@@ -6941,7 +7004,7 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
     // Report every declaration in a conflicting group, including signatures
     // preceding a second implementation. A getter and setter may coexist.
     for token in names {
-        let name, symbol = property_binding_key(source, token);
+        let name, symbol = member_binding_key(source, token, bytes);
         let group = if symbol { get(symbols, name) } else { get(seen, name) };
         if group == null { continue; }
         if source[token.start] == '#' {
