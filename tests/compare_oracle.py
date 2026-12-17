@@ -849,6 +849,23 @@ CASES = {
         "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
         "class BadLocal extends Local {}\n"
     ),
+    "private_setter_access": (
+        'class Box {\n'
+        '  set #value(v: number) {}\n'
+        '  set #pair(v: number) {} get #pair() { return 1; }\n'
+        '  test() {\n'
+        '    this.#value = 1; this.#value ??= 2; this.#pair++;\n'
+        '    [this.#value] = [2]; ({ n: this.#value } = { n: 1 });\n'
+        '    const copy = this.#value; this.#value++; this.#value += 2;\n'
+        '  }\n'
+        '}\n'
+    ),
+    "private_setter_expression": (
+        'const Box = class {\n'
+        '  set #value(v: number) {}\n'
+        '  test() { this.#value = 2; this.#value -= 1; return this.#value; }\n'
+        '};\n'
+    ),
     "class_method_assignment_optional": (
         'class Base { run(value: number) {} }\n'
         'class Mid extends Base { run() {} }\n'

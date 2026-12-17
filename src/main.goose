@@ -1888,6 +1888,7 @@ root struct Checker {
     track_reads: bool = false,
     write_target: i64 = -1,
     accessor_write_target: i64 = -1,
+    accessor_write_operator: u8 = 0,
     read_bindings: HashTable<i64, bool>&,
     binding_literals: HashTable<i64, Token>&,
     commonjs_source: bool = false,
@@ -26946,6 +26947,28 @@ fn report_abstract_instance_property(checker: Checker&, source: const u8[:], pat
     checker.failed = true;
 }
 
+fn check_private_getter(checker: Checker&, source: const u8[:], path: const u8[:], access: const Expression&,
+                        static: bool, members: const Declaration[:]) {
+    let target = checker.accessor_write_target;
+    let operator = checker.accessor_write_operator;
+    // Simple and logical assignment targets only need a setter. A property
+    // used as the receiver of the target is still a read.
+    if target >= 0 && checker.expressions[target].token.start == access.token.start &&
+       (operator == '=' || logical_assignment(operator)) { return; }
+    let name = source[access.token.start..access.token.end];
+    var setter = false;
+    for &member in members {
+        if member.static_member != static || member.accessor == 0 || !spells(source, member.name, name) { continue; }
+        if member.accessor == 'g' { return; }
+        setter = true;
+    }
+    if !setter { return; }
+    seek_diagnostic(checker, source, expression_start(checker.expressions, access.left));
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2806: Private accessor was defined without a getter.\n");
+    checker.failed = true;
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     if !checker.has_class_binding && checker.local_receiver.class < 0 { return; }
@@ -26958,6 +26981,10 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     let super_receiver = receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "super");
     if this_receiver && local_class_this(checker, source) {
         let frame = checker.local_receiver;
+        if source[access.token.start] == '#' {
+            check_private_getter(checker, source, path, access, checker.local_classes[frame.member].static_member,
+                                 local_class_members(checker, frame.class));
+        }
         check_own_this_property(checker, source, path, access.token, checker.local_classes[frame.class],
                                 checker.local_classes[frame.member], local_class_members(checker, frame.class));
         return;
@@ -27082,7 +27109,11 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                     let local = other.declaring_class - checker.declaration_base;
                     if local < 0 || local >= checker.declarations.len { continue; }
                     let scope .= checker.declarations[local];
-                    if scope.class_body_start < access.token.start && access.token.start < scope.class_body_end { return; }
+                    if scope.class_body_start < access.token.start && access.token.start < scope.class_body_end {
+                        check_private_getter(checker, source, path, access, static,
+                                             checker.declarations[local + 1..local + 1 + scope.class_member_count]);
+                        return;
+                    }
                 }
             }
             if this_receiver {
@@ -36057,13 +36088,16 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     if asserted || reads_target || property {
         let previous = checker.write_target;
         let accessor = checker.accessor_write_target;
+        let prior_operator = checker.accessor_write_operator;
         // Compound assignments and updates count as reads for unused-member
         // diagnostics, but their access check uses the setter.
         checker.accessor_write_target = target_index;
+        checker.accessor_write_operator = operator;
         if !reads_target { checker.write_target = target_index; }
         check_expression(checker, source, path, declarations, expressions, owner, statement.child, true);
         checker.write_target = previous;
         checker.accessor_write_target = accessor;
+        checker.accessor_write_operator = prior_operator;
     }
     if check_left && left_nullish != 0 {
         check_arithmetic_operand(checker, source, path, expressions, statement.child, left,
