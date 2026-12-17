@@ -3149,9 +3149,33 @@ fn declared_template_context(checker: Checker&, source: const u8[:], owner: i64,
     let file = declaration_source_index(checker, origin);
     let arguments = Span { start: tag.type_start, end: tag.type_end };
     if file >= 0 && checker.all_declarations[origin].function_declaration {
+        // When arity alone selects an overload, take the callback types
+        // from that signature. The implementation may just take ...any[].
+        var selected = -1;
+        if file == checker.file_id {
+            let local = origin - checker.declaration_base;
+            let first = checker.values[local].first_overload;
+            if first >= 0 {
+                let implementation .= checker.declarations[local];
+                let end = if implementation.ambient { local + 1 } else { local };
+                for index in first..end {
+                    let signature .= checker.declarations[index];
+                    if !signature.function_declaration || signature.namespace_owner != implementation.namespace_owner ||
+                       !spells(source, signature.name, source[implementation.name.start..implementation.name.end]) {
+                        return DeclaredTemplateContext {};
+                    }
+                    let start = runtime_parameters(source, checker.parameters, signature);
+                    if arity < signature.minimum_arguments || tag.type_arguments > signature.generic_count ||
+                       (!signature.rest_parameter && arity > signature.parameter_end - start) { continue; }
+                    if selected >= 0 { return DeclaredTemplateContext {}; }
+                    selected = index;
+                }
+                if selected >= 0 { origin = checker.declaration_base + selected; }
+            }
+        }
         let declaration .= checker.all_declarations[origin];
-        if tag.type_arguments > declaration.generic_count || declaration.overload_signature ||
-           contains(checker.call_overload_ranges, origin) { return DeclaredTemplateContext {}; }
+        if tag.type_arguments > declaration.generic_count || (selected < 0 && (declaration.overload_signature ||
+           contains(checker.call_overload_ranges, origin))) { return DeclaredTemplateContext {}; }
         let parsed .= checker.parsed_files[file];
         let parameters = checker.all_parameters[parsed.parameters.start..parsed.parameters.end];
         let first = runtime_parameters(declared_type_source(checker, file), parameters, declaration);
@@ -3330,12 +3354,31 @@ fn template_tag_rest(checker: Checker&, source: const u8[:], path: const u8[:], 
     return TYPE_UNKNOWN;
 }
 
+fn check_nullish_template_callback(checker: Checker&, source: const u8[:], path: const u8[:],
+                                    context: DeclaredTemplateContext, position: i64, actual: u8, offset: i64) -> bool {
+    let slot = context.parameters.start + position;
+    if !context.function || context.view.file != checker.file_id || slot >= context.parameters.end { return false; }
+    let param .= checker.parameters[slot];
+    let optional = param.optional || param.default_value >= 0;
+    if param.rest || (optional && actual == TYPE_UNDEFINED) || param.type_start + 1 != param.type_end { return false; }
+    let head .= checker.type_members[param.type_start];
+    if head.kind != TypeSyntaxKind.Name || head.keyof { return false; }
+    let signature = callable_annotation(checker, source, param.type_start, param.type_end);
+    if signature.returns.start == signature.returns.end { return false; }
+    var expected = Diagnostics {};
+    append_token(source, head.token, expected.text);
+    if optional { expected.text.append(" | undefined"); }
+    report_assignment_difference(checker, source, path, offset, primitive_name(actual), expected.text, true);
+    return true;
+}
+
 fn check_template_interpolations(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                   tag: const Expression&) {
     let expressions = checker.expressions;
-    var expected = template_tag_rest(checker, source, path, owner, tag);
+    let expected = template_tag_rest(checker, source, path, owner, tag);
     var context = DeclaredTemplateContext {};
     var found_context = false;
+    var mismatch = false;
     var rest = false;
     var rest_callback = Span { start: -1, end: -1 };
     var chunk = tag.right;
@@ -3344,17 +3387,20 @@ fn check_template_interpolations(checker: Checker&, source: const u8[:], path: c
         let substitution = expressions[chunk].left;
         let root = ungroup(expressions, substitution);
         var callback = Span { start: -1, end: -1 };
-        if expressions[root].kind == ExpressionKind.Arrow {
-            if !found_context {
-                var arity = position;
-                var cursor = chunk;
-                while expressions[cursor].left >= 0 {
-                    arity += 1;
-                    cursor = expressions[cursor].right;
-                }
-                context = declared_template_context(checker, source, owner, tag, arity);
-                found_context = true;
+        let arrow = expressions[root].kind == ExpressionKind.Arrow;
+        let nullish = checker.strict_null_checks && expressions[root].kind == ExpressionKind.Leaf &&
+                      (spells(source, expressions[root].token, "null") || spells(source, expressions[root].token, "undefined"));
+        if !found_context && (arrow || nullish) {
+            var arity = position;
+            var cursor = chunk;
+            while expressions[cursor].left >= 0 {
+                arity += 1;
+                cursor = expressions[cursor].right;
             }
+            context = declared_template_context(checker, source, owner, tag, arity);
+            found_context = true;
+        }
+        if arrow {
             if rest {
                 callback = rest_callback;
             } else {
@@ -3372,11 +3418,15 @@ fn check_template_interpolations(checker: Checker&, source: const u8[:], path: c
         let actual = check_expression(checker, source, path, checker.declarations, expressions, owner, input, true,
                                       Span { start: 0, end: 0 }, EMPTY_ARRAY_CALLBACK_CONTEXT, callback,
                                       Span { start: 0, end: 0 }, contextual);
-        if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+        if !mismatch && nullish && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
+            mismatch = check_nullish_template_callback(checker, source, path, context, position, actual,
+                                                       expression_start(expressions, substitution));
+        }
+        if !mismatch && expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
             seek_diagnostic(checker, source, expression_start(expressions, substitution));
             report_argument_type(checker.diagnostics, path, checker.position, actual, expected);
             checker.failed = true;
-            expected = TYPE_UNKNOWN;
+            mismatch = true;
         }
         chunk = expressions[chunk].right;
         position += 1;

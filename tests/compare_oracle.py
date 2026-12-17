@@ -1114,6 +1114,34 @@ CASES = {
         'let initialized: Box | boolean; initialized = new Box(); out = initialized;\n'
         'class Empty {} let value: Empty | number; let compatible: Empty = value;\n'
     ),
+    "template_context_overload": (
+        'function tag<T>(s: TemplateStringsArray, f: (x: T) => T, n: T): T;\n'
+        'function tag<T>(s: TemplateStringsArray, f: (x: T) => T, g: (x: T) => T, n: T): T;\n'
+        'function tag<T>(s: TemplateStringsArray, f: (x: T) => T, n: T): T { return f(n); }\n'
+        'tag`${x => x}${1}`; tag`${x => x}${((y => y))}${2}`;\n'
+    ),
+    "template_context_required": (
+        'type Fn = (x: number) => number;\n'
+        'function tag(s: TemplateStringsArray, f: Fn): number;\n'
+        'function tag(s: TemplateStringsArray, f: Fn, g: Fn): number;\n'
+        'function tag(...args: any[]): any {}\n'
+        'tag`${x => x}${undefined}`; tag`${x => x}${null}`;\n'
+    ),
+    "template_context_optional": (
+        'type Fn = (x: number) => number;\n'
+        'function tag(s: TemplateStringsArray, f: Fn): number;\n'
+        'function tag(s: TemplateStringsArray, f: Fn, g?: Fn): number;\n'
+        'function tag(...args: any[]): any {}\n'
+        'tag`${x => x}${undefined}`; tag`${x => x}${null}`;\n'
+    ),
+    "template_context_generic": (
+        'type Fn = (x: <T>(p: T) => T) => typeof x;\n'
+        'function tag(s: TemplateStringsArray, f: Fn, n: number): number;\n'
+        'function tag(s: TemplateStringsArray, f: Fn, g: Fn, n: number): number;\n'
+        'function tag(...args: any[]): any {}\n'
+        'tag`${x => { x<number>(undefined); return x; }}${1}`;\n'
+        'tag`${x => x}${y => { y<string>("ok"); return y; }}${2}`;\n'
+    ),
     "template_tag_class": (
         'class Factory {} declare const ctor: typeof Factory;\n'
         'Factory`a`; (ctor)`b`; function shadow(Factory: any) { Factory`ok`; }\n'

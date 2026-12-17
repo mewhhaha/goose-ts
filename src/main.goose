@@ -22505,6 +22505,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if parameter_start < 0 && !handled_callee && !call.construct {
         var first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
+        // Contextual generic callbacks use the same argument checks as
+        // explicit annotations when the signature belongs to this file.
+        if first == last && call.type_arguments > 0 && checker.arrow_scopes.len > 0 &&
+           callee.kind == ExpressionKind.Leaf && callee.token.kind == TokenKind.Identifier &&
+           local_reference(checker, callee_index) < 0 {
+            let formal = arrow_parameter(checker, source, expressions, owner, source[callee.token.start..callee.token.end]);
+            let view = declared_callback_type(checker, formal);
+            if view.file == checker.file_id && view.file >= 0 && !view.nominal &&
+               view.syntax.start < view.syntax.end && checker.type_members[view.syntax.start].kind == TypeSyntaxKind.GenericFunction {
+                first = view.syntax.start;
+                last = view.syntax.end;
+            }
+        }
         var selection = MethodSelection {};
         if first < last && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
             selection = select_method_annotation(checker, source, owner, call, callee.left, first, last);
