@@ -7796,6 +7796,40 @@ function outer<A>() {
         },
     ),
     **{
+        f"resource_helper_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {
+                        "target": "ES2022", "module": "ESNext", "lib": ["esnext"],
+                        "strict": False, "skipLibCheck": True, "importHelpers": True, **options,
+                    },
+                    "files": ["main.ts"],
+                }),
+                "main.ts": source,
+                **extra,
+            },
+        )
+        for name, source, options, extra in (
+            ("block", "export {}; { using a = null; }\n", {}, {}),
+            ("async", "export {}; async function f() { await using a = null; }\n", {}, {}),
+            ("multiple", "export {}; using a = null; using b = null;\n", {}, {}),
+            ("top_async", "export {}; await using a = null;\n", {}, {}),
+            ("invalid", "export {}; { using a = 1; }\n", {}, {}),
+            ("inline", "export {}; using a = null;\n", {"importHelpers": False}, {}),
+            ("no_emit_helpers", "export {}; using a = null;\n", {"noEmitHelpers": True}, {}),
+            ("script", "function f() { using a = null; }\n", {}, {}),
+            ("native", "export {}; using a = null;\n", {"target": "ESNext"}, {}),
+            ("installed", "export {}; using a = null;\n", {}, {
+                "node_modules/tslib/index.d.ts":
+                    "export declare function __addDisposableResource(...args: any[]): any;\n"
+                    "export declare function __disposeResources(...args: any[]): any;\n",
+            }),
+            ("javascript", "export {}; using a = null;\n", {}, {"node_modules/tslib/index.js": "exports.x = 1;\n"}),
+        )
+    },
+    **{
         f"embedded_declaration_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -46997,6 +46997,7 @@ root struct Program {
     target_year: i64 = -1,
     define_class_fields: bool = true,
     no_emit_helpers: bool = false,
+    import_helpers: bool = false,
     experimental_decorators: bool = false,
     assigned_exports: ModuleExport[>..] = [],
     typescript: bool = false,
@@ -63949,6 +63950,31 @@ fn ambient_path_specifier(source: const u8[:], token: Token) -> bool {
            ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z'));
 }
 
+fn check_resource_helper(program: Program&, resolver: PackageResolver&, checker: Checker&,
+                         source: const u8[:], path: const u8[:]) {
+    // Downlevel resource management needs tslib once per module. Its first use
+    // can be in a nested statement before a top-level resource declaration.
+    var first = source.len;
+    for &declaration in checker.declarations {
+        if !declaration.ambient && declaration.resource != ResourceKind.None && declaration.starts_statement {
+            first = min(first, declaration.statement_start);
+        }
+    }
+    for &statement in checker.statements {
+        if statement.resource != ResourceKind.None { first = min(first, statement.token.start); }
+    }
+    if first == source.len || ambient_module_dependency(program, "tslib") != -1 { return; }
+    var resolved: u8[>..] = [];
+    let found, _ = resolve_package_path(resolver, path, "tslib", ResolutionKind.Source, resolved);
+    if found { return; }
+    let javascript, _ = resolve_package_path(resolver, path, "tslib", ResolutionKind.JavaScript, resolved);
+    if javascript { return; }
+    seek_diagnostic(checker, source, first);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2354: This syntax requires an imported helper but module 'tslib' cannot be found.\n");
+    checker.failed = true;
+}
+
 fn check_module_augmentation(program: Program&, resolver: PackageResolver&, checker: Checker&,
                              source: const u8[:], path: const u8[:], token: Token) {
     let raw = source[token.start + 1..token.end - 1];
@@ -65388,6 +65414,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
     }
     var is_module = parsed.is_module;
+    if !publish_only && parsed.check_diagnostics && is_module && program.import_helpers &&
+       parsed.has_resource_syntax && program.target_year != 9999 {
+        check_resource_helper(program, resolver, checker, source, input_path);
+    }
     var has_runtime_export = false;
     var has_runtime_import = false;
     var default_exports = 0;
@@ -68204,6 +68234,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     let target = if config.options.target_year < 0 { default_target } else { config.options.target_year };
     program.target_year = target;
     program.no_emit_helpers = config.options.no_emit_helpers == 1;
+    program.import_helpers = config.options.import_helpers == 1;
     program.experimental_decorators = config.options.experimental_decorators == 1;
     let module = config.options.module_await;
     program.import_options = config.options.import_options;

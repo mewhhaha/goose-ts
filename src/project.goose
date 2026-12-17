@@ -57,6 +57,7 @@ struct ProjectOptions {
     no_emit: i64 = -1,
     no_emit_on_error: i64 = -1,
     no_emit_helpers: i64 = -1,
+    import_helpers: i64 = -1,
     experimental_decorators: i64 = -1,
     decorator_metadata: i64 = -1,
     declaration: i64 = -1,
@@ -721,6 +722,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             path_mappings: mappings,
             no_emit: no_emit, no_emit_on_error: no_emit_on_error,
             no_emit_helpers: read_config_bool(config, json::member(compiler, "noEmitHelpers"), path),
+            import_helpers: read_config_bool(config, json::member(compiler, "importHelpers"), path),
             experimental_decorators: read_config_bool(config, decorators, path),
             decorator_metadata: read_config_bool(config, metadata, path),
             declaration: read_config_bool(config, declaration, path),
@@ -788,6 +790,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.no_emit >= 0 { base.no_emit = override.no_emit; }
     if override.no_emit_on_error >= 0 { base.no_emit_on_error = override.no_emit_on_error; }
     if override.no_emit_helpers >= 0 { base.no_emit_helpers = override.no_emit_helpers; }
+    if override.import_helpers >= 0 { base.import_helpers = override.import_helpers; }
     if override.experimental_decorators >= 0 { base.experimental_decorators = override.experimental_decorators; }
     if override.decorator_metadata >= 0 { base.decorator_metadata = override.decorator_metadata; }
     if override.declaration >= 0 { base.declaration = override.declaration; }
