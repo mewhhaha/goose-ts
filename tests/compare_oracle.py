@@ -6863,6 +6863,27 @@ function outer<A>() {
         },
     ),
     **{
+        f"embedded_declaration_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ESNext","module":"ESNext"}}',
+                "main.ts": source,
+            },
+        )
+        for name, source in (
+            ("types", "function f() { if (true) type T = string; else interface I { n: number } }\n"),
+            ("loop", "function f() { for (;;) type T = []; }\n"),
+            ("labels", "if (true) a: b: let i = 1; while (false) c: const x = 2;\n"),
+            ("label_type", "function f() { if (true) a: interface Named {} }\n"),
+            ("async", "export {}; async function f() { if (true) await /* gap */ using x = null; }\n"),
+            ("with", "function f() { with ({}) let x = 1; }\n"),
+            ("modifier", "if (true) export const x = 1;\n"),
+            ("block", "function f() { if (true) { type T = number; interface I {} } else var n = 1; }\n"),
+            ("standalone_label", "function f() { a: let i = 0; }\n"),
+        )
+    },
+    **{
         f"private_name_access_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

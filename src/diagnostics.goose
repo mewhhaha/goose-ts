@@ -623,7 +623,9 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1155 => { message.text.append("TS1155: 'const' declarations must be initialized.\n"); },
         1156 => {
             message.text.append("TS1156: '");
-            append_token(source, scan(source, issue.start), message.text);
+            let keyword = scan(source, issue.first_name);
+            append_token(source, keyword, message.text);
+            if spells(source, keyword, "await") { message.text.append(" using"); }
             message.text.append("' declarations can only be declared inside a block.\n");
         },
         1162 => { message.text.append("TS1162: An object member cannot be declared optional.\n"); },

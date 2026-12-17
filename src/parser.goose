@@ -399,6 +399,7 @@ struct Statement {
     kind: StatementKind,
     has_function_variables: bool = false,
     ambient_function: bool = false,
+    misplaced_modifier: bool = false,
     resource: ResourceKind = ResourceKind.None,
     token: Token,
     jump_label: i64 = -1,
@@ -4921,9 +4922,16 @@ recursive fn parse_function_body(parser: Parser&, source: const u8[:], class_bod
 
 fn valid_embedded_statement(parser: Parser&, source: const u8[:], index: i64) -> bool {
     if index < 0 { return false; }
-    let token = parser.statements[index].token;
-    if parser.statements[index].kind == StatementKind.Local && !spells(source, token, "var") {
-        parser.grammar.push(GrammarIssue { start: token.start, code: 1156 });
+    var body = index;
+    while parser.statements[body].kind == StatementKind.Labeled { body = parser.statements[body].child; }
+    let statement .= parser.statements[body];
+    let token = statement.token;
+    // A modifier error takes precedence over the variable placement error.
+    if statement.kind == StatementKind.Local && !statement.misplaced_modifier && !spells(source, token, "var") {
+        parser.grammar.push(GrammarIssue { start: token.start, code: 1156, first_name: token.start });
+    } else if statement.kind == StatementKind.TypeAlias {
+        let name = parser.local_type_aliases[statement.child].name;
+        parser.grammar.push(GrammarIssue { start: name.start, code: 1156, first_name: token.start });
     }
     return true;
 }
@@ -5154,7 +5162,9 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
            spells(source, next, "function") || spells(source, next, "class") || async_function {
             parser.grammar.push(GrammarIssue { start: token.start, code: 1184 });
             while parser.current.start < next.start { advance(parser, source); }
-            return parse_statement(parser, source, declared);
+            let declaration = parse_statement(parser, source, declared);
+            if declaration >= 0 { parser.statements[declaration].misplaced_modifier = true; }
+            return declaration;
         }
     }
     if token.kind == TokenKind.Identifier && scan_spells(source, token.end, ":") {
@@ -5541,7 +5551,8 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         if subject < 0 || !spells(source, parser.current, ")") { return -1; }
         advance(parser, source);
         let body = parse_statement(parser, source);
-        if body < 0 || !valid_embedded_statement(parser, source, body) { return -1; }
+        // The body of a with statement is checked in a dynamic scope.
+        if body < 0 { return -1; }
         parser.grammar.push(GrammarIssue { start: token.start, code: 1101 });
         return add_statement(parser, Statement { kind: StatementKind.With, token: token, expression: subject, child: body });
     }
