@@ -203,6 +203,50 @@ fn begin_contract_error(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+fn check_object_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: Token,
+                       parent: Token, index: i64, result: Span) -> bool {
+    if result.start >= result.end { return false; }
+    let node .= checker.type_members[result.start];
+    if node.kind != TypeSyntaxKind.Object || node.base_end != result.end || node.keyof { return false; }
+    let actual, callable = class_contract_type(checker, source, index);
+    if !callable || actual == TYPE_UNKNOWN || actual == TYPE_NEVER ||
+       (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+    let fields = Span { start: result.start + 1, end: result.end };
+    if fields.start == fields.end && (actual & (TYPE_NULLISH | TYPE_VOID)) == 0 { return false; }
+    let failed, weak = incompatible_primitive_fields(checker, source, fields, actual);
+    if failed == TYPE_UNKNOWN { return false; }
+    let field .= checker.all_declarations[index];
+    let union = (actual & (actual - 1)) != 0;
+    if field.type_start + 1 < field.type_end {
+        for part in checker.type_members[field.type_start..field.type_end] {
+            if primitive_type(source, part.token) == TYPE_UNKNOWN { return false; }
+        }
+    }
+    var target = Diagnostics {};
+    if !append_jsx_object_annotation(checker, source, checker.declarations, fields, target, 24) { return false; }
+    begin_contract_error(checker, source, path, field.name, owner, parent);
+    let message = checker.diagnostics;
+    message.text.append("() => ");
+    let literal = field.type_start + 1 == field.type_end &&
+                  append_assignment_literal(source, checker.type_members[field.type_start].token, message);
+    if !literal { append_type(message, actual); }
+    message.text.append("' is not assignable to type '() => ");
+    message.text.append(target.text);
+    message.text.append("'.\n    Type '");
+    if union {
+        append_type(message, actual);
+        message.text.append("' is not assignable to type '");
+        message.text.append(target.text);
+        message.text.append("'.\n      Type '");
+    }
+    if weak && literal { append_assignment_literal(source, checker.type_members[field.type_start].token, message); }
+    else { append_type(message, failed); }
+    message.text.append(if weak { "' has no properties in common with type '" } else { "' is not assignable to type '" });
+    message.text.append(target.text);
+    message.text.append("'.\n");
+    return true;
+}
+
 fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: Token,
                          parent: Token, index: i64, expected: u8, method: bool, optional: bool = false,
                          derived: i64 = -1) -> bool {
@@ -355,6 +399,10 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
                 let signature = callable_annotation(checker, source, item.base_end, item.end);
                 if signature.parameters.start == signature.parameters.end {
                     expected = ambient_primitive_type(source, members, signature.returns.start, signature.returns.end);
+                    if expected == TYPE_UNKNOWN && check_object_result(checker, source, path, declaration.name,
+                                                                       parent.name, supplied, signature.returns) {
+                        incompatible = true;
+                    }
                 }
             }
             if check_contract_member(checker, source, path, declaration.name, parent.name, supplied, expected, method, item.optional) {

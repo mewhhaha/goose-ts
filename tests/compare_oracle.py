@@ -93,6 +93,20 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "contract_result_required": (
+        "interface I { f(): { x: string; y: number } }\nclass C implements I { f(): string { return ''; } }\n"
+    ),
+    "contract_result_inferred": "interface I { f(): { x: string } } class C implements I { f() { return 1; } }\n",
+    "contract_result_length": "interface I { f(): { length: number } } class C implements I { f() { return ''; } }\n",
+    "contract_result_empty": "interface I { f(): {} } class C implements I { f(): boolean { return true; } }\n",
+    "contract_result_weak": "interface I { f(): { x?: string } } class C implements I { f(): number { return 0; } }\n",
+    "contract_result_literal": "interface I { f(): { x: number } } class C implements I { f(): 'a' { return 'a'; } }\n",
+    "contract_result_union": (
+        "interface I { f(): { x: number } } class C implements I { f(): string | number { return 1; } }\n"
+    ),
+    "contract_result_void": "interface I { f(): {} } class C implements I { f(): void {} }\n",
+    "contract_result_never": "interface I { f(): { x: number } } class C implements I { f(): never { throw 1; } }\n",
+    "contract_result_object": "interface I { f(): { x: string } } class C implements I { f() { return { x: '' }; } }\n",
     "merge_index_inherit": (
         "interface B { [i: number]: { x: number; y: number } }\n"
         "interface D extends B { 1: { x: number } }\ninterface D extends B { '1': { x: number } }\n"
