@@ -5997,6 +5997,44 @@ export const deliberate = Effect.gen(function* () {
                 '}\n',
         },
     ),
+    "qualified_import_export_assignment_chain": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2015","module":"CommonJS","noEmit":true},"files":["input.ts"]}',
+            "input.ts":
+                'namespace Src { export namespace N { export class C {} } }\n'
+                'import A = Src.N;\n'
+                'import B = A;\n'
+                'export = B;\n',
+        },
+    ),
+    "qualified_import_local_conflicts": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2015","noEmit":true},"files":["input.ts"]}',
+            "input.ts":
+                'namespace Src { export const v = 1; export interface I {} export class C {} }\n'
+                'import V = Src.v; var V = 1;\n'
+                'var Before = 1; import Before = Src.v;\n'
+                'import T = Src.I; interface T {}\n'
+                'import Class = Src.C; type Class = number;\n'
+                'import TypeOnly = Src.I; var TypeOnly = 1;\n'
+                'import ValueOnly = Src.v; interface ValueOnly {}\n'
+                'var Outer = 1; namespace Inner { import Outer = Src.v; var A = 1; import A = Src.v; }\n'
+                'namespace Merged { export var X = 1; var Y = 1; }\n'
+                'namespace Merged { export import X = Src.v; export import Y = Src.v; }\n'
+                'namespace Locals { export var X = 1; }\n'
+                'namespace Locals { import X = Src.v; }\n'
+                'namespace NS {} namespace NS { export var value = 1; }\n'
+                'import Instantiated = NS; var Instantiated = 1;\n'
+                'namespace Types { export interface I {} }\n'
+                'import Uninstantiated = Types; var Uninstantiated = 1;\n',
+        },
+    ),
     "reserved_qualified_import_names": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

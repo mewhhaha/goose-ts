@@ -1761,6 +1761,7 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
     }
     else if code == 2434 { message.text.append(": A namespace declaration cannot be located prior to a class or function with which it is merged.\n"); return; }
     else if code == 2438 { message.text.append(": Import name cannot be '"); }
+    else if code == 2440 { message.text.append(": Import declaration conflicts with local declaration of '"); }
     else if code == 2451 { message.text.append(": Cannot redeclare block-scoped variable '"); }
     else if code == 2492 {
         message.text.append(": Cannot redeclare identifier '");

@@ -59261,6 +59261,58 @@ fn check_reserved_qualified_import_name(checker: Checker&, source: const u8[:], 
     checker.failed = true;
 }
 
+// The local declaration must occupy a symbol space supplied by the
+// resolved alias. Separate namespace blocks share only exported names.
+fn check_qualified_import_conflict(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   declaration: Declaration, root: Token) {
+    if declaration.type_only_reference || checker.type_owner < 0 ||
+       checker.values[checker.type_owner].circular_import { return; }
+    let name = module_export_name(checker, source, declaration.name);
+    let parent = declaration.namespace_owner;
+    if parent < 0 && !contains(checker.symbols, name) && !contains(checker.aliases, name) &&
+       !contains(checker.namespace_declarations, name) { return; }
+    let member, found = qualified_import_member(checker, source, declaration);
+    if !found { return; }
+    let first = declaration.type_start + 1;
+    let end = declaration.type_end;
+    let target_space = local_import_namespace(checker, source, declaration);
+    let has_namespace = target_space >= 0 || member.namespace_file != -1 || member.namespace_exports.start >= 0;
+    let has_value = member.has_value ||
+                    (target_space >= 0 && first < end &&
+                     local_qualified_member(checker, source, checker.type_members, root, first, end, false) >= 0);
+    let has_type = member.has_type ||
+                   (target_space >= 0 && first < end &&
+                    local_qualified_member(checker, source, checker.type_members, root, first, end, true) >= 0);
+    if !has_value && !has_type && !has_namespace { return; }
+    let original .= checker.declarations[checker.type_owner];
+    let exported = if parent < 0 { original.exported } else { exported_namespace_child(checker.declarations, original) };
+    let begin = if parent >= 0 && !exported { parent + 1 } else { 0 };
+    let stop = if parent >= 0 && !exported { checker.declarations[parent].namespace_end } else { checker.declarations.len };
+    for index in begin..stop {
+        let local .= checker.declarations[index];
+        if local.module_import || local.class_member || local.executable_statement || local.export_list ||
+           local.export_assignment || local.namespace_global_export || local.ambient_module ||
+           local.default_export || local.anonymous || local.global_augmentation ||
+           (local.binding_pattern >= 0 && !local.binding_leaf) || !spells(source, local.name, name) { continue; }
+        let owner = local.namespace_owner;
+        let public = if owner < 0 { local.exported } else { exported_namespace_child(checker.declarations, local) };
+        if (exported && !public) ||
+           (owner != parent && (!exported || !same_namespace_scope(source, checker.declarations, parent, owner))) { continue; }
+        let collision = if local.namespace_declaration {
+            has_namespace || (has_value && instantiated_namespace(checker, source, index))
+        } else {
+            (has_type && (local.alias || local.class_declaration || local.enum_declaration)) ||
+            (has_value && !local.alias)
+        };
+        if collision {
+            seek_diagnostic(checker, source, declaration.statement_start);
+            report_name_error(checker.diagnostics, path, checker.position, name, 2440);
+            checker.failed = true;
+            return;
+        }
+    }
+}
+
 fn check_qualified_import(program: Program&, checker: Checker&, resolver: PackageResolver&,
                           source: const u8[:], path: const u8[:], declaration: Declaration) {
     let root = checker.type_members[declaration.type_start].token;
@@ -59274,6 +59326,7 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
     }
     if declaration.type_start < declaration.type_end {
         check_reserved_qualified_import_name(checker, source, path, declaration, root);
+        check_qualified_import_conflict(checker, source, path, declaration, root);
     }
     let imported = get(checker.imports, name);
     if imported != null && imported.type_only {
