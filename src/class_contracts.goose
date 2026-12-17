@@ -439,7 +439,7 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
     } else if conflict >= 0 {
         overrides.previous.end = conflict_start;
         let restriction = class_restriction(checker, origin, conflict, false, source, overrides);
-        append_class_restriction(checker, restriction, origin, conflict, required);
+        append_class_restriction(checker, restriction, origin, conflict, if sole_base >= 0 { "" } else { interface_name });
     } else {
         message.text.append("  Index signature for type '");
         append_type(message, missing_index);
@@ -562,19 +562,24 @@ fn append_class_restriction(checker: Checker&, conflict: ClassRestriction, actua
             message.text.append(class_display_name(checker, target));
         } else if expected.visibility == 2 && member.visibility != 1 {
             message.text.append("' is protected but type '");
-            message.text.append(class_display_name(checker, actual));
+            message.text.append(class_display_name(checker, member.declaring_class));
             message.text.append("' is not a class derived from '");
             message.text.append(class_display_name(checker, expected.declaring_class));
         } else {
             let protected = member.visibility == 2 && expected.visibility == 0;
+            // Instance conflicts name the declaring classes. Static sides and
+            // interfaces with their own members keep the types being compared.
+            let supplied = class_display_name(checker, if expected.static_member || contract.len > 0 {
+                actual
+            } else { member.declaring_class });
+            let required = if contract.len > 0 { contract }
+                           else { class_display_name(checker, if expected.static_member { target } else { expected.declaring_class }) };
             message.text.append(if protected { "' is protected in type '" } else { "' is private in type '" });
             if expected.static_member { message.text.append("typeof "); }
-            if expected.visibility == 1 && contract.len > 0 { message.text.append(contract); }
-            else { message.text.append(class_display_name(checker, if expected.visibility == 1 { expected.declaring_class } else { member.declaring_class })); }
+            message.text.append(if expected.visibility == 1 { required } else { supplied });
             message.text.append(if protected { "' but public in type '" } else { "' but not in type '" });
             if expected.static_member { message.text.append("typeof "); }
-            if expected.visibility != 1 && contract.len > 0 { message.text.append(contract); }
-            else { message.text.append(class_display_name(checker, if expected.visibility == 1 { actual } else { target })); }
+            message.text.append(if expected.visibility == 1 { supplied } else { required });
         }
     }
     message.text.append("'.\n");

@@ -93,6 +93,29 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "access_owner_base": "class A { run() {} } class B extends A {} class C extends B { private run() {} }\n",
+    "access_owner_shared": "class A { private x = 1; } class B extends A {} class C extends B {} let a: A = new C();\n",
+    "access_owner_static": "class A { private static x = 1; } class B extends A {} class C extends B { static x = 2; }\n",
+    "access_owner_assignment": (
+        "class A { private x = 1; } class B extends A {} class C { x = 1; } class D extends C {}\n"
+        "declare let d: D; let b: B = d;\n"
+    ),
+    "access_owner_static_assignment": (
+        "class A { static x = 1; } class B extends A {} class C { private static x = 1; }\n"
+        "class D extends C {} let b: typeof B = D;\n"
+    ),
+    "access_owner_protected": (
+        "class A { protected x = 1; } class B extends A {} class C { x = 1; }\n"
+        "class D extends C implements B {}\n"
+    ),
+    "access_owner_contract": (
+        "class A { x = 1; } class B extends A {} class C { protected x = 1; }\n"
+        "interface I extends B {} class D extends C implements I {}\n"
+    ),
+    "access_owner_extended_contract": (
+        "class A { x = 1; } class B extends A {} class C { private x = 1; }\n"
+        "interface I extends B { y: number; } class D extends C implements I { y = 2; }\n"
+    ),
     "access_key_quotes": "class A { public '1'!: number; } class B extends A { private '1'!: number; }\n",
     "access_key_mixed": 'class A { private "key"!: number; } class B extends A { key!: number; }\n',
     "access_key_protected": "class A { 'a'!: string; } class B extends A { protected a!: string; }\n",
