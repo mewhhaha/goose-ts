@@ -4667,6 +4667,34 @@ CASES = {
                       '    }\n'
                       '    return result;\n'
                       '}\n',
+    "switch_case_value_comma": (
+        'declare let x: "foo" | "bar"; switch (x) { case x, "baz": break; }\n'
+    ),
+    "switch_case_value_logical": (
+        'declare let x: "foo"; declare let z: "bar";\n'
+        'switch (x) { case z || "baz": break; case "baz" || z: break; }\n'
+    ),
+    "switch_case_value_empty": (
+        'declare let x: "foo"; switch (x) { case "" && "baz": break; case "" || "baz": break; }\n'
+    ),
+    "switch_case_value_chain": (
+        'declare let x: "foo" | "bar"; switch (x) { case "bar" && ("baz" || "bar"): break; }\n'
+    ),
+    "switch_case_value_conditional": (
+        'declare let x: "foo"; declare let b: boolean;\n'
+        'switch (x) { case b ? "baz" : "bar": break; case b ? "bar" : "bar": break; }\n'
+    ),
+    "switch_case_value_overlap": (
+        'declare let x: "foo"; declare let b: boolean;\n'
+        'switch (x) { case b ? "baz" : "foo": break; }\n'
+    ),
+    "switch_case_value_wide": (
+        'declare let x: string; declare let b: boolean;\n'
+        'switch (x) { case b ? "baz" : "bar": break; }\n'
+    ),
+    "switch_case_value_variable": (
+        'declare let x: "foo"; declare let y: "bar"; switch (x) { case y: break; }\n'
+    ),
     "switch_exhaustive_literal_types":
         'type Label = "start" | "stop";\n'
         'type Value = { kind: Label } | { kind: "pause"; duration: number };\n'

@@ -724,6 +724,46 @@ fn narrow_enum_remainder(checker: Checker&, source: const u8[:], function: const
     write_flow(checker, slot, fact);
 }
 
+// Collect the possible string values of a case expression. Commas discard
+// their left side, while logical operators retain only short-circuit values.
+recursive fn case_strings(checker: Checker&, source: const u8[:], owner: i64, input: i64,
+                          literals: Token[>..<]&, depth: i64 = 0) -> bool {
+    if input < 0 || depth >= 32 { return false; }
+    let index = ungroup(checker.expressions, input);
+    let value .= checker.expressions[index];
+    if value.kind == ExpressionKind.Conditional {
+        return case_strings(checker, source, owner, value.right, literals, depth + 1) &&
+               case_strings(checker, source, owner, value.alternate, literals, depth + 1);
+    }
+    if value.kind == ExpressionKind.Binary {
+        if spells(source, value.token, ",") { return case_strings(checker, source, owner, value.right, literals, depth + 1); }
+        let operator = logical_operator(source, value.token);
+        if operator != LogicalOperator.Or && operator != LogicalOperator.And { return false; }
+        let start = literals.len;
+        if !case_strings(checker, source, owner, value.left, literals, depth + 1) { return false; }
+        var keep = start;
+        for i in start..literals.len {
+            if (literals[i].end > literals[i].start + 2) == (operator == LogicalOperator.Or) {
+                literals[keep] = literals[i];
+                keep += 1;
+            }
+        }
+        if keep == literals.len { return true; }
+        while literals.len > keep { literals.pop(); }
+        return case_strings(checker, source, owner, value.right, literals, depth + 1);
+    }
+    if value.kind != ExpressionKind.Leaf { return false; }
+    var token = value.token;
+    if token.kind == TokenKind.Identifier {
+        let annotation = literal_reference_annotation(checker, source, owner, index);
+        if !signature_atom(checker, annotation) { return false; }
+        token = checker.type_members[annotation.start].token;
+    }
+    if token.kind != TokenKind.String || !plain_discriminant_literal(source, token) { return false; }
+    literals.push(token);
+    return true;
+}
+
 fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                      input: i64, label: i64, target: u8, actual: u8) {
     let expressions = checker.expressions;
@@ -763,7 +803,22 @@ fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], 
         }
     }
     let fixed = switch_literal(checker, source, owner, input, annotation, expected);
-    let literal = switch_literal(checker, source, owner, label, empty, supplied);
+    var literal = switch_literal(checker, source, owner, label, empty, supplied);
+    var detail = Diagnostics {};
+    if !literal && left == TYPE_STRING && right == TYPE_STRING {
+        var strings: Token[>..<] = [];
+        if !case_strings(checker, source, owner, label, strings) || strings.len == 0 { return; }
+        if !append_sorted_string_literals(source, strings, supplied) { return; }
+        literal = true;
+        if !discriminant_literal_equal(source, strings[0], strings[strings.len - 1]) {
+            if !fixed { return; }
+            for token in strings {
+                var member = Diagnostics {};
+                if !comparison_token(source, token, member) || member.text == expected.text { return; }
+            }
+            comparison_token(source, strings[strings.len - 1], detail);
+        }
+    }
     if constructor {
         if !fixed { return; }
         supplied.text.append("typeof ");
@@ -778,6 +833,7 @@ fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], 
         append_type(supplied, right);
     }
     seek_diagnostic(checker, source, expression_start(expressions, label));
-    report_incomparable_case(checker.diagnostics, path, checker.position, supplied.text, expected.text);
+    let compound = branch.kind == ExpressionKind.Binary || branch.kind == ExpressionKind.Conditional;
+    report_incomparable_case(checker.diagnostics, path, checker.position, supplied.text, expected.text, detail.text, compound);
     checker.failed = true;
 }
