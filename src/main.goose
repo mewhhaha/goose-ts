@@ -42157,33 +42157,36 @@ recursive fn global_namespace_path(source: const u8[:], members: const TypeSynta
 
 recursive fn ambient_namespace_path(source: const u8[:], members: const TypeSyntax[:],
                                     first: i64, end: i64, namespace_source: const u8[:],
-                                    syntax: const TypeSyntax[:], parent: i64) -> i64, u8 {
+                                    syntax: const TypeSyntax[:], parent: i64) -> i64, u8, bool {
     let scope .= syntax[parent];
     let name = members[first].token;
     let key = source[name.start..name.end];
     var next = first;
+    var value = false;
     var index = scope.base_end;
     while index < scope.end {
         let child .= syntax[index];
         if spells(namespace_source, child.token, key) {
             if child.kind == TypeSyntaxKind.AmbientNamespace && first + 1 < end {
-                let reached, types = ambient_namespace_path(source, members, first + 1, end, namespace_source,
-                                                             syntax, index);
-                if reached == end { return reached, types; }
+                let reached, types, found_value = ambient_namespace_path(source, members, first + 1, end,
+                                                                          namespace_source, syntax, index);
+                if reached == end { return reached, types, false; }
+                value = value || found_value;
                 next = max(next, reached);
             } else if first + 1 == end {
                 if child.kind == TypeSyntaxKind.AmbientAlias {
-                    return end, ambient_primitive_type(namespace_source, syntax, child.base_end, child.end);
+                    return end, ambient_primitive_type(namespace_source, syntax, child.base_end, child.end), false;
                 }
                 if child.kind == TypeSyntaxKind.AmbientInterface || child.kind == TypeSyntaxKind.AmbientClass ||
                    child.kind == TypeSyntaxKind.AmbientEnum {
-                    return end, TYPE_UNKNOWN;
+                    return end, TYPE_UNKNOWN, false;
                 }
+                value = value || child.kind == TypeSyntaxKind.AmbientFunction || child.kind == TypeSyntaxKind.AmbientVariable;
             }
         }
         index = child.end;
     }
-    return next, TYPE_UNKNOWN;
+    return next, TYPE_UNKNOWN, value;
 }
 
 fn global_qualified_type(checker: Checker&, source: const u8[:], members: const TypeSyntax[:],
@@ -42214,7 +42217,7 @@ fn global_qualified_type(checker: Checker&, source: const u8[:], members: const 
         let types = checker.all_type_members[file.members.start..file.members.end];
         entry = binding.previous;
         if binding.ambient_syntax {
-            let reached, resolved = ambient_namespace_path(source, members, first, last, namespace_source,
+            let reached, resolved, _ = ambient_namespace_path(source, members, first, last, namespace_source,
                                                             types, binding.index);
             if reached == last { return reached, resolved, no_alias; }
             if reached > next { next = reached; display_name = no_alias; }
@@ -43678,8 +43681,87 @@ fn resolve_namespace_import(checker: Checker&, source: const u8[:], path: const 
     return false;
 }
 
+fn explicit_ambient_export(source: const u8[:], item: const TypeSyntax&) -> bool {
+    let kind = item.kind;
+    if kind == TypeSyntaxKind.AmbientExportList {
+        // A default declaration has a synthetic export list but does not
+        // turn off implicit exports like an export assignment does.
+        let next = scan(source, item.token.end);
+        if !spells(source, next, "default") { return true; }
+        let target = scan(source, next.end);
+        return !spells(source, target, "function") && !spells(source, target, "class") &&
+               !spells(source, target, "interface") && !spells(source, target, "abstract");
+    }
+    return kind == TypeSyntaxKind.AmbientExportAssignment ||
+           kind == TypeSyntaxKind.AmbientStarExport || kind == TypeSyntaxKind.AmbientNamedReexport;
+}
+
+fn check_ambient_namespace_type(checker: Checker&, source: const u8[:], path: const u8[:],
+                                modules: const AmbientModule[:], root: Token, first: i64, end: i64) -> bool {
+    let module = checker.declarations[checker.type_owner].name;
+    let pattern = object_member_name(source, module);
+    let name = source[root.start..root.end];
+    var last = first;
+    while last < end && checker.type_members[last].kind == TypeSyntaxKind.QueryProperty { last += 1; }
+    if first == last { return false; }
+    var next = -1;
+    var exported = false;
+    var value = false;
+    for fragment in modules {
+        if fragment.shorthand || checker.published_sources[fragment.pattern.start..fragment.pattern.end] != pattern { continue; }
+        let file .= checker.parsed_files[fragment.file];
+        let text = checker.published_sources[file.source.start..file.source.end];
+        let syntax = checker.all_type_members[file.members.start..file.members.end];
+        let local = file.declarations.start == checker.declaration_base && fragment.pattern.start == file.source.start + module.start + 1;
+        // An export list makes unmarked declarations local to this fragment.
+        var explicit = false;
+        var at = fragment.body.start;
+        while at < fragment.body.end {
+            explicit = explicit || explicit_ambient_export(text, syntax[at]);
+            at = syntax[at].end;
+        }
+        at = fragment.body.start;
+        while at < fragment.body.end {
+            let child .= syntax[at];
+            let visible = child.ambient_exported || !explicit;
+            if (local || visible) && child.kind == TypeSyntaxKind.AmbientNamespace &&
+               child.token.kind == TokenKind.Identifier && spells(text, child.token, name) {
+                let reached, _, found_value = ambient_namespace_path(source, checker.type_members, first, last, text, syntax, at);
+                if reached == last { return true; }
+                next = max(next, reached);
+                exported = exported || visible;
+                value = value || found_value;
+            }
+            at = child.end;
+        }
+    }
+    if next < 0 { return false; }
+    var display: u8[>..] = [];
+    if exported && !value {
+        display.push('"');
+        display.append(pattern);
+        display.append("\".");
+    }
+    append_token(source, root, display);
+    let limit = if value { last } else { next };
+    for index in first..limit {
+        display.push('.');
+        append_token(source, checker.type_members[index].token, display);
+    }
+    if value {
+        seek_diagnostic(checker, source, root.start);
+        report_value_as_type(checker.diagnostics, path, checker.position, display);
+    } else {
+        let key = checker.type_members[next].token;
+        seek_diagnostic(checker, source, key.start);
+        report_missing_namespace_member(checker.diagnostics, path, checker.position, display, source[key.start..key.end]);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
-                    start: i64, end: i64, ambient_module: bool = false) {
+                    start: i64, end: i64, ambient_module: bool = false, modules: const AmbientModule[:] = []) {
     let members = checker.type_members[start..end];
     var mapped_keys: MappedKeyScope[>..<] = [];
     var inferred: InferredTypeScope[>..<] = [];
@@ -43977,6 +44059,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             let root = syntax.token;
             if namespace_imports.len > 0 && start + index + 1 < syntax.base_end &&
                check_nested_import_type(checker, source, path, namespace_imports, index, root, start + index + 1) { continue; }
+            if ambient_module && modules.len > 0 &&
+               check_ambient_namespace_type(checker, source, path, modules, root, start + index + 1, syntax.base_end) { continue; }
             let enumerated = enum_qualified_type(checker, source, checker.type_members, root, start + index + 1, syntax.base_end);
             if enumerated.origin >= 0 {
                 if !enumerated.found {
@@ -48519,9 +48603,7 @@ fn collect_ambient_scope(program: Program&, file: ParsedFile, source: const u8[:
             continue;
         }
         if item.kind == TypeSyntaxKind.AmbientExportAssignment { assignment = at; }
-        explicit = explicit || item.kind == TypeSyntaxKind.AmbientExportList ||
-                   item.kind == TypeSyntaxKind.AmbientExportAssignment || item.kind == TypeSyntaxKind.AmbientStarExport ||
-                   item.kind == TypeSyntaxKind.AmbientNamedReexport;
+        explicit = explicit || explicit_ambient_export(source, item);
         var member = publish_ambient_member(program, file, source, members, at, namespaces, aliases);
         if member.has_value || member.has_type || member.namespace_exports.start >= 0 {
             let name = source[item.token.start..item.token.end];
@@ -66012,7 +66094,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 }
                 at = item.end;
             }
-            check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end, !is_module);
+            check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end, !is_module, program.ambient_modules);
             for token in introduced { remove(checker.imports, source[token.start..token.end]); }
             while aliases.len > 0 {
                 let alias = aliases.pop();

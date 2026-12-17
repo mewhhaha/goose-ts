@@ -17370,6 +17370,27 @@ function read(flag: boolean): number {
                        'join("one", 2);\n',
         },
     ),
+    **{
+        f"ambient_namespace_lookup_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2015"}}',
+                "lib.ts": 'declare module "m" { ' + body + ' function read(): ' + target + '; }\n',
+                "more.ts": 'declare module "m" { function other(): ' + target + '; }\n',
+            },
+        )
+        for name, body, target in (
+            ("implicit", "namespace X { interface I {} }", "X.I"),
+            ("local", "namespace X { interface I {} } function Y(); export { Y as X };", "X.I"),
+            ("exported", "export namespace X { interface I {} } function Y(); export { Y as X };", "X.I"),
+            ("nested", "namespace X.Y { type I = number; }", "X.Y.I"),
+            ("merged", "namespace X { interface I {} } namespace X { class J {} }", "X.J"),
+            ("missing", "namespace X.Y { type I = number; }", "X.Y.Missing"),
+            ("value", "namespace X { function I(): void; }", "X.I"),
+            ("default", "namespace X { interface I {} } export default function f(): void;", "X.I"),
+        )
+    },
     "ambient_nested_namespace_classes": (
         ["-p", "tsconfig.json"],
         "dist",
