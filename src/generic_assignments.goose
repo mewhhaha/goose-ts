@@ -3302,17 +3302,52 @@ fn symbol_field_difference(checker: Checker&, source: const u8[:], key: const u8
     return true;
 }
 
+// An interface with one base and no own members preserves the identity of
+// private and protected members inherited from that base.
+fn inherited_assignment_class(checker: Checker&, source: const u8[:], origin: i64) -> i64 {
+    var current = origin;
+    let limit = checker.declaration_base + checker.declarations.len;
+    for step in checker.declarations.len {
+        if current < checker.declaration_base || current >= limit { break; }
+        let item .= checker.all_declarations[current];
+        if item.generic_count != 0 { break; }
+        if item.class_declaration { return current; }
+        if !item.interface_type { break; }
+        let shape = declaration_type_shape(checker.type_members, item);
+        if shape.start + 1 != shape.end || checker.type_members[shape.start].kind != TypeSyntaxKind.Name { break; }
+        let parent, _ = class_annotation_origin(checker, source, shape.start, shape.end);
+        if parent == current { break; }
+        current = parent;
+    }
+    return -1;
+}
+
 fn check_symbol_field_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                                  instance: i64, contract: i64, to_class: bool, argument: bool, report: bool) -> bool {
     let limit = checker.declaration_base + checker.declarations.len;
     if instance < checker.declaration_base || instance >= limit || contract < checker.declaration_base || contract >= limit { return false; }
     let class .= checker.all_declarations[instance];
     let parent .= checker.all_declarations[contract];
-    if !class.class_declaration || !parent.interface_type || class.generic_count != 0 || parent.generic_count != 0 { return false; }
+    if !parent.interface_type || class.generic_count != 0 || parent.generic_count != 0 { return false; }
     let class_name = source[class.name.start..class.name.end];
     let interface_name = source[parent.name.start..parent.name.end];
     let from = if to_class { interface_name } else { class_name };
     let to = if to_class { class_name } else { interface_name };
+    let inherited = inherited_assignment_class(checker, source, contract);
+    if inherited >= 0 {
+        let other = inherited_assignment_class(checker, source, instance);
+        if other < 0 || other == inherited { return false; }
+        let actual = if to_class { inherited } else { other };
+        let expected = if to_class { other } else { inherited };
+        let comparison = compare_class_fields(checker, source, actual, expected);
+        if comparison.count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 { return false; }
+        if report {
+            report_assignment_difference(checker, source, path, offset, from, to, argument);
+            append_class_field_difference(checker, source, path, comparison, actual, expected, comparison.count > 0);
+        }
+        return true;
+    }
+    if !class.class_declaration { return false; }
     let shape = declaration_type_shape(checker.type_members, parent);
     var next = interface_heritage_end(checker.type_members, shape.start, shape.end);
     while next < shape.end {

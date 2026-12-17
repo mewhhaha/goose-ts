@@ -6863,6 +6863,29 @@ function outer<A>() {
         },
     ),
     **{
+        f"inherited_class_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "main.ts": f"class A {{ {left} }}\ninterface Source extends A {{}}\n"
+                           f"class B {{ {right} }}\ninterface Target extends B {{}}\n"
+                           "declare const input: Source;\n" + statement,
+            },
+        )
+        for name, left, right, statement in (
+            ("missing", "", "#id = 1;", "const output: B = input;\n"),
+            ("distinct", "#id = 1;", "#id = 1;", "const output: Target = new A();\n"),
+            ("private", "private x = 1;", "private x = 1;", "const output: Target = input;\n"),
+            ("protected", "protected x = 1;", "protected x = 1;", "interface Derived extends Target {}\n"
+                                                                   "const output: Derived = input;\n"),
+            ("argument", "x = 1;", "x = '';", "declare function f(b: Target): void;\nf(input);\n"),
+            ("compatible", "#id = 1;", "", "const output: Target = input;\nconst same: A = input;\n"),
+            ("added", "", "x = 1;", "interface Extended extends Source { x: number; }\n"
+                                    "declare const extended: Extended;\nconst output: B = extended;\n"),
+        )
+    },
+    **{
         f"null_heritage_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
