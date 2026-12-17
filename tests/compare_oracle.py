@@ -5560,6 +5560,65 @@ class Scope {
                 'try {} catch ([value]: unknown) { value; }\n',
         },
     ),
+    "rest_call_arity_bindings": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+function rows(...[[a, b], [c, d]]) {}
+function tail(...[a, b, ...rest]) {}
+function pair(first, ...[second, third = 0]) {}
+function typed(...[a, b]: number[]) {}
+function fixed(...items: [number, number]) {}
+function gap(...[a, , b = 1]) {}
+function returns(...items: [number, void]) {}
+function messages(...items: [number, ...string[]]) {}
+rows([[1, 2]]);
+rows([1, 2], [3, 4]);
+rows([1, 2], [3, 4], [5, 6]);
+tail(1);
+tail(1, 2, 3);
+pair(1);
+pair(1, 2);
+pair(1, 2, 3, 4);
+typed();
+fixed();
+fixed(1, 2, 3);
+gap();
+gap(1);
+returns();
+returns(1);
+returns(1, 2);
+messages();
+messages(1, "ok", 3);
+const values: number[] = [];
+tail(...values);
+fixed(...values);
+""",
+        },
+    ),
+    "rest_call_arity_callbacks": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+declare function invoke<T extends unknown[]>(handler: (...args: T) => void, ...args: T): void;
+declare function forward<F extends (...args: any[]) => any>(fn: F, ...args: Parameters<F>): void;
+declare function independent<T extends unknown[]>(handler: (...args: T) => void, ...args: unknown[]): void;
+invoke((x: number, y: number) => x + y);
+invoke((x: number, y: number) => x + y, 1, 2);
+invoke((x: number, y: number) => x + y, 1, 2, 3);
+invoke((x: number, ...others: number[]) => x);
+forward(function* (x: string) {});
+forward((x: string, y?: string) => x);
+forward((x: string, y?: string) => x, "ok");
+forward(() => 1, "extra");
+independent((x: number) => x);
+""",
+        },
+    ),
     "argument_iterator_instances": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

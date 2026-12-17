@@ -20922,6 +20922,12 @@ fn spread_parameter_type(checker: Checker&, source: const u8[:], start: i64, siz
     if size == 0 { return TYPE_UNKNOWN; }
     if rest && slot >= size - 1 {
         let last .= checker.parameters[start + size - 1];
+        let tuple = contextual_array_type_span(checker, source, last.type_start, last.type_end);
+        if tuple.start < tuple.end && checker.type_members[tuple.start].kind == TypeSyntaxKind.Tuple &&
+           checker.type_members[tuple.start].base_end == tuple.end {
+            return tuple_element_at(checker, source, checker.declarations, checker.type_members,
+                                    tuple.start + 1, tuple.end, slot - size + 1, false, false);
+        }
         return array_annotation_shape(checker, source, checker.declarations, last.type_start, last.type_end).types;
     }
     return if slot < size { checker.parameter_types[start + slot] } else { TYPE_UNKNOWN };
@@ -21082,29 +21088,94 @@ fn check_inline_overload_spread(checker: Checker&, source: const u8[:], path: co
     checker.failed = true;
 }
 
+// Count the positions contributed by a rest parameter without changing the
+// declared parameter slots used for contextual typing and inference.
+fn rest_call_arity(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                   start: i64, size: i64, generics: Span) -> CallableArity {
+    let last .= checker.parameters[start + size - 1];
+    let members = checker.type_members;
+    let expressions = checker.expressions;
+    var required: i32 = 0;
+    var width: i32 = 0;
+    if last.binding >= 0 && last.type_start == last.type_end {
+        let pattern .= expressions[last.binding];
+        if pattern.kind != ExpressionKind.Array || pattern.left < 0 { return CallableArity {}; }
+        var next = pattern.left;
+        while next >= 0 {
+            let part .= expressions[next];
+            if spells(source, part.token, "...") { return CallableArity { minimum: required }; }
+            width += 1;
+            if part.left >= 0 && expressions[part.left].kind != ExpressionKind.BindingDefault { required = width; }
+            next = part.right;
+        }
+        return CallableArity { minimum: required, maximum: width };
+    }
+    let tuple = contextual_array_type_span(checker, source, last.type_start, last.type_end);
+    if tuple.start < tuple.end && members[tuple.start].kind == TypeSyntaxKind.Tuple && members[tuple.start].base_end == tuple.end {
+        var item = tuple.start + 1;
+        while item < tuple.end {
+            let element .= members[item];
+            if element.rest {
+                if element.end != tuple.end { return CallableArity {}; }
+                let tail = array_element_annotation(checker, source, item + 1, element.end);
+                if tail.start >= tail.end { return CallableArity {}; }
+                return CallableArity { minimum: required };
+            }
+            width += 1;
+            if !element.optional &&
+               (resolve_annotation(checker, source, checker.declarations, members, item + 1, element.end) & TYPE_VOID) == 0 {
+                required = width;
+            }
+            item = element.end;
+        }
+        return CallableArity { minimum: required, maximum: width };
+    }
+    // A handler can supply the tuple directly via (...args: T) or through
+    // Parameters<F>. Only infer it when the two parameters share that type.
+    if size != 2 || generics.start == generics.end || call.type_arguments > 0 || call.right < 0 ||
+       last.type_start >= last.type_end || spells(source, expressions[call.right].token, "...") { return CallableArity {}; }
+    let first .= checker.parameters[start];
+    let input = Span { start: first.type_start, end: first.type_end };
+    let tail .= members[last.type_start];
+    var forwarded = Span { start: last.type_start, end: last.type_end };
+    var received = input;
+    if builtin_parameters(checker, source, tail) && tail.base_end == last.type_end {
+        forwarded.start += 1;
+    } else {
+        let callback = callable_annotation(checker, source, input.start, input.end);
+        let parameter = wrapper_rest_parameter(checker, source, callback);
+        if parameter < 0 { return CallableArity {}; }
+        received = Span { start: parameter, end: parameter + 1 };
+        let token = members[parameter].token;
+        if !open_wrapper_arguments(checker, source, generics, source[token.start..token.end]) { return CallableArity {}; }
+    }
+    let ordinal = type_parameter_index(source, members, generics, forwarded);
+    if ordinal < 0 || ordinal != type_parameter_index(source, members, generics, received) { return CallableArity {}; }
+    return inferred_callable_arity(checker, source, owner, expressions[call.right].left);
+}
+
 // Fixed tuples and contextually typed array literals contribute separate
 // arguments. An unbounded spread can only fill optional and rest positions.
 fn check_spread_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           call: const Expression&, offset: i64, start: i64, required: i64, size: i64,
-                          variadic: bool, generics: Span) {
+                          variadic: bool, generics: Span, expanded: CallableArity) {
     let expressions = checker.expressions;
     let members = checker.type_members;
     var minimum = required;
     var maximum = size;
     var rest = variadic;
-    if variadic && size > 0 {
+    if expanded.minimum >= 0 {
+        if expanded.minimum > 0 { minimum = size - 1 + expanded.minimum as i64; }
+        if expanded.maximum >= 0 {
+            maximum = size - 1 + expanded.maximum as i64;
+            rest = false;
+        }
+    } else if variadic && size > 0 {
         let last .= checker.parameters[start + size - 1];
         let tuple = contextual_array_type_span(checker, source, last.type_start, last.type_end);
         if tuple.start < tuple.end && members[tuple.start].kind == TypeSyntaxKind.Tuple && members[tuple.start].base_end == tuple.end {
-            let width = fixed_tuple_length(members, tuple);
-            if width < 0 { return; }
-            maximum = size - 1 + width;
-            rest = false;
-            var item = tuple.start + 1;
-            while item < tuple.end && !members[item].optional {
-                minimum += 1;
-                item = members[item].end;
-            }
+            // A variadic tuple requires separate inference for its suffix.
+            return;
         }
     }
     var count = 0;
@@ -22274,24 +22345,31 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
+    let expanded = if report && arity_known && !invalid_arrow_types && local_signature && !local_overload &&
+                      rest_parameter && parameter_count > 0 {
+        rest_call_arity(checker, source, owner, call, parameter_start, parameter_count, local_generics)
+    } else { CallableArity {} };
+    let required = if expanded.minimum > 0 { parameter_count - 1 + expanded.minimum as i64 } else { minimum_arguments };
+    let maximum = if expanded.maximum >= 0 { parameter_count - 1 + expanded.maximum as i64 }
+                  else if rest_parameter { -1 } else { parameter_count };
     if report && call.spread_arguments && arity_known && !invalid_arrow_types && local_signature && !local_overload {
         check_spread_arguments(checker, source, path, owner, call, if call.construct { call.token.start } else { token.start },
-                               parameter_start, minimum_arguments, parameter_count, rest_parameter, local_generics);
+                               parameter_start, minimum_arguments, parameter_count, rest_parameter, local_generics, expanded);
     } else if report && call.spread_arguments && !arity_known && !call.construct && !call.optional &&
               !checker.javascript && callee.kind == ExpressionKind.Leaf && call.type_arguments == 0 {
         check_inline_overload_spread(checker, source, path, owner, callee_index, call);
     }
-    if report && arity_known && !invalid_arrow_types && !call.spread_arguments && call.alternate < minimum_arguments {
+    if report && arity_known && !invalid_arrow_types && !call.spread_arguments && call.alternate < required {
         let offset = if call.construct { call.token.start }
                      else if callee.kind == ExpressionKind.Arrow { expression_start(expressions, call.left) }
                      else if callee.kind == ExpressionKind.Element || (recovered_arity && callee.kind == ExpressionKind.Call) {
                          expression_start(expressions, callee_index)
                      } else { token.start };
         seek_diagnostic(checker, source, offset);
-        if rest_parameter {
-            report_minimum_argument_count(checker.diagnostics, path, checker.position, minimum_arguments, call.alternate);
+        if maximum < 0 {
+            report_minimum_argument_count(checker.diagnostics, path, checker.position, required, call.alternate);
         } else {
-            report_argument_count(checker.diagnostics, path, checker.position, minimum_arguments, parameter_count, call.alternate);
+            report_argument_count(checker.diagnostics, path, checker.position, required, maximum, call.alternate);
         }
         checker.failed = true;
     }
@@ -22444,9 +22522,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     } else { PipelineCallback {} };
     while next >= 0 {
         let argument .= expressions[next];
-        if report && arity_known && !invalid_arrow_types && !rest_parameter && !call.spread_arguments && index == parameter_count {
+        if report && arity_known && !invalid_arrow_types && !call.spread_arguments && index == maximum {
             seek_diagnostic(checker, source, argument.token.start);
-            report_argument_count(checker.diagnostics, path, checker.position, minimum_arguments, parameter_count, call.alternate);
+            report_argument_count(checker.diagnostics, path, checker.position, required, maximum, call.alternate);
             checker.failed = true;
         }
         var pick = PickSignature {};
@@ -23077,8 +23155,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let rest_argument = rest_parameter && index >= parameter_count - 1;
             var expected = TYPE_UNKNOWN;
             var allows_undefined = false;
-            if rest_argument { expected = rest_element; }
-            else if annotation_parameter >= 0 {
+            if rest_argument {
+                expected = rest_element;
+                if expanded.minimum >= 0 && call.alternate >= required && (maximum < 0 || call.alternate <= maximum) {
+                    expected = spread_parameter_type(checker, source, parameter_start, parameter_count, true, index);
+                }
+            } else if annotation_parameter >= 0 {
                 let parameter = checker.type_members[annotation_parameter];
                 if construct_type.marker >= 0 {
                     let annotation = Span { start: annotation_parameter + 1, end: parameter.end };
@@ -39866,6 +39948,12 @@ recursive fn tuple_element_type(checker: Checker&, source: const u8[:], declarat
                                 token: Token, all: bool, unchecked_read: bool = false) -> u8 {
     let position = if all { 0 } else { tuple_index_position(source, token) };
     if position < 0 { return TYPE_UNKNOWN; }
+    return tuple_element_at(checker, source, declarations, members, first, end, position, all, unchecked_read);
+}
+
+recursive fn tuple_element_at(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                              members: const TypeSyntax[:], first: i64, end: i64,
+                              position: i64, all: bool, unchecked_read: bool) -> u8 {
     var result = TYPE_NEVER;
     var index = first;
     var offset = 0;
