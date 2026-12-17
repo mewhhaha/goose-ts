@@ -23304,11 +23304,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                     check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true,
                                            contextual_types.inferred_element);
-                    check_signature_assignment(checker, source, path, owner, context, argument.left, actual, argument.token.start, true);
+                    let signature_error = check_signature_assignment(checker, source, path, owner, context, argument.left,
+                                                                     actual, argument.token.start, true);
                     if actual == TYPE_UNKNOWN && local_signature {
                         let parameter .= checker.parameters[parameter_start + index];
-                        check_nullable_object_assignment(checker, source, path, owner, context, argument.left, offset,
-                                                         parameter.optional || parameter.default_value >= 0, true);
+                        let nullable = check_nullable_object_assignment(checker, source, path, owner, context, argument.left,
+                            offset, parameter.optional || parameter.default_value >= 0, true);
+                        if !nullable && !signature_error && !rejected_argument && generic_count == 0 &&
+                           expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Leaf {
+                            check_record_assignment(checker, source, path, owner, -1, argument.left, offset,
+                                                    context.start, context.end, true);
+                        }
                     }
                 }
                 if context.start < context.end && overload < 0 &&

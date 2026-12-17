@@ -893,6 +893,29 @@ CASES = {
         'declare const wrap: new <S>(s: S) => S[];\n'
         'const other: new <T>(x: number) => T = wrap;\n'
     ),
+    "method_assignment_parameters": (
+        'interface Handler { run(n: number): void }\n'
+        'interface TextHandler { run(s: string): void }\n'
+        'declare const text: TextHandler; declare let handler: Handler; handler = text;\n'
+        'declare const valid: { run(value: number): string }; handler = valid;\n'
+        'const wrong: { run(n: number): void } = text;\n'
+    ),
+    "method_assignment_construct": (
+        'declare const make: { build: new (s: string) => void };\n'
+        'declare let invoke: { build(s: string): void }; invoke = make;\n'
+        'const invalid: { build: new (value: number) => void } = invoke;\n'
+    ),
+    "method_assignment_result": (
+        'interface Producer { read(): string; }\n'
+        'declare const source: Producer; declare function take(n: { read(): number }): void;\n'
+        'take(source); const ignore: { read(): void } = source;\n'
+    ),
+    "method_assignment_overloads": (
+        'interface Handler { run(s: string): void; run(n: number): void; }\n'
+        'declare const h: Handler; const valid: { run(n: number): void } = h;\n'
+        'declare let required: { run(n: number): void };\n'
+        'declare const two: { run(n: number, x: number): void }; required = two;\n'
+    ),
     "signature_record_repeated": (
         'declare let tied: <T>(value: { a: T; b: T }) => T[];\n'
         'declare let separate: <U, V>(pair: { a: U; b: V }) => U[];\n'

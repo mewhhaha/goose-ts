@@ -787,6 +787,35 @@ fn check_inferred_instance_target(checker: Checker&, source: const u8[:], path: 
     return true;
 }
 
+fn single_record_method(checker: Checker&, source: const u8[:], record: AssignmentRecord, key: const u8[:]) -> i64 {
+    if record.site < 0 || record.parameters.start < record.parameters.end { return -1; }
+    let start, end = own_property_annotation(checker, source, key, record.fields.start, record.fields.end);
+    if start >= end || checker.type_members[start].kind != TypeSyntaxKind.Function { return -1; }
+    // A compatible overload need not be the first declaration of the method.
+    let next, last = own_property_annotation(checker, source, key, end, record.fields.end);
+    return if next < last { -1 } else { start - 1 };
+}
+
+fn check_record_method(checker: Checker&, source: const u8[:], path: const u8[:], supplied: AssignmentRecord,
+                       wanted: AssignmentRecord, key: const u8[:], offset: i64, argument: bool) -> bool {
+    let from = single_record_method(checker, source, supplied, key);
+    if from < 0 || checker.type_members[from].optional { return false; }
+    let to = single_record_method(checker, source, wanted, key);
+    if to < 0 { return false; }
+    var detail = Diagnostics {};
+    if !inherited_signature_difference(checker, source, checker.type_members[from], checker.type_members[to], detail) {
+        return false;
+    }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_assignment_record(checker, source, supplied, left) ||
+       !append_assignment_record(checker, source, wanted, right) { return false; }
+    report_assignment_difference(checker, source, path, offset, left.text, right.text, argument);
+    checker.diagnostics.text.append("  ");
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -848,9 +877,24 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         }
         return check_missing_record_fields(checker, source, path, supplied, wanted, offset, union, argument);
     } else {
+        if argument {
+            // A named argument can supply its own method signatures. Require
+            // concrete object types on both sides before comparing them.
+            if wanted.parameters.start < wanted.parameters.end { return false; }
+            var at = wanted.fields.start;
+            var callable = false;
+            while at < wanted.fields.end {
+                let field .= checker.type_members[at];
+                if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at { return false; }
+                if at + 1 < field.end && checker.type_members[at + 1].kind == TypeSyntaxKind.Function { callable = true; }
+                at = field.end;
+            }
+            if !callable { return false; }
+        }
         let from = assignment_origin(checker, source, owner, value);
         if from < 0 || from == target { return false; }
         supplied = assignment_record(checker, source, from);
+        if argument && (supplied.site < 0 || supplied.parameters.start < supplied.parameters.end) { return false; }
         if supplied.site < 0 && supplied.literal < 0 && !supplied.empty_literal { return false; }
     }
     if check_missing_record_fields(checker, source, path, supplied, wanted, offset) { return true; }
@@ -863,6 +907,9 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         else {
             item = members[current].end;
             if item <= current || members[current].kind != TypeSyntaxKind.ObjectProperty { return false; }
+            if current + 1 < item && members[current + 1].kind == TypeSyntaxKind.Function &&
+               check_record_method(checker, source, path, supplied, wanted, object_member_name(source, members[current].token),
+                                   offset, argument) { return true; }
             if members[current].optional { continue; }
         }
         let token = if wanted.literal >= 0 { expressions[current].token } else { members[current].token };
@@ -895,10 +942,8 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         var right = Diagnostics {};
         if !append_assignment_record(checker, source, supplied, right) ||
            !append_assignment_record(checker, source, wanted, left) { return false; }
-        seek_diagnostic(checker, source, offset);
-        report_named_type_mismatch(checker.diagnostics, path, checker.position, right.text, left.text);
+        report_assignment_difference(checker, source, path, offset, right.text, left.text, argument);
         append_record_field_difference(checker.diagnostics, key, actual, expected, undefined_part);
-        checker.failed = true;
         return true;
     }
     return false;
@@ -1780,20 +1825,29 @@ fn inherited_signature_pair(checker: Checker&, source: const u8[:], supplied: Ty
                             expected_scope: SignatureScope, overloads: const u8[:]) -> bool {
     let signature, creates, abstract_input = assignment_signature(checker, source, Span { start: supplied.base_end, end: supplied.end });
     let target, construct, abstract_target = assignment_signature(checker, source, Span { start: expected.base_end, end: expected.end });
-    if creates != construct || abstract_input || abstract_target { return false; }
+    if abstract_input || abstract_target { return false; }
     if signature.returns.start >= signature.returns.end || target.returns.start >= target.returns.end { return false; }
     var left = Diagnostics {};
     var right = Diagnostics {};
-    if construct { left.text.append("new "); right.text.append("new "); }
+    if creates { left.text.append("new "); }
+    if construct { right.text.append("new "); }
     let minimum, total = append_simple_signature(checker, source, signature, left, false, true, supplied_scope);
     let _, count = append_simple_signature(checker, source, target, right, false, true, expected_scope);
     if minimum < 0 || count < 0 { return false; }
     let method = scan_spells(source, expected.token.end, "(");
     let name = object_member_name(source, expected.token);
     var explanation = Diagnostics {};
-    let parameters = signature_parameter_difference(checker, source, signature, target, minimum, total,
-                                                    count, explanation, method, supplied_scope, expected_scope);
+    let parameters = creates != construct || signature_parameter_difference(checker, source, signature, target,
+        minimum, total, count, explanation, method, supplied_scope, expected_scope);
     if parameters {
+        if creates != construct {
+            explanation.text.append("  Type '");
+            explanation.text.append(left.text);
+            explanation.text.append("' provides no match for the signature '");
+            if construct { explanation.text.append("new "); }
+            append_simple_signature(checker, source, target, explanation, true, true, expected_scope);
+            explanation.text.append("'.\n");
+        }
         detail.text.append("Types of property '");
         detail.text.append(name);
         detail.text.append("' are incompatible.\n    Type '");
