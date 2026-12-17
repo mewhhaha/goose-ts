@@ -1135,6 +1135,13 @@ CASES = {
     "grammar_class_modifiers": 'class C { export run() {} declare constructor() {} static public f() {} }\n',
     "grammar_modifier_as_key": 'class C { export = 2; static() {} declare() {} }\n',
     "grammar_keyword_field": 'class C { var\n public = 1; }\n',
+    "implicit_any_private_ambient_signatures": (
+        "declare class Library {\n"
+        "  private constructor(x); private run({x}, ...rest); #hidden(arg);\n"
+        "  private static check(arg: Missing): void; protected hook(x); public go(y);\n"
+        "}\n"
+        "class Implementation { private f(x); private f(x: any) {} private g(y) {} }\n"
+    ),
     "implicit_any_class_fields":
         'class C { missing; optional?; static shared; assigned; conditional;\n'
         '  constructor(ok: boolean) { this.assigned = 1; if (ok) this.conditional = "done"; }\n'

@@ -63527,7 +63527,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_declared_export(checker, source, input_path, declaration.name);
         }
         if declaration.function_declaration {
-            if checker.no_implicit_any && declaration.ambient && declaration.body < 0 && declaration.type_start == declaration.type_end &&
+            // Ambient classes can omit the types of their private signatures.
+            // A bodyless overload in an implemented class still needs types.
+            let check_signature = checker.no_implicit_any && !(declaration.class_member && current_class >= 0 &&
+                                  declarations[current_class].ambient && private_binding(source, declaration.statement_start, declaration.name));
+            if check_signature && declaration.ambient && declaration.body < 0 && declaration.type_start == declaration.type_end &&
                (!declaration.class_member || (declaration.accessor == 0 && declaration.abstract_start < 0 &&
                 (declaration.static_member || !spells(source, declaration.name, "constructor")))) {
                 let name = declaration.name;
@@ -63537,14 +63541,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             var setter_value = -1;
             var paired_setter = false;
-            if checker.no_implicit_any && declaration.accessor == 's' {
+            if check_signature && declaration.accessor == 's' {
                 setter_value = setter_parameter(source, parameters, declaration);
                 if setter_value >= declaration.parameter_end || parameters[setter_value].type_start == parameters[setter_value].type_end {
                     let getter = setter_getter(checker, source, current_class, declaration);
-                    let private = declaration.ambient && private_binding(source, declaration.statement_start, declaration.name);
-                    paired_setter = private || getter >= 0;
-                    if !private && (getter < 0 || (declarations[getter].ambient &&
-                       declarations[getter].type_start == declarations[getter].type_end)) {
+                    paired_setter = getter >= 0;
+                    if getter < 0 || (declarations[getter].ambient &&
+                       declarations[getter].type_start == declarations[getter].type_end) {
                         seek_diagnostic(checker, source, declaration.name.start);
                         report_unannotated_setter(checker.diagnostics, input_path, checker.position,
                                                   accessor_name(checker, source, declaration));
@@ -63609,7 +63612,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                         check_iterator_operand(checker, source, input_path, expressions, index, parameter.default_value,
                                                actual, IterationKind.DefaultParameter, parameter.binding);
                     }
-                } else if checker.no_implicit_any && parameter.type_start == parameter.type_end {
+                } else if check_signature && parameter.type_start == parameter.type_end {
                     if paired_setter && parameter_index == setter_value { continue; }
                     if parameter.binding >= 0 {
                         if declaration.body < 0 && all_unused_renames(source, expressions, parameter.binding, members) { continue; }
