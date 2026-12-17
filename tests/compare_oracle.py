@@ -17084,6 +17084,38 @@ function read(flag: boolean): number {
                          'export const third = <Direct onPick={value => { const wrong: string = value; }} />;\n',
         },
     ),
+    "jsx_recovery_child": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"es2015"},"files":["index.tsx"]}',
+            "index.tsx": 'const view = <A>{key: <B/> }</A>;\n',
+        },
+    ),
+    "jsx_recovery_attribute": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"es2015"},"files":["index.tsx"]}',
+            "index.tsx": 'const view = <A attr={<A>{}}>text</A>;\n',
+        },
+    ),
+    "jsx_recovery_conditional": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"es2015"},"files":["index.tsx"]}',
+            "index.tsx": 'const view = <A>{<A><A>{a ? <A><A></A> : <A><A></A>}</A>}</A>;\n',
+        },
+    ),
+    "jsx_recovery_unfinished": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"es2015"},"files":["index.tsx"]}',
+            "index.tsx": 'const view = <A>{x\n',
+        },
+    ),
     "jsx_missing_intrinsics": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

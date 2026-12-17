@@ -1462,7 +1462,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
             }
             if !spells(source, parser.current, "}") {
                 var value = parse_expression(parser, source, 1);
-                if value < 0 || !spells(source, parser.current, "}") { return -1; }
+                if value < 0 { return -1; }
                 if spread && !in_tag {
                     value = add_expression(parser, Expression {
                         kind: ExpressionKind.JsxSpreadChild,
@@ -1475,6 +1475,17 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                     parser.expressions[last].alternate = jsx_attribute_start(source, start, at);
                 }
                 start = parser.current.start;
+                if !spells(source, parser.current, "}") {
+                    // Rescan the offending token as JSX text or as the next attribute.
+                    recover_syntax(parser, "TS1005: '}' expected.");
+                    at = start;
+                    if in_tag && (spells(source, parser.current, ";") || spells(source, parser.current, ",") ||
+                                  parser.current.kind == TokenKind.End) {
+                        closed = true;
+                        break;
+                    }
+                    continue;
+                }
             } else if spread {
                 return -1;
             }
@@ -1556,7 +1567,16 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
             parser.recovered.push(ParseIssue { start: name_start, message: "TS17008: JSX element '", jsx_name: tag, jsx_unclosed: true });
         }
         insert_last_parse_issue(parser, first_issue);
-        if !nested { parser.recovered.push(ParseIssue { start: at, message: "TS1005: '</' expected." }); }
+        if !nested {
+            let previous = parser.recovered[parser.recovered.len - 1];
+            // Nested JSX expressions can reach the same end of input.
+            if previous.start != at || previous.message != "TS1005: '</' expected." {
+                parser.recovered.push(ParseIssue { start: at, message: "TS1005: '</' expected." });
+                if previous.start == at && previous.message == "TS1005: '}' expected." {
+                    insert_last_parse_issue(parser, parser.recovered.len - 2);
+                }
+            }
+        }
     }
     add_jsx_part(parser, first, last, start, at, -1);
     if !nested {
@@ -2889,7 +2909,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             let question = advance(parser, source);
             parser.has_flow = true;
             let consequent = parse_expression(parser, source, 1);
-            if consequent < 0 || !spells(source, parser.current, ":") { return -1; }
+            if consequent < 0 { return -1; }
+            if !spells(source, parser.current, ":") {
+                if parser.expressions[consequent].kind != ExpressionKind.Jsx { return -1; }
+                recover_syntax(parser, "TS1005: ':' expected.");
+                return left;
+            }
             advance(parser, source);
             let alternate = parse_expression(parser, source, 1, allow_in);
             if alternate < 0 { return -1; }
