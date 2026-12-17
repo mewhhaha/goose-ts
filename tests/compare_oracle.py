@@ -35,6 +35,27 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "invalid_invocation_construct": (
+        "const base = 2, power = 3;\n"
+        "new (base ** power);\n"
+        "new `count=${base}`(missing);\n"
+        "new true; new null(); new undefined();\n"
+        "new []; new [1, false]; new {};\n"
+        "declare const mixed: string | number; new mixed();\n"
+        "class C {} new C();\n"
+    ),
+    "invalid_invocation_array_tags": (
+        "const entries = [`first`\n`second`, 'third'`fourth`];\n"
+        "const grouped = [(`first` `second`)];\n"
+        "const valid = [`first`, `second`];\n"
+    ),
+    "invalid_invocation_template": (
+        "const prefix = 'label';\n"
+        "prefix`name=${missing}`;\n"
+        "`a${prefix}` `b`;\n"
+        "(1 + 2)`abc`; true`ok`;\n"
+        "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
+    ),
     "direct_recursive_returns": (
         "function count(n: number) { if (!n) return 0; return count(n - 1); }\n"
         "function forever<T>(n: T) { return (forever(n)); }\n"

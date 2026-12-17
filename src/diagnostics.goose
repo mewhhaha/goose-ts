@@ -1987,27 +1987,39 @@ fn report_argument_type(message: Diagnostics&, path: const u8[:], position: Diag
     append_union_mismatch(message, actual, expected, false, "", "", fallback, literal);
 }
 
-fn report_not_callable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, actual: u8, getter: bool = false) {
+enum InvocationKind { Call, Getter, Construct, Tag, ArrayTag }
+
+fn report_not_callable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, actual: u8,
+                       kind: InvocationKind = InvocationKind.Call) {
     append_diagnostic_position(message, path, position);
-    if getter {
+    if kind == InvocationKind.ArrayTag {
+        message.text.append("TS2796: It is likely that you are missing a comma to separate these two template expressions. ");
+        message.text.append("They form a tagged template expression which cannot be invoked.\n");
+        return;
+    }
+    let construct = kind == InvocationKind.Construct;
+    if construct {
+        message.text.append("TS2351: This expression is not constructable.\n  ");
+    } else if kind == InvocationKind.Getter {
         message.text.append("TS6234: This expression is not callable because it is a 'get' accessor. Did you mean to use it without '()'?\n  ");
     } else { message.text.append("TS2349: This expression is not callable.\n  "); }
-    if (actual & (actual - 1)) != 0 && (actual & TYPE_NULLISH) == 0 {
+    if (actual & (actual - 1)) != 0 && (kind == InvocationKind.Tag || (actual & TYPE_NULLISH) == 0) {
         message.text.append("No constituent of type '");
         append_type(message, actual);
-        message.text.append("' is callable.\n");
+        message.text.append(if construct { "' is constructable.\n" } else { "' is callable.\n" });
         return;
     }
     message.text.append("Type '");
-    append_not_callable_type(message, actual);
+    append_not_callable_type(message, actual, construct);
 }
 
-fn append_not_callable_type(message: Diagnostics&, actual: u8) {
+fn append_not_callable_type(message: Diagnostics&, actual: u8, construct: bool = false) {
     if actual == TYPE_STRING { message.text.append("String"); }
     else if actual == TYPE_NUMBER { message.text.append("Number"); }
     else if actual == TYPE_BOOLEAN { message.text.append("Boolean"); }
+    else if actual == TYPE_BIGINT { message.text.append("BigInt"); }
     else { append_type(message, actual); }
-    message.text.append("' has no call signatures.\n");
+    message.text.append(if construct { "' has no construct signatures.\n" } else { "' has no call signatures.\n" });
 }
 
 fn append_decorator_signature(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, code: i64) {

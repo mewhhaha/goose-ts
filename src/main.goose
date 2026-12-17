@@ -21255,6 +21255,20 @@ fn immediate_call_context(checker: Checker&, source: const u8[:], path: const u8
     return Span { start: start, end: end };
 }
 
+fn check_primitive_invocation(checker: Checker&, source: const u8[:], path: const u8[:],
+                              call: const Expression&, actual: u8, offset: i64, getter: bool = false) {
+    let target = if call.construct { actual & ~TYPE_NULLISH } else { actual };
+    if target != TYPE_UNKNOWN {
+        seek_diagnostic(checker, source, if call.construct { expression_start(checker.expressions, call.left) } else { offset });
+        let kind = if call.construct { InvocationKind.Construct } else if getter { InvocationKind.Getter } else { InvocationKind.Call };
+        report_not_callable(checker.diagnostics, path, checker.position, target, kind);
+        checker.failed = true;
+    }
+    if call.construct && (actual & TYPE_NULLISH) != 0 {
+        check_nullish_operand(checker, source, path, checker.expressions, call.left, actual);
+    }
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -21447,9 +21461,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 else { report_object_not_callable(checker.diagnostics, path, checker.position, display); }
                 checker.failed = true;
             } else if overload == -1 && report && member.member.value_type != TYPE_UNKNOWN {
-                seek_diagnostic(checker, source, token.start);
-                report_not_callable(checker.diagnostics, path, checker.position, member.member.value_type);
-                checker.failed = true;
+                check_primitive_invocation(checker, source, path, call, member.member.value_type, token.start);
             }
         }
     }
@@ -22242,10 +22254,24 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                       object_member_name(source, key), readonly, false, getter);
                 }
             }
-            let offset = if getter && callee.kind == ExpressionKind.Element { expression_start(expressions, callee_index) } else { token.start };
-            seek_diagnostic(checker, source, offset);
-            report_not_callable(checker.diagnostics, path, checker.position, actual, getter);
-            checker.failed = true;
+            let offset = if callee.kind == ExpressionKind.Property && call.left == callee_index { token.start }
+                         else { expression_start(expressions, call.left) };
+            check_primitive_invocation(checker, source, path, call, actual, offset, getter);
+        } else if report && !arity_known && call.construct &&
+                  (callee.kind == ExpressionKind.Array || (callee.kind == ExpressionKind.Object && callee.left < 0)) {
+            var array = if callee.kind == ExpressionKind.Array { primitive_array_input(checker, source, owner, callee_index) }
+                        else { AssignmentArray {} };
+            var display = Diagnostics {};
+            if callee.kind == ExpressionKind.Object { display.text.append("{}"); }
+            else {
+                if callee.left < 0 && !checker.strict_null_checks { array.types = TYPE_UNDEFINED; }
+                if array.types != TYPE_UNKNOWN { append_assignment_array(checker, source, display, array); }
+            }
+            if display.text.len > 0 {
+                seek_diagnostic(checker, source, expression_start(expressions, call.left));
+                report_not_constructable(checker.diagnostics, path, checker.position, display.text);
+                checker.failed = true;
+            }
         }
     }
     if report && call.spread_arguments && arity_known && !invalid_arrow_types && local_signature && !local_overload {
@@ -27976,7 +28002,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             } else {
                 check_expression(checker, source, path, declarations, expressions, owner, member.left, report,
                                  property_context, tagged_context, callback_context, object_context,
-                                 contextual_types, expression.kind == ExpressionKind.Object, nested_array)
+                                 contextual_types, expression.kind == ExpressionKind.Object, nested_array,
+                                 expression.kind == ExpressionKind.Array && !spread)
             };
             checker.asserted_context = assertion;
             checker.const_literal = frozen;
@@ -31126,7 +31153,7 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
                               imported_context: Span = Span { start: -1, end: -1 },
                               imported_object: Span = Span { start: 0, end: 0 },
                               contextual_types: const ContextualTypeArguments& = EMPTY_CONTEXTUAL_TYPE_ARGUMENTS,
-                              object_member: bool = false, array_elements: bool = false) -> u8 {
+                              object_member: bool = false, array_elements: bool = false, array_member: bool = false) -> u8 {
     let expression .= expressions[index];
     if report && checker.function_tests.len > 0 && checker.function_test_root != index &&
        (expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Property) {
@@ -31201,7 +31228,8 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
                           EMPTY_PIPELINE_INPUT, Span { start: 0, end: 0 }, Span { start: -1, end: -1 }, context);
     }
     return check_compound_expression(checker, source, path, declarations, expressions, owner, index, report, context,
-                                     array_context, imported_context, imported_object, contextual_types, object_member, array_elements);
+                                     array_context, imported_context, imported_object, contextual_types, object_member,
+                                     array_elements, array_member);
 }
 
 recursive fn check_logical_expression(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -31284,7 +31312,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                               imported_context: Span,
                               imported_object: Span,
                               contextual_types: const ContextualTypeArguments&,
-                              object_member: bool, array_elements: bool) -> u8 {
+                              object_member: bool, array_elements: bool, array_member: bool) -> u8 {
     let expression .= expressions[index];
     let token = expression.token;
     if (object_member || context.start < context.end || array_context.parameters > 0 || imported_context.start >= 0 ||
@@ -31795,8 +31823,14 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             report_optional_tagged_template(checker.diagnostics, path, checker.position);
             checker.failed = true;
         }
-        check_expression(checker, source, path, declarations, expressions, owner, expression.left, report);
+        let tag = check_expression(checker, source, path, declarations, expressions, owner, expression.left, report);
         if report {
+            if tag != TYPE_UNKNOWN && (checker.strict_null_checks || (tag & ~TYPE_NULLISH) != 0) {
+                seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+                report_not_callable(checker.diagnostics, path, checker.position, tag,
+                                    if array_member { InvocationKind.ArrayTag } else { InvocationKind.Tag });
+                checker.failed = true;
+            }
             check_type_names(checker, source, path, expression.type_start, expression.type_end);
             check_template_interpolations(checker, source, path, owner, expression);
         } else {
