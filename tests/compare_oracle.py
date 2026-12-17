@@ -6010,6 +6010,32 @@ export const deliberate = Effect.gen(function* () {
                 'export = B;\n',
         },
     ),
+    "qualified_import_shadowed_namespace": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2015","noEmit":true},"files":["input.ts"]}',
+            "input.ts":
+                'namespace Src { export const field=1; export interface I {} export namespace N { export const n=1; } }\n'
+                'namespace Types { export interface I {} }\n'
+                'namespace Hidden { let Src=0; import Bare=Src; import V=Src.field; import T=Src.I; import X=Src.N; }\n'
+                'namespace Missing { let Src=0; import M=Src.missing; }\n'
+                'namespace Pure { let Types=0; import Bare=Types; import T=Types.I; }\n'
+                'namespace Outer { let Src=0; export namespace Child { import V=Src.field; } }\n'
+                'namespace Merged { export let Src=0; } namespace Merged { import V=Src.field; }\n'
+                'namespace Private { let Src=0; } namespace Private { import V=Src.field; }\n'
+                'namespace Separate { interface Src {} import V=Src.field; }\n'
+                'namespace Resolved { class Src {} namespace Src { export const field=1; } import V=Src.field; }\n'
+                'namespace Forward { import V=Src.field; let Src=0; }\n'
+                'namespace ForwardClass { import V=Src.field; class Src {} }\n'
+                'namespace Amb { declare var Src: number; import V=Src.field; }\n'
+                'class C {} namespace C { export interface I {} }\n'
+                'function F() {} namespace F { export interface I {} }\n'
+                'enum E { Item } namespace E { export interface I {} }\n'
+                'namespace MergeShadow { let C=0, F=0, E=0; import A=C; import B=F; import D=E; import V=E.Item; }\n',
+        },
+    ),
     "qualified_import_local_conflicts": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

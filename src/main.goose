@@ -59313,6 +59313,77 @@ fn check_qualified_import_conflict(checker: Checker&, source: const u8[:], path:
     }
 }
 
+// Internal import aliases resolve a namespace path before checking whether
+// its root can actually be named as a value in this lexical scope.
+fn check_qualified_import_shadow(checker: Checker&, source: const u8[:], path: const u8[:],
+                                 declaration: Declaration, root: Token) {
+    if declaration.namespace_owner < 0 || checker.type_owner < 0 ||
+       checker.values[checker.type_owner].circular_import { return; }
+    let name = source[root.start..root.end];
+    let target_root = lexical_namespace_member(checker, source, name, false, true);
+    if target_root < 0 { return; }
+    var scope = declaration.namespace_owner;
+    while scope >= 0 {
+        let local = scoped_namespace_member(checker, source, scope, name, false);
+        let space = scoped_namespace_member(checker, source, scope, name, false, true);
+        if local >= 0 {
+            let value .= checker.declarations[local];
+            // A mergeable value and namespace in the same scope form one symbol.
+            if space >= 0 {
+                let namespace_value .= checker.declarations[space];
+                let mergeable = value.function_declaration || value.class_declaration || value.enum_declaration;
+                if mergeable &&
+                   (value.namespace_owner == namespace_value.namespace_owner ||
+                    (exported_namespace_child(checker.declarations, value) &&
+                     exported_namespace_child(checker.declarations, namespace_value) &&
+                     same_namespace_scope(source, checker.declarations, value.namespace_owner,
+                                          namespace_value.namespace_owner))) { return; }
+            }
+            let target, found = qualified_import_member(checker, source, declaration);
+            let first = declaration.type_start + 1;
+            let end = declaration.type_end;
+            var has_value = found && target.has_value;
+            if !has_value && first == end && found {
+                // A namespace can have a value through its merged class,
+                // function or enum even when its own exports are type-only.
+                let space = local_import_namespace(checker, source, declaration);
+                if space >= 0 {
+                    let part .= checker.declarations[space];
+                    let part_name = source[part.name.start..part.name.end];
+                    var merged = -1;
+                    if part.namespace_owner >= 0 {
+                        merged = scoped_namespace_member(checker, source, part.namespace_owner, part_name, false);
+                    } else {
+                        let top = get(checker.symbols, part_name);
+                        if top != null { merged = top; }
+                    }
+                    if merged >= 0 {
+                        let entry .= checker.declarations[merged];
+                        has_value = entry.class_declaration || entry.function_declaration || entry.enum_declaration;
+                    }
+                }
+            } else if !has_value && !found && first < end {
+                let entry = enum_qualified_type(checker, source, checker.type_members, root, first, end);
+                has_value = entry.found;
+            }
+            if !has_value { return; }
+            seek_diagnostic(checker, source, root.start);
+            report_name_error(checker.diagnostics, path, checker.position, name, 2437);
+            checker.failed = true;
+            if !value.ambient && value.namespace_owner == scope && root.start < value.name.start &&
+               spells(source, value.name, name) &&
+               (value.class_declaration || value.enum_declaration || spells(source, value.keyword, "let") ||
+                spells(source, value.keyword, "const")) {
+                report_early_reference(checker.diagnostics, path, checker.position, name, true, false,
+                                       value.class_declaration, value.enum_declaration);
+            }
+            return;
+        }
+        if space >= 0 { return; }
+        scope = checker.declarations[scope].namespace_owner;
+    }
+}
+
 fn check_qualified_import(program: Program&, checker: Checker&, resolver: PackageResolver&,
                           source: const u8[:], path: const u8[:], declaration: Declaration) {
     let root = checker.type_members[declaration.type_start].token;
@@ -59325,6 +59396,7 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
         checker.failed = true;
     }
     if declaration.type_start < declaration.type_end {
+        check_qualified_import_shadow(checker, source, path, declaration, root);
         check_reserved_qualified_import_name(checker, source, path, declaration, root);
         check_qualified_import_conflict(checker, source, path, declaration, root);
     }
