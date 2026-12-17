@@ -689,9 +689,92 @@ fn check_inferred_function_target(checker: Checker&, source: const u8[:], path: 
 
 // Infer a class instance from constructor parameter properties. Resolve the
 // constructor in the initializer's namespace even if the instance was copied.
+fn instance_primitive_argument(checker: Checker&, source: const u8[:], arguments: Span) -> u8 {
+    if arguments.start + 1 != arguments.end { return TYPE_UNKNOWN; }
+    let item .= checker.type_members[arguments.start];
+    if item.kind != TypeSyntaxKind.Name || item.keyof || item.base_end != arguments.end { return TYPE_UNKNOWN; }
+    return primitive_type(source, item.token);
+}
+
+fn constructed_primitive_argument(checker: Checker&, source: const u8[:], local: i64, call: const Expression&) -> u8 {
+    if call.type_arguments > 0 {
+        return instance_primitive_argument(checker, source, Span { start: call.type_start, end: call.type_end });
+    }
+    let class .= checker.declarations[local];
+    if class.generic_count != 1 || class.generic_start + 1 != class.generic_end ||
+       checker.type_members[class.generic_start].const_parameter || call.spread_arguments || call.alternate != 1 {
+        return TYPE_UNKNOWN;
+    }
+    let ctor, known = class_constructor_signature(checker, source, local);
+    if !known || ctor.rest || ctor.parameters.start == ctor.parameters.end { return TYPE_UNKNOWN; }
+    let formal .= checker.parameters[ctor.parameters.start];
+    if type_parameter_index(source, checker.type_members, Span { start: class.generic_start, end: class.generic_end },
+                            Span { start: formal.type_start, end: formal.type_end }) != 0 { return TYPE_UNKNOWN; }
+    let field = literal_assignment_field(checker, source, checker.expressions[call.right].left);
+    return if field.array { TYPE_UNKNOWN } else { field.types };
+}
+
+// A type parameter used only by a constructor does not distinguish instances.
+// A parameter property, field or return type exposes it on the instance itself.
+fn instance_exposes_parameter(checker: Checker&, source: const u8[:], local: i64) -> bool {
+    let class .= checker.declarations[local];
+    let generic = Span { start: class.generic_start, end: class.generic_end };
+    for &member in checker.declarations[local + 1..local + 1 + class.class_member_count] {
+        if member.static_member || member.static_block || member.generic_count > 0 { continue; }
+        if member.function_declaration && spells(source, member.name, "constructor") {
+            for &param in checker.parameters[member.parameter_start..member.parameter_end] {
+                if param.property && type_parameter_index(source, checker.type_members, generic,
+                    Span { start: param.type_start, end: param.type_end }) == 0 { return true; }
+            }
+        } else if type_parameter_index(source, checker.type_members, generic,
+                      Span { start: member.type_start, end: member.type_end }) == 0 { return true; }
+    }
+    return false;
+}
+
+fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           origin: i64, expected: u8, value: i64, offset: i64, argument: bool) -> bool {
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || value < 0 { return false; }
+    let class .= checker.declarations[local];
+    if !class.class_declaration || class.generic_count != 1 || class.initializer >= 0 ||
+       (expected != TYPE_NUMBER && expected != TYPE_STRING && expected != TYPE_BOOLEAN && expected != TYPE_BIGINT) { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let node .= expressions[index];
+    if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
+    let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    var actual = TYPE_UNKNOWN;
+    if start < end && !node.construct {
+        let other, inputs = class_annotation_origin(checker, source, start, end);
+        if other != origin { return false; }
+        actual = instance_primitive_argument(checker, source, inputs);
+    } else {
+        var initial = if node.construct { index } else { initializer };
+        if initial < 0 { initial = prior_variable_initializer(checker, source, expressions, owner, index, node.token.start, false); }
+        if initial < 0 { return false; }
+        let call .= expressions[ungroup(expressions, initial)];
+        if !call.construct || class_value_origin(checker, source, expressions, owner, call.left) != origin { return false; }
+        actual = constructed_primitive_argument(checker, source, local, call);
+    }
+    if actual == expected || (actual != TYPE_NUMBER && actual != TYPE_STRING && actual != TYPE_BOOLEAN && actual != TYPE_BIGINT) ||
+       !instance_exposes_parameter(checker, source, local) { return false; }
+    let name = source[class.name.start..class.name.end];
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    append_collection_type(from, name, false, TYPE_UNKNOWN, actual);
+    append_collection_type(to, name, false, TYPE_UNKNOWN, expected);
+    report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
+    checker.diagnostics.text.append("  Type '");
+    append_type(checker.diagnostics, actual);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    append_type(checker.diagnostics, expected);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_inferred_instance_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                   target: i64, call: const Expression&, value: i64, offset: i64) -> bool {
-    if call.spread_arguments || call.type_arguments > 0 || call.alternate == 0 { return false; }
     let previous = checker.type_owner;
     checker.type_owner = target;
     let origin = class_value_origin(checker, source, checker.expressions, target, call.left);
@@ -699,6 +782,9 @@ fn check_inferred_instance_target(checker: Checker&, source: const u8[:], path: 
     let local = origin - checker.declaration_base;
     if local < 0 || local >= checker.declarations.len { return false; }
     let class .= checker.declarations[local];
+    if class.generic_count == 1 && check_instance_argument(checker, source, path, owner, origin,
+       constructed_primitive_argument(checker, source, local, call), value, offset, false) { return true; }
+    if call.spread_arguments || call.type_arguments > 0 || call.alternate == 0 { return false; }
     if class.class_member_count != 1 || class.initializer >= 0 || class.generic_count != call.alternate ||
        class.generic_end - class.generic_start != class.generic_count { return false; }
     let ctor, known = class_constructor_signature(checker, source, local);
@@ -3315,9 +3401,11 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     let supplied = Span { start: start, end: end };
     if target < 0 {
+        let expected, outputs = class_annotation_origin(checker, source, context.start, context.end);
+        if check_instance_argument(checker, source, path, owner, expected,
+           instance_primitive_argument(checker, source, outputs), index, offset, argument) { return true; }
         if node.construct || start < 0 || start >= end { return false; }
         let actual, inputs = class_annotation_origin(checker, source, start, end);
-        let expected, outputs = class_annotation_origin(checker, source, context.start, context.end);
         return check_class_method_assignment(checker, source, path, offset, actual, expected, inputs, outputs, argument);
     }
     var instance, many, readonly = assignment_class(checker, source, supplied);

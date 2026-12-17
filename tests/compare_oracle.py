@@ -1092,6 +1092,27 @@ CASES = {
         'class Child extends Base { run(input?: string) {} }\n'
         'declare const child: Child; const base: Base = child;\n'
     ),
+    "generic_instance_annotated": (
+        'class Box<T> { #value!: T; }\n'
+        'declare let a: Box<number>, b: Box<string>, other: Box<number>;\n'
+        'a = b; b = a; a = other;\n'
+        'const wrong: Box<number> = b;\n'
+        'class Phantom<T> { constructor(value: T) {} }\n'
+        'declare let n: Phantom<number>, s: Phantom<string>; n = s;\n'
+    ),
+    "generic_instance_inferred": (
+        'class Box<T> { #value: T; constructor(value: T) { this.#value = value; } }\n'
+        'let a = new Box(1); let b = new Box("hi");\n'
+        'a = b; b = a; a = new Box(2);\n'
+        'const wrong: Box<number> = b;\n'
+    ),
+    "generic_instance_parameter_property": (
+        'class Box<T> { constructor(public value: T) {} }\n'
+        'let a = new Box<number>(1); let b = new Box<string>("hi");\n'
+        'a = b; b = a; a = new Box(2);\n'
+        'class Other<T> { constructor(public value: T) {} }\n'
+        'a = new Other(1);\n'
+    ),
     "private_scope_shadow": (
         'class Outer {\n'
         '  #value = 1; #other = 2;\n'
