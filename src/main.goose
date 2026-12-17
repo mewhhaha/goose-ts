@@ -18601,6 +18601,12 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
            (!signature.rest_parameter && call.alternate > count) { continue; }
         candidates += 1;
         last_candidate = index;
+        // Keep the signature for arity diagnostics, but a never tail
+        // cannot win over another applicable overload.
+        if index + 1 < end && signature.rest_parameter && count > 0 && !construct {
+            let tail .= checker.parameters[signature.parameter_end - 1];
+            if never_rest_type(checker, source, tail.type_start, tail.type_end) { continue; }
+        }
         var argument = call.right;
         var parameter = start;
         while argument >= 0 {
@@ -21994,6 +22000,69 @@ fn check_inline_overload_spread(checker: Checker&, source: const u8[:], path: co
     checker.failed = true;
 }
 
+// A rest parameter of type never rejects the tail tuple itself, even [].
+// In contrast, never[] checks the individual elements and accepts no arguments.
+fn never_rest_type(checker: Checker&, source: const u8[:], start: i64, end: i64) -> bool {
+    return start < end && resolve_annotation(checker, source, checker.declarations, checker.type_members, start, end) == TYPE_NEVER;
+}
+
+fn append_rest_value(checker: Checker&, source: const u8[:], owner: i64, index: i64, display: Diagnostics&) -> bool {
+    let nodes = checker.expressions;
+    let value .= nodes[index];
+    if value.kind == ExpressionKind.Object {
+        return append_closed_index_object(checker, source, nodes, index, false, display, 12);
+    }
+    if value.kind == ExpressionKind.ConstAssertion {
+        let literal .= nodes[ungroup(nodes, value.left)];
+        return literal.kind == ExpressionKind.Leaf && append_assignment_literal(source, literal.token, display);
+    }
+    if value.kind == ExpressionKind.Arrow && index < checker.arrow_return_types.len {
+        let attribute = JsxAttributeType { part: index, types: TYPE_UNKNOWN, result: checker.arrow_return_types[index].types };
+        return append_jsx_inferred_arrow(checker, source, checker.declarations, nodes, index, attribute, display);
+    }
+    if append_mapped_value(checker, source, owner, index, display) { return true; }
+    if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return false; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, nodes, owner, index);
+    if start == end && spells(source, value.token, "undefined") { display.text.append("undefined"); return true; }
+    return append_signature_atom(checker, source, Span { start: start, end: end }, display);
+}
+
+fn check_never_rest(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                    call: const Expression&, fixed: i64, display: Diagnostics&) {
+    let nodes = checker.expressions;
+    var next = call.right;
+    for index in 0..fixed {
+        if next < 0 { break; }
+        if spells(source, nodes[next].token, "...") { return; }
+        next = nodes[next].right;
+    }
+    let start = display.text.len;
+    display.text.push('[');
+    var offset = expression_start(nodes, call.left);
+    while next >= 0 {
+        let argument .= nodes[next];
+        let input = ungroup(nodes, argument.left);
+        if spells(source, argument.token, "...") {
+            if nodes[input].kind != ExpressionKind.Array { return; }
+            var part = nodes[input].left;
+            while part >= 0 {
+                if nodes[part].left < 0 || spells(source, nodes[part].token, "...") { return; }
+                if display.text.len == start + 1 { offset = argument.token.start; } else { display.text.append(", "); }
+                if !append_rest_value(checker, source, owner, ungroup(nodes, nodes[part].left), display) { return; }
+                part = nodes[part].right;
+            }
+        } else {
+            if display.text.len == start + 1 { offset = argument.token.start; } else { display.text.append(", "); }
+            if !append_rest_value(checker, source, owner, input, display) { return; }
+        }
+        next = argument.right;
+    }
+    display.text.push(']');
+    seek_diagnostic(checker, source, offset);
+    report_argument_type(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, TYPE_NEVER, display.text[start..]);
+    checker.failed = true;
+}
+
 // Count the positions contributed by a rest parameter without changing the
 // declared parameter slots used for contextual typing and inference.
 fn rest_call_arity(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
@@ -22418,6 +22487,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var contextual_types = ContextualTypeArguments {};
     var local_overload = false;
     var rest_parameter = false;
+    var never_rest = false;
     var rest_element = TYPE_UNKNOWN;
     var overload = -1;
     var context_overload = -1;
@@ -23033,8 +23103,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 if parameter.rest {
                     rest_parameter = true;
                     let element = array_element_annotation(checker, source, next + 1, parameter.end);
-                    if element.start == element.end { break; }
-                    rest_element = array_annotation_shape(checker, source, declarations, next + 1, parameter.end).types;
+                    if element.start == element.end {
+                        if !never_rest_type(checker, source, next + 1, parameter.end) { break; }
+                        never_rest = true;
+                    } else {
+                        rest_element = array_annotation_shape(checker, source, declarations, next + 1, parameter.end).types;
+                    }
                 } else if !parameter.optional {
                     let input = specialized_interface_call_span(checker, source, Span { start: next + 1, end: parameter.end },
                                                                interface_generics, interface_argument);
@@ -23336,6 +23410,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
+    if report && local_signature && !local_overload && rest_parameter && parameter_count > 0 {
+        let tail .= checker.parameters[parameter_start + parameter_count - 1];
+        never_rest = never_rest_type(checker, source, tail.type_start, tail.type_end);
+    }
     let expanded = if report && arity_known && !invalid_arrow_types && local_signature && !local_overload &&
                       rest_parameter && parameter_count > 0 {
         rest_call_arity(checker, source, owner, call, parameter_start, parameter_count, local_generics)
@@ -23518,6 +23596,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        (pipeline_input.payload.pipe_origin >= 0 || call.alternate >= 2) {
         call_pipeline_callback(checker, source, expressions, owner, call, imported_origin, pipeline_input)
     } else { PipelineCallback {} };
+    let before_arguments = checker.diagnostics.text.len;
     while next >= 0 {
         let argument .= expressions[next];
         if report && arity_known && !invalid_arrow_types && !call.spread_arguments && index == maximum {
@@ -24316,6 +24395,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         next = argument.right;
         index += 1;
+    }
+    if report && never_rest && !invalid_arrow_types && !call.construct && call.alternate >= required &&
+       checker.diagnostics.text.len == before_arguments {
+        let start = checker.mapped_display.text.len;
+        check_never_rest(checker, source, path, owner, call, parameter_count - 1, checker.mapped_display);
+        checker.mapped_display.text.resize(start);
     }
     if checker.inference_arguments.len > inference_start {
         if report { check_inference_arguments(checker, source, path, owner, inference_start); }

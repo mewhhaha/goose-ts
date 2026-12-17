@@ -4515,6 +4515,23 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"never_rest_{name}": source + "\n"
+        for name, source in (
+            ("empty", "declare let f: (...args: never) => void; f();"),
+            ("tuple", "declare function f(...args: never): void; f(1, 'x', true);"),
+            ("alias", "type F = (...args: never) => void; declare const f: F; f(1);"),
+            ("fixed", "declare const f: (n: number, ...args: never) => void; f(1, 'x');"),
+            ("fixed_empty", "declare const f: (n: number, ...args: never) => void; f(1);"),
+            ("missing", "declare const f: (n: number, ...args: never) => void; f();"),
+            ("spread", "declare function f(...args: never): void; f(...[]);"),
+            ("alternative", "declare function f(...args: never): void; declare function f(a: string): void; f('x');"),
+            ("overload", "declare function f(...args: never): void; declare function f(a: string): void; f(1);"),
+            ("array", "declare function f(...args: never[]): void; f();"),
+            ("element", "declare const f: (...args: never[]) => void; f(1);"),
+            ("any", "declare const f: (...args: any) => void; f();"),
+        )
+    },
+    **{
         f"binding_default_callback_{name}": "declare function id<T>(value: T): T;\n" + source + "\n"
         for name, source in (
             ("direct", "const { f = (x: number) => 0 } = { f: x => x + 1 };"),
