@@ -2814,6 +2814,23 @@ CASES = {
         '    table = words; words = table;\n'
         '}\n'
     ),
+    "index_binding_array_scope": (
+        'let key: string = "";\n'
+        'function read({ [key]: value }: any[]) { let key: number = 0; }\n'
+        'function valid(key: number, { [key]: value }: string[]) {}\n'
+        'function invalid({ [nameKey]: value }: string[], nameKey: string) {}\n'
+    ),
+    "index_binding_collections": (
+        'declare let key: string | number;\n'
+        'function read({ [key]: a }: ReadonlyArray<string>, { [key]: b }: [number, string]) {}\n'
+        'function valid({ [key]: a }: { [s: string]: boolean }) {}\n'
+    ),
+    "index_binding_primitive": (
+        'declare let text: string, n: number;\n'
+        'function read({ [text]: a }: string, { [n]: b }: boolean) {}\n'
+        'function boxed({ [text]: a }: Number, { [n]: b }: String) {}\n'
+        'function valid({ [n]: a }: string) {}\n'
+    ),
     "index_read_interface": (
         'interface Registry { [key: string]: Date }\n'
         'interface Child extends Registry {}\n'

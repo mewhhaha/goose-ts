@@ -35,6 +35,14 @@ fn missing_binding_member(checker: Checker&, source: const u8[:], path: const u8
     checker.failed = true;
 }
 
+fn boxed_binding_name(checker: Checker&, primitive: u8) -> const u8[:] {
+    if primitive == TYPE_STRING { return "String"; }
+    if primitive == TYPE_NUMBER { return "Number"; }
+    if primitive == TYPE_BOOLEAN { return "Boolean"; }
+    if primitive == TYPE_BIGINT { return if standard_type(checker.libraries, "BigInt") { "BigInt" } else { "{}" }; }
+    return "";
+}
+
 fn primitive_binding_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token, primitive: u8) {
     let name = object_member_name(source, token);
     if primitive == TYPE_NULL || primitive == TYPE_UNDEFINED || primitive == TYPE_VOID {
@@ -42,10 +50,7 @@ fn primitive_binding_member(checker: Checker&, source: const u8[:], path: const 
         return;
     }
     if object_prototype_property(name) || contains_sorted_name(primitive_members(primitive), name) { return; }
-    let boxed = if primitive == TYPE_STRING { "String" } else if primitive == TYPE_NUMBER { "Number" }
-                else if primitive == TYPE_BOOLEAN { "Boolean" }
-                else if primitive == TYPE_BIGINT { if standard_type(checker.libraries, "BigInt") { "BigInt" } else { "{}" } }
-                else { "" };
+    let boxed = boxed_binding_name(checker, primitive);
     if boxed.len == 0 || global_binding(checker, boxed).has_type || contains(checker.aliases, boxed) { return; }
     if primitive == TYPE_STRING && numeric_index_property(source, token) { return; }
     missing_binding_member(checker, source, path, token, boxed);
@@ -546,16 +551,38 @@ fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8
         }
         return;
     }
+    var object_type = false;
+    var numeric = false;
+    var boxed: u8[>..] = [];
     if annotated {
         let head .= checker.type_members[annotation.start];
-        if head.kind != TypeSyntaxKind.Object || head.end != annotation.end || head.base_end != head.end { return; }
+        if head.end != annotation.end || head.keyof { return; }
+        object_type = head.kind == TypeSyntaxKind.Object && head.base_end == head.end;
+        if !object_type {
+            let array = array_annotation_shape(checker, source, checker.declarations, annotation.start, annotation.end);
+            if array.kind != InferenceShapeKind.Unknown {
+                if augmented_array(checker, array.kind) { return; }
+                numeric = true;
+            } else {
+                if head.kind != TypeSyntaxKind.Name || annotation.start + 1 != annotation.end { return; }
+                let primitive = boxed_binding_name(checker, annotation_member_type(source, head.token));
+                if primitive.len == 0 {
+                    let name = source[head.token.start..head.token.end];
+                    if boxed_primitive(name).len == 0 || !unshadowed_standard_type(checker, source, head.token) { return; }
+                    boxed.append(name);
+                } else { boxed.append(primitive); }
+                if global_binding(checker, boxed[..]).has_type || contains(checker.aliases, boxed[..]) { return; }
+                numeric = boxed[..] == "String";
+            }
+        }
     } else if catch_receiver.len == 0 && (value < 0 || expressions[value].kind != ExpressionKind.Object) { return; }
     for kind in [TYPE_NUMBER, TYPE_STRING] {
-        if (types & kind) == 0 { continue; }
-        if annotated && select_object_index(checker, source, checker.declarations, checker.type_members,
-                                             kind, false, "", annotation.start + 1, annotation.end) >= 0 { continue; }
+        if (types & kind) == 0 || (numeric && kind == TYPE_NUMBER) { continue; }
+        if object_type && select_object_index(checker, source, checker.declarations, checker.type_members,
+                                               kind, false, "", annotation.start + 1, annotation.end) >= 0 { continue; }
         var display = Diagnostics {};
         if catch_receiver.len > 0 { display.text.append(catch_receiver); }
+        else if boxed.len > 0 { display.text.append(boxed); }
         else if annotated {
             if !append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display) { return; }
         } else if !append_binding_source(checker, source, owner, value, frozen, display) { return; }
