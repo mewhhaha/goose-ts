@@ -93,6 +93,15 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "reserved_target_key": "var {while: while} = {while: 1};\n",
+    "reserved_target_quoted": 'var {"while": while} = {while: 1};\n',
+    "reserved_target_computed": "function f({ [1]: class }: any) {}\n",
+    "reserved_target_nested": "const {a: {b: for}} = {a: {b: 1}};\n",
+    "reserved_target_repeat": "const {k: while: while} = {} as any;\n",
+    "reserved_target_rest": "const {k: while, ...xs} = {} as any;\n",
+    "reserved_target_recover": "const {k: while: x} = {} as any;\n",
+    "reserved_target_default": "const {k: while = 1} = {} as any;\n",
+    "reserved_target_valid": "const {while: x, class: as} = {while: 1, class: 2};\n",
     "unicode_site_module": "xx; let \\u0078x = 1;\n",
     "unicode_site_local": "function f() { let x\\u0078: number; xx; }\n",
     "unicode_site_use": "let xx: number; \\u0078x;\n",

@@ -5894,11 +5894,20 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
             }
         } else if spells(source, parser.current, ":") {
             advance(parser, source);
+            if reserved_binding_name(source, parser.current) {
+                // Recover the keyword as the start of the next property.
+                parser.recovered.push(ParseIssue { start: parser.current.start, message: "", grammar_code: 1359 });
+                continue;
+            }
             name = advance(parser, source);
         } else if computed_key >= 0 || key.kind == TokenKind.String || key.kind == TokenKind.Number || reserved_binding_name(source, key) {
             recover_syntax(parser, "TS1005: ':' expected.");
             if parser.current.kind == TokenKind.Identifier { name = advance(parser, source); }
             else {
+                if spells(source, parser.current, "=") {
+                    advance(parser, source);
+                    if parse_expression(parser, source, 1) < 0 { return -1; }
+                }
                 if spells(source, parser.current, ",") || spells(source, parser.current, ";") { advance(parser, source); }
                 else if !spells(source, parser.current, "}") && parser.current.kind != TokenKind.String &&
                         parser.current.kind != TokenKind.Number { return -1; }
