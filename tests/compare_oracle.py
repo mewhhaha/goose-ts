@@ -35,6 +35,18 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "inferred_class_method_calls": (
+        "class Values {\n"
+        "  static flag() { return true; }\n"
+        "  label() { return 'hello'; }\n"
+        "  size() { return 1; }\n"
+        "  static loose(): any { return false; }\n"
+        "}\n"
+        "const values = new Values();\n"
+        "++Values.flag(); values.label()--; values.size()++;\n"
+        "const num: number = Values.flag(), ok: number = Values.loose();\n"
+        "const bad: string = values.size(), label: string = values.label();\n"
+    ),
     "compound_numeric_operands": (
         "declare let loose: any, text: string, value: {}, count: number;\n"
         "let numbers: number[] = [1], tuple: [number] = [2];\n"
@@ -3967,6 +3979,24 @@ STANDARD_LIBRARY_AVAILABILITY = (
 
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
+    "inferred_class_method_calls_loose": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"es2015"},"files":["main.ts"]}',
+            "main.ts": (
+                "enum E { first, second }\n"
+                "class C {\n"
+                "  static recurse() { return C.recurse(); }\n"
+                "  static empty() {}\n"
+                "  static absent() { return null; }\n"
+                "  static loose() { var x: any = undefined; return x; }\n"
+                "}\n"
+                "const n: number = C.recurse(); +C.absent(); +C.loose();\n"
+                "E.first + C.empty(); C.empty() + E.second;\n"
+            ),
+        },
+    ),
     **{
         f"class_object_name_{module}": (
             ["-p", "tsconfig.json"],

@@ -278,14 +278,33 @@ fn operand_alias(checker: Checker&, source: const u8[:], owner: i64, input: i64,
     return -1;
 }
 
+fn append_operator_operand(checker: Checker&, source: const u8[:], alias: i64,
+                           types: u8, origin: i64, display: Diagnostics&) {
+    if alias >= 0 {
+        append_token(source, checker.type_members[alias].token, display.text);
+        return;
+    }
+    if origin >= 0 {
+        let definition = get(checker.enum_definitions, origin);
+        if definition != null {
+            append_enum_display(checker, definition, false, display.text, origin);
+            return;
+        }
+    }
+    append_type(display, types);
+}
+
 fn incompatible_operands(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          expression: const Expression&, left: u8, right: u8, equality: bool) {
     let first = operand_alias(checker, source, owner, expression.left, left);
     let second = operand_alias(checker, source, owner, expression.right, right);
+    let addition = checker.has_enum_bindings && spells(source, expression.token, "+");
+    let lhs = if addition && left == TYPE_NUMBER { comparison_enum(checker, source, owner, ungroup(checker.expressions, expression.left)).origin } else { -1 };
+    let rhs = if addition && right == TYPE_NUMBER { comparison_enum(checker, source, owner, ungroup(checker.expressions, expression.right)).origin } else { -1 };
     var a = Diagnostics {};
     var b = Diagnostics {};
-    if first < 0 { append_type(a, left); } else { append_token(source, checker.type_members[first].token, a.text); }
-    if second < 0 { append_type(b, right); } else { append_token(source, checker.type_members[second].token, b.text); }
+    append_operator_operand(checker, source, first, left, lhs, a);
+    append_operator_operand(checker, source, second, right, rhs, b);
     seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
     if equality {
         report_disjoint_comparison(checker.diagnostics, path, checker.position, a.text, b.text);

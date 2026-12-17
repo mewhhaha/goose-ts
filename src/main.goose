@@ -21829,7 +21829,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             generator = method.generator;
             result = checker.values[target].annotation;
             declared_return = method.type_start < method.type_end;
-            if method_receiver.file >= 0 && declared_return && result == TYPE_UNKNOWN {
+            if !declared_return && method.body >= 0 && !async_function && !generator {
+                result = if report { checker.values[target].types }
+                         else { infer_value(checker, source, declarations, expressions, target) };
+                // Without strict null checks a purely nullish return widens to any.
+                if !checker.strict_null_checks { result &= ~TYPE_NULLISH; }
+            } else if method_receiver.file >= 0 && declared_return && result == TYPE_UNKNOWN {
                 result = class_annotation_primitive(checker, declared_type_slice(method_receiver, method.type_start, method.type_end));
             }
         } else {
@@ -63504,9 +63509,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             for token in introduced { remove(checker.imports, source[token.start..token.end]); }
             continue;
         }
-        if checker.values[index].circular ||
-           (checker.no_implicit_any && parsed.cyclic_module && checker.values[index].types == TYPE_UNKNOWN &&
-            circular_imported_initializer(program, file_id, index)) {
+        if checker.no_implicit_any && (checker.values[index].circular ||
+           (parsed.cyclic_module && checker.values[index].types == TYPE_UNKNOWN &&
+            circular_imported_initializer(program, file_id, index))) {
             let name = declaration.name;
             seek_diagnostic(checker, source, name.start);
             report_circular_value(checker.diagnostics, input_path, checker.position,
