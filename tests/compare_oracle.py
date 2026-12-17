@@ -430,6 +430,53 @@ CASES = {
         "class ImplementsOne extends Base6 { m1() {} }\n"
         "const implementsOne = class extends Base6 { m1() {} };\n"
     ),
+    "callback_write_arithmetic": (
+        "var combine = (a: number, b: number) => a + b;\n"
+        "combine = (left, right) => left * right;\n"
+    ),
+    "callback_write_body": (
+        "let fn = (value: number) => value;\n"
+        "fn = x => { const wrong: string = x; return x; };\n"
+    ),
+    "callback_write_member": (
+        "function f() { let fn = (a: number) => a; fn = x => x.toUpperCase(); }\n"
+    ),
+    "callback_write_return": (
+        "let fn = (x: number) => x;\n"
+        "fn = value => false;\n"
+    ),
+    "callback_write_declared_return": (
+        "let len = (s: string): number => s.length;\n"
+        "len = value => value;\n"
+    ),
+    "callback_write_shadow": (
+        "let fn = (a: number) => a;\n"
+        "function f(fn: any) { fn = untyped => untyped; }\n"
+        "function g() { let fn = (a: string) => a; fn = s => s.toUpperCase(); }\n"
+    ),
+    "callback_write_explicit_any": (
+        "let fn: any = (a: number) => a; fn = x => x;\n"
+    ),
+    "callback_write_optional": (
+        "let fn = (a?: string) => a; fn = x => x.toUpperCase();\n"
+    ),
+    "callback_write_captured": (
+        "let fn = (a: number, b: string) => a;\n"
+        "function change() { fn = x => x + 1; }\n"
+    ),
+    "callback_write_call": (
+        "let fn = (a: number, b: number) => a; fn = (x, y) => x + y;\n"
+        "let wrong: string = fn(0, 0);\n"
+    ),
+    "callback_write_block_result": (
+        'let fn = (a: number) => a; fn = z => { return "str"; };\n'
+    ),
+    "callback_write_argument_count": (
+        "let fn = (a: string) => a; fn = (x, y) => x;\n"
+    ),
+    "callback_write_argument_type": (
+        "let fn = (a: string) => a; fn = (b: number) => b;\n"
+    ),
     "ctor_write_access": (
         "class Open { constructor(public x: number) {} }\n"
         "class DerivedOnly { protected constructor(public x: number) {} }\n"

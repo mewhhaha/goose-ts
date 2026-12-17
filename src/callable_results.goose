@@ -801,6 +801,100 @@ fn check_union_callback_result(checker: Checker&, source: const u8[:], path: con
     append_union_mismatch(message, actual, first, false, "", "    ");
 }
 
+// A write to a variable initialized with a function gets its contextual
+// parameters from the original signature, even after intervening writes.
+fn inferred_write_callback(checker: Checker&, source: const u8[:], owner: i64, target: i64,
+                           arrow: const Expression&) -> Span, i64 {
+    let empty = Span { start: -1, end: -1 };
+    let nodes = checker.expressions;
+    let index = prior_variable_initializer(checker, source, nodes, owner, target, nodes[target].token.start, false);
+    if index < 0 || nodes[index].kind != ExpressionKind.Arrow { return empty, -1; }
+    let initial .= nodes[index];
+    if initial.generic_start != initial.generic_end || initial.generator || arrow.generic_start != arrow.generic_end ||
+       arrow.generator || initial.hoisted_function { return empty, -1; }
+    let first = runtime_arrow_parameters(source, nodes, initial.right);
+    var next = first;
+    var count = 0;
+    while next >= 0 {
+        let param .= nodes[next];
+        if param.rest || param.left == param.alternate || param.default_value >= 0 { return empty, -1; }
+        count += 1;
+        next = param.right;
+    }
+    let supplied = arrow_call_signature(checker, source, checker.declarations, nodes, arrow);
+    if !supplied.known { return empty, -1; }
+    if supplied.minimum > count { return empty, index; }
+    let start = checker.imported_context_types.len;
+    next = first;
+    while next >= 0 {
+        let param .= nodes[next];
+        let annotation = Span { start: param.left, end: param.alternate };
+        var value = CallbackParameter {};
+        set_callback_annotation(checker, source, annotation, value, param.optional && checker.strict_null_checks);
+        if !param.optional { insert(checker.callback_type_arguments, checker.imported_context_types.len, annotation); }
+        checker.imported_context_types.push(value);
+        next = param.right;
+    }
+    return Span { start: start, end: checker.imported_context_types.len }, index;
+}
+
+fn check_inferred_write_result(checker: Checker&, source: const u8[:], path: const u8[:], index: i64,
+                               initial: i64, offset: i64, context: Span) {
+    let arrow .= checker.expressions[index];
+    let target .= checker.expressions[initial];
+    if arrow.async_function || target.async_function || arrow.type_start < arrow.type_end { return; }
+    var detail = Diagnostics {};
+    var param = arrow.right;
+    var formal = target.right;
+    var typed = false;
+    while param >= 0 && formal >= 0 {
+        let item .= checker.expressions[param];
+        let other .= checker.expressions[formal];
+        if item.left != item.alternate {
+            typed = true;
+            if item.left + 1 != item.alternate || other.left + 1 != other.alternate { return; }
+            if signature_atom_difference(checker, source, other.left, item.left, other.optional, item.optional,
+                                         true, detail, false, item.token, other.token) { break; }
+        }
+        param = item.right;
+        formal = other.right;
+    }
+    let expected = if target.type_start < target.type_end {
+        resolve_annotation(checker, source, checker.declarations, checker.type_members, target.type_start, target.type_end)
+    } else { checker.arrow_return_types[initial].types };
+    let actual = checker.arrow_return_types[index].types;
+    if expected == TYPE_UNKNOWN { return; }
+    if context.start >= 0 && detail.text.len == 0 {
+        if expected == TYPE_VOID || actual == TYPE_UNKNOWN || actual == TYPE_NEVER ||
+           assignable(actual, expected, checker.strict_null_checks) { return; }
+        if !typed && arrow.body < 0 {
+            seek_diagnostic(checker, source, expression_start(checker.expressions, arrow.left));
+            report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+            checker.failed = true;
+            return;
+        }
+        detail.text.append("  Type '");
+        append_type(detail, actual);
+        detail.text.append("' is not assignable to type '");
+        append_type(detail, expected);
+        detail.text.append("'.\n");
+    }
+    var wanted = Diagnostics {};
+    let output = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: expected };
+    if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, initial, output, wanted) { return; }
+    if context.start < 0 {
+        let from = arrow_call_signature(checker, source, checker.declarations, checker.expressions, arrow);
+        let to = arrow_call_signature(checker, source, checker.declarations, checker.expressions, target);
+        report_callback_count_difference(checker, source, path, index, offset, wanted.text, from.minimum, to.count, false);
+        return;
+    }
+    var supplied = Diagnostics {};
+    let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: actual, result_any: actual == TYPE_UNKNOWN };
+    if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, attribute, supplied, context) { return; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    checker.diagnostics.text.append(detail.text);
+}
+
 fn check_assigned_member_result(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
                                 arity: CallbackArityError, context: Span, indexed: bool = false) {
     let arrow .= checker.expressions[index];

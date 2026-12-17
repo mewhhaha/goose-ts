@@ -22863,9 +22863,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 let local = local_reference(checker, callee_index);
                 if local >= 0 && checker.locals[local].initializer >= 0 && checker.locals[local].binding_source < 0 &&
                    (checker.locals[local].function_binding || (checker.locals[local].mutable &&
-                    checker.locals[local].initialization_end <= callee.token.start && flow_at(checker, local, callee_index).value < 0)) {
+                    checker.locals[local].initialization_end <= callee.token.start)) {
                     let init = ungroup(expressions, checker.locals[local].initializer);
                     if expressions[init].kind == ExpressionKind.Arrow { target = init; }
+                } else if local < 0 && !call.construct {
+                    let init = prior_variable_initializer(checker, source, expressions, owner, callee_index, callee.token.start, false);
+                    if init >= 0 && expressions[init].kind == ExpressionKind.Arrow { target = init; }
                 }
             }
             if first == last && target == callee_index && callee.kind == ExpressionKind.Leaf {
@@ -36542,9 +36545,9 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
         known & TYPE_NULLISH
     } else if root.kind == ExpressionKind.Leaf && (known & TYPE_NULLISH) != 0 && checker.arrow_scopes.len > 0 {
         let parameter = arrow_parameter(checker, source, expressions, owner, source[root.token.start..root.token.end]);
-        if parameter >= 0 && (known & ~TYPE_NULLISH) == 0 && expressions[parameter].binding < 0 &&
+        if parameter >= 0 && expressions[parameter].binding < 0 &&
            expressions[parameter].left == expressions[parameter].alternate &&
-           contextual_primitive_parameter(checker, expressions, parameter) == known { known }
+           contextual_primitive_parameter(checker, expressions, parameter) == known { known & TYPE_NULLISH }
         else if parameter >= 0 && expressions[parameter].binding >= 0 && checker.declared_context_scopes > 0 &&
                 expressions[expressions[parameter].binding].kind == ExpressionKind.Array &&
                 declared_binding_type(checker, source, parameter, source[root.token.start..root.token.end]) == known {
@@ -37319,16 +37322,24 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         var types = ContextualTypeArguments { assignment_target: statement.child, assignment_value: statement.expression };
         var callback = Span { start: -1, end: -1 };
         var arity = CallbackArityError {};
+        var initial = -1;
         if property && code != 2540 && operator == '=' && rhs.kind == ExpressionKind.Arrow && context.start == context.end {
             let supplied = arrow_call_signature(checker, source, declarations, expressions, rhs);
             let required = if supplied.known { supplied.minimum } else { 0 };
             callback = assigned_member_callback(checker, source, owner, target_index, arity, required);
             callback = check_member_callback_arity(checker, callback, arity, required);
             types.declared_callback = callback.start >= 0;
+        } else if code == 0 && operator == '=' && target_expression.kind == ExpressionKind.Leaf &&
+                  rhs.kind == ExpressionKind.Arrow && context.start == context.end {
+            callback, initial = inferred_write_callback(checker, source, owner, target_index, rhs);
+            types.declared_callback = callback.start >= 0;
         }
         check_expression(checker, source, path, declarations, expressions, owner, statement.expression, true, context,
                          EMPTY_ARRAY_CALLBACK_CONTEXT, callback, Span { start: 0, end: 0 }, types);
-        if arity.minimum > arity.maximum || callback.start >= 0 {
+        if initial >= 0 {
+            check_inferred_write_result(checker, source, path, ungroup(expressions, statement.expression), initial,
+                                         expression_start(expressions, statement.child), callback);
+        } else if arity.minimum > arity.maximum || callback.start >= 0 {
             check_assigned_member_result(checker, source, path, ungroup(expressions, statement.expression),
                                           expression_start(expressions, statement.child), arity, callback);
         }
