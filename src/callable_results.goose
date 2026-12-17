@@ -63,9 +63,36 @@ fn append_bound_atom(checker: Checker&, source: const u8[:], index: i64, display
     return append_signature_atom(checker, source, Span { start: index, end: index + 1 }, display);
 }
 
+fn append_generic_record(checker: Checker&, source: const u8[:], signature: CallableAnnotation, parameter: i64,
+                         display: Diagnostics&, inferred: const i64[:] = []) -> bool {
+    let nodes = checker.type_members;
+    let param .= nodes[parameter];
+    if param.optional || param.rest || parameter + 1 >= param.end { return false; }
+    let object .= nodes[parameter + 1];
+    if object.kind != TypeSyntaxKind.Object || object.base_end != param.end || object.keyof { return false; }
+    display.text.push('{');
+    var at = parameter + 2;
+    while at < param.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.token.kind != TokenKind.Identifier ||
+           !signature_atom(checker, Span { start: at + 1, end: field.end }) { return false; }
+        let variable = signature_binding(checker, source, signature, at + 1, SignatureScope {});
+        if nodes[variable].kind != TypeSyntaxKind.TypeParameter { return false; }
+        display.text.append(if field.readonly_property { " readonly " } else { " " });
+        append_token(source, field.token, display.text);
+        display.text.append(": ");
+        let bound = if inferred.len > 0 { inferred[variable - signature.generics.start] } else { variable };
+        if !append_bound_atom(checker, source, bound, display) { return false; }
+        display.text.push(';');
+        at = field.end;
+    }
+    display.text.append(" }");
+    return true;
+}
+
 fn append_simple_signature(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
                            display: Diagnostics&, declaration: bool = false, allow_rest: bool = false,
-                           scope: SignatureScope = SignatureScope {}) -> i64, i64 {
+                           scope: SignatureScope = SignatureScope {}, records: bool = false) -> i64, i64 {
     let nodes = checker.type_members;
     var required = 0;
     var count = 0;
@@ -82,6 +109,12 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         append_token(source, param.token, display.text);
         if param.optional { display.text.push('?'); } else if !param.rest { required = count + 1; }
         display.text.append(": ");
+        if records {
+            if !append_generic_record(checker, source, signature, index, display) { return -1, -1; }
+            count += 1;
+            index = param.end;
+            continue;
+        }
         let end = if param.rest { param.end - 1 } else { param.end };
         let atom = Span { start: index + 1, end: end };
         if !signature_atom(checker, atom) { return -1, -1; }
@@ -97,6 +130,11 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         index = param.end;
     }
     display.text.append(if declaration { "): " } else { ") => " });
+    if records {
+        let result = TypeView { syntax: signature.returns, owner: -1 };
+        if !append_assignment_reference(checker, source, result, display) { return -1, -1; }
+        return required, count;
+    }
     if signature.returns.start + 1 == signature.returns.end && nodes[signature.returns.start].kind == TypeSyntaxKind.ImplicitAny {
         display.text.append("any");
         return required, count;
@@ -1931,6 +1969,109 @@ fn standard_signature_input(checker: Checker&, source: const u8[:], owner: i64, 
     return name;
 }
 
+fn record_parameter_bound(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                          output: i64, input: i64, inferred: const i64[:]) -> i64 {
+    let nodes = checker.type_members;
+    if nodes[output].base_end == output + 1 { return input; }
+    let index = output + 1;
+    let constraint = signature_binding(checker, source, signature, index, SignatureScope {});
+    if nodes[constraint].kind == TypeSyntaxKind.TypeParameter {
+        return inferred[constraint - signature.generics.start];
+    }
+    let resolved = contextual_type_span(checker, source, index, index + 1);
+    if signature_atom(checker, resolved) {
+        let token = nodes[resolved.start].token;
+        if spells(source, token, "unknown") || spells(source, token, "any") { return input; }
+        let primitive = primitive_type(source, token);
+        if primitive != TYPE_UNKNOWN {
+            if !checker.strict_function_types && (primitive == TYPE_NEVER || (primitive & TYPE_NULLISH) != 0) { return -1; }
+            return resolved.start;
+        }
+        if spells(source, token, "object") || spells(source, token, "symbol") { return resolved.start; }
+        if unshadowed_standard_type(checker, source, token) {
+            if !checker.strict_null_checks && spells(source, token, "Object") { return input; }
+            return resolved.start;
+        }
+    }
+    let token = nodes[index].token;
+    let target = type_view_target(checker, source, annotation_scope(checker, token), source[token.start..token.end]);
+    if target < 0 { return -1; }
+    let declaration .= checker.declarations[target];
+    if declaration.class_declaration {
+        if !checker.strict_null_checks && declaration.class_member_count == 0 { return -1; }
+    } else {
+        let shape = declaration_type_shape(nodes, declaration);
+        if !declaration.interface_type && (shape.start >= shape.end || nodes[shape.start].kind != TypeSyntaxKind.Object) {
+            return -1;
+        }
+        if !checker.strict_null_checks && shape.start == shape.end { return -1; }
+    }
+    return index;
+}
+
+// Infer a source type parameter once, in source property order. Later occurrences
+// must accept the same type even when they belong to another parameter.
+fn generic_record_conflict(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                           expected: CallableAnnotation, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    var inferred: i64[>..<] = [];
+    for _ in signature.generics.end - signature.generics.start { inferred.push(-1); }
+    var left = signature.parameters.start;
+    var right = expected.parameters.start;
+    while left < signature.parameters.end && right < expected.parameters.end {
+        let a .= nodes[left];
+        let b .= nodes[right];
+        var mismatch = -1;
+        var from = -1;
+        var to = -1;
+        var at = left + 2;
+        while at < a.end {
+            let field .= nodes[at];
+            let key = object_member_name(source, field.token);
+            let first, last = own_property_annotation(checker, source, key, right + 2, b.end);
+            if first >= last { return false; }
+            let input = signature_binding(checker, source, expected, first, SignatureScope {});
+            let output = signature_binding(checker, source, signature, at + 1, SignatureScope {});
+            if nodes[input].base_end != input + 1 { return false; }
+            let slot = output - signature.generics.start;
+            if inferred[slot] < 0 {
+                let bound = record_parameter_bound(checker, source, signature, output, input, inferred);
+                if bound < 0 { return false; }
+                inferred[slot] = bound;
+            }
+            if input != inferred[slot] && mismatch < 0 {
+                mismatch = at;
+                from = input;
+                to = inferred[slot];
+            }
+            at = field.end;
+        }
+        if mismatch >= 0 {
+            append_parameter_conflict(source, a.token, b.token, detail);
+            detail.text.append("    Type '");
+            if !append_generic_record(checker, source, expected, right, detail) { return false; }
+            detail.text.append("' is not assignable to type '");
+            if !append_generic_record(checker, source, signature, left, detail, inferred) { return false; }
+            detail.text.append("'.\n      Types of property '");
+            append_token(source, nodes[mismatch].token, detail.text);
+            detail.text.append("' are incompatible.\n");
+            if nodes[to].kind == TypeSyntaxKind.TypeParameter {
+                variable_mismatch(source, nodes[from].token, nodes[to].token, false, false, "        ", detail);
+            } else {
+                detail.text.append("        Type '");
+                append_token(source, nodes[from].token, detail.text);
+                detail.text.append("' is not assignable to type '");
+                append_token(source, nodes[to].token, detail.text);
+                detail.text.append("'.\n");
+            }
+            return true;
+        }
+        left = a.end;
+        right = b.end;
+    }
+    return false;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -1983,7 +2124,11 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     var wanted = Diagnostics {};
     if construct { wanted.text.append(if abstract_target { "abstract new " } else { "new " }); }
-    let _, count = append_simple_signature(checker, source, expected, wanted, false, true);
+    let records = signature.generic_count > 0 && expected.generic_count > 0 &&
+                  construct == constructor && abstract_source == abstract_target &&
+                  expected.parameters.start + 1 < expected.parameters.end &&
+                  checker.type_members[expected.parameters.start + 1].kind == TypeSyntaxKind.Object;
+    let _, count = append_simple_signature(checker, source, expected, wanted, false, true, SignatureScope {}, records);
     if count < 0 { return false; }
     var supplied = Diagnostics {};
     var detail = Diagnostics {};
@@ -2012,7 +2157,7 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         if function_value >= 0 {
             if !append_function_value(checker, source, owner, function_value, supplied) { return false; }
         } else {
-            if type_parameter_index(source, checker.type_members, expected.generics, expected.returns) >= 0 {
+            if !records && type_parameter_index(source, checker.type_members, expected.generics, expected.returns) >= 0 {
                 while !signature_atom(checker, signature.returns) {
                     let result = inference_projection(checker, source, checker.type_members, signature.returns.start, signature.returns.end);
                     if result.kind != InferenceShapeKind.Array { return false; }
@@ -2020,7 +2165,7 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
                     depth += 1;
                 }
             }
-            minimum, total = append_simple_signature(checker, source, signature, supplied, false, true);
+            minimum, total = append_simple_signature(checker, source, signature, supplied, false, true, SignatureScope {}, records);
             if minimum < 0 { return false; }
             for _ in depth { supplied.text.append("[]"); }
         }
@@ -2037,6 +2182,8 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
             detail.text.append("'.\n");
         } else if abstract_source && !abstract_target {
             detail.text.append("  Cannot assign an abstract constructor type to a non-abstract constructor type.\n");
+        } else if records {
+            if minimum > count || !generic_record_conflict(checker, source, signature, expected, detail) { return false; }
         } else if !signature_parameter_difference(checker, source, signature, expected, minimum, total, count, detail) {
             if depth > 0 {
                 if !signature_array_difference(checker, source, signature, expected, depth, detail) { return false; }

@@ -873,6 +873,37 @@ CASES = {
         'declare const wrap: new <S>(s: S) => S[];\n'
         'const other: new <T>(x: number) => T = wrap;\n'
     ),
+    "signature_record_repeated": (
+        'declare let tied: <T>(value: { a: T; b: T }) => T[];\n'
+        'declare let separate: <U, V>(pair: { a: U; b: V }) => U[];\n'
+        'separate = tied; tied = separate;\n'
+        'const valid: <U, V extends U>(pair: { a: U; b: V }) => U[] = tied;\n'
+    ),
+    "signature_record_constructor": (
+        'declare const same: new <T>(x: { a: T }, y: { a: T; b: T }) => string;\n'
+        'const bad: new <T, U>(x: { a: T }, y: { a: U; b: U }) => string = same;\n'
+        'const good: new <A>(x: { a: A }, y: { a: A; b: A }) => string = same;\n'
+    ),
+    "signature_record_constraint": (
+        'class Base { value!: string; }\n'
+        'declare const bounded: <T extends Base>(item: { a: T; b: T }) => T[];\n'
+        'const bad: <T>(item: { a: T; b: T }) => T[] = bounded;\n'
+        'const good: <U extends Base>(item: { a: U; b: U }) => U[] = bounded;\n'
+    ),
+    "signature_record_order": (
+        'declare const same: <T>(pair: { a: T; b: T }) => void;\n'
+        'const reordered: <A, B>(p: { b: B; a: A }) => void = same;\n'
+        'const independent: <A, B>(p: { a: B; b: A }) => void = same;\n'
+    ),
+    "signature_record_bounds": (
+        'type Numeric = number; type Top = unknown;\n'
+        'declare const bounded: <T extends Numeric>(x: { a: T }) => void;\n'
+        'declare const broad: <T extends Top>(x: { a: T }) => void;\n'
+        'declare const dependent: <S, T extends S>(x: { a: S; b: T }) => void;\n'
+        'const bad: <U>(x: { a: U }) => void = bounded;\n'
+        'const valid: <U>(x: { a: U }) => void = broad;\n'
+        'const linked: <U>(x: { a: U; b: U }) => void = dependent;\n'
+    ),
     "signature_object_call": (
         'interface Apply { (value: number): string; }\n'
         'declare const obj: Object; declare let apply: Apply; apply = obj;\n'
