@@ -59228,6 +59228,39 @@ fn append_qualified_namespace_name(program: Program&, resolver: PackageResolver&
     } else { output.append(fallback); }
 }
 
+// Primitive alias names are reserved only when the import provides a type.
+fn check_reserved_qualified_import_name(checker: Checker&, source: const u8[:], path: const u8[:],
+                                        declaration: Declaration, root: Token) {
+    var reserved: const u8[:] = "";
+    for keyword in ["any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "undefined", "unknown"] {
+        if spells(source, declaration.name, keyword) { reserved = keyword; break; }
+    }
+    if reserved.len == 0 { return; }
+    let first = declaration.type_start + 1;
+    let end = declaration.type_end;
+    let name = source[root.start..root.end];
+    let space = lexical_namespace_member(checker, source, name, false, true);
+    var has_type = false;
+    if first < end {
+        if space >= 0 {
+            has_type = local_qualified_member(checker, source, checker.type_members, root, first, end, true) >= 0;
+        } else {
+            let member, imported = imported_qualified_member(checker, source, checker.type_members, root, first, end);
+            has_type = imported && member.has_type;
+        }
+    } else if space >= 0 {
+        // Only a type in the matched namespace's own scope can merge with it.
+        // An identically named interface in an outer scope does not count.
+        let parent = checker.declarations[space].namespace_owner;
+        has_type = if parent >= 0 { scoped_namespace_member(checker, source, parent, name, true) >= 0 }
+                   else { contains(checker.aliases, name) };
+    }
+    if !has_type { return; }
+    seek_diagnostic(checker, source, declaration.name.start);
+    report_name_error(checker.diagnostics, path, checker.position, reserved, 2438);
+    checker.failed = true;
+}
+
 fn check_qualified_import(program: Program&, checker: Checker&, resolver: PackageResolver&,
                           source: const u8[:], path: const u8[:], declaration: Declaration) {
     let root = checker.type_members[declaration.type_start].token;
@@ -59238,6 +59271,9 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
         append_diagnostic_position(checker.diagnostics, path, checker.position);
         checker.diagnostics.text.append("TS1392: An import alias cannot use 'import type'\n");
         checker.failed = true;
+    }
+    if declaration.type_start < declaration.type_end {
+        check_reserved_qualified_import_name(checker, source, path, declaration, root);
     }
     let imported = get(checker.imports, name);
     if imported != null && imported.type_only {

@@ -5997,6 +5997,33 @@ export const deliberate = Effect.gen(function* () {
                 '}\n',
         },
     ),
+    "reserved_qualified_import_names": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2015","noEmit":true},"files":["input.ts"]}',
+            "dep.ts": 'export interface T {} export namespace N { export interface U {} } export const V = 1;\n',
+            "input.ts":
+                'import * as S from "./dep";\n'
+                'import type * as Only from "./dep";\n'
+                'declare namespace Types { interface T {} class C {} enum E { A } namespace N {} var V: number; }\n'
+                'declare namespace Merged { interface T {} namespace T {} import string = T; }\n'
+                'declare namespace Escaped { import \\u0073tring = Types.T; }\n'
+                'declare namespace Value { import string = Types.V; import number = Types.N; }\n'
+                'interface OuterType {}\n'
+                'declare namespace Shadow { namespace OuterType {} import string = OuterType; }\n'
+                'declare namespace ShadowImport { namespace S { var T: number; } import string = S.T; }\n'
+                'declare namespace Bare { interface T {} import string = T; }\n'
+                'import number = Types.C;\n'
+                'import string = Types.E;\n'
+                'import bigint = S.N.U;\n'
+                'import unknown = Only.T;\n'
+                'import any = S.V;\n'
+                'import boolean = S.N;\n'
+                'import type object = Types.T;\n',
+        },
+    ),
     "dynamic_import_trailing_comma_commonjs": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
