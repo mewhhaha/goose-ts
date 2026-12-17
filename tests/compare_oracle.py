@@ -5492,6 +5492,56 @@ export const deliberate = Effect.gen(function* () {
                 '}\n',
         },
     ),
+    "static_block_await_bindings": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2022"},"files":["main.ts"]}',
+            "main.ts": """\
+declare const source: any;
+let await: any;
+class Scope {
+    static { let await = 1; }
+    static { const { await } = source; }
+    static { let { await: alias } = source; }
+    static { function await() {} }
+    static { async function await() {} }
+    static { class await {} }
+    static { (function await() {}); (class await {}); }
+    static { try {} catch (await) {} }
+    static { for (const await of source) {} }
+    static {
+        function nested(await) { return await; }
+        class Inner { await = 1; x = await; read() { return await; } }
+        (() => await)();
+        ({await: 1, method() { return await; }});
+    }
+}
+""",
+        },
+    ),
+    "static_block_await_expressions": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2022"},"files":["main.ts"]}',
+            "main.ts": """\
+class Scope {
+    static { await; }
+    static { ({ [await]: 1 }); }
+    static { class Inner { [await] = 2; } }
+    static { ({ await }); }
+    static { await: while (true) { break await; } }
+    static { const f = (await) => 1; const g = await => 2; }
+    static { const h = (await: string) => 1; }
+    static { enum await {} }
+    static { interface await {} }
+    static { type await = string; }
+    static { call(await, 1); }
+}
+""",
+        },
+    ),
     "catch_binding_without_strict_null_checks": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

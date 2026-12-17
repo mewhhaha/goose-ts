@@ -30528,8 +30528,10 @@ fn check_local_await_binding(checker: Checker&, source: const u8[:], path: const
     let declaration .= checker.declarations[owner];
     let async = if arrow { checker.arrow_scopes[checker.arrow_scopes.len - 1].async_function }
                 else { declaration.async_function };
-    if async || (!arrow && checker.is_module && declaration.executable_statement && declaration.namespace_owner < 0) {
-        grammar_error_at(checker, source, path, name.start, if async { 1359 } else { 1262 });
+    if async || checker.static_block_depth == checker.arrow_scopes.len {
+        grammar_error_at(checker, source, path, name.start, 1359);
+    } else if !arrow && checker.is_module && declaration.executable_statement && declaration.namespace_owner < 0 {
+        grammar_error_at(checker, source, path, name.start, 1262);
     }
 }
 

@@ -1999,7 +1999,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if generator { advance(parser, source); }
         if function_expression {
             if parser.current.kind == TokenKind.Identifier {
-                if async_function { check_async_binding(parser, source, parser.current); }
+                // Static block declarations are checked with their local binding.
+                let check_name = if previous_static_block { minimum != PRECEDENCE_FUNCTION_DECLARATION } else { async_function };
+                if check_name {
+                    check_async_binding(parser, source, parser.current);
+                }
                 self_name = add_expression(parser, Expression {
                     kind: ExpressionKind.Leaf, token: advance(parser, source),
                 });
@@ -2015,6 +2019,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         var tail = -1;
         var order = ParameterListGrammar {};
         var grouped_parameter = false;
+        var missing_comma = false;
         var invalid_async_arrow = false;
         while bare_arrow || !spells(source, parser.current, ")") {
             if !bare_arrow && recover_empty_parameter(parser, source) { continue; }
@@ -2031,6 +2036,15 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             let parameter_start = if bare_arrow { first.start } else { parser.current.start };
             if rest { advance(parser, source); }
             let name = if bare_arrow { first } else { non_constructor_parameter(parser, source, advance(parser, source)) };
+            // In a static block a leading await is parsed as an expression
+            // before the arrow can introduce a new function boundary.
+            let leading_await = previous_static_block && !function_expression && !async_function &&
+                                head < 0 && !rest && spells(source, name, "await");
+            if leading_await {
+                recover_syntax(parser, "TS1109: Expression expected.");
+                grouped_parameter = parenthesized_arrow;
+                missing_comma = spells(source, parser.current, ":") || spells(source, parser.current, "=");
+            }
             if rest && spells(source, name, ")") { return missing_identifier(parser, name, parameter_start + 3); }
             var binding = -1;
             if spells(source, name, "[") {
@@ -2044,6 +2058,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             let optional = !bare_arrow && spells(source, parser.current, "?");
             let question = if optional { parser.current.start } else { -1 };
             if optional { advance(parser, source); }
+            if optional && leading_await { recover_syntax(parser, "TS1109: Expression expected."); }
             let start = parser.type_members.len;
             if !bare_arrow && spells(source, parser.current, ":") {
                 advance(parser, source);
@@ -2102,6 +2117,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         }
         if parenthesized_arrow || function_expression {
             if !spells(source, parser.current, ")") { return -1; }
+            if missing_comma { recover_syntax(parser, "TS1005: ',' expected."); }
             advance(parser, source);
             if head >= 0 && (head != tail || parser.expressions[head].binding >= 0) {
                 check_expression_parameter_names(parser, source, head);
@@ -2206,6 +2222,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if parser.current.kind == TokenKind.Identifier && !spells(source, parser.current, "extends") &&
            !spells(source, parser.current, "implements") {
             name = advance(parser, source);
+            if parser.class_static_block { check_async_binding(parser, source, name); }
         }
         var declaration = Declaration {
             keyword: first, name: name, type_start: 0, type_end: 0, alias: false,
@@ -2405,6 +2422,9 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                     }
                     value = parse_expression(parser, source, 1);
                 } else if name.kind == TokenKind.Identifier && !reserved_binding_name(source, name) {
+                    if parser.class_static_block && spells(source, name, "await") {
+                        recover_syntax(parser, "TS1005: ':' expected.");
+                    }
                     value = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: name });
                     value = parse_binding_default(parser, source, value, false);
                 } else if spells(source, parser.current, ",") || spells(source, parser.current, "}") ||
@@ -2499,6 +2519,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         left = add_expression(parser, Expression {
             kind: ExpressionKind.Update, token: first, left: operand, prefix_update: true,
         });
+    } else if parser.class_static_block && spells(source, first, "await") &&
+              (parser.current.kind == TokenKind.End || spells(source, parser.current, ";") ||
+               spells(source, parser.current, ",") || spells(source, parser.current, ")") ||
+               spells(source, parser.current, "]") || spells(source, parser.current, "}")) {
+        recover_syntax(parser, "TS1109: Expression expected.");
+        return add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
     } else if unary_operator(source, first) || (spells(source, first, "await") &&
               (parser.await_allowed || unambiguous_await_operand(source, parser.current, allow_in) ||
                (((parser.top_level_await && !parser.namespace_body) || parser.class_static_block) &&
@@ -2813,6 +2839,10 @@ fn keyword_type(source: const u8[:], token: Token) -> bool {
 }
 
 fn check_type_declaration_name(parser: Parser&, source: const u8[:], name: Token, code: i64) {
+    if parser.class_static_block && (code == 2457 || code == 2427) && spells(source, name, "await") {
+        parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: code });
+        return;
+    }
     if !keyword_type(source, name) { return; }
     // These reserved words also start expressions. A following brace starts
     // a new statement in recovery, except when it is the operand of void.
@@ -4864,6 +4894,9 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     if token.kind == TokenKind.Identifier && scan_spells(source, token.end, ":") {
         parser.has_flow = true;
         advance(parser, source);
+        if parser.class_static_block && spells(source, token, "await") {
+            recover_syntax(parser, "TS1109: Expression expected.");
+        }
         advance(parser, source);
         let namespace_declaration = block_namespace(source, parser.current);
         let child = parse_statement(parser, source);
@@ -4891,6 +4924,9 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                 return parse_statement(parser, source);
             }
             if !spells(source, parser.current, "=") { return -1; }
+            if parser.class_static_block && spells(source, name, "await") {
+                recover_syntax(parser, "TS1109: Expression expected.");
+            }
             advance(parser, source);
             let start = parser.type_members.len;
             if !parse_type_members(parser, source, true, TypeContext.Alias) || !finish_statement(parser, source) { return -1; }
@@ -4925,6 +4961,9 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         let constant = spells(source, token, "const");
         let keyword = if constant { advance(parser, source); advance(parser, source) }
                       else { advance(parser, source) };
+        if parser.class_static_block && spells(source, parser.current, "await") {
+            recover_syntax(parser, "TS1003: Identifier expected.");
+        }
         let name = advance(parser, source);
         var declaration = Declaration {
             keyword: keyword, name: name, type_start: 0, type_end: 0, alias: false,
@@ -5225,9 +5264,12 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     }
     if spells(source, token, "break") || spells(source, token, "continue") {
         advance(parser, source);
+        let invalid_label = parser.class_static_block && !parser.current.line_break && spells(source, parser.current, "await");
+        if invalid_label { recover_syntax(parser, "TS1003: Identifier expected."); }
         let label = if !parser.current.line_break && parser.current.kind == TokenKind.Identifier {
             advance(parser, source).start
         } else { -1 };
+        if invalid_label { recover_syntax(parser, "TS1109: Expression expected."); }
         if !finish_statement(parser, source) { return -1; }
         let kind = if spells(source, token, "break") { StatementKind.Break } else { StatementKind.Continue };
         return add_statement(parser, Statement { kind: kind, token: token, jump_label: label });
@@ -6943,10 +6985,13 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                     let outer_top_level = parser.top_level_await;
                     let outer_await = parser.await_allowed;
                     let outer_yield = parser.yield_allowed;
+                    let outer_static = parser.class_static_block;
                     parser.top_level_await = false;
                     parser.await_allowed = false;
                     parser.yield_allowed = false;
+                    parser.class_static_block = false;
                     member.initializer = parse_expression(parser, source, 1);
+                    parser.class_static_block = outer_static;
                     parser.yield_allowed = outer_yield;
                     parser.top_level_await = outer_top_level;
                     parser.await_allowed = outer_await;
