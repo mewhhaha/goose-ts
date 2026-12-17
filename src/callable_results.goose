@@ -912,10 +912,10 @@ fn callback_literal_union(checker: Checker&, source: const u8[:], body: i64, act
     return types == actual && count > 1;
 }
 
-// Concise callbacks report a bad result on the expression. For a block body
-// or incompatible parameters, compare the two signatures at the assignment.
+// A concise callback with inferred parameters reports a bad result on the
+// expression. Explicitly typed callbacks compare signatures at the assignment.
 fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          index: i64, expected: CallableAnnotation, context: const ContextualTypeArguments&,
+                          index: i64, target: Span, expected: CallableAnnotation, context: const ContextualTypeArguments&,
                           arity: bool, inferred: u8) {
     if expected.generic_count != 0 || !signature_atom(checker, expected.returns) { return; }
     let nodes = checker.type_members;
@@ -934,9 +934,11 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
     var at = expected.parameters.start;
     var conflict = Diagnostics {};
     var variable_parameters = false;
+    var typed_parameters = arrow.right >= 0;
     var count = 0;
     while next >= 0 {
         let item .= expressions[next];
+        if item.left == item.alternate { typed_parameters = false; }
         if item.binding >= 0 || item.default_value >= 0 || (arity && (item.optional || item.rest)) ||
            spells(source, item.token, "this") { return; }
         if item.rest && (item.alternate != item.left + 2 || nodes[item.left + 1].kind != TypeSyntaxKind.ArraySuffix) { return; }
@@ -1010,7 +1012,8 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
                        else { value.right };
         }
     }
-    if !logical && !arity && !variable_parameters && conflict.text.len == 0 && arrow.body < 0 && arrow.type_start == arrow.type_end {
+    if !logical && !arity && !variable_parameters && !typed_parameters && conflict.text.len == 0 &&
+       arrow.body < 0 && arrow.type_start == arrow.type_end {
         report_assignment_difference(checker, source, path, expression_start(expressions, arrow.left),
                                      returned.text, primitive_name(result), false);
         if !arrow.async_function { append_union_mismatch(checker.diagnostics, actual, result); }
@@ -1020,6 +1023,10 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
     var wanted = Diagnostics {};
     let _, maximum = append_simple_signature(checker, source, expected, wanted, false, true);
     if maximum < 0 { return; }
+    if signature_atom(checker, target) {
+        wanted.text.clear();
+        append_token(source, nodes[target.start].token, wanted.text);
+    }
     var supplied = Diagnostics {};
     supplied.text.push('(');
     next = arrow.right;

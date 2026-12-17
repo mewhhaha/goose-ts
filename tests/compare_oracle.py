@@ -881,6 +881,33 @@ CASES = {
         'use((...values: number[]) => 1); use((x: number, y: string) => 1);\n'
         'const f: (x?: number) => number = (v: number) => 1;\n'
     ),
+    "object_arrow_named": (
+        'interface Handler { (x: number): void }\n'
+        'declare let h: Handler; h = (s: string) => 1; h = (n: number) => 1;\n'
+        'h = function (x: string) { return ""; };\n'
+    ),
+    "object_arrow_inline": (
+        'declare let h: { (x: number): void };\n'
+        'h = (s: string) => 1; h = function (n: number) { return ""; };\n'
+        'h = function (x: string) { return ""; };\n'
+    ),
+    "object_arrow_argument": (
+        'interface Handler { (x: number): void }\n'
+        'declare function use(h: Handler): void;\n'
+        'use((s: string) => 1); use((n: number) => 1);\n'
+    ),
+    "object_arrow_alias": (
+        'type Handler = (x: number) => void;\n'
+        'const f: Handler = (v: string) => 1;\n'
+        'type Visitor = { (x: number): void };\n'
+        'const g: Visitor = (v: string) => 1;\n'
+    ),
+    "object_arrow_result": (
+        'interface Handler { (x: number): string }\n'
+        'const f: Handler = (v: number) => 1;\n'
+        'const g: Handler = v => 1;\n'
+        'const h: (x: number) => string = (v: number) => 1;\n'
+    ),
     "signature_array_inference": (
         'declare let id: { <T>(x: T): T }; declare let empty: { <S>(): S[] };\n'
         'id = empty;\n'

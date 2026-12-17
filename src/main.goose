@@ -32110,7 +32110,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         let signature = contextual_signature_start(checker, source, context.start, context.end);
         let callback = if signature >= 0 && !expression.generator && !contextual_types.overload_context &&
                           expression.generic_start == expression.generic_end && !array_context.compare_elements {
-            callable_annotation(checker, source, context.start, context.end)
+            let callable, constructor, _ = assignment_signature(checker, source, context);
+            if constructor { CallableAnnotation {} } else { callable }
         } else { CallableAnnotation {} };
         let arity = callback_arity_mismatch(checker, source, expression, callback);
         let contextual_start = if signature >= 0 && !arity && !contextual_types.declared_callback {
@@ -32378,7 +32379,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                        context.start < context.end;
         if !asserted && callback.returns.start < callback.returns.end && array_context.mapped_element == TYPE_UNKNOWN &&
            array_context.typed_from_result == TYPE_UNKNOWN {
-            check_contextual_arrow(checker, source, path, owner, index, callback,
+            check_contextual_arrow(checker, source, path, owner, index, context, callback,
                                    contextual_types, arity, return_types);
         }
         if (array_context.static_callback == StaticCallback.ObjectGroup || array_context.group_key != TYPE_UNKNOWN) &&
