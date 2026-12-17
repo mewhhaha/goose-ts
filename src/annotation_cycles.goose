@@ -1,3 +1,122 @@
+fn collect_restricted_members(checker: Checker&, source: const u8[:], members: const Declaration[:],
+                              instances_only: bool, names: Token[>..<]&) {
+    for &member in members {
+        if member.static_block || member.computed_key >= 0 || (instances_only && member.static_member) { continue; }
+        if is_constructor(source, member) {
+            for i in member.parameter_start..member.parameter_end {
+                let parameter .= checker.parameters[i];
+                if parameter.property_start < 0 { continue; }
+                let access, _ = member_modifiers(source, parameter.property_start, parameter.name.start);
+                if access != 0 { names.push(parameter.name); }
+            }
+            continue;
+        }
+        let access, _ = member_modifiers(source, member.statement_start, member.name.start);
+        if access != 0 || source[member.name.start] == '#' { names.push(member.name); }
+    }
+}
+
+// A mixin inherits the instance members of its constructor constraint, not
+// private members contributed only by a particular argument at a call site.
+fn constrained_instance_origin(checker: Checker&, source: const u8[:], owner: i64, parameter: i64) -> i64 {
+    let nodes = checker.type_members;
+    let function .= checker.declarations[owner];
+    let input .= checker.parameters[parameter];
+    if input.type_start + 1 != input.type_end { return -1; }
+    let name = object_member_name(source, nodes[input.type_start].token);
+    let generic = find_type_parameter(nodes, source, name, function.generic_start, function.generic_end);
+    if generic < 0 { return -1; }
+    let bound = parameter_constraint(checker, generic);
+    if bound.start >= bound.end { return -1; }
+    let head .= nodes[bound.start];
+    if head.end != bound.end || head.base_end != bound.end { return -1; }
+    var instance = Span { start: 0, end: 0 };
+    if head.kind == TypeSyntaxKind.Generic && head.arguments == 1 {
+        let target = type_view_target(checker, source, owner, object_member_name(source, head.token));
+        if target < 0 { return -1; }
+        let alias .= checker.declarations[target];
+        if !alias.alias || alias.generic_count != 1 || alias.type_start >= alias.type_end { return -1; }
+        let signature = construct_signature_at(checker, source, alias.type_start);
+        let params = Span { start: alias.generic_start, end: alias.generic_end };
+        if signature.marker < 0 || signature.returned.end != alias.type_end ||
+           type_parameter_index(source, nodes, params, signature.returned) != 0 { return -1; }
+        instance = Span { start: bound.start + 1, end: bound.end };
+    } else {
+        let signature = construct_signature_at(checker, source, bound.start);
+        if signature.marker < 0 || signature.returned.end != bound.end { return -1; }
+        instance = signature.returned;
+    }
+    let origin, _ = class_annotation_origin(checker, source, instance.start, instance.end);
+    return origin;
+}
+
+fn check_exposed_class(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, parent: i64) {
+    let binding .= checker.declarations[index];
+    if binding.namespace_owner >= 0 || binding.binding_leaf || binding.ambient || binding.anonymous { return; }
+    let expressions = checker.expressions;
+    var owner = index;
+    if binding.class_member {
+        if parent < 0 || (checker.is_module && !checker.declarations[parent].exported) ||
+           binding.computed_key >= 0 || source[binding.name.start] == '#' { return; }
+        let access, _ = member_modifiers(source, binding.statement_start, binding.name.start);
+        if access == 1 { return; }
+    } else if checker.is_module && !binding.exported { return; }
+    if binding.class_declaration {
+        if binding.initializer < 0 { return; }
+        let base .= expressions[ungroup(expressions, binding.initializer)];
+        if base.kind != ExpressionKind.Call || base.construct { return; }
+        owner = result_function_target(checker, source, expressions, index, base.left);
+        if owner < 0 { return; }
+    } else if !binding.class_member && !binding.function_declaration && !module_variable_declaration(source, binding) {
+        return;
+    }
+    let declaration .= checker.declarations[owner];
+    if declaration.type_start < declaration.type_end { return; }
+    var result = declaration.initializer;
+    if declaration.function_declaration {
+        if declaration.body < 0 { return; }
+        result = sole_block_return(checker, declaration.body);
+    }
+    if result < 0 { return; }
+    let value .= expressions[ungroup(expressions, result)];
+    if value.kind == ExpressionKind.Arrow && value.type_start == value.type_end {
+        result = sole_return_expression(checker, value);
+        if result < 0 { return; }
+    }
+    let expression .= expressions[ungroup(expressions, result)];
+    if expression.kind != ExpressionKind.Class { return; }
+    let class .= checker.local_classes[expression.alternate];
+    var names: Token[>..<] = [];
+    collect_restricted_members(checker, source, local_class_members(checker, expression.alternate), false, names);
+    if class.initializer >= 0 {
+        let base .= expressions[ungroup(expressions, class.initializer)];
+        if base.kind == ExpressionKind.Leaf && base.token.kind == TokenKind.Identifier {
+            let parameter = find_parameter(checker, source, declaration, object_member_name(source, base.token));
+            var origin = if parameter >= 0 { constrained_instance_origin(checker, source, owner, parameter) }
+                         else { class_value_origin(checker, source, expressions, owner, class.initializer) };
+            for _ in 24 {
+                let local = origin - checker.declaration_base;
+                if local < 0 || local >= checker.declarations.len || !checker.declarations[local].class_declaration { break; }
+                let end = local + 1 + checker.declarations[local].class_member_count;
+                collect_restricted_members(checker, source, checker.declarations[local + 1..end], parameter >= 0, names);
+                origin = direct_class_base(checker, origin, false);
+            }
+        }
+    }
+    if names.len == 0 { return; }
+    sort(names) { a, b => compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
+    seek_diagnostic(checker, source, binding.name.start);
+    for name, i in names {
+        let text = object_member_name(source, name);
+        if i > 0 && text == object_member_name(source, names[i - 1]) { continue; }
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS4094: Property '");
+        checker.diagnostics.text.append(text);
+        checker.diagnostics.text.append("' of exported anonymous class type may not be private or protected.\n");
+        checker.failed = true;
+    }
+}
+
 fn class_instance_reference(checker: Checker&, source: const u8[:], name: const u8[:], start: i64, end: i64) -> bool {
     if start >= end { return false; }
     let head .= checker.type_members[start];

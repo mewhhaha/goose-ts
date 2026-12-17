@@ -47041,6 +47041,7 @@ root struct Program {
     no_unused_parameters: bool = false,
     force_modules: bool = false,
     skip_lib_check: bool = false,
+    check_declaration_types: bool = false,
     check_declaration_cycles: bool = false,
     check_js: bool = false,
     has_javascript_input: bool = false,
@@ -66500,6 +66501,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         checker.generic_start = declaration.generic_start;
         checker.generic_end = declaration.generic_end;
         check_type_names(checker, source, input_path, declaration.generic_start, declaration.generic_end);
+        if program.check_declaration_types { check_exposed_class(checker, source, input_path, index, current_class); }
         if declaration.class_declaration {
             check_commonjs_class_name(checker, source, input_path, declaration);
             current_class = index;
@@ -67999,8 +68001,8 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.force_modules = config.options.force_modules == 1;
     program.skip_lib_check = config.options.skip_lib_check == 1;
     // TS-Rust checks declaration serialization even in a noEmit project.
-    program.check_declaration_cycles = (config.options.declaration == 1 || config.options.composite == 1) &&
-                                       (!no_emit || !program.typescript);
+    program.check_declaration_types = config.options.declaration == 1 || config.options.composite == 1;
+    program.check_declaration_cycles = program.check_declaration_types && (!no_emit || !program.typescript);
     program.check_js = config.options.check_js == 1;
     resolver.allow_js = project_allows_js(config.options);
     resolver.resolve_json_module = config.options.resolve_json_module == 1 ||

@@ -5653,6 +5653,38 @@ STANDARD_LIBRARY_AVAILABILITY = (
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
     **{
+        f"declaration_private_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "strict": True, "target": "es2015", "declaration": True,
+                }, "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for case, source in {
+            "fields": "export const X = class { static #z = 0; #a = 0; #b() {} };\n",
+            "modifiers": "export var X = class { protected p = 1; private static a = 2; };\n",
+            "constructor": "const X = class { constructor(private v: number) {} };\n",
+            "duplicate": "const X = class { private x = 1; private static x = 2; };\n",
+            "field": "class A { static X = class { private x = 1; }; }\n",
+            "protected": "class A { protected static X = class extends A {}; }\n",
+            "local": "export {}; const X = class { private p = 1; };\n",
+            "explicit": "export const X: any = class { private p = 1; };\n",
+            "factory": "export function f() { return class { private p = 1; }; }\n",
+            "arrow": "export const f = () => class { protected p = 1; };\n",
+            "inherited": "class A { private p = 1; } export const X = class extends A {};\n",
+            "mixin": (
+                "class A { private p = 1; }\n"
+                "type Ctor<T> = new (...args: any[]) => T;\n"
+                "export function f<T extends Ctor<A>>(base: T) { return class extends base {}; }\n"
+                "export class B extends f(A) {}\n"
+            ),
+            "public": "class A { private p = 1; } export class B extends A {}\n",
+        }.items()
+    },
+    **{
         f"declaration_cycle_{case}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
