@@ -4515,6 +4515,27 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"binding_default_callback_{name}": "declare function id<T>(value: T): T;\n" + source + "\n"
+        for name, source in (
+            ("direct", "const { f = (x: number) => 0 } = { f: x => x + 1 };"),
+            ("identity", "const { f = (x: string) => x.length } = id({ f: x => x.charAt });"),
+            ("renamed", "const { f: local = (x: number) => 0 } = { f: x => x + 1 };"),
+            ("two", "const { f = (x: string, y: number) => 0 } = { f: (x, y) => x.length + y };"),
+            ("reference", "const { f = (x: number) => 0, g = f } = { f: x => x + 1, g: x => x + 2 };"),
+            ("invalid", "const { f = (x: number) => 0 } = id({ f: x => x.trim() });"),
+            ("cycle", "const { f = (x: number) => 0 } = { f: x => true };"),
+            ("const_cycle", "const { f = (x: number) => 0 } = { f: x => 1 as const };"),
+            ("shorter", "const { f = (x: number) => 0 } = { f: () => 1 };"),
+            ("empty", "const { f = (x: number) => 0 } = { f: x => {} };"),
+            ("returns", "const { f = (x: number): number => 0 } = { f: x => 1 };"),
+            ("excess", "const { f = (x: string) => 0 } = { other: 1, f: x => x.length };"),
+            ("missing", "const { f } = { f: x => x + 1 };"),
+            ("arity", "const { f = () => 0 } = { f: x => x + 1 };"),
+            ("any", "declare function consume(x: any): any; const { f = (x: number) => 0 } = consume({ f: x => x });"),
+            ("explicit", "const { f = (x: number) => 0 } = id<any>({ f: x => x });"),
+        )
+    },
+    **{
         f"array_type_count_{name}": source + "\n"
         for name, source in (
             ("literal", "class C { f() { [1, 2].map<any, any>(x => this); } }"),

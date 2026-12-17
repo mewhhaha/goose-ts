@@ -424,9 +424,19 @@ recursive fn append_binding_target(checker: Checker&, source: const u8[:], owner
         let value .= expressions[item.left];
         if value.kind == ExpressionKind.BindingDefault {
             display.text.append("?: ");
-            let initial .= expressions[ungroup(expressions, value.right)];
-            if initial.kind != ExpressionKind.Leaf || !append_assignment_literal(source, initial.token, display) { return false; }
-            if checker.strict_null_checks && !checker.exact_optional_property_types { display.text.append(" | undefined"); }
+            let index = ungroup(expressions, value.right);
+            let initial .= expressions[index];
+            let optional = checker.strict_null_checks && !checker.exact_optional_property_types;
+            if initial.kind == ExpressionKind.Arrow {
+                if index >= checker.arrow_return_types.len { return false; }
+                if optional { display.text.push('('); }
+                let attribute = JsxAttributeType { part: index, types: TYPE_UNKNOWN,
+                    result: checker.arrow_return_types[index].types,
+                    result_any: deferred_binding_return(checker, source, initial, true) };
+                if !append_jsx_inferred_arrow(checker, source, checker.declarations, expressions, index, attribute, display) { return false; }
+                if optional { display.text.push(')'); }
+            } else if initial.kind != ExpressionKind.Leaf || !append_assignment_literal(source, initial.token, display) { return false; }
+            if optional { display.text.append(" | undefined"); }
         } else if value.kind == ExpressionKind.Object {
             display.text.append(": ");
             if !append_binding_target(checker, source, owner, item.left, display, remaining - 1) { return false; }

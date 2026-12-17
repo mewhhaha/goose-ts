@@ -29781,6 +29781,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 }
             }
             if report && expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Arrow &&
+               named && declarations[owner].binding_pattern >= 0 && property_context.start == property_context.end &&
+               callback_context.start < 0 && contextual_types.declared_object < 0 {
+                callback_context = binding_default_callback(checker, source, path, owner, expression, member.token, name, value);
+            }
+            if report && expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Arrow &&
                member.alternate >= 0 && !named && property_context.start == property_context.end &&
                (object_annotation.start < object_annotation.end || contextual_types.declared_object >= 0) {
                 let key = ungroup(expressions, member.alternate);

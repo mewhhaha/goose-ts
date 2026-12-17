@@ -805,9 +805,95 @@ fn check_union_callback_result(checker: Checker&, source: const u8[:], path: con
 // parameters from the original signature, even after intervening writes.
 fn inferred_write_callback(checker: Checker&, source: const u8[:], owner: i64, target: i64,
                            arrow: const Expression&) -> Span, i64 {
-    let empty = Span { start: -1, end: -1 };
     let nodes = checker.expressions;
     let index = prior_variable_initializer(checker, source, nodes, owner, target, nodes[target].token.start, false);
+    return initializer_callback(checker, source, index, arrow);
+}
+
+fn deferred_binding_return(checker: Checker&, source: const u8[:], arrow: const Expression&, fallback: bool = false) -> bool {
+    if arrow.type_start < arrow.type_end || arrow.generator { return false; }
+    let result = sole_return_expression(checker, arrow);
+    if result < 0 { return fallback && arrow.body >= 0 && checker.statements[arrow.body].child < 0; }
+    var index = ungroup(checker.expressions, result);
+    if checker.expressions[index].kind == ExpressionKind.ConstAssertion {
+        index = ungroup(checker.expressions, checker.expressions[index].left);
+    }
+    let value .= checker.expressions[index];
+    if value.kind == ExpressionKind.Template && value.left < 0 && value.right < 0 { return true; }
+    if value.kind == ExpressionKind.Unary && (spells(source, value.token, "-") || spells(source, value.token, "+")) {
+        return checker.expressions[value.left].token.kind == TokenKind.Number;
+    }
+    return value.kind == ExpressionKind.Leaf &&
+           (literal_type(source, value.token) != TYPE_UNKNOWN || spells(source, value.token, "undefined"));
+}
+
+fn binding_default_callback(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, object: const Expression&,
+                            property: Token, name: const u8[:], arrow: const Expression&) -> Span {
+    let absent = Span { start: -1, end: -1 };
+    let nodes = checker.expressions;
+    let declaration .= checker.declarations[owner];
+    let pattern = declaration.binding_pattern;
+    if pattern < 0 || declaration.initializer < 0 || declaration.type_start != declaration.type_end ||
+       nodes[pattern].kind != ExpressionKind.Object { return absent; }
+    // Context can pass through a generic identity parameter, but cannot
+    // flow into unrelated argument objects or nested literals.
+    var input = ungroup(nodes, declaration.initializer);
+    let direct = nodes[input].kind == ExpressionKind.Object;
+    if nodes[input].kind == ExpressionKind.Call {
+        input = generic_result_input(checker, source, nodes, owner, nodes[input]);
+        if input < 0 { return absent; }
+        input = ungroup(nodes, input);
+    }
+    if nodes[input].kind == ExpressionKind.ConstAssertion { input = ungroup(nodes, nodes[input].left); }
+    if nodes[input].kind != ExpressionKind.Object || nodes[input].left != object.left { return absent; }
+    var next = nodes[pattern].left;
+    while next >= 0 {
+        let item .= nodes[next];
+        let key = binding_key_token(nodes, item);
+        if key.kind != TokenKind.End && object_member_name(source, key) == name &&
+           item.left >= 0 && nodes[item.left].kind == ExpressionKind.BindingDefault {
+            let initial = ungroup(nodes, nodes[item.left].right);
+            let context, _ = initializer_callback(checker, source, initial, arrow);
+            if context.start < 0 || !checker.no_implicit_any { return context; }
+            let fallback .= nodes[initial];
+            if !deferred_binding_return(checker, source, fallback, true) { return context; }
+            // Resolving the paired return types can re-enter the binding
+            // initializer, as can formatting its type for an excess property.
+            let cycle = deferred_binding_return(checker, source, arrow) &&
+                        arrow_call_signature(checker, source, checker.declarations, nodes, arrow).count == context.end - context.start;
+            var excess = false;
+            if direct && !cycle && !has_object_rest_binding(source, nodes, pattern) {
+                var field = object.left;
+                while field >= 0 {
+                    let entry .= nodes[field];
+                    if entry.alternate < 0 && !spells(source, entry.token, "...") &&
+                       !binding_contains_key(checker, source, owner, pattern, object_member_name(source, entry.token)) {
+                        excess = true;
+                        break;
+                    }
+                    field = entry.right;
+                }
+            }
+            if cycle || excess {
+                let binding = nodes[item.left].token;
+                seek_diagnostic(checker, source, binding.start);
+                report_circular_value(checker.diagnostics, path, checker.position, object_member_name(source, binding), true);
+                if cycle {
+                    seek_diagnostic(checker, source, property.start);
+                    report_circular_value(checker.diagnostics, path, checker.position, name, true);
+                }
+                checker.failed = true;
+            }
+            return context;
+        }
+        next = item.right;
+    }
+    return absent;
+}
+
+fn initializer_callback(checker: Checker&, source: const u8[:], index: i64, arrow: const Expression&) -> Span, i64 {
+    let empty = Span { start: -1, end: -1 };
+    let nodes = checker.expressions;
     if index < 0 || nodes[index].kind != ExpressionKind.Arrow { return empty, -1; }
     let initial .= nodes[index];
     if initial.generic_start != initial.generic_end || initial.generator || arrow.generic_start != arrow.generic_end ||
