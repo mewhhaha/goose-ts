@@ -38128,6 +38128,21 @@ fn check_block_signatures(checker: Checker&, source: const u8[:], path: const u8
     }
 }
 
+fn direct_recursive_return(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    let function .= checker.declarations[owner];
+    if !function.function_declaration || function.class_member || function.type_start < function.type_end ||
+       checker.values[owner].first_overload >= 0 { return false; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, input);
+    if function.async_function && expressions[index].kind == ExpressionKind.Unary &&
+       spells(source, expressions[index].token, "await") {
+        index = ungroup(expressions, expressions[index].left);
+    }
+    let call .= expressions[index];
+    return call.kind == ExpressionKind.Call && !call.construct && expressions[call.left].kind == ExpressionKind.Leaf &&
+           result_function_target(checker, source, expressions, owner, call.left) == owner;
+}
+
 recursive fn check_statement(checker: Checker&, source: const u8[:], path: const u8[:],
                              declarations: const Declaration[:], expressions: const Expression[:],
                              owner: i64, index: i64, report: bool) -> ReturnFlow {
@@ -38254,6 +38269,8 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         }
         var actual = TYPE_UNDEFINED;
         let has_expression = statement.expression >= 0;
+        let recursive_return = !report && has_expression && !arrow &&
+                               direct_recursive_return(checker, source, owner, statement.expression);
         if report {
             actual = checker.return_types[index];
             if has_expression && !arrow && checker.this_class >= 0 && is_constructor(source, declarations[owner]) {
@@ -38324,7 +38341,11 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                     check_widening_properties(checker, source, path, owner, statement.expression);
                 }
             }
-            if async_function {
+            // A direct self-call contributes no new type to the return union.
+            // The reporting pass still checks the entire call and its arguments.
+            if recursive_return {
+                actual = TYPE_NEVER;
+            } else if async_function {
                 actual = check_awaited_expression(checker, source, path, declarations, expressions,
                                                   owner, statement.expression, report, return_type);
             } else {
@@ -38334,7 +38355,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         }
         if !report { checker.return_types[index] = actual; }
         flow.types = actual;
-        flow.value_return = has_expression;
+        flow.value_return = has_expression && !recursive_return;
         flow.bare_return = !has_expression;
         flow.unknown_return = actual == TYPE_UNKNOWN;
         if checker.no_implicit_returns && has_expression && control.reachable_return {
@@ -38559,7 +38580,9 @@ fn inferred_arrow_return(flow: ReturnFlow) -> u8 {
 }
 
 fn inferred_return(flow: ReturnFlow) -> u8 {
-    if !flow.value_return { return TYPE_VOID; }
+    if !flow.value_return {
+        return if flow.types == TYPE_NEVER && !flow.falls_through && !flow.bare_return { TYPE_NEVER } else { TYPE_VOID };
+    }
     if flow.unknown_return { return TYPE_UNKNOWN; }
     if flow.falls_through || flow.bare_return { return flow.types | TYPE_UNDEFINED; }
     return flow.types;

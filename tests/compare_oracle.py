@@ -35,6 +35,17 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "direct_recursive_returns": (
+        "function count(n: number) { if (!n) return 0; return count(n - 1); }\n"
+        "function forever<T>(n: T) { return (forever(n)); }\n"
+        "async function retry() { return await retry(); }\n"
+        "function fall(n: number) { if (n) return fall(n - 1); }\n"
+        "function bad(n: number) { return bad('wrong'); }\n"
+        "function nested(n: number) { return n * nested(n - 1); }\n"
+        "function shadow(shadow: () => number) { return shadow(); }\n"
+        "const s: string = count(3), t: never = forever(1), v: string = fall(0);\n"
+        "const wrong: string = shadow(() => 1);\n"
+    ),
     "inferred_class_method_calls": (
         "class Values {\n"
         "  static flag() { return true; }\n"
