@@ -1300,6 +1300,43 @@ CASES = {
         'if (typeof x !== "string") { const ok: number | boolean = x; }\n'
         'const bad: number = x;\n'
     ),
+    "constructor_guard_primitive": (
+        'let x: string | number;\n'
+        'if (x.constructor === String) { const s: string = x; const n: number = x; }\n'
+        'else { x; } x;\n'
+    ),
+    "constructor_guard_reverse": (
+        'let x: string | number;\n'
+        'if (Number == x.constructor) { const n: number = x; const s: string = x; }\n'
+    ),
+    "constructor_guard_alternate": (
+        'function check() { let x: string | number;\n'
+        'if (x.constructor !== Number) { x; } else { const n: number = x; } x; }\n'
+    ),
+    "constructor_guard_element": (
+        'let x: string | number;\n'
+        'if (x["constructor"] === String) { const s: string = x; } x;\n'
+    ),
+    "constructor_guard_array": (
+        'let x: string | boolean | number[];\n'
+        'if (x.constructor === Array) { x; } else { x; } x;\n'
+    ),
+    "constructor_guard_boxed": (
+        'let x: String | Number | Boolean;\n'
+        'if (x.constructor === Boolean) { x; } x;\n'
+    ),
+    "constructor_guard_shadow": (
+        'function test(String: Function) { let x: string | number;\n'
+        'if (x.constructor === String) { x; } }\n'
+    ),
+    "constructor_guard_other": (
+        'let x: string | number;\n'
+        'if (x.constructor === Object) { x; } if (x.toString === String) { x; }\n'
+    ),
+    "constructor_guard_reassign": (
+        'let x: string | number;\n'
+        'if (x.constructor === Number) { x = "s"; const n: number = x; }\n'
+    ),
     "conditional_flow_literal": (
         'var a: number; var b: number;\n'
         'true ? a : b; false ? a : b;\n'

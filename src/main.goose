@@ -14580,9 +14580,33 @@ fn narrow_enum_reference(checker: Checker&, source: const u8[:], function: const
     }
 }
 
+// Equality with a known constructor narrows the receiver, not the property.
+// The opposite branch can still include subclasses and unassigned bindings.
+fn narrow_constructor_guard(checker: Checker&, source: const u8[:], function: const Declaration&,
+                            expressions: const Expression[:], access: i64, other: i64) {
+    let constructor .= expressions[other];
+    if constructor.kind != ExpressionKind.Leaf || constructor.token.kind != TokenKind.Identifier { return; }
+    let key = member_key(expressions, access);
+    if key.kind == TokenKind.End || object_member_name(source, key) != "constructor" { return; }
+    let name = source[constructor.token.start..constructor.token.end];
+    let depth = checker.arrow_scopes.len;
+    let owner = if depth > 0 { checker.arrow_scopes[depth - 1].owner } else { checker.type_owner };
+    var mask = TYPE_UNKNOWN;
+    if name == "String" { mask = TYPE_STRING; }
+    else if name == "Number" { mask = TYPE_NUMBER; }
+    else if name == "Boolean" { mask = TYPE_BOOLEAN; }
+    else if name == "BigInt" { mask = TYPE_BIGINT; }
+    else if name == "Array" || name == "Symbol" { mask = TYPE_NEVER; }
+    if mask == TYPE_UNKNOWN || !unshadowed_standard_value(checker, source, function, expressions, owner, other, name) { return; }
+    narrow_reference(checker, source, function, expressions, expressions[access].left, mask);
+}
+
 fn narrow_equal_reference(checker: Checker&, source: const u8[:], function: const Declaration&,
                           expressions: const Expression[:], target: i64, other: i64, strict: bool) {
     if strict { narrow_enum_reference(checker, source, function, expressions, target, other); }
+    if expressions[target].kind == ExpressionKind.Property || expressions[target].kind == ExpressionKind.Element {
+        narrow_constructor_guard(checker, source, function, expressions, target, other);
+    }
     if optional_chain_receiver(expressions, target) >= 0 {
         if nonundefined_comparison(checker, source, function, expressions, other, strict) {
             narrow_optional_chain(checker, source, function, expressions, target);
