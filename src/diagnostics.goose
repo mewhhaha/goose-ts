@@ -1526,18 +1526,22 @@ fn report_generic_call_argument_count(message: Diagnostics&, path: const u8[:], 
     message.text.append(".\n");
 }
 
+fn report_type_argument_gap(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                            count: i64, lower: i64, upper: i64) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2743: No overload expects ");
+    format(message.text, count);
+    message.text.append(" type arguments, but overloads do exist that expect either ");
+    format(message.text, lower);
+    message.text.append(" or ");
+    format(message.text, upper);
+    message.text.append(" type arguments.\n");
+}
+
 fn report_type_argument_count(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                               count: i64, builtin_map: bool) {
-    append_diagnostic_position(message, path, position);
-    if builtin_map {
-        message.text.append("TS2743: No overload expects ");
-        format(message.text, count);
-        message.text.append(" type arguments, but overloads do exist that expect either 0 or 2 type arguments.\n");
-    } else {
-        message.text.append("TS2558: Expected 0 type arguments, but got ");
-        format(message.text, count);
-        message.text.append(".\n");
-    }
+    if builtin_map { report_type_argument_gap(message, path, position, count, 0, 2); }
+    else { report_generic_call_argument_count(message, path, position, 0, 0, count); }
 }
 
 fn report_invalid_then(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, awaited: bool) {

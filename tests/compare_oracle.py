@@ -4514,6 +4514,23 @@ CASES = {
                           'export function identity(value: string | number): string | number { return value; }\n'
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
+    **{
+        f"overload_type_count_{name}": signatures + "\n" + call + "\n"
+        for name, signatures, call in (
+            ("gap", "declare function f<A>(): void; declare function f<A,B,C>(): void;", "f<number,number>();"),
+            ("new", "declare function f<A>(): void; declare function f<A,B,C>(): void;", "new f<number,number>();"),
+            ("reverse", "declare function f<A,B,C>(): void; declare function f<A>(): void;", "f<number>();"),
+            ("defaults", "declare function f<A=any>(): void; declare function f<A,B,C,D=any>(): void;",
+             "f<number,number>(); f<number,number,number,number,number>();"),
+            ("lower", "declare function f<A,B,C=any>(): void; declare function f<A,B,C,D>(): void;", "f<number>();"),
+            ("nongeneric", "declare function f(): void; declare function f(a: any): void;", "f<string>();"),
+            ("values", "declare function f<T>(a:T, b:T): void; declare function f(a:{}): void;", "f<string>('x');"),
+            ("body", "function f(): void; function f<A,B>(): void; function f() {}", "f<number>();"),
+            ("single", "function f<A,B=any>(): void; function f() {}", "f<string,string,string>();"),
+            ("valid", "declare function f<A,B=any>(): void; declare function f<A,B,C>(): void;",
+             "f<number>(); f<number,string>(); f<number,string,boolean>(); f();"),
+        )
+    },
     "function_overload_missing_implementation": 'export function missing(value: string): string;\n',
     "tagged_templates": 'declare function tag<T>(strings: readonly string[], value: T): T;\n'
                         'export const raw = String.raw`line\\n${1 + 2}`;\n'

@@ -18014,6 +18014,9 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
 
 struct OverloadMismatch {
     offset: i64 = -1,
+    type_arguments: i64 = 0,
+    lower_types: i64 = -1,
+    upper_types: i64 = -1,
     missing_raw: i64 = -1,
     class_origin: i64 = -1,
     constructor: bool = false,
@@ -18251,6 +18254,19 @@ recursive fn next_array_mismatch(checker: Checker&, source: const u8[:], owner: 
 }
 
 recursive fn report_overload_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], mismatch: OverloadMismatch) {
+    if mismatch.type_arguments > 0 {
+        seek_diagnostic(checker, source, mismatch.offset);
+        let lower = mismatch.lower_types;
+        let upper = mismatch.upper_types;
+        if lower >= 0 && upper >= 0 {
+            report_type_argument_gap(checker.diagnostics, path, checker.position, mismatch.type_arguments, lower, upper);
+        } else {
+            let expected = max(lower, upper);
+            report_generic_call_argument_count(checker.diagnostics, path, checker.position, expected, expected, mismatch.type_arguments);
+        }
+        checker.failed = true;
+        return;
+    }
     // Candidate selection short-circuits. Once all signatures have failed,
     // report each incompatible element of the last array parameter.
     if mismatch.literal_array >= 0 && path.len > 0 {
@@ -18532,6 +18548,17 @@ fn incompatible_callback_parameters(checker: Checker&, source: const u8[:], arro
     return false;
 }
 
+fn required_type_arguments(members: const TypeSyntax[:], parameters: Span) -> i64 {
+    var required = 0;
+    var at = parameters.start;
+    while at < parameters.end {
+        let parameter .= members[at];
+        if parameter.base_end == parameter.end { required += 1; }
+        at = parameter.end;
+    }
+    return required;
+}
+
 recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                     expressions: const Expression[:], owner: i64, call: const Expression&,
                                     implementation: i64, constructors: Span = Span { start: -1, end: -1 }) -> i64, OverloadMismatch {
@@ -18544,15 +18571,34 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
     var mismatch = OverloadMismatch {};
     var candidates = 0;
     var last_candidate = first;
+    var signatures = 0;
+    var matching_types = 0;
+    var type_candidate = first;
+    var lower = -1;
+    var upper = -1;
     for index in first..end {
         let signature = declarations[index];
         if !signature.function_declaration || signature.namespace_owner != declarations[implementation].namespace_owner ||
            !spells(source, signature.name, source[name.start..name.end]) { continue; }
+        if !construct && call.type_arguments > 0 {
+            signatures += 1;
+            let parameters = Span { start: signature.generic_start, end: signature.generic_end };
+            let minimum = required_type_arguments(checker.type_members, parameters);
+            if call.type_arguments > signature.generic_count {
+                lower = max(lower, signature.generic_count);
+                continue;
+            }
+            if call.type_arguments < minimum {
+                if upper < 0 || upper > minimum { upper = minimum; }
+                continue;
+            }
+            matching_types += 1;
+            type_candidate = index;
+        }
         let start = runtime_parameters(source, checker.parameters, signature);
         let count = signature.parameter_end - start;
         if call.alternate < max(0, signature.minimum_arguments - (start - signature.parameter_start)) ||
-           (!signature.rest_parameter && call.alternate > count) ||
-           (!construct && call.type_arguments > 0 && call.type_arguments > signature.generic_count) { continue; }
+           (!signature.rest_parameter && call.alternate > count) { continue; }
         candidates += 1;
         last_candidate = index;
         var argument = call.right;
@@ -18663,6 +18709,15 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
     }
     if candidates == 1 { return last_candidate, OverloadMismatch {}; }
     if construct { return -2, mismatch; }
+    if candidates == 0 && signatures > 0 {
+        // A single signature retains its defaulted range. If only one
+        // overload accepts the type arguments, check its value arity.
+        if signatures == 1 || matching_types == 1 { return type_candidate, OverloadMismatch {}; }
+        if matching_types == 0 {
+            return implementation, OverloadMismatch { offset: checker.type_members[call.type_start].token.start,
+                type_arguments: call.type_arguments, lower_types: lower, upper_types: upper };
+        }
+    }
     return implementation, mismatch;
 }
 
@@ -22514,6 +22569,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if mismatch.offset >= 0 {
                         if report { report_overload_mismatch(checker, source, path, mismatch); }
                         handled_callee = true;
+                        if mismatch.type_arguments > 0 && call.construct && function.function_declaration &&
+                           paired < 0 && !checker.javascript {
+                            // Incorrect type arguments do not make a call signature constructable.
+                            construct_arrow = true;
+                            nonvoid_construction = function.async_function || function.generator ||
+                                (function.type_start < function.type_end && checker.values[target].annotation != TYPE_VOID);
+                        }
                     } else if report && call.construct && function.class_declaration {
                         constructed_class = target;
                         handled_callee = true;
@@ -23108,12 +23170,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     let local_generic = local_generics.start < local_generics.end;
     if local_generic {
         arrow_generic = local_generics;
-        var at = local_generics.start;
-        while at < local_generics.end {
-            let parameter .= checker.type_members[at];
-            if parameter.base_end == parameter.end { minimum_arrow_types += 1; }
-            at = parameter.end;
-        }
+        minimum_arrow_types += required_type_arguments(checker.type_members, local_generics);
     }
     if constructed_class >= 0 && call.construct && checker.alias_states[constructed_class].merged_required >= 0 {
         minimum_arrow_types = checker.alias_states[constructed_class].merged_required;
