@@ -1,13 +1,65 @@
-// A function declaration can name its own type. Serializing an inferred
-// function expression instead expands the returned signature again.
-fn self_returning_initializer(checker: Checker&, source: const u8[:], declaration: const Declaration&) -> bool {
+fn class_instance_reference(checker: Checker&, source: const u8[:], name: const u8[:], start: i64, end: i64) -> bool {
+    if start >= end { return false; }
+    let head .= checker.type_members[start];
+    if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != end ||
+       !spells(source, head.token, name) { return false; }
+    for suffix in checker.type_members[start + 1..end] {
+        if suffix.kind != TypeSyntaxKind.ArraySuffix { return false; }
+    }
+    return true;
+}
+
+fn cyclic_class_expression(checker: Checker&, source: const u8[:], owner: i64, index: i64, parent: i64) -> bool {
+    let binding .= checker.declarations[owner];
+    let class .= checker.local_classes[index];
+    let members = local_class_members(checker, index);
+    if binding.class_member {
+        // An inferred field whose base is the enclosing class inherits the
+        // field again. An explicit type or an override breaks this expansion.
+        if parent < 0 || class.initializer < 0 || binding.computed_key >= 0 ||
+           (checker.is_module && !checker.declarations[parent].exported) { return false; }
+        let visibility, _ = member_modifiers(source, binding.statement_start, binding.name.start);
+        if visibility == 1 || source[binding.name.start] == '#' ||
+           class_value_origin(checker, source, checker.expressions, owner, class.initializer) != checker.declaration_base + parent {
+            return false;
+        }
+        if !class.anonymous && spells(source, class.name, object_member_name(source, checker.declarations[parent].name)) {
+            return false;
+        }
+        for &member in members {
+            if member.static_member == binding.static_member &&
+               spells(source, member.name, object_member_name(source, binding.name)) { return false; }
+        }
+        return true;
+    }
+    // The instance side of a class expression has no external name.
+    if class.anonymous || class.generic_count != 0 { return false; }
+    let name = object_member_name(source, class.name);
+    for &member in members {
+        if member.static_member || is_constructor(source, member) ||
+           find_type_parameter(checker.type_members, source, name, member.generic_start, member.generic_end) >= 0 { continue; }
+        if class_instance_reference(checker, source, name, member.type_start, member.type_end) { return true; }
+        for at in member.parameter_start..member.parameter_end {
+            let p .= checker.parameters[at];
+            if class_instance_reference(checker, source, name, p.type_start, p.type_end) { return true; }
+        }
+    }
+    return false;
+}
+
+fn cyclic_declaration_initializer(checker: Checker&, source: const u8[:], owner: i64, parent: i64) -> bool {
+    let declaration .= checker.declarations[owner];
     if declaration.initializer < 0 || declaration.type_start != declaration.type_end ||
-       declaration.binding_leaf || declaration.class_member || declaration.namespace_owner >= 0 ||
-       (checker.is_module && !declaration.exported) || !module_variable_declaration(source, declaration) { return false; }
+       declaration.binding_leaf || declaration.namespace_owner >= 0 ||
+       (!declaration.class_member && ((checker.is_module && !declaration.exported) ||
+                                       !module_variable_declaration(source, declaration))) { return false; }
     let expressions = checker.expressions;
     let root = ungroup(expressions, declaration.initializer);
     let outer .= expressions[root];
-    if outer.kind != ExpressionKind.Arrow { return false; }
+    if outer.kind == ExpressionKind.Class { return cyclic_class_expression(checker, source, owner, outer.alternate, parent); }
+    // A function declaration can name its own type. Serializing an inferred
+    // function expression instead expands the returned signature again.
+    if declaration.class_member || outer.kind != ExpressionKind.Arrow { return false; }
     var next = root;
     for _ in 24 {
         let function .= expressions[next];

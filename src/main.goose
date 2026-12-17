@@ -66756,7 +66756,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             continue;
         }
-        if program.check_declaration_cycles && self_returning_initializer(checker, source, declaration) {
+        if program.check_declaration_cycles && cyclic_declaration_initializer(checker, source, index, current_class) {
             report_declaration_cycle(checker, source, input_path, declaration.name);
         }
         if checker.no_implicit_any && (checker.values[index].circular ||

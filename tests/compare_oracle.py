@@ -5675,6 +5675,16 @@ PROJECT_CASES = {
             ("shadow", {"declaration": True}, "var x = function self(self: any) { return self; };\n"),
             ("ordinary", {"declaration": True}, "function f() { return f; }\n"),
             ("disabled", {"declaration": False}, "const x = () => x;\n"),
+            ("class_static", {"declaration": True}, "class A { static B = class extends A {}; }\n"),
+            ("class_instance", {"declaration": True}, "class A { B = class extends A {}; }\n"),
+            ("class_private", {"declaration": True}, "class A { private static B = class extends A {}; }\n"),
+            ("class_local", {"declaration": True}, "export {}; class A { static B = class extends A {}; }\n"),
+            ("class_other", {"declaration": True}, "class A {} class B { static C = class extends A {}; }\n"),
+            ("class_annotation", {"declaration": True}, "class A { static B: typeof A = class extends A {}; }\n"),
+            ("class_method", {"declaration": True}, "export const x = class C { m(v: C): C {return v;} };\n"),
+            ("class_field", {"composite": True}, "const x = class C { next?: C; };\n"),
+            ("class_shadow", {"declaration": True}, "const x = class C { m<C>(v: C): C {return v;} };\n"),
+            ("class_factory", {"declaration": True}, "const x = class C { static create(v: C): C {return v;} };\n"),
         ]
     },
     **{
