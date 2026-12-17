@@ -1207,10 +1207,11 @@ fn report_override_without_base(message: Diagnostics&, path: const u8[:], positi
 }
 
 fn report_base_override(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                        base: const u8[:], modifier: bool, parameter: bool, abstract: bool) {
+                        base: const u8[:], modifier: bool, parameter: bool, abstract: bool, suggestion: const u8[:]) {
     append_diagnostic_position(message, path, position);
     if modifier {
-        message.text.append("TS4113: This member cannot have an 'override' modifier because it is not declared in the base class '");
+        message.text.append(if suggestion.len > 0 { "TS4117" } else { "TS4113" });
+        message.text.append(": This member cannot have an 'override' modifier because it is not declared in the base class '");
     } else if parameter {
         message.text.append("TS4115: This parameter property must have an 'override' modifier because it overrides a member in base class '");
     } else if abstract {
@@ -1219,7 +1220,13 @@ fn report_base_override(message: Diagnostics&, path: const u8[:], position: Diag
         message.text.append("TS4114: This member must have an 'override' modifier because it overrides a member in the base class '");
     }
     message.text.append(base);
-    message.text.append("'.\n");
+    message.text.append("'.");
+    if suggestion.len > 0 {
+        message.text.append(" Did you mean '");
+        message.text.append(suggestion);
+        message.text.append("'?");
+    }
+    message.text.append("\n");
 }
 
 fn report_invalid_class_base(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, display: const u8[:]) {

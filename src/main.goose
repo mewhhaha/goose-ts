@@ -61014,8 +61014,74 @@ fn check_missing_abstract_members(checker: Checker&, source: const u8[:], path: 
 
 enum InheritedMember { Unknown, Absent, Present, Abstract }
 
-fn inherited_class_member(program: Program&, name: const u8[:], start: i64, static_member: bool) -> InheritedMember {
+// Compare the property identified by the key, independently of how the
+// declaration spells it. Keep symbol identity separate from string names.
+fn class_expression_key(checker: Checker&, source: const u8[:], owner: i64, input: i64,
+                        digits: u8[>..]&) -> const u8[:], SymbolSource {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let expression .= expressions[index];
+    let symbol = symbol_source(checker, source, owner, index);
+    if unique_symbol_source(symbol) { return object_member_name(source, expression.token), symbol; }
+    let name, symbolic, known = constant_property_key(checker, source, owner, index);
+    if known { return name, if symbolic { SymbolSource.Unique } else { SymbolSource.None }; }
+    if expression.kind == ExpressionKind.Property {
+        let item = enum_member_reference(checker, source, expressions, owner, index);
+        if item.found && item.value.known {
+            if item.value.types == TYPE_STRING {
+                return checker.enum_text[item.value.text.start..item.value.text.end], SymbolSource.None;
+            }
+            emit_enum_number(item.value.number, digits);
+            return digits[..], SymbolSource.None;
+        }
+        let literal = computed_context_name(checker, source, expressions, owner, index);
+        if literal.len > 0 { return literal, SymbolSource.None; }
+        let class = class_value_origin(checker, source, expressions, owner, expression.left) - checker.declaration_base;
+        if class >= 0 && class < checker.declarations.len && checker.declarations[class].class_declaration {
+            let key = object_member_name(source, expression.token);
+            for i in class + 1..class + 1 + checker.declarations[class].class_member_count {
+                let field .= checker.declarations[i];
+                if !field.static_member || field.computed_key >= 0 || object_member_name(source, field.name) != key { continue; }
+                let _, readonly = member_modifiers(source, field.statement_start, field.name.start);
+                if !readonly { break; }
+                if (field.type_start < field.type_end && checker.type_members[field.type_start].unique_symbol) ||
+                   (field.type_start == field.type_end && field.initializer >= 0 && symbol_factory(checker, source, i, field.initializer)) {
+                    return source[expression_start(expressions, index)..expression.token.end], SymbolSource.Unique;
+                }
+                break;
+            }
+        }
+    }
+    return "", SymbolSource.Widened;
+}
+
+fn override_key(checker: Checker&, source: const u8[:], name: Token, owner: i64, expression: i64,
+                digits: u8[>..]&) -> const u8[:], SymbolSource {
+    if expression < 0 { return object_member_name(source, name), SymbolSource.None; }
+    if owner >= 0 { return class_expression_key(checker, source, owner, expression, digits); }
+    // Only literal keys and well-known symbols are self-contained across files.
+    if property_name_token(source, name.start).end != name.end { return "", SymbolSource.Widened; }
+    let text, well_known = property_binding_key(source, name);
+    return text, if well_known { SymbolSource.WellKnown } else { SymbolSource.None };
+}
+
+fn override_candidate(name: const u8[:], key: const u8[:], start: i64, token: Token,
+                      best: i64&, suggestion: Span&) -> bool {
+    if name == key { return true; }
+    if best > 0 {
+        let distance = property_spelling_distance(name, key, best);
+        if distance < best {
+            best = distance;
+            suggestion = Span { start: start + token.start, end: start + token.end };
+        }
+    }
+    return false;
+}
+
+fn inherited_class_member(program: Program&, checker: Checker&, name: const u8[:], symbol: SymbolSource,
+                          start: i64, static_member: bool, modifier: bool, suggestion: Span&) -> InheritedMember {
     var base = start;
+    var best = if modifier && symbol == SymbolSource.None { (name.len * 2 / 5 + 1) * 10 } else { 0 };
     var remaining = program.declarations.len;
     while base >= 0 && remaining > 0 {
         let heritage = get(program.class_heritage, base);
@@ -61028,13 +61094,19 @@ fn inherited_class_member(program: Program&, name: const u8[:], start: i64, stat
             if member.static_block { continue; }
             let constructor = !member.static_member && member.function_declaration &&
                               member.accessor == 0 && spells(source, member.name, "constructor");
-            if !constructor && member.static_member == static_member && spells(source, member.name, name) {
-                return if member.abstract_start >= 0 { InheritedMember.Abstract } else { InheritedMember.Present };
+            if !constructor && member.static_member == static_member {
+                var digits: u8[>..] = [];
+                let local = if heritage.file == checker.file_id { index - checker.declaration_base } else { -1 };
+                let key, kind = override_key(checker, source, member.name, local, member.computed_key, digits);
+                if kind == symbol && override_candidate(name, key, parsed.source.start, member.name, best, suggestion) {
+                    return if member.abstract_start >= 0 { InheritedMember.Abstract } else { InheritedMember.Present };
+                }
             }
-            if constructor && !static_member {
+            if constructor && !static_member && symbol == SymbolSource.None {
                 let offset = parsed.parameters.start;
                 for parameter in program.parameters[offset + member.parameter_start..offset + member.parameter_end] {
-                    if parameter.property && spells(source, parameter.name, name) { return InheritedMember.Present; }
+                    if parameter.property && override_candidate(name, object_member_name(source, parameter.name),
+                       parsed.source.start, parameter.name, best, suggestion) { return InheritedMember.Present; }
                 }
             }
         }
@@ -61110,16 +61182,25 @@ fn check_inherited_member_form(checker: Checker&, source: const u8[:], path: con
 
 fn check_class_override(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
                         parent: Declaration, base: i64, without_base: bool, name: Token,
-                        modifier: bool, static_member: bool, property_start: i64, abstract: bool = false) {
-    if !modifier && (!checker.no_implicit_override || base < 0) { return; }
+                        modifier: bool, static_member: bool, property_start: i64, abstract: bool = false, index: i64 = -1) {
+    if !modifier && (parent.ambient || !checker.no_implicit_override || base < 0) { return; }
     let offset = if property_start >= 0 { property_start } else { name.start };
-    if without_base {
+    var digits: u8[>..] = [];
+    let input = if index < 0 { -1 } else { checker.declarations[index].computed_key };
+    let key, symbol = override_key(checker, source, name, index, input, digits);
+    if symbol == SymbolSource.Widened && !(without_base && checker.typescript) {
+        if !modifier { return; }
+        seek_diagnostic(checker, source, offset);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS4127: This member cannot have an 'override' modifier because its name is dynamic.\n");
+    } else if without_base {
         let class_name = if parent.anonymous { "default" } else { source[parent.name.start..parent.name.end] };
         seek_diagnostic(checker, source, offset);
         report_override_without_base(checker.diagnostics, path, checker.position, class_name);
     } else {
         if base < 0 { return; }
-        let inherited = inherited_class_member(program, source[name.start..name.end], base, static_member);
+        var suggestion = Span { start: 0, end: 0 };
+        let inherited = inherited_class_member(program, checker, key, symbol, base, static_member, modifier, suggestion);
         let abstract_override = abstract && inherited == InheritedMember.Abstract;
         if (modifier && inherited != InheritedMember.Absent) ||
            (!modifier && inherited != InheritedMember.Present && !abstract_override) {
@@ -61134,7 +61215,8 @@ fn check_class_override(program: Program&, checker: Checker&, source: const u8[:
                         else { program.sources[span.start + token.start..span.start + token.end] };
         seek_diagnostic(checker, source, offset);
         report_base_override(checker.diagnostics, path, checker.position,
-                             base_name, modifier, property_start >= 0, abstract_override);
+                             base_name, modifier, property_start >= 0, abstract_override,
+                             program.sources[suggestion.start..suggestion.end]);
     }
     checker.failed = true;
 }
@@ -63976,12 +64058,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 checker.class_key_member = -1;
                 checker.checking_member_key = false;
                 check_field_initialization(checker, source, input_path, current_class, expressions, declaration, class_members);
-            } else if declaration.override_member || (checker.no_implicit_override && class_base >= 0 &&
-                      (!declaration.ambient || parent.ambient || declaration.function_declaration) &&
-                      !spells(source, declaration.name, "constructor")) {
+            }
+            if declaration.override_member || (checker.no_implicit_override && class_base >= 0 &&
+               (!declaration.ambient || declaration.function_declaration) && !spells(source, declaration.name, "constructor")) {
                 check_class_override(program, checker, source, input_path, parent,
                                      class_base, class_without_base, declaration.name,
-                                     declaration.override_member, declaration.static_member, -1, declaration.abstract_start >= 0);
+                                     declaration.override_member, declaration.static_member, -1,
+                                     declaration.abstract_start >= 0, index);
             }
             for parameter in parameters[declaration.parameter_start..declaration.parameter_end] {
                 if !parameter.property { continue; }

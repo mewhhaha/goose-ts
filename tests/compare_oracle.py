@@ -7743,6 +7743,33 @@ custom.map(value => value);
                         '}\n',
         },
     ),
+    "class_override_member_names": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2022","noImplicitOverride":true},"files":["index.ts"]}',
+            "index.ts":
+                'const key = Symbol();\n'
+                'const other = Symbol();\n'
+                'let dynamic = "method";\n'
+                'class Base { doSomething() {} [key]() {} static createInstance() {} }\n'
+                'class Middle extends Base {}\n'
+                'class Child extends Middle {\n'
+                '    override doSomethang() {}\n'
+                '    static override createInstanc() {}\n'
+                '    override [other]() {}\n'
+                '    [key]() {}\n'
+                '    override [dynamic]() {}\n'
+                '}\n'
+                'class Correct extends Base { override [key]() {} override ["doSomething"]() {} }\n'
+                'class Standalone { override [dynamic]() {} }\n'
+                'enum Keys { method = "doSomething" }\n'
+                'declare const method: "doSomething";\n'
+                'class ByEnum extends Base { override [Keys.method]() {} }\n'
+                'class ByLiteral extends Base { override [method]() {} }\n'
+                'declare class AmbientChild extends Base { doSomething(): void; override missing(): void; }\n',
+        },
+    ),
     "class_local_inheritance_override": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
