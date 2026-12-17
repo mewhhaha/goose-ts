@@ -27119,13 +27119,20 @@ fn required_iterator_method(checker: Checker&, source: const u8[:], owner: i64, 
 }
 
 fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8[:],
-                          expressions: const Expression[:], owner: i64, index: i64, types: u8,
+                          expressions: const Expression[:], owner: i64, index: i64, input_types: u8,
                           kind: IterationKind, pattern: i64 = -1) {
-    if (checker.libraries & LIB_ITERABLE) == 0 { return; }
+    let legacy = (checker.libraries & (LIB_ITERABLE | LIB_DOM | LIB_WORKER)) == 0;
+    if legacy && (checker.libraries & LIB_ES5) == 0 { return; }
+    let loop_operand = kind == IterationKind.ForOf || kind == IterationKind.ForAwait;
+    // Without the iterator protocol a loop accepts strings directly, then
+    // checks the remaining union constituents against the array requirement.
+    let split_string = legacy && loop_operand && (input_types & TYPE_STRING) != 0 &&
+                       (input_types & ~(TYPE_STRING | TYPE_NULLISH)) != 0;
+    let types = if split_string { input_types & ~TYPE_STRING } else { input_types };
     let target .= expressions[ungroup(expressions, index)];
     if target.kind == ExpressionKind.Class || target.kind == ExpressionKind.Arrow ||
        target.kind == ExpressionKind.Jsx || target.kind == ExpressionKind.Array ||
-       target.kind == ExpressionKind.Template || types == TYPE_STRING ||
+       ((!legacy || loop_operand) && (target.kind == ExpressionKind.Template || types == TYPE_STRING)) ||
        (types == TYPE_NEVER && kind == IterationKind.Spread) { return; }
     if checker.strict_null_checks && (kind == IterationKind.ForOf || kind == IterationKind.ForAwait) &&
        (types & TYPE_NULLISH) != 0 && (types & ~(TYPE_STRING | TYPE_NULLISH)) == 0 {
@@ -27214,12 +27221,13 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
                  else if input.kind == ExpressionKind.Call && input.construct { input.token.start }
                  else { expression_start(expressions, index) };
     seek_diagnostic(checker, source, offset);
+    let legacy_code = if !legacy { 0 } else if loop_operand && !split_string { 2495 } else { 2461 };
     if class.origin >= 0 {
         var display: u8[>..] = [];
         append_iterator_class(checker, source, class, display);
-        report_non_iterable(checker.diagnostics, path, checker.position, display, asynchronous);
+        report_non_iterable(checker.diagnostics, path, checker.position, display, asynchronous, legacy_code);
     } else if inferred.text.len > 0 {
-        report_non_iterable(checker.diagnostics, path, checker.position, inferred.text, asynchronous);
+        report_non_iterable(checker.diagnostics, path, checker.position, inferred.text, asynchronous, legacy_code);
     } else if label == "unknown" && (kind == IterationKind.ForOf || kind == IterationKind.ForAwait) {
         if input.kind == ExpressionKind.Leaf && input.token.kind == TokenKind.Identifier {
             report_unknown_binding(checker.diagnostics, path, checker.position, source[input.token.start..input.token.end]);
@@ -27227,7 +27235,7 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
             report_unknown_receiver(checker.diagnostics, path, checker.position);
         }
     } else {
-        report_non_iterable(checker.diagnostics, path, checker.position, label, asynchronous);
+        report_non_iterable(checker.diagnostics, path, checker.position, label, asynchronous, legacy_code);
     }
     checker.failed = true;
 }
@@ -30180,6 +30188,7 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
     var property = fields.start;
     var width = 0;
     var exact_width = !checker.typescript;
+    // Type displays list index signatures before named properties.
     while property < fields.end {
         let member .= checker.type_members[property];
         if member.kind == TypeSyntaxKind.IndexSignature && member.arguments == 1 && member.base_end < member.end {
@@ -30192,6 +30201,14 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
             display.text.append("]: ");
             if !append_jsx_prop_annotation(checker, source, declarations, result, false, display, depth - 1) { return false; }
             display.text.push(';');
+        }
+        property = member.end;
+    }
+    property = fields.start;
+    while property < fields.end {
+        let member .= checker.type_members[property];
+        if member.kind == TypeSyntaxKind.IndexSignature {
+            if member.arguments != 1 || member.base_end >= member.end { return false; }
             property = member.end;
             continue;
         }
@@ -46015,6 +46032,9 @@ root struct Program {
     import_options: bool = false,
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
+    generator_libraries: i64 = 0,
+    supplied_iterators: i64 = 0,
+    iterator_suggestion: Span = Span { start: 0, end: 0 },
     no_lib: bool = false,
     strict_bind_call_apply: bool = true,
     no_implicit_any: bool = true,
@@ -47197,6 +47217,92 @@ fn collect_umd_namespace_aliases(program: Program&, file: i64, source: const u8[
                 register_global_namespace(program, name, file, index, false, true);
             }
         }
+    }
+}
+
+// A generator may use an iterator declaration from a different script.
+// Determine which fallback types are needed before checking those scripts.
+fn collect_generator_libraries(program: Program&) {
+    // DOM and WebWorker both pull in the sync and async iterator types.
+    if (program.libraries & (LIB_DOM | LIB_WORKER)) != 0 { return; }
+    let absent = (LIB_ITERABLE | LIB_ASYNC_ITERABLE) & ~program.libraries;
+    if absent == 0 { return; }
+    var required: i64 = 0;
+    for &parsed in program.parsed {
+        if !parsed.check_diagnostics { continue; }
+        let groups: Span[2] = [parsed.declarations, parsed.local_classes];
+        for i in groups.len {
+            let span = groups[i];
+            let declarations = if i == 0 { program.declarations[span.start..span.end] }
+                               else { program.local_classes[span.start..span.end] };
+            for &item in declarations {
+                if !item.generator || item.ambient || item.overload_signature { continue; }
+                required |= if item.async_function { LIB_ASYNC_ITERABLE } else { LIB_ITERABLE };
+            }
+        }
+        for &value in program.expressions[parsed.expressions.start..parsed.expressions.end] {
+            if value.kind != ExpressionKind.Arrow || !value.generator { continue; }
+            required |= if value.async_function { LIB_ASYNC_ITERABLE } else { LIB_ITERABLE };
+        }
+        if (required & absent) == absent { break; }
+    }
+    program.generator_libraries = required & absent;
+}
+
+fn check_generator_globals(program: Program&, checker: Checker&, parsed: const ParsedFile&,
+                           source: const u8[:], path: const u8[:]) {
+    if parsed.is_module && !parsed.has_global_augmentation { return; }
+    let sync = "IterableIterator";
+    let previous = program.iterator_suggestion;
+    let limit = (sync.len * 2 / 5 + 1) * 10;
+    var best = if previous.end > previous.start {
+        property_spelling_distance(sync, program.sources[previous.start..previous.end], limit)
+    } else { limit };
+    for &item in checker.declarations {
+        if (parsed.is_module && !item.global_augmentation) || item.namespace_owner >= 0 ||
+           (!item.alias && !item.class_declaration) { continue; }
+        let name = source[item.name.start..item.name.end];
+        let library = if name == sync { LIB_ITERABLE } else if name == "AsyncIterableIterator" { LIB_ASYNC_ITERABLE } else { 0 };
+        if (program.generator_libraries & LIB_ITERABLE) != 0 {
+            let distance = property_spelling_distance(sync, name, best);
+            if distance < best {
+                best = distance;
+                program.iterator_suggestion = Span { start: parsed.source.start + item.name.start,
+                                                     end: parsed.source.start + item.name.end };
+            }
+        }
+        if (program.generator_libraries & library) == 0 || (program.supplied_iterators & library) != 0 { continue; }
+        program.supplied_iterators |= library;
+        let valid_kind = item.class_declaration || item.interface_type;
+        if valid_kind && item.generic_count == 3 { continue; }
+        seek_diagnostic(checker, source, item.name.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append(if valid_kind { "TS2317: Global type '" } else { "TS2316: Global type '" });
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append(if valid_kind { "' must have 3 type parameter(s).\n" }
+                                        else { "' must be a class or interface type.\n" });
+        checker.failed = true;
+    }
+}
+
+fn report_generator_global_types(program: Program&) {
+    let missing = program.generator_libraries & ~program.supplied_iterators;
+    if missing == 0 { return; }
+    let names: const u8[:][2] = ["AsyncIterableIterator", "IterableIterator"];
+    let libraries: i64[2] = [LIB_ASYNC_ITERABLE, LIB_ITERABLE];
+    for i in names.len {
+        if (missing & libraries[i]) == 0 || contains(program.global_bindings, names[i]) { continue; }
+        let suggestion = program.iterator_suggestion;
+        if libraries[i] == LIB_ITERABLE && suggestion.end > suggestion.start {
+            write_stdout("error TS2552: Cannot find name 'IterableIterator'. Did you mean '");
+            write_stdout(program.sources[suggestion.start..suggestion.end]);
+            write_stdout("'?\n");
+        } else {
+            write_stdout("error TS2318: Cannot find global type '");
+            write_stdout(names[i]);
+            write_stdout("'.\n");
+        }
+        program.failed = true;
     }
 }
 
@@ -65844,6 +65950,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         check_unused_bindings(checker, source, input_path, export_specifiers, program.no_unused_locals, program.no_unused_parameters);
     }
     if checker.missing_jsx_runtime_at >= 0 { check_jsx_runtime(checker, source, input_path); }
+    if program.generator_libraries != 0 && !publish_only {
+        check_generator_globals(program, checker, parsed, source, input_path);
+    }
     if checker.unstable_sites.len > 0 { report_unstable_uses(checker, source, input_path, program.effect_rules, effect_directives[..]); }
     if checker.effect_call_sites.len > 0 { report_effect_calls(checker, source, input_path, program.effect_rules, effect_directives[..]); }
     if effect_directives.len > 0 {
@@ -67109,6 +67218,7 @@ fn main() {
         global_jsx_attributes = global_jsx_attributes || parsed.global_jsx_attributes;
     }
     collect_global_bindings(program);
+    collect_generator_libraries(program);
     collect_value_query_names(program);
     collect_literal_jsx_queries(program);
     publish_ambient_modules(program);
@@ -67145,7 +67255,10 @@ fn main() {
             if emit_tree && !no_emit { spans[index] = OutputSpan { start: start, end: output.len }; }
         }
     }
-    if !early_errors { report_resource_global_types(program); }
+    if !early_errors {
+        report_resource_global_types(program);
+        report_generator_global_types(program);
+    }
     if program.reports.len > 0 && !early_errors {
         let paths = program.paths[..];
         sort(program.reports) { a, b =>

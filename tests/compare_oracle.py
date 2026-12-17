@@ -7743,6 +7743,43 @@ batch(new Sized(), new Sized());
             ("esnext", {"lib": ["ESNext"]}),
         )
     },
+    **{
+        f"es5_iteration_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2018", "lib": [lib], "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": source,
+            },
+        )
+        for name, lib, source in (
+            ("loop", "ES5", "declare const input: number;\nfor (const x of input) {}\n"
+                            "for (const y of { foo: 'x' }) {}\nfor (const z of 'abc') {}\n"),
+            ("array", "ES5", "declare const input: string;\nlet [a] = input;\nlet b = [...input];\n"
+                             "let [c] = [1];\n"),
+            ("generator", "ES5", "function* f() { yield 1; }\nconst g = function*() {};\n"),
+            ("array_like", "ES5", "declare const input: {length: number; [n: number]: string};\n"
+                                  "for (const x of input) {}\n"),
+            ("arity", "ES5", "interface IterableIterator<T> {}\nfunction* f() {}\n"),
+            ("alias", "ES5", "type IterableIterator<T> = {};\nfunction* f() {}\n"),
+            ("custom", "ES5", "interface IterableIterator<A, B, C> {}\nfunction* f() {}\n"),
+            ("suggest", "ES5", "interface IterableIterators<T> {}\nfunction* f() {}\n"),
+            ("async", "ES5", "async function* f() { for await (const x of {}) {} }\n"),
+            ("sync_only", "ES2015", "function* f() {}\nasync function* g() {}\n"),
+            ("modern", "ES2018", "function* f() {}\nasync function* g() {}\nlet [a] = 'abc';\n"),
+        )
+    },
+    "es5_iteration_dom": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2015","lib":["ES5","DOM"],"skipLibCheck":true}}',
+            "index.ts": "class C { async *f() { yield 1; } }\n",
+        },
+    ),
     "import_meta_properties": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

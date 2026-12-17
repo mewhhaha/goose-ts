@@ -1431,8 +1431,16 @@ fn report_iterator_input(message: Diagnostics&, path: const u8[:], position: Dia
 }
 
 fn report_non_iterable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                       type_name: const u8[:], asynchronous: bool) {
+                       type_name: const u8[:], asynchronous: bool, legacy_code: i64 = 0) {
     append_diagnostic_position(message, path, position);
+    if legacy_code != 0 {
+        message.text.append(if legacy_code == 2495 { "TS2495: Type '" } else { "TS2461: Type '" });
+        message.text.append(type_name);
+        message.text.append("' is not an array type");
+        if legacy_code == 2495 { message.text.append(" or a string type"); }
+        message.text.append(".\n");
+        return;
+    }
     message.text.append(if asynchronous { "TS2504: Type '" } else { "TS2488: Type '" });
     message.text.append(type_name);
     if asynchronous {
