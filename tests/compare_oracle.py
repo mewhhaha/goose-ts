@@ -93,6 +93,29 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "repeat_value_instance": "class D<T> { x!: T; } var a: any; var a = new D<string>();\n",
+    "repeat_value_argument": "class D<T> { x!: T; } var a: D<string>; var a = new D<number>();\n",
+    "repeat_value_result": (
+        "class D<T> { getValue(): T { throw 1; } } var a: D<string>[]; var a = [new D<number>()];\n"
+    ),
+    "repeat_value_nested": (
+        "class D<T> { values!: T[]; } var a: number[]; var a = [new D<string>(), new D<number>()];\n"
+    ),
+    "repeat_value_unused": "class D<T> {} var a = new D<number>(); var a = new D<string>();\n",
+    "repeat_value_array": "class D<T> { x!: T; } var a = [new D<string>()]; var a = new Array<D<number>>();\n",
+    "repeat_value_array_same": "class D<T> { x!: T; } var a = [new D<string>()]; var a = new Array<D<string>>();\n",
+    "repeat_value_array_unused": "class D<T> {} var a = [new D<string>()]; var a = [new D<number>()];\n",
+    "repeat_value_union": (
+        "class A { x = 0; } class B extends A { y = 1; } class D<T> { value!: T; }\n"
+        "var a: string[]; var a = [new A(), new B(), new D<number>()];\n"
+    ),
+    "repeat_value_base": "class A { x = 0; } class B extends A { y = 1; } var a: string[]; var a = [new B(), new A()];\n",
+    "repeat_value_module": "namespace M { export class C {} } var m: any; var m = M;\n",
+    "repeat_value_export": "namespace M { export class C {} } var m: typeof M; var m = M.C;\n",
+    "repeat_value_module_same": "namespace M { export class C {} } var m: typeof M; var m = M;\n",
+    "repeat_value_module_merge": "class M {} namespace M { export class C {} } var m: typeof M; var m = M;\n",
+    "repeat_value_module_type": "namespace M { export interface C {} } var m: any; var m = M;\n",
+    "repeat_value_for": "class D<T> { x!: T; } for (var a = [new D<string>()];;) {} for (var a = new Array<D<number>>();;) {}\n",
     "repeat_function_generic": "var f = <T>() => 1; var f = <U>(x: number) => 1;\n",
     "repeat_function_rename": "var f = <T>(x: number) => 1; var f = <U>(y: number) => 1;\n",
     "repeat_function_default": "var f = <T>() => 1; var f = <T>(x = 1, y = 2) => 1;\n",

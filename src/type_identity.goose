@@ -200,7 +200,7 @@ fn local_identity(checker: Checker&, source: const u8[:], owner: i64, local: i64
     return span, types, "";
 }
 
-enum VariableKind { Unresolved, Primitive, Literal, Array, Record, Function, Instance, Constructor, Enum, This, Keys }
+enum VariableKind { Unresolved, Primitive, Literal, Array, InstanceArray, Record, Function, Instance, Constructor, Namespace, Enum, This, Keys }
 
 struct VariableIdentity {
     view: TypeView,
@@ -249,9 +249,88 @@ fn variable_array_annotation(checker: Checker&, source: const u8[:], input: Vari
     return span;
 }
 
+// A different type argument alone is not a witness: a class can leave
+// the parameter unused. Look for the parameter in an instance field or
+// method result, including an array of the parameter.
+fn distinct_class_arguments(checker: Checker&, source: const u8[:], origin: i64, left: Span, right: Span) -> bool {
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
+    let declaration .= checker.all_declarations[origin];
+    if !declaration.class_declaration || declaration.generic_count == 0 ||
+       declaration.generic_count != left.end - left.start || declaration.generic_count != right.end - right.start { return false; }
+    let nodes = checker.type_members;
+    var parameter = declaration.generic_start;
+    for slot in declaration.generic_count {
+        let name = nodes[parameter].token;
+        parameter = nodes[parameter].end;
+        let a = primitive_type(source, nodes[left.start + slot].token);
+        let b = primitive_type(source, nodes[right.start + slot].token);
+        if a == TYPE_UNKNOWN || b == TYPE_UNKNOWN || a == b { continue; }
+        for &field in checker.all_declarations[origin + 1..origin + 1 + declaration.class_member_count] {
+            if field.static_member || field.generic_count > 0 || field.type_start >= field.type_end { continue; }
+            let annotation .= nodes[field.type_start];
+            if annotation.kind != TypeSyntaxKind.Name || annotation.keyof || annotation.end != field.type_end ||
+               !spells(source, annotation.token, source[name.start..name.end]) { continue; }
+            if annotation.base_end == annotation.end ||
+               (annotation.base_end + 1 == annotation.end && nodes[annotation.base_end].kind == TypeSyntaxKind.ArraySuffix) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn constructed_array(checker: Checker&, source: const u8[:], owner: i64, first: i64,
+                     display: Diagnostics&, arguments: Span&) -> i64, bool {
+    var items: IteratorClass[>..<] = [];
+    var next = first;
+    while next >= 0 {
+        let part .= checker.expressions[next];
+        if part.left < 0 || spells(source, part.token, "...") { return -1, false; }
+        let call .= checker.expressions[ungroup(checker.expressions, part.left)];
+        if !call.construct { return -1, false; }
+        let local = module_value_reference(checker, source, checker.expressions, owner, call.left);
+        if local < 0 || !checker.declarations[local].class_declaration { return -1, false; }
+        let origin = checker.declaration_base + local;
+        let args = Span { start: call.type_start, end: call.type_end };
+        var covered = false;
+        var kept = 0;
+        for old in items {
+            if old.origin == origin {
+                if !distinct_class_arguments(checker, source, origin, old.arguments, args) { covered = true; }
+            } else if derives_from_class(checker, origin, old.origin) { covered = true; }
+            else if derives_from_class(checker, old.origin, origin) { continue; }
+            items[kept] = old;
+            kept += 1;
+        }
+        items.resize(kept);
+        if !covered {
+            // Plain class types precede instantiations in the inferred union.
+            var at = kept;
+            items.push(IteratorClass { origin: origin, arguments: args });
+            while at > 0 && args.start == args.end && items[at - 1].arguments.start < items[at - 1].arguments.end {
+                items[at] = items[at - 1];
+                at -= 1;
+            }
+            items[at] = IteratorClass { origin: origin, arguments: args };
+        }
+        next = part.right;
+    }
+    if items.len == 0 { return -1, false; }
+    if items.len > 1 { display.text.push('('); }
+    for item, i in items {
+        if i > 0 { display.text.append(" | "); }
+        if !assignment_class_label(checker, source, item.origin, item.arguments, display) { return -1, false; }
+    }
+    if items.len > 1 { display.text.push(')'); }
+    display.text.append("[]");
+    if items.len != 1 { return -1, true; }
+    arguments = items[0].arguments;
+    return items[0].origin, true;
+}
+
 // Classify inferred values separately from their display. In particular,
 // different class names or signature parameter names do not prove a conflict.
-fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIdentity, array: Span, display: Diagnostics&)
+fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIdentity, array: Span, display: Diagnostics&, arguments: Span&)
     -> VariableKind, i64 {
     let span = input.view.syntax;
     let owner = input.view.owner;
@@ -264,6 +343,16 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
             display.text.clear();
         }
         let shape = inference_projection(checker, source, nodes, array.start, array.end);
+        if shape.kind == InferenceShapeKind.Array && shape.start < shape.end &&
+           nodes[shape.start].kind == TypeSyntaxKind.Generic && nodes[shape.start].base_end == shape.end {
+            let origin, args = named_annotation_origin(checker, source, shape.start, nodes[shape.start]);
+            if assignment_class_label(checker, source, origin, args, display) {
+                arguments = args;
+                display.text.append("[]");
+                return VariableKind.InstanceArray, origin;
+            }
+            display.text.clear();
+        }
         if (shape.kind == InferenceShapeKind.Array || shape.kind == InferenceShapeKind.ReadonlyArray) &&
            shape.end == shape.start + 1 {
             let atom .= nodes[shape.start];
@@ -300,6 +389,12 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
                 append_token(source, head.token, display.text);
                 return VariableKind.Constructor, checker.declaration_base + target;
             }
+            let space = lexical_namespace_member(checker, source, source[head.token.start..head.token.end], false, true);
+            if space >= 0 && instantiated_namespace(checker, source, space) {
+                display.text.append("typeof ");
+                append_token(source, head.token, display.text);
+                return VariableKind.Namespace, space;
+            }
         }
         if span.start + 1 == span.end && head.kind == TypeSyntaxKind.Name &&
            append_assignment_literal(source, head.token, display) { return VariableKind.Literal, -1; }
@@ -318,8 +413,9 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
         } else { TYPE_UNKNOWN };
         if (head.kind == TypeSyntaxKind.Name || head.kind == TypeSyntaxKind.Generic) && head.base_end == head.end &&
            (head.end == span.end || nullable != TYPE_UNKNOWN) && input.types == TYPE_UNKNOWN {
-            let origin, _ = class_annotation_origin(checker, source, span.start, head.end);
+            let origin, args = class_annotation_origin(checker, source, span.start, head.end);
             if origin >= 0 && (checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].interface_type) {
+                arguments = args;
                 let instance = type_view_slice(input.view, span.start, head.end);
                 if !append_assignment_reference(checker, source, instance, display) { return VariableKind.Unresolved, -1; }
                 if nullable != TYPE_UNKNOWN { display.text.append(" | "); append_type(display, nullable); }
@@ -354,6 +450,18 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
                     return VariableKind.Enum, member.origin;
                 }
             }
+            if value.kind == ExpressionKind.Property && checker.namespace_declarations.count > 0 {
+                let parent = local_namespace_receiver(checker, source, checker.declarations[owner], expressions, owner, value.left);
+                if parent >= 0 {
+                    let name = source[value.token.start..value.token.end];
+                    let member = scoped_namespace_member(checker, source, parent, name, false, false, true);
+                    if member >= 0 && checker.declarations[member].class_declaration {
+                        display.text.append("typeof ");
+                        display.text.append(name);
+                        return VariableKind.Constructor, checker.declaration_base + member;
+                    }
+                }
+            }
         }
         if value.kind == ExpressionKind.Array {
             var array = literal_assignment_field(checker, source, index);
@@ -381,6 +489,9 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
                 if array.array { append_assignment_field(display, array); } else { display.text.append("any[]"); }
                 return VariableKind.Array, array.types as i64;
             }
+            let origin, known = constructed_array(checker, source, owner, value.left, display, arguments);
+            if known { return VariableKind.InstanceArray, origin; }
+            return VariableKind.Unresolved, -1;
         }
         if value.kind == ExpressionKind.Object {
             let record = AssignmentRecord { literal: value.left, empty_literal: value.left < 0 };
@@ -399,10 +510,36 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
         if value.construct || value.kind == ExpressionKind.Leaf {
             let target = if value.construct { value.left } else { index };
             let symbol = module_value_reference(checker, source, expressions, owner, target);
-            if symbol >= 0 && checker.declarations[symbol].class_declaration && checker.declarations[symbol].generic_count == 0 {
-                if !value.construct { display.text.append("typeof "); }
-                append_token(source, expressions[target].token, display.text);
-                return if value.construct { VariableKind.Instance } else { VariableKind.Constructor }, checker.declaration_base + symbol;
+            if symbol >= 0 && checker.declarations[symbol].class_declaration {
+                let origin = checker.declaration_base + symbol;
+                if !value.construct {
+                    display.text.append("typeof ");
+                    append_token(source, expressions[target].token, display.text);
+                    return VariableKind.Constructor, origin;
+                }
+                arguments = Span { start: value.type_start, end: value.type_end };
+                if assignment_class_label(checker, source, origin, arguments, display) { return VariableKind.Instance, origin; }
+                return VariableKind.Unresolved, -1;
+            }
+            if !value.construct && value.token.kind == TokenKind.Identifier && checker.namespace_declarations.count > 0 &&
+               local_reference(checker, index) < 0 {
+                let name = source[value.token.start..value.token.end];
+                let space = lexical_namespace_member(checker, source, name, false, true);
+                if space >= 0 && instantiated_namespace(checker, source, space) &&
+                   find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
+                   arrow_parameter(checker, source, expressions, owner, name) < 0 {
+                    display.text.append("typeof ");
+                    display.text.append(name);
+                    return VariableKind.Namespace, space;
+                }
+            }
+            if value.construct && value.type_arguments == 1 &&
+               standard_static_receiver(checker, source, checker.declarations, expressions, owner, target, "Array") {
+                let origin, args = class_annotation_origin(checker, source, value.type_start, value.type_end);
+                if !assignment_class_label(checker, source, origin, args, display) { return VariableKind.Unresolved, -1; }
+                arguments = args;
+                display.text.append("[]");
+                return VariableKind.InstanceArray, origin;
             }
             if value.construct && standard_static_receiver(checker, source, checker.declarations, expressions, owner, target, "Date") {
                 display.text.append("Date");
@@ -661,8 +798,10 @@ fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], 
         before.text.clear();
         after.text.clear();
     }
-    let a, x = describe_variable(checker, source, left, first, before);
-    let b, y = describe_variable(checker, source, right, second, after);
+    var left_args = Span { start: 0, end: 0 };
+    var right_args = Span { start: 0, end: 0 };
+    let a, x = describe_variable(checker, source, left, first, before, left_args);
+    let b, y = describe_variable(checker, source, right, second, after, right_args);
     if (a == VariableKind.Constructor && b == VariableKind.Unresolved &&
         enum_record_difference(checker, source, x, right.view.syntax, after)) ||
        (b == VariableKind.Constructor && a == VariableKind.Unresolved &&
@@ -679,9 +818,13 @@ fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], 
         return;
     }
     if (a == VariableKind.Instance && b == VariableKind.Record) || (b == VariableKind.Instance && a == VariableKind.Record) { return; }
+    if a == VariableKind.Namespace && b == VariableKind.Namespace { return; }
+    if a == VariableKind.InstanceArray && b == VariableKind.InstanceArray &&
+       (x != y || !distinct_class_arguments(checker, source, x, left_args, right_args)) { return; }
     if a == VariableKind.Unresolved || b == VariableKind.Unresolved ||
        (a == b && (a == VariableKind.Function || a == VariableKind.Record ||
-        (a == VariableKind.Instance && !distinct_instances(checker, source, x, y)))) {
+        (a == VariableKind.Instance && !distinct_instances(checker, source, x, y) &&
+         (x != y || !distinct_class_arguments(checker, source, x, left_args, right_args))))) {
         check_redeclared_structure(checker, source, path, left.view, right.view, token, name);
         return;
     }
