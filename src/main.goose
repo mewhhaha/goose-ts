@@ -22333,7 +22333,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 if scoped >= 0 && declarations[scoped].class_declaration {
                     constructed_class = scoped;
                     handled_callee = true;
-                    generic_count = declarations[scoped].generic_count;
+                    let class .= declarations[scoped];
+                    generic_count = class.generic_count;
+                    local_generics = Span { start: class.generic_start, end: class.generic_end };
                 } else if local != null {
                     let paired = checker.values[local].paired_class_function;
                     let callee_declaration = if paired >= 0 && !call.construct { paired as i64 } else { local as i64 };

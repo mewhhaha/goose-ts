@@ -824,6 +824,40 @@ CASES = {
         "declare function parameterized<T>(): Variants;\n"
         "class WrongFactory extends parameterized<number>()<string, number, boolean> {}\n"
     ),
+    "namespace_ctor_generic_method": (
+        "namespace Scope {\n"
+        "    export class Box<T> {\n"
+        "        constructor(public flag: boolean, public data: T) {}\n"
+        "        static create<U>() { return new Box<U>(true, null); }\n"
+        "        static same<T>() { return new Box<T>(true, null); }\n"
+        "        static valid<T>(data: T) { return new Box<T>(true, data); }\n"
+        "    }\n"
+        "}\n"
+    ),
+    "namespace_ctor_generic_factory": (
+        "namespace Scope {\n"
+        "    export class Box<T> { constructor(public value: T) {} }\n"
+        "    export class Factory { create<U>() { return new Box<U>(42); } }\n"
+        "}\n"
+    ),
+    "namespace_ctor_generic_argument": (
+        "namespace Scope {\n"
+        "    export class Box<T> { constructor(public value: T) {} }\n"
+        '    new Box<number>("bad"); new Box<number>(1); new Box("ok");\n'
+        "}\n"
+    ),
+    "namespace_ctor_generic_constraint": (
+        "namespace Scope {\n"
+        "    export class Box<T extends number> { constructor(public value: T) {} }\n"
+        '    new Box<string>("bad"); new Box<number>(1);\n'
+        "}\n"
+    ),
+    "namespace_ctor_generic_arity": (
+        "namespace Scope {\n"
+        "    export class Box<T> { constructor(public value: T) {} }\n"
+        "    new Box<number, string>(1);\n"
+        "}\n"
+    ),
     "generic_namespace_constructor_access": (
         "export {};\n"
         "namespace Scope {\n"
