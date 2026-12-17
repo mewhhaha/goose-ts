@@ -2970,7 +2970,12 @@ fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, 
     } else {
         view = resolve_declared_type(checker, declared_value_type(checker, source, owner, base, 12));
     }
-    return declared_member_callback(checker, view, name, expected, required);
+    let parameters = declared_member_callback(checker, view, name, expected, required);
+    if parameters.start < 0 && dom_required_method(DomLibraryType.Console, name) &&
+       dom_expression_type(checker, source, expressions, owner, base, 8) == DomLibraryType.Console {
+        return console_rest_callback(checker, name);
+    }
+    return parameters;
 }
 
 fn check_member_callback_arity(checker: Checker&, parameters: Span, arity: CallbackArityError&, required: i64) -> Span {

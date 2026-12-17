@@ -9,6 +9,21 @@ struct QueryCallbackResult {
     parameters: Span = Span { start: 0, end: 0 },
 }
 
+// Console methods with a variadic data parameter optionally take a typed first argument.
+fn console_rest_callback(checker: Checker&, name: const u8[:]) -> Span {
+    let start = checker.imported_context_types.len;
+    if name == "assert" || name == "timeLog" {
+        let first = if name == "assert" { TYPE_BOOLEAN } else { TYPE_STRING };
+        checker.imported_context_types.push(CallbackParameter {
+            types: if checker.strict_null_checks { first | TYPE_UNDEFINED } else { first }
+        });
+    } else if !contains_sorted_name("debug dirxml error group groupCollapsed info log trace warn", name) {
+        return Span { start: -1, end: -1 };
+    }
+    checker.imported_context_types.push(CallbackParameter { rest: true, array: true });
+    return Span { start: start, end: checker.imported_context_types.len };
+}
+
 fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, annotation: Span,
                           arrow: const Expression&, result: QueryCallbackResult&) -> Span {
     let absent = Span { start: -1, end: -1 };
@@ -28,7 +43,15 @@ fn query_callback_context(checker: Checker&, source: const u8[:], owner: i64, an
         let symbol = if qualified {
             local_qualified_member(checker, source, checker.type_members, query.token, span.start + 1, span.end, false)
         } else { flow_value_binding(checker, source, checker.declarations[owner], name) };
-        if qualified && symbol < 0 { return absent; }
+        if qualified && symbol < 0 {
+            if name == "console" && span.start + 2 == span.end && standard_value(checker.libraries, name) &&
+               !global_binding(checker, name).has_value && visible_local(checker, name) < 0 &&
+               flow_value_binding(checker, source, checker.declarations[owner], name) < 0 {
+                let method = checker.type_members[span.start + 1].token;
+                return console_rest_callback(checker, source[method.start..method.end]);
+            }
+            return absent;
+        }
         if symbol >= 0 {
             let declaration .= checker.declarations[symbol];
             if declaration.function_declaration {

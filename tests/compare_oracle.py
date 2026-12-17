@@ -941,6 +941,22 @@ CASES = {
         'const valid: typeof N.label = (n, s) => n.toFixed();\n'
         'const invalid: typeof N.label = (a, b, c) => "";\n'
     ),
+    "console_callback_variadic": (
+        'interface Console { log(message?: any, ...optionalParams: any[]): void; }\n'
+        'const entries: string[] = [];\n'
+        'console.log = (...args) => { entries.push(...args); };\n'
+        'console.warn = (a, b) => { entries.push(a, b); };\n'
+    ),
+    "console_callback_query": (
+        'const report: typeof console.error = (...args) => { console.log(...args); };\n'
+        'const debug: typeof console.debug = (first, second) => {};\n'
+    ),
+    "console_callback_shadow": (
+        'console["info"] = (a, b) => {};\n'
+        'function use(console: { log(value: number): void }) {\n'
+        '    console.log = n => { const s: string = n; };\n'
+        '}\n'
+    ),
     "signature_array_inference": (
         'declare let id: { <T>(x: T): T }; declare let empty: { <S>(): S[] };\n'
         'id = empty;\n'
