@@ -6862,6 +6862,27 @@ function outer<A>() {
 """,
         },
     ),
+    **{
+        f"null_heritage_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"strict": strict, "target": "ES2015"}}),
+                "main.ts": source,
+            },
+        )
+        for name, strict, source in (
+            ("methods", True, "class C extends null { f() { super.x; } static g() { super['x']; } }\n"),
+            ("loose", False, "class C extends null { field = super.x; f() { super.x(); } }\n"),
+            ("local", True, "function f() { class C extends null { constructor() { super(); } } }\n"
+                            "const D = class extends null { f() { super.x; } };\n"),
+            ("group", True, "class C extends (null) { constructor() { super(); } f() { super.x; } }\n"),
+            ("merge", True, "interface Base {}\nclass C extends null { constructor() { super(); } }\n"
+                            "interface C extends Base {}\n"),
+            ("plain", True, "class C extends null {}\ninterface C { x: number; }\n"
+                            "class D { f() {} }\nclass E extends D { g() { super.f(); } }\n"),
+        )
+    },
     "computed_key_super_calls": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

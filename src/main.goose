@@ -31719,19 +31719,35 @@ fn check_super_placement(checker: Checker&, source: const u8[:], path: const u8[
     grammar_error_at(checker, source, path, checker.expressions[first].token.start, 2401);
 }
 
+fn null_heritage(source: const u8[:], expressions: const Expression[:], index: i64) -> bool {
+    if index < 0 { return false; }
+    let base .= expressions[ungroup(expressions, index)];
+    return base.kind == ExpressionKind.Leaf && spells(source, base.token, "null");
+}
+
+fn check_null_super(checker: Checker&, source: const u8[:], path: const u8[:], token: Token, call: bool) {
+    if call {
+        grammar_error_at(checker, source, path, token.start, 17005);
+    } else if scan_spells(source, token.end, ".") || scan_spells(source, token.end, "[") {
+        seek_diagnostic(checker, source, token.start);
+        report_nullish_object(checker.diagnostics, path, checker.position, TYPE_NULL);
+        checker.failed = true;
+    }
+}
+
 fn before_super(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
     let frame = checker.local_receiver;
     if frame.class >= 0 {
         let base = checker.local_classes[frame.class].initializer;
         if checker.arrow_scopes.len != frame.depth + 1 || !is_constructor(source, checker.local_classes[frame.member]) ||
-           base < 0 || spells(source, checker.expressions[base].token, "null") || checker.first_super_call >= 0 { return false; }
+           base < 0 || null_heritage(source, checker.expressions, base) || checker.first_super_call >= 0 { return false; }
         if checker.first_receiver_use < 0 { checker.first_receiver_use = checker.expressions[index].token.start; }
         return true;
     }
     if checker.arrow_scopes.len > 0 || !is_constructor(source, checker.declarations[owner]) { return false; }
     let parent = checker.this_class;
     if parent < 0 || checker.declarations[parent].initializer < 0 ||
-       spells(source, checker.expressions[checker.declarations[parent].initializer].token, "null") { return false; }
+       null_heritage(source, checker.expressions, checker.declarations[parent].initializer) { return false; }
     let start = checker.expressions[index].token.start;
     if checker.first_receiver_use < 0 || start < checker.first_receiver_use { checker.first_receiver_use = start; }
     return checker.this_flow_slot < 0 || !checker.saved_facts[index].fact.assigned;
@@ -31755,6 +31771,8 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
             grammar_error_at(checker, source, path, token.start, if direct_key { 2466 } else { 2337 });
         } else if checker.local_classes[frame.class].initializer < 0 {
             grammar_error_at(checker, source, path, token.start, 2335);
+        } else if null_heritage(source, checker.expressions, checker.local_classes[frame.class].initializer) {
+            check_null_super(checker, source, path, token, call);
         } else if !call && before_super(checker, source, owner, index) {
             grammar_error_at(checker, source, path, token.start, 17011);
         }
@@ -31797,10 +31815,11 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
             if checker.first_super_call < 0 || token.start < checker.expressions[checker.first_super_call].token.start {
                 checker.first_super_call = index;
             }
-            if spells(source, base, "null") { grammar_error_at(checker, source, path, token.start, 17005); }
             if generic { grammar_error_at(checker, source, path, next.start, 2754); }
         }
-        if !call && before_super(checker, source, owner, index) {
+        if null_heritage(source, checker.expressions, checker.declarations[parent].initializer) {
+            check_null_super(checker, source, path, token, call);
+        } else if !call && before_super(checker, source, owner, index) {
             grammar_error_at(checker, source, path, token.start, 17011);
         }
     }
@@ -39227,7 +39246,7 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
             checker.first_receiver_use = -1;
             check_method_function(checker, source, path, declarations, expressions, owner, member, index);
             if is_constructor(source, member) && declaration.initializer >= 0 &&
-               !spells(source, expressions[declaration.initializer].token, "null") {
+               !null_heritage(source, expressions, declaration.initializer) {
                 check_super_placement(checker, source, path, members, member);
             }
             checker.first_super_call = prior_call;
@@ -45790,6 +45809,7 @@ struct ClassHeritage {
     file: i64,
     base: i64,
     ends_chain: bool,
+    merged_interface_base: bool = false,
     unresolved_base: bool = false,
     has_abstract_members: bool = false,
     yieldable_error: bool = false,
@@ -62114,6 +62134,9 @@ fn publish_class_interfaces(program: Program&, checker: Checker&, file_id: i64, 
         if heritage == null { continue; }
         var updated = heritage;
         if complete { updated.ends_chain = true; }
+        if part.interface_type && interface_heritage_end(checker.type_members, part.type_start, part.type_end) > part.type_start {
+            updated.merged_interface_base = true;
+        }
         updated.interface_properties = merge_binding_properties(program, heritage.interface_properties, shape);
         insert(checker.class_heritage, origin, updated);
         let fields = updated.interface_properties;
@@ -65454,6 +65477,14 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 check_class_contracts(checker, source, input_path, index, class_base);
             }
             if class_base >= 0 { check_accessor_overrides(checker, source, input_path, index, class_base); }
+            if heritage != null && heritage.merged_interface_base && null_heritage(source, expressions, declaration.initializer) {
+                seek_diagnostic(checker, source, declaration.name.start);
+                append_diagnostic_position(checker.diagnostics, input_path, checker.position);
+                checker.diagnostics.text.append("TS2417: Class static side 'typeof ");
+                append_token(source, declaration.name, checker.diagnostics.text);
+                checker.diagnostics.text.append("' incorrectly extends base class static side 'null'.\n");
+                checker.failed = true;
+            }
             class_without_base = true;
             if declaration.initializer >= 0 {
                 let heritage = declaration.initializer;
@@ -65916,7 +65947,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                             index, declaration.body, true);
             if declaration.body >= 0 && is_constructor(source, declaration) && current_class >= 0 &&
                declarations[current_class].initializer >= 0 &&
-               !spells(source, expressions[declarations[current_class].initializer].token, "null") {
+               !null_heritage(source, expressions, declarations[current_class].initializer) {
                 let first = current_class + 1;
                 check_super_placement(checker, source, input_path,
                                       declarations[first..first + declarations[current_class].class_member_count], declaration);
