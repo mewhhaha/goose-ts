@@ -317,7 +317,7 @@ struct Expression {
     rest: bool = false,
     parameter_start: i64 = -1,
     spread_arguments: bool = false,
-    call_trailing_comma: i64 = -1,
+    trailing_comma_offset: i64 = -1,
     object_spread: bool = false,
     prefix_update: bool = false,
     multiline: bool = false,
@@ -2248,7 +2248,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         let starts_multiline = parser.current.line_break;
         var head = -1;
         var tail = -1;
-        var trailing_comma = false;
+        var comma_offset = -1;
         while !spells(source, parser.current, "]") {
             let token = parser.current;
             var value = -1;
@@ -2276,8 +2276,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 }
                 break;
             }
-            advance(parser, source);
-            trailing_comma = spells(source, parser.current, "]");
+            let comma = advance(parser, source);
+            if spells(source, parser.current, "]") { comma_offset = comma.start; }
         }
         if !spells(source, parser.current, "]") {
             return syntax_error(parser, parser.current.start, if parser.current.kind == TokenKind.End {
@@ -2288,13 +2288,13 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         advance(parser, source);
         left = add_expression(parser, Expression {
             kind: ExpressionKind.Array, token: first, left: head,
-            multiline: multiline, trailing_comma: trailing_comma,
+            multiline: multiline, trailing_comma: comma_offset >= 0, trailing_comma_offset: comma_offset,
         });
     } else if spells(source, first, "{") {
         let starts_multiline = parser.current.line_break;
         var head = -1;
         var tail = -1;
-        var trailing_comma = false;
+        var comma_offset = -1;
         var object_spread = false;
         while !spells(source, parser.current, "}") && parser.current.kind != TokenKind.End {
             if spells(source, parser.current, ",") {
@@ -2450,8 +2450,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 }
                 break;
             }
-            advance(parser, source);
-            trailing_comma = spells(source, parser.current, "}");
+            let comma = advance(parser, source);
+            if spells(source, parser.current, "}") { comma_offset = comma.start; }
         }
         let multiline = starts_multiline || parser.current.line_break;
         if spells(source, parser.current, ";") {
@@ -2468,7 +2468,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         } else { advance(parser, source); }
         left = add_expression(parser, Expression {
             kind: ExpressionKind.Object, token: first, left: head, object_spread: object_spread,
-            multiline: multiline, trailing_comma: trailing_comma,
+            multiline: multiline, trailing_comma: comma_offset >= 0, trailing_comma_offset: comma_offset,
         });
     } else if spells(source, first, "`") {
         left = parse_template(parser, source, first);
@@ -2707,7 +2707,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 kind: ExpressionKind.Call, token: if constructing { first } else { open }, left: left, right: head,
                 alternate: count, optional: optional, type_start: argument_start, type_end: argument_end,
                 type_arguments: type_arguments, construct: constructing, spread_arguments: spread_arguments,
-                call_trailing_comma: comma_offset,
+                trailing_comma_offset: comma_offset,
             });
             constructing = false;
             continue;
@@ -5384,7 +5384,7 @@ recursive fn valid_assignment_pattern(source: const u8[:], expressions: const Ex
             let target .= expressions[member.left];
             let rest = spells(source, member.token, "...");
             let defaulted = assignment_default(source, target);
-            if rest && (defaulted || member.right >= 0 || pattern.trailing_comma) { return false; }
+            if rest && defaulted && pattern.kind == ExpressionKind.Object { return false; }
             let destination = if defaulted { target.left } else { member.left };
             if !valid_assignment_target(source, expressions, destination) &&
                ((rest && pattern.kind == ExpressionKind.Object) ||

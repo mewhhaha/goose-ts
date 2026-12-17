@@ -34972,6 +34972,15 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
             let projected, following = assignment_member_source(source, expressions, target.kind, member, literal, element);
             element = following;
             if member.left >= 0 {
+                if spells(source, member.token, "...") {
+                    if member.right >= 0 {
+                        grammar_error_at(checker, source, path, member.token.start, 2462);
+                    } else if target.kind == ExpressionKind.Array && assignment_default(source, expressions[member.left]) {
+                        grammar_error_at(checker, source, path, expressions[member.left].token.start, 1186);
+                    } else if target.trailing_comma_offset >= 0 {
+                        grammar_error_at(checker, source, path, target.trailing_comma_offset, 1013);
+                    }
+                }
                 var context = Span { start: 0, end: 0 };
                 if projected < 0 && annotation.start < annotation.end && !spells(source, member.token, "...") {
                     if target.kind == ExpressionKind.Array {

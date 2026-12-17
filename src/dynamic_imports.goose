@@ -25,7 +25,7 @@ fn check_import_syntax(checker: Checker&, source: const u8[:], path: const u8[:]
     }
     // A type-argument error takes precedence; otherwise the trailing comma
     // can be diagnosed alongside an unsupported second argument or a spread.
-    let comma = call.call_trailing_comma;
+    let comma = call.trailing_comma_offset;
     if code != 1326 && !checker.import_options && comma >= 0 {
         seek_diagnostic(checker, source, comma);
         report_grammar_issue(checker.diagnostics, path, checker.position, source, GrammarIssue { start: comma, code: 1009 });

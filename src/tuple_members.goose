@@ -260,6 +260,13 @@ recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: c
         let index = ungroup(expressions, input);
         let array .= expressions[if frozen >= 0 { frozen } else { index }];
         if array.kind != ExpressionKind.Array { return -1; }
+        // An assignment with a spread at both ends gives an ordinary
+        // array literal no fixed prefix or suffix for tuple inference.
+        if !binding && frozen < 0 && !exact && spells(source, expressions[root.left].token, "...") {
+            var last = root.left;
+            while expressions[last].right >= 0 { last = expressions[last].right; }
+            if spells(source, expressions[last].token, "...") { return -1; }
+        }
         if frozen >= 0 && expressions[index].kind == ExpressionKind.Leaf { display.text.append("readonly "); }
         length = binding_tuple_literal(checker, source, owner, array, exact || frozen >= 0, display, pattern);
         if length < 0 { return -1; }
@@ -279,8 +286,8 @@ fn report_tuple_pattern_bounds(checker: Checker&, source: const u8[:], path: con
     var position = 0;
     while next >= 0 {
         let part .= expressions[next];
-        if spells(source, part.token, "...") { break; }
-        if part.left >= 0 && position >= length {
+        // A misplaced rest element still occupies a position before later targets.
+        if !spells(source, part.token, "...") && part.left >= 0 && position >= length {
             let target .= expressions[part.left];
             if target.kind != ExpressionKind.BindingDefault && !assignment_default(source, target) {
                 seek_diagnostic(checker, source, expression_start(expressions, part.left));

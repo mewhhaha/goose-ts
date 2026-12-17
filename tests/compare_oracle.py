@@ -35,6 +35,28 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "assignment_rest_positions": (
+        "let head: any, tail: any, other: any;\n"
+        "declare const list: number[], obj: { head: number };\n"
+        "[...tail, head] = list;\n"
+        "({...tail, head} = obj);\n"
+        "[...tail, ...other, head] = list;\n"
+        "[[...tail, head]] = [list];\n"
+        "[...tail = list] = list;\n"
+        "[...tail /* end */,] = list;\n"
+        "({...tail,} = obj);\n"
+        "[head, ...tail] = list; ({head, ...tail} = obj);\n"
+    ),
+    "assignment_rest_errors": (
+        "let head: any, tail: any;\n"
+        "[...tail, head] = absent;\n"
+        "[...tail = [], head] = [1];\n"
+        "[...tail, head, ...tail] = [1];\n"
+        "[...tail, head, ...tail] = [1] as const;\n"
+        "const [...first, second] = [1];\n"
+        "[...tail = [],] = [2];\n"
+        "const copy = [...tail, head];\n"
+    ),
     "invalid_invocation_construct": (
         "const base = 2, power = 3;\n"
         "new (base ** power);\n"
