@@ -44465,6 +44465,17 @@ fn matches_ambient_module(pattern: const u8[:], name: const u8[:]) -> bool {
     return ambient_match_priority(pattern, name) >= 0;
 }
 
+// During recovery, a quoted declaration in a file-level block can still
+// resolve a misplaced import in the same file, even before the declaration.
+fn misplaced_ambient_module(source: const u8[:], issues: const GrammarIssue[:], name: const u8[:]) -> bool {
+    for &issue in issues {
+        if issue.code != 1234 || issue.first_name < 0 { continue; }
+        let token = scan(source, issue.first_name);
+        if matches_ambient_module(source[token.start + 1..token.end - 1], name) { return true; }
+    }
+    return false;
+}
+
 fn ambient_module_dependency(program: Program&, name: const u8[:]) -> i64 {
     var best = -1;
     var dependency = -1;
@@ -63193,7 +63204,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var class_base: i64 = -1;
     var class_without_base = false;
     if parsed.check_diagnostics {
-        for issue in program.grammar[parsed.grammar.start..parsed.grammar.end] {
+        let issues = program.grammar[parsed.grammar.start..parsed.grammar.end];
+        for issue in issues {
             if issue.strict_null_only && !checker.strict_null_checks { continue; }
             if issue.code == 1294 && (!program.erasable_syntax_only || checker.javascript || declaration_file) { continue; }
             if issue.checked_expression >= 0 && declarations.len > 0 {
@@ -63233,9 +63245,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let binding = get(checker.import_types, issue.first_name);
                 if binding != null && binding.missing_module {
                     let specifier = scan(source, issue.first_name);
-                    seek_diagnostic(checker, source, specifier.start);
-                    report_missing_module(checker.diagnostics, input_path, checker.position,
-                                          source[specifier.start + 1..specifier.end - 1]);
+                    let name = source[specifier.start + 1..specifier.end - 1];
+                    if !misplaced_ambient_module(source, issues, name) {
+                        seek_diagnostic(checker, source, specifier.start);
+                        report_missing_module(checker.diagnostics, input_path, checker.position, name);
+                    }
                 }
             }
             if issue.code == 1155 && checker.no_implicit_any {

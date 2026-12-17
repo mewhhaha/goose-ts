@@ -35,6 +35,21 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "misplaced_module_dependencies": (
+        '{ import "side-effect"; import * as unknown from "unresolved"; }\n'
+        '{ export * from "ambient"; import local = require("ambient"); }\n'
+        '{ declare module "ambient" {} }\n'
+        '{ declare module "virtual-*" {} import value from "virtual-data"; }\n'
+        '{ import {} from "another"; }\n'
+    ),
+    "misplaced_module_scopes": (
+        'function run() { import entry from "absent"; export * from "dep"; }\n'
+        'namespace N { { import alias = require("pkg"); } }\n'
+        'const nested = () => { import { a } from "not-present"; };\n'
+        'class C { static { import b from "not-present"; } }\n'
+        'function hidden() { declare module "private-name" {} }\n'
+        '{ import value from "private-name"; }\n'
+    ),
     "assignment_rest_positions": (
         "let head: any, tail: any, other: any;\n"
         "declare const list: number[], obj: { head: number };\n"

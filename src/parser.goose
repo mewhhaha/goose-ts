@@ -459,6 +459,7 @@ root struct Parser {
     declaration_file: bool = false,
     global_augmentation: bool = false,
     namespace_body: bool = false,
+    file_statement: bool = false,
     ambient_namespace: bool = false,
     consumed_line_breaks: i64 = 0,
     has_flow: bool = false,
@@ -4664,6 +4665,8 @@ recursive fn parse_function_body(parser: Parser&, source: const u8[:], class_bod
                                  missing_brace: bool = false, statement_list: bool = false) -> i64 {
     let enclosing = parser.function_variable_scope;
     let enclosing_variables = parser.has_function_variables;
+    let enclosing_file_statement = parser.file_statement;
+    parser.file_statement = statement_list && !parser.namespace_body;
     parser.function_variable_scope = true;
     parser.has_function_variables = false;
     let body = if missing_brace { parse_block_contents(parser, source, parser.current, false, false) }
@@ -4671,6 +4674,7 @@ recursive fn parse_function_body(parser: Parser&, source: const u8[:], class_bod
     if body >= 0 { parser.statements[body].has_function_variables = parser.has_function_variables; }
     parser.function_variable_scope = enclosing;
     parser.has_function_variables = enclosing_variables;
+    parser.file_statement = enclosing_file_statement;
     return body;
 }
 
@@ -4691,9 +4695,12 @@ fn starts_misplaced_member(source: const u8[:], token: Token) -> bool {
            !spells(source, name, "instanceof") && !spells(source, name, "as") && !spells(source, name, "satisfies");
 }
 
-fn misplaced_module_statement(parser: Parser&, token: Token, first: i64, code: i64) -> i64 {
+fn misplaced_module_statement(parser: Parser&, token: Token, first: i64, code: i64, side_effect: bool = false) -> i64 {
     let last = parser.type_members.len - 1;
-    let module = if last >= first && parser.type_members[last].kind == TypeSyntaxKind.ImportSpecifier {
+    // Only imports with a clause and re-exports in file-level statements
+    // participate in dependency checks after the placement error.
+    let module = if parser.file_statement && !side_effect && last >= first &&
+                    parser.type_members[last].kind == TypeSyntaxKind.ImportSpecifier {
         parser.type_members[last].token.start
     } else { -1 };
     parser.grammar.push(GrammarIssue { start: token.start, code: code, first_name: module });
@@ -4785,7 +4792,10 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         advance(parser, source);
         let name = advance(parser, source);
         let quoted = name.kind == TokenKind.String;
-        parser.grammar.push(GrammarIssue { start: token.start, code: if quoted { 1234 } else { 1235 } });
+        parser.grammar.push(GrammarIssue {
+            start: token.start, code: if quoted { 1234 } else { 1235 },
+            first_name: if quoted && parser.file_statement { name.start } else { -1 },
+        });
         while spells(source, parser.current, ".") {
             advance(parser, source);
             if advance(parser, source).kind != TokenKind.Identifier { return -1; }
@@ -4803,7 +4813,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         if !spells(source, next, "(") && !spells(source, next, ".") && !spells(source, next, "<") {
             let first = parser.type_members.len;
             if !parse_ambient_import(parser, source, false) { return -1; }
-            return misplaced_module_statement(parser, token, first, 1232);
+            return misplaced_module_statement(parser, token, first, 1232, next.kind == TokenKind.String);
         }
     }
     if spells(source, token, "private") || spells(source, token, "public") || spells(source, token, "protected") {
