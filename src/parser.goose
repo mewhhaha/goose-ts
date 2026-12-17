@@ -2301,8 +2301,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 }
                 return -1;
             }
-            if !type_list_close(parser, source) { return -1; }
-            advance(parser, source);
+            if type_list_close(parser, source) { advance(parser, source); }
+            else if parser.current.kind == TokenKind.Identifier {
+                // A type predicate is not a type here. The first identifier
+                // after the asserted type starts the operand instead.
+                recover_syntax(parser, "TS1005: '>' expected.");
+            } else { return -1; }
             let end = parser.type_members.len;
             if spells(source, parser.current, ";") {
                 recover_syntax(parser, "TS1109: Expression expected.");
@@ -4667,6 +4671,13 @@ fn variable_list_continues(parser: Parser&, source: const u8[:], for_initializer
         }
         return parser.current.kind == TokenKind.Identifier && !parser.current.line_break;
     }
+    if !for_initializer && spells(source, next, ">") && parser.recovered.len > 0 &&
+       parser.recovered[parser.recovered.len - 1].message == "TS1005: ',' expected." {
+        recover_syntax(parser, "TS1005: ',' expected.");
+        advance(parser, source);
+        parse_expression(parser, source, 1);
+        return false;
+    }
     if !for_initializer && !next.line_break && unary_operator(source, next) {
         recover_syntax(parser, "TS1005: ',' expected.");
         parse_expression(parser, source, 1);
@@ -5252,7 +5263,13 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         var body = -1;
         if spells(source, token, "try") {
             advance(parser, source);
-            if !spells(source, parser.current, "{") { return -1; }
+            if !spells(source, parser.current, "{") {
+                if parser.current.kind == TokenKind.End {
+                    return syntax_error(parser, parser.current.start, "TS1005: '{' expected.");
+                }
+                recover_syntax(parser, "TS1005: '{' expected.");
+                return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+            }
             body = parse_statement(parser, source);
             if body < 0 { return -1; }
         } else {
@@ -5348,6 +5365,20 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         advance(parser, source);
         let condition = parse_sequence(parser, source);
         if condition < 0 { return -1; }
+        if parser.current.kind == TokenKind.Identifier && assignment_assertion(parser.expressions[condition].kind) {
+            // After a broken assertion the condition has already ended.
+            // Parse the remaining expression up to the stray closing paren.
+            recover_syntax(parser, "TS1005: ')' expected.");
+            let extra = parse_sequence(parser, source);
+            if extra < 0 { return -1; }
+            if parser.expressions[extra].kind == ExpressionKind.Leaf {
+                if parser.current.kind == TokenKind.Identifier {
+                    recover_syntax(parser, "TS1434: Unexpected keyword or identifier.");
+                    advance(parser, source);
+                }
+                if spells(source, parser.current, ")") { recover_syntax(parser, "TS1128: Declaration or statement expected."); }
+            } else if spells(source, parser.current, ")") { recover_syntax(parser, "TS1005: ';' expected."); }
+        }
         if !spells(source, parser.current, ")") {
             if parser.current.kind == TokenKind.End {
                 var previous = token;
@@ -5504,6 +5535,11 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             parser.recovered.push(ParseIssue { start: token.start, message: "TS1434: Unexpected keyword or identifier." });
         } else if spells(source, token, "await") && spells(source, parser.current, "=>") {
             recover_syntax(parser, "TS1005: ';' expected.");
+            advance(parser, source);
+        } else if token.kind == TokenKind.Identifier && token.end == parser.previous_end &&
+                  starts_misplaced_member(source, parser.current) {
+            parser.recovered.push(ParseIssue { start: token.start, message: "TS1434: Unexpected keyword or identifier." });
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
             advance(parser, source);
         } else if (parser.current.kind == TokenKind.Number || parser.current.kind == TokenKind.String) &&
                   token.kind == TokenKind.Identifier &&

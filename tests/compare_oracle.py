@@ -1427,6 +1427,11 @@ CASES = {
     "syntax_missing_rest_name": 'function f(...  ) {}\n',
     "syntax_missing_arrow_rest_name": 'const f = (...) => true;\n',
     "syntax_missing_shift_operand": '1 >>/**/= 2;\n',
+    "syntax_recovery_predicate": 'if (<value is string>(value === undefined)) { work(); }\n'
+                                 'if ((value === undefined) as value is string) {}\n',
+    "syntax_recovery_assertion": 'const first = <value is T>(expr); const other = <A B>expr;\n',
+    "syntax_recovery_block": 'a < b {\n  name static try',
+    "syntax_recovery_try": 'function f() { try action(); }\n',
     "syntax_member_variable": 'class C { public const var export field = 1; var constructor() {} }\n',
     "syntax_member_arrow": 'var first(x: number) { return x; }\nclass C { let next() { } }\n',
     "syntax_member_receiver": 'class C { constructor() { public this.value = 1; } }\n'
