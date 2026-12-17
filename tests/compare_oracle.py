@@ -861,6 +861,26 @@ CASES = {
         'declare const required: Required<Item>; required.label; required.extra = 1;\n'
         'declare const nested: Partial<Readonly<Item>>; nested.missing;\n'
     ),
+    "arrow_signature_optional": (
+        'let f: (x?: number) => number;\n'
+        'f = (v: number) => v; f = (v?: string) => 1;\n'
+        'f = (v?: number) => 1; f = (v = 0) => v;\n'
+    ),
+    "arrow_signature_rest": (
+        'let f: (...items: number[]) => number;\n'
+        'f = (...args: string[]) => 1; f = (v?: string) => 1;\n'
+        'f = (x: number, y: number) => 1; f = (...args: number[]) => 1;\n'
+    ),
+    "arrow_signature_tail": (
+        'let f: (x: number, y?: string, ...tail: number[]) => number;\n'
+        'f = (x: number, y: string) => 1; f = (x: number, ...args: number[]) => 1;\n'
+        'f = (x: number, y?: string, ...items: number[]) => 1;\n'
+    ),
+    "arrow_signature_argument": (
+        'declare function use(cb: (a: number, b: string) => number): void;\n'
+        'use((...values: number[]) => 1); use((x: number, y: string) => 1);\n'
+        'const f: (x?: number) => number = (v: number) => 1;\n'
+    ),
     "signature_array_inference": (
         'declare let id: { <T>(x: T): T }; declare let empty: { <S>(): S[] };\n'
         'id = empty;\n'

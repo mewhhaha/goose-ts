@@ -932,33 +932,40 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
                      (arrow.async_function || !assignable(actual, result, checker.strict_null_checks));
     var next = arrow.right;
     var at = expected.parameters.start;
-    var incompatible = -1;
-    var formal = -1;
+    var conflict = Diagnostics {};
+    var variable_parameters = false;
     var count = 0;
     while next >= 0 {
         let item .= expressions[next];
-        if item.rest || item.binding >= 0 || item.default_value >= 0 || item.optional ||
+        if item.binding >= 0 || item.default_value >= 0 || (arity && (item.optional || item.rest)) ||
            spells(source, item.token, "this") { return; }
-        if !arity {
-            if at >= expected.parameters.end || nodes[at].optional || nodes[at].rest ||
-               nodes[at].end != at + 2 || spells(source, nodes[at].token, "this") { return; }
+        if item.rest && (item.alternate != item.left + 2 || nodes[item.left + 1].kind != TypeSyntaxKind.ArraySuffix) { return; }
+        if item.rest || item.optional { variable_parameters = true; }
+        if !arity && at >= expected.parameters.end && !item.optional && !item.rest { return; }
+        if !arity && at < expected.parameters.end {
+            let formal .= nodes[at];
+            if formal.rest || formal.optional { variable_parameters = true; }
+            if spells(source, formal.token, "this") || (if formal.rest {
+                formal.end != at + 3 || nodes[at + 2].kind != TypeSyntaxKind.ArraySuffix
+            } else { formal.end != at + 2 }) { return; }
             if item.left < item.alternate {
-                if item.left + 1 != item.alternate { return; }
+                if !item.rest && item.left + 1 != item.alternate { return; }
                 let supplied = primitive_type(source, nodes[item.left].token);
                 let required = primitive_type(source, nodes[at + 1].token);
                 if supplied == TYPE_UNKNOWN || required == TYPE_UNKNOWN { return; }
-                if incompatible < 0 && !assignable(required, supplied, checker.strict_null_checks) &&
-                   (checker.strict_function_types || !assignable(supplied, required, checker.strict_null_checks)) {
-                    incompatible = next;
-                    formal = at;
+                if conflict.text.len == 0 {
+                    signature_atom_difference(checker, source, at + 1, item.left, formal.optional, item.optional,
+                                              true, conflict, false, item.token, formal.token);
                 }
             }
-            at = nodes[at].end;
+            // Compare a rest element with every remaining fixed parameter on the other side.
+            if !formal.rest { at = formal.end; }
+            if item.rest && !formal.rest && at < expected.parameters.end { continue; }
         }
         count += 1;
         next = item.right;
     }
-    if !arity && incompatible < 0 && !mismatch { return; }
+    if !arity && conflict.text.len == 0 && !mismatch { return; }
     var returned = Diagnostics {};
     if arrow.async_function { returned.text.append("Promise<"); }
     if actual == TYPE_UNKNOWN {
@@ -1003,7 +1010,7 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
                        else { value.right };
         }
     }
-    if !logical && !arity && incompatible < 0 && arrow.body < 0 && arrow.type_start == arrow.type_end {
+    if !logical && !arity && !variable_parameters && conflict.text.len == 0 && arrow.body < 0 && arrow.type_start == arrow.type_end {
         report_assignment_difference(checker, source, path, expression_start(expressions, arrow.left),
                                      returned.text, primitive_name(result), false);
         if !arrow.async_function { append_union_mismatch(checker.diagnostics, actual, result); }
@@ -1011,7 +1018,7 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
     }
     if !argument && selected != index { return; }
     var wanted = Diagnostics {};
-    let _, maximum = append_simple_signature(checker, source, expected, wanted);
+    let _, maximum = append_simple_signature(checker, source, expected, wanted, false, true);
     if maximum < 0 { return; }
     var supplied = Diagnostics {};
     supplied.text.push('(');
@@ -1020,13 +1027,18 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
     while next >= 0 {
         let item .= expressions[next];
         if next != arrow.right { supplied.text.append(", "); }
+        if item.rest { supplied.text.append("..."); }
         append_token(source, item.token, supplied.text);
+        if item.optional { supplied.text.push('?'); }
         supplied.text.append(": ");
         if item.left < item.alternate {
-            if !append_signature_atom(checker, source, Span { start: item.left, end: item.alternate }, supplied) { return; }
+            let end = if item.rest { item.alternate - 1 } else { item.alternate };
+            if !append_signature_atom(checker, source, Span { start: item.left, end: end }, supplied) { return; }
+            if item.rest { supplied.text.append("[]"); }
         } else if arity { supplied.text.append("any"); }
-        else { append_token(source, nodes[at + 1].token, supplied.text); }
-        if !arity { at = nodes[at].end; }
+        else if at < expected.parameters.end { append_token(source, nodes[at + 1].token, supplied.text); }
+        else { return; }
+        if !arity && at < expected.parameters.end && !nodes[at].rest { at = nodes[at].end; }
         next = item.right;
     }
     supplied.text.append(") => ");
@@ -1051,17 +1063,13 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
         message.text.append(" or more, but got ");
         format(message.text, maximum);
         message.text.append(".\n");
-    } else if incompatible >= 0 {
-        let parameter .= expressions[incompatible];
-        message.text.append("  Types of parameters '");
-        append_token(source, parameter.token, message.text);
-        message.text.append("' and '");
-        append_token(source, nodes[formal].token, message.text);
-        message.text.append(if overloaded { "' are incompatible.\n        Type '" } else { "' are incompatible.\n    Type '" });
-        append_token(source, nodes[formal + 1].token, message.text);
-        message.text.append("' is not assignable to type '");
-        append_token(source, nodes[parameter.left].token, message.text);
-        message.text.append("'.\n");
+    } else if conflict.text.len > 0 {
+        if overloaded {
+            for byte, i in conflict.text {
+                message.text.push(byte);
+                if byte == 10 && i + 1 < conflict.text.len { message.text.append("    "); }
+            }
+        } else { message.text.append(conflict.text); }
     } else {
         message.text.append("  Type '");
         message.text.append(returned.text);
