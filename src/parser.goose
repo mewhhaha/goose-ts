@@ -2379,11 +2379,17 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 } else if generator || async_method { return -1; }
                 else if spells(source, parser.current, ":") {
                     advance(parser, source);
+                    // A statement keyword cannot start the value, but it can name the next property.
+                    if statement_keyword(source, parser.current) {
+                        recover_syntax(parser, "TS1109: Expression expected.");
+                        continue;
+                    }
                     value = parse_expression(parser, source, 1);
                 } else if name.kind == TokenKind.Identifier && !reserved_binding_name(source, name) {
                     value = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: name });
                     value = parse_binding_default(parser, source, value, false);
-                } else if spells(source, parser.current, ",") || spells(source, parser.current, "}") {
+                } else if spells(source, parser.current, ",") || spells(source, parser.current, "}") ||
+                          spells(source, parser.current, ";") {
                     recover_syntax(parser, "TS1005: ':' expected.");
                     value = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: name });
                 } else if parser.current.kind == TokenKind.Number || parser.current.kind == TokenKind.String ||
@@ -7091,6 +7097,17 @@ fn parse_ambient_import_equals(parser: Parser&, source: const u8[:], binding: To
     });
     parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.ImportSpecifier, token: module });
     return true;
+}
+
+fn statement_keyword(source: const u8[:], token: const Token&) -> bool {
+    if token.kind != TokenKind.Identifier { return false; }
+    return spells(source, token, "break") || spells(source, token, "case") || spells(source, token, "catch") ||
+           spells(source, token, "const") || spells(source, token, "continue") || spells(source, token, "debugger") ||
+           spells(source, token, "default") || spells(source, token, "do") || spells(source, token, "else") ||
+           spells(source, token, "export") || spells(source, token, "finally") || spells(source, token, "for") ||
+           spells(source, token, "if") || spells(source, token, "return") || spells(source, token, "switch") ||
+           spells(source, token, "throw") || spells(source, token, "try") || spells(source, token, "var") ||
+           spells(source, token, "while") || spells(source, token, "with");
 }
 
 fn reserved_binding_name(source: const u8[:], token: const Token&) -> bool {
