@@ -4317,11 +4317,21 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
             }
             if start == end {
                 let position = if key.kind == ExpressionKind.Leaf { tuple_index_position(source, key.token) } else { -1 };
-                if position >= 0 || (key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.String) &&
-                   check_expression(checker, source, "", declarations, expressions, owner, key_index, false) == TYPE_NUMBER {
+                let text = key.kind == ExpressionKind.Leaf && key.token.kind == TokenKind.String;
+                let key_type = if position >= 0 { TYPE_NUMBER } else if text { TYPE_STRING }
+                               else { check_expression(checker, source, "", declarations, expressions, owner, key_index, false) };
+                if key_type == TYPE_NUMBER {
                     let element = indexed_element_annotation(checker, source, left, right, position);
                     start = element.start;
                     end = element.end;
+                }
+                if start == end && !checker.no_unchecked_indexed_access &&
+                   (key_type == TYPE_STRING || key_type == TYPE_NUMBER) {
+                    let literal = text || (key.kind == ExpressionKind.Leaf && key.token.kind == TokenKind.Number);
+                    let name = if literal { object_member_name(source, key.token) } else { "" };
+                    let read = index_read_annotation(checker, source, declarations, left, right, key_type, literal, name);
+                    start = read.start;
+                    end = read.end;
                 }
             }
         }
@@ -5934,6 +5944,30 @@ recursive fn array_callback_element_annotation(checker: Checker&, source: const 
         }
     }
     return Span { start: 0, end: 0 };
+}
+
+// Keep the value annotation when the primitive type mask cannot represent
+// the indexed result. Named members take precedence over either index.
+fn index_read_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                         start: i64, end: i64, key: u8, literal: bool, name: const u8[:]) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if literal && object_prototype_property(name) { return empty; }
+    let first, last = object_member_span(checker, source, declarations, start, end);
+    var selected = -1;
+    if first < last {
+        selected = select_object_index(checker, source, declarations, checker.type_members, key, literal, name, first, last);
+    } else if checker.has_class_indexes {
+        let origin, args = class_annotation_origin(checker, source, start, end);
+        if origin < checker.declaration_base || origin >= checker.declaration_base + declarations.len ||
+           args.start != args.end || !checker.all_declarations[origin].class_declaration { return empty; }
+        if literal && lookup_class_member_key(checker, source, origin, false, name, SymbolSource.None) >= 0 { return empty; }
+        let _, _, signature = class_index_signature(checker, source, origin, false, key, name, false);
+        selected = signature;
+    }
+    if selected < 0 { return empty; }
+    let field .= checker.type_members[selected];
+    if field.kind != TypeSyntaxKind.IndexSignature || field.invalid_index_parameter { return empty; }
+    return Span { start: field.base_end, end: field.end };
 }
 
 fn indexed_element_annotation(checker: Checker&, source: const u8[:], start: i64, end: i64, position: i64) -> Span {

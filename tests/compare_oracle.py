@@ -2814,6 +2814,29 @@ CASES = {
         '    table = words; words = table;\n'
         '}\n'
     ),
+    "index_read_interface": (
+        'interface Registry { [key: string]: Date }\n'
+        'interface Child extends Registry {}\n'
+        'declare const parentRegistry: Registry, child: Child;\n'
+        'const first: string = parentRegistry[0];\n'
+        'const second: string = child[1];\n'
+        'const valid: Date = child[2];\n'
+    ),
+    "index_read_class": (
+        'class Registry { [key: string]: RegExp }\n'
+        'class Child extends Registry {}\n'
+        'declare const registry: Registry, child: Child;\n'
+        'const first: string = registry[2];\n'
+        'const second: string = child["1"];\n'
+        'const valid: RegExp = child[1];\n'
+    ),
+    "index_read_priority": (
+        'interface Registry { [key: string]: string | Date; [n: number]: Date; name: string }\n'
+        'interface Child extends Registry {}\n'
+        'declare const dictionary: Child;\n'
+        'const wrong: string = dictionary[1];\n'
+        'const valid: string = dictionary["name"];\n'
+    ),
     "index_signature_member_compatibility": 'type Text = string;\n'
                                             'export interface Invalid {\n'
                                             '    count?: number;\n'
