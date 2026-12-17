@@ -1282,6 +1282,12 @@ CASES = {
     "syntax_operand_delimiters": 'var first = value + ; var second = +; let third = ;\n'
                                   'if (one + ) use(); const list = [two + , three + ];\n',
     "syntax_operand_arguments": 'fn(, a); fn(a,,b); fn(a,); fn(,,);\n',
+    "syntax_lists_invalid_argument_eof": 'fn(value, \\',
+    "syntax_lists_missing_argument_commas": 'f(first second() {}); g(a b c);\n',
+    "syntax_lists_generator_commas": 'const c = { get\n *x() {} }; const d = { set\n *y() {} };\n',
+    "syntax_lists_optional_type_arguments": 'fn?.<number>; obj.f?.<string>; f?.<number>(1);\n',
+    "syntax_lists_type_assertion_boundary": 'const a = f<number><number>; const b = f?.<string>;\n',
+    "syntax_lists_statement_boundary": 'function f() { g(a, b\nreturn; }\n',
     "syntax_operand_type_arguments": 'fn<A,,B>(); fn<,B>(); tag<T,,U> ``;\n',
     "syntax_operand_unmatched": 'x = a >> ); const y = b + );\n',
     "syntax_operand_await_decorator": 'class C { @await ["key"]() {} } export {};\n',
