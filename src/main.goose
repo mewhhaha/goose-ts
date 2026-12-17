@@ -1626,7 +1626,8 @@ root struct Checker {
     has_projected_classes: bool = false,
     checking_member_key: bool = false,
     decorator_depth: i64 = -1,
-    computed_key_depth: i64 = 0,
+    computed_key_scope: i64 = -1,
+    class_key_generics: Span = Span { start: 0, end: 0 },
     class_key_scope: i64 = -1,
     class_key_member: i64 = -1,
     first_super_call: i64 = -1,
@@ -27502,6 +27503,19 @@ fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: con
     if value.kind == ExpressionKind.Array || value.kind == ExpressionKind.Object ||
        value.kind == ExpressionKind.Arrow || value.kind == ExpressionKind.Class { return true; }
     if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.RegExp { return true; }
+    if value.kind == ExpressionKind.ConstAssertion {
+        let operand .= expressions[ungroup(expressions, value.left)];
+        return operand.kind == ExpressionKind.Array || operand.kind == ExpressionKind.Object;
+    }
+    if value.kind == ExpressionKind.TypeAssertion {
+        return invalid_key_annotation(checker, source, value.type_start, value.type_end);
+    }
+    if value.kind == ExpressionKind.Call && value.construct {
+        let callee .= expressions[ungroup(expressions, value.left)];
+        let name = source[callee.token.start..callee.token.end];
+        return callee.kind == ExpressionKind.Leaf && standard_assignment_object(name) &&
+               unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner, value.left, name);
+    }
     if value.kind == ExpressionKind.Property &&
        (spells(source, value.token, "prototype") || spells(source, value.token, "keyFor") ||
         spells(source, value.token, "for")) &&
@@ -27538,6 +27552,7 @@ fn invalid_computed_key(checker: Checker&, source: const u8[:], expressions: con
 }
 
 fn invalid_key_annotation(checker: Checker&, source: const u8[:], first: i64, last: i64) -> bool {
+    if jsx_union_is_any(checker, source, Span { start: first, end: last }) { return false; }
     var at = first;
     while at < last {
         let part .= checker.type_members[at];
@@ -27547,6 +27562,8 @@ fn invalid_key_annotation(checker: Checker&, source: const u8[:], first: i64, la
            checker.type_members[part.base_end].kind == TypeSyntaxKind.ArraySuffix) { return true; }
         if part.kind == TypeSyntaxKind.Name && (spells(source, part.token, "unknown") ||
            spells(source, part.token, "object") || spells(source, part.token, "boolean") ||
+           ((spells(source, part.token, "Object") || standard_assignment_object(source[part.token.start..part.token.end])) &&
+            unshadowed_standard_type(checker, source, part.token)) ||
            (checker.strict_null_checks && (spells(source, part.token, "undefined") || spells(source, part.token, "null")))) {
             return true;
         }
@@ -27603,13 +27620,21 @@ fn check_computed_key(checker: Checker&, source: const u8[:], path: const u8[:],
         return TYPE_UNKNOWN;
     }
     let enclosing = checker.class_key_scope;
-    if class_key { checker.class_key_scope = checker.arrow_scopes.len; }
-    checker.computed_key_depth += 1;
+    let enclosing_generics = checker.class_key_generics;
+    let previous_key = checker.computed_key_scope;
+    checker.computed_key_scope = checker.arrow_scopes.len;
+    if class_key {
+        checker.class_key_scope = checker.arrow_scopes.len;
+        let local = checker.local_receiver.class;
+        let class = if local >= 0 { checker.local_classes[local] } else { declarations[owner] };
+        checker.class_key_generics = Span { start: class.generic_start, end: class.generic_end };
+    }
     let previous = checker.contextual_result;
     if checker.checking_member_key && !field { checker.contextual_result = ungroup(expressions, key); }
     let types = check_expression(checker, source, path, declarations, expressions, owner, key, report);
     checker.contextual_result = previous;
-    checker.computed_key_depth -= 1;
+    checker.computed_key_scope = previous_key;
+    checker.class_key_generics = enclosing_generics;
     checker.class_key_scope = enclosing;
     let operand .= expressions[ungroup(expressions, key)];
     if report && field && !simple_class_key(source, expressions, key) {
@@ -30694,16 +30719,17 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
     let next = scan(source, token.end);
     let generic = spells(source, next, "<");
     let call = !construct && (generic || spells(source, next, "("));
+    let direct_key = checker.computed_key_scope == checker.arrow_scopes.len;
     if local_class_this(checker, source) {
         let frame = checker.local_receiver;
-        if checker.class_key_scope >= 0 {
+        if checker.class_key_scope >= 0 && (!call || direct_key) {
             // A nested class key is evaluated in the enclosing scope.
             if checker.this_class < 0 || checker.declarations[checker.this_class].initializer < 0 {
                 grammar_error_at(checker, source, path, token.start, 2466);
             }
         } else if call && (!is_constructor(source, checker.local_classes[frame.member]) ||
                            checker.arrow_scopes.len != frame.depth + 1) {
-            grammar_error_at(checker, source, path, token.start, 2337);
+            grammar_error_at(checker, source, path, token.start, if direct_key { 2466 } else { 2337 });
         } else if checker.local_classes[frame.class].initializer < 0 {
             grammar_error_at(checker, source, path, token.start, 2335);
         } else if !call && before_super(checker, source, owner, index) {
@@ -30714,10 +30740,10 @@ fn check_super_expression(checker: Checker&, source: const u8[:], path: const u8
     let parent = class_this_owner(checker, source, checker.expressions, owner);
     let member .= checker.declarations[owner];
     let constructor = parent >= 0 && is_constructor(source, member);
-    if parent < 0 && checker.computed_key_depth > 0 {
+    if parent < 0 && checker.computed_key_scope >= 0 && (!call || direct_key) {
         grammar_error_at(checker, source, path, token.start, 2466);
     } else if call && (!constructor || checker.arrow_scopes.len > 0) {
-        grammar_error_at(checker, source, path, token.start, 2337);
+        grammar_error_at(checker, source, path, token.start, if direct_key { 2466 } else { 2337 });
     } else if parent < 0 {
         if checker.static_local_class < 0 && !generator_method_this(checker, source, checker.expressions) {
             grammar_error_at(checker, source, path, token.start, 2660);
@@ -41630,8 +41656,8 @@ fn signature_query_parameter(source: const u8[:], members: const TypeSyntax[:],
     return false;
 }
 
-fn static_parameter_reference(checker: Checker&, source: const u8[:], name: const u8[:], token: Token, index: i64) -> bool {
-    let class = checker.static_class_generics;
+fn class_parameter_reference(checker: Checker&, source: const u8[:], name: const u8[:], token: Token,
+                             index: i64, class: Span) -> bool {
     if class.start == class.end || index < class.end ||
        !type_parameter_in(checker.type_members, source, name, class.start, class.end) { return false; }
     // Non-generic members reuse the class's parameter range. Only bindings
@@ -42269,10 +42295,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 var argument = scan(source, syntax.index_signature_start + 1);
                 while argument.kind == TokenKind.Identifier {
                     if declared_type_parameter(checker, source, source[argument.start..argument.end]) {
-                        seek_diagnostic(checker, source, argument.start);
-                        append_diagnostic_position(checker.diagnostics, path, checker.position);
-                        checker.diagnostics.text.append("TS2467: A computed property name cannot reference a type parameter from its containing type.\n");
-                        checker.failed = true;
+                        grammar_error_at(checker, source, path, argument.start, 2467);
                     }
                     let comma = scan(source, argument.end);
                     if !spells(source, comma, ",") { break; }
@@ -42369,7 +42392,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                !contains(checker.symbols, name) && !contains(checker.imports, name) &&
                !global_binding(checker, name).has_value && !standard_value(checker.libraries, name) {
                 seek_diagnostic(checker, source, token.start);
-                unresolved_name(checker, source, path, checker.type_owner, name, false);
+                if class_parameter_reference(checker, source, name, token, start + index, checker.class_key_generics) {
+                    report_unknown_name(checker.diagnostics, path, checker.position, name);
+                } else { unresolved_name(checker, source, path, checker.type_owner, name, false); }
                 checker.failed = true;
             }
             continue;
@@ -42404,7 +42429,11 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             }
             continue;
         }
-        if static_parameter_reference(checker, source, name, token, start + index) {
+        if class_parameter_reference(checker, source, name, token, start + index, checker.class_key_generics) {
+            grammar_error_at(checker, source, path, token.start, 2467);
+            continue;
+        }
+        if class_parameter_reference(checker, source, name, token, start + index, checker.static_class_generics) {
             seek_diagnostic(checker, source, token.start);
             report_static_type_parameter(checker.diagnostics, path, checker.position);
             checker.failed = true;
@@ -63816,8 +63845,15 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if declaration.computed_key >= 0 {
                 checker.checking_member_key = true;
                 checker.class_key_member = index;
+                // The key is evaluated before the method introduces its type parameters.
+                let previous_start = checker.generic_start;
+                let previous_end = checker.generic_end;
+                checker.generic_start = parent.generic_start;
+                checker.generic_end = parent.generic_end;
                 check_computed_key(checker, source, input_path, declarations, expressions, current_class,
                                    declaration.name, declaration.computed_key, true, true, !declaration.function_declaration);
+                checker.generic_start = previous_start;
+                checker.generic_end = previous_end;
                 checker.class_key_member = -1;
                 checker.checking_member_key = false;
                 check_field_initialization(checker, source, input_path, current_class, expressions, declaration, class_members);

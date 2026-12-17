@@ -5560,6 +5560,70 @@ class Scope {
                 'try {} catch ([value]: unknown) { value; }\n',
         },
     ),
+    "computed_key_boxed_types": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+declare const key: String;
+class Keys {
+    static get [<String>"a"]() { return 1; }
+    [1 as Number]() {}
+    [key]() {}
+    ["" as string]() {}
+    ["" as String | any]() {}
+    [new Date()]() {}
+    [[0] as const]() {}
+    [Symbol()]() {}
+}
+const record = { [new String()]: 1, [<unknown>0]: 2, ["a" as string | String]: 3, [0 as any]: 4 };
+""",
+        },
+    ),
+    "computed_key_type_parameters": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+declare function nameOf<A, B = number>(): string;
+class Keys<T, U> {
+    [nameOf<T>()]() {}
+    static [nameOf<T, U>()]() {}
+    [nameOf<Array<U>>()]() {}
+    [nameOf<string>()]() {}
+    [nameOf<V>()]<V>() {}
+    ["" as T]() {}
+    read() { return { [nameOf<T>()]: 1 }; }
+}
+function outer<A>() {
+    class Local<B> {
+        [nameOf<A>()]() {}
+        [nameOf<B>()]() {}
+    }
+}
+""",
+        },
+    ),
+    "computed_key_super_calls": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+class Base { key = "name"; }
+class Keys extends Base {
+    constructor() {
+        super();
+        () => ({ [(super(), "key")]() {} });
+    }
+    read() { return { [super.key]: 0, [(super(), "other")]: 1 }; }
+    [(() => { super(); return "name"; })()]() {}
+}
+""",
+        },
+    ),
     "rest_call_arity_bindings": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

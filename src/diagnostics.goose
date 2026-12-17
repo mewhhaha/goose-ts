@@ -451,6 +451,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         7061 => { message.text.append("TS7061: A mapped type may not declare properties or methods.\n"); },
         2465 => { message.text.append("TS2465: 'this' cannot be referenced in a computed property name.\n"); },
         2466 => { message.text.append("TS2466: 'super' cannot be referenced in a computed property name.\n"); },
+        2467 => { message.text.append("TS2467: A computed property name cannot reference a type parameter from its containing type.\n"); },
         2660 => { message.text.append("TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.\n"); },
         2754 => { message.text.append("TS2754: 'super' may not use type arguments.\n"); },
         2816 => { message.text.append("TS2816: Cannot use 'this' in a static property initializer of a decorated class.\n"); },
