@@ -829,6 +829,24 @@ CASES = {
         "declare function isCtor(x: unknown): x is typeof Concrete;\n"
         "function narrowed(Factory: typeof Base) { if (isCtor(Factory)) new Factory(); }\n"
     ),
+    **{
+        f"construct_instance_{name}": "class C {}\n" + source + "\n"
+        for name, source in (
+            ("inferred", "var x = new C(); new x();"),
+            ("parenthesized", "const x = (new C()); new x();"),
+            ("initializer", "let x = new C(); const y = new x();"),
+            ("explicit", "var x: C = new C(); new x();"),
+            ("declared", "declare let x: C; const y = new x();"),
+            ("constructor", "const x: typeof C = C; new x();"),
+            ("any", "let x: any = new C(); new x();"),
+            ("shadow", "const x = new C(); function f(x: typeof C) { new x(); }"),
+            ("merged", "interface C { new(): number } const x = new C(); new x();"),
+            ("inherited", "interface C { new(): number } class D extends C {} const x = new D(); new x();"),
+            ("subclass", "class D extends C {} const x = new D(); new x();"),
+            ("narrowed", "declare function isCtor(x: unknown): x is typeof C; "
+                         "const x = new C(); if (isCtor(x)) new x();"),
+        )
+    },
     "construct_declared_class_instances": (
         "abstract class Abstract {}\n"
         "class Concrete {}\n"
