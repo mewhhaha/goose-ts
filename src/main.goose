@@ -23867,6 +23867,18 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                        checker.type_members[context.start].token.start >= declarations[owner].statement_start {
                         rejected_argument = check_parameter_assignment(checker, source, path, owner, context.start, context.end,
                                                                        argument.left, actual, offset, false, true);
+                    } else if method_receiver.file == checker.file_id && local_signature && index < parameter_count &&
+                              signature_owner >= 0 && declarations[signature_owner].generic_count == 0 &&
+                              context.start + 1 == context.end && checker.type_members[context.start].kind == TypeSyntaxKind.Name {
+                        // Resolve class type parameters in the receiver's instantiation.
+                        let name = checker.type_members[context.start].token;
+                        let bound, parameter = declared_generic_argument(checker, method_receiver, source[name.start..name.end]);
+                        if parameter && bound.file == checker.file_id && bound.syntax.start < bound.syntax.end {
+                            let formal .= checker.parameters[parameter_start + index];
+                            rejected_argument = check_primitive_structure(checker, source, path, owner, bound.syntax,
+                                                                          argument.left, actual, offset, true, false,
+                                                                          formal.optional || formal.default_value >= 0);
+                        }
                     } else if local_signature && local_generic && generic_count > 0 && index < parameter_count &&
                               !invalid_arrow_types && !invalid_arrow_constraint {
                         let formal .= checker.parameters[parameter_start + index];
@@ -25106,7 +25118,22 @@ fn class_instance_origin(checker: Checker&, source: const u8[:], expressions: co
     var start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions,
                                                         owner, receiver_index);
     if start == end && initializer < 0 && receiver.kind == ExpressionKind.Leaf {
-        let prior = prior_variable_initializer(checker, source, expressions, owner, receiver_index, receiver.token.start, false);
+        var prior = prior_variable_initializer(checker, source, expressions, owner, receiver_index, receiver.token.start, false);
+        if owner >= 0 && checker.declarations[owner].namespace_owner >= 0 && local_reference(checker, receiver_index) < 0 {
+            let name = source[receiver.token.start..receiver.token.end];
+            let scoped = lexical_namespace_member(checker, source, name, false);
+            if scoped >= 0 && find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
+               arrow_parameter(checker, source, expressions, owner, name) < 0 {
+                let binding .= checker.declarations[scoped];
+                // Recover explicit type arguments from the scoped constructor.
+                // A same-named outer binding cannot supply these arguments.
+                prior = -1;
+                if !binding.binding_leaf && binding.initializer >= 0 && binding.name.start < receiver.token.start {
+                    let init = ungroup(expressions, binding.initializer);
+                    if expressions[init].type_arguments > 0 { prior = init; }
+                }
+            }
+        }
         if prior >= 0 && expressions[prior].kind == ExpressionKind.Call && expressions[prior].construct &&
            (infer_field || expressions[prior].type_arguments > 0) {
             initializer = prior;

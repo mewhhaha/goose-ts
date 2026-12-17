@@ -824,6 +824,39 @@ CASES = {
         "declare function parameterized<T>(): Variants;\n"
         "class WrongFactory extends parameterized<number>()<string, number, boolean> {}\n"
     ),
+    "generic_receiver_namespace": (
+        "class Box<T> { get(x: T) { return x; } }\n"
+        "namespace M {\n"
+        "    export class C { foo() {} }\n"
+        "    export namespace C { export class Nested {} }\n"
+        "    var box = new Box<C>();\n"
+        "    box.get(null).foo(); box.get(new C()).foo();\n"
+        "}\n"
+    ),
+    "generic_receiver_class": (
+        "class Box<T> { use(value: T) {} }\n"
+        "class C { foo() {} }\n"
+        "const box = new Box<C>(); box.use(null); box.use(42); box.use(new C());\n"
+    ),
+    "generic_receiver_optional": (
+        "class Box<T> { use(value?: T) {} }\n"
+        "class C { foo() {} }\n"
+        "let box: Box<C> = new Box<C>(); box.use(undefined); box.use(); box.use(null);\n"
+    ),
+    "generic_receiver_nullable": (
+        "class Box<T> { use(value: T) {} }\n"
+        "class C { foo() {} }\n"
+        "let box = new Box<C | null>(); box.use(null); box.use(undefined);\n"
+    ),
+    "generic_receiver_scoped_number": (
+        "class Box<T> { use(value: T) {} }\n"
+        "namespace M { var box = new Box<number>(); box.use(1); box.use(false); }\n"
+    ),
+    "generic_receiver_empty": (
+        "class Box<T> { use(value: T) {} }\n"
+        "class Empty {}\n"
+        "let box = new Box<Empty>(); box.use(1); box.use(null);\n"
+    ),
     "namespace_ctor_generic_method": (
         "namespace Scope {\n"
         "    export class Box<T> {\n"

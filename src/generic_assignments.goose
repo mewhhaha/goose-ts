@@ -4062,9 +4062,10 @@ fn missing_library_members(checker: Checker&, source: const u8[:], path: const u
 }
 
 fn primitive_missing_class_field(checker: Checker&, source: const u8[:], base: Span, actual: u8) -> bool {
-    let origin, _, _ = assignment_class(checker, source, base);
-    if origin < 0 { return false; }
+    let origin, _ = class_annotation_origin(checker, source, base.start, base.end);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
     let declaration .= checker.all_declarations[origin];
+    if !declaration.class_declaration || declaration.generic_count > 0 { return false; }
     for index in origin + 1..origin + 1 + declaration.class_member_count {
         let field .= checker.all_declarations[index];
         if field.static_member || field.static_block || field.computed_key >= 0 ||
@@ -4176,7 +4177,8 @@ fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const 
 // A primitive element mask cannot represent arrays of objects, tuples, or
 // records. Compare the outer structure before giving up on an unknown mask.
 fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                             context: Span, value: i64, actual: u8, offset: i64, argument: bool, element: bool = false) -> bool {
+                             context: Span, value: i64, actual: u8, offset: i64, argument: bool, element: bool = false,
+                             optional: bool = false) -> bool {
     if value < 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 { return false; }
     let nullish = (actual & TYPE_NULLISH) != 0;
     if nullish && !checker.strict_null_checks { return false; }
@@ -4257,6 +4259,7 @@ fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const
     } else if head.kind == TypeSyntaxKind.Qualified {
         if !append_assignment_reference(checker, source, TypeView { syntax: target, owner: owner }, expected) { return false; }
     } else if !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, expected) { return false; }
+    if optional && nullish && (allowed & TYPE_UNDEFINED) == 0 { expected.text.append(" | undefined"); }
     var supplied = Diagnostics {};
     if checker.has_enum_bindings && (actual == TYPE_NUMBER || actual == TYPE_STRING) {
         let input = ungroup(checker.expressions, value);
