@@ -37681,7 +37681,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             let first, last, unused = expression_annotation(checker, source, declarations, expressions, owner, target_index);
             context = Span { start: first, end: last };
             if rhs.kind == ExpressionKind.Array && first < last && !annotation_error {
-                check_tuple_literal(checker, source, path, context, rhs.left, expression_start(expressions, statement.child));
+                check_tuple_literal(checker, source, path, context, rhs.left, expression_start(expressions, statement.child),
+                                    if operator == '=' { owner } else { -1 }, statement.expression);
             }
         }
         var types = ContextualTypeArguments { assignment_target: statement.child, assignment_value: statement.expression };

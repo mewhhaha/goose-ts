@@ -1970,24 +1970,83 @@ recursive fn append_assignment_reference(checker: Checker&, source: const u8[:],
     return true;
 }
 
+fn tuple_assignment_initializer(expressions: const Expression[:], initial: i64, right: i64) -> bool {
+    if initial < 0 { return false; }
+    let value .= expressions[ungroup(expressions, initial)];
+    return value.kind == ExpressionKind.Assignment && value.right == right;
+}
+
+fn check_tuple_widening(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        right: i64, first: i64) {
+    let expressions = checker.expressions;
+    let declaration .= checker.declarations[owner];
+    var item = first;
+    var nullish = false;
+    while item >= 0 {
+        let entry .= expressions[item];
+        if entry.left < 0 { return; }
+        let index = ungroup(expressions, entry.left);
+        if spells(source, expressions[index].token, "undefined") {
+            if !undefined_guard(checker, source, declaration, expressions, index) { return; }
+            nullish = true;
+        } else if spells(source, expressions[index].token, "null") { nullish = true; }
+        item = entry.right;
+    }
+    if !nullish { return; }
+    var name = declaration.name;
+    if !declaration.binding_leaf && declaration.type_start == declaration.type_end &&
+       tuple_assignment_initializer(expressions, declaration.initializer, right) {
+        if !spells(source, declaration.keyword, "var") && !spells(source, declaration.keyword, "let") &&
+           !spells(source, declaration.keyword, "const") { return; }
+    } else {
+        var found = false;
+        for index in declaration.local_start..declaration.local_end {
+            let local .= checker.locals[index];
+            if local.type_start == local.type_end && local.binding_root < 0 &&
+               tuple_assignment_initializer(expressions, local.initializer, right) {
+                name = local.name;
+                found = true;
+                break;
+            }
+        }
+        if !found { return; }
+    }
+    // The receiving variable widens null and undefined even when the assignment fails.
+    var widened = Diagnostics {};
+    if !append_nested_array(checker, source, first, true, widened, true) { return; }
+    seek_diagnostic(checker, source, name.start);
+    let message .= checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS7005: Variable '");
+    append_token(source, name, message.text);
+    message.text.append("' implicitly has an '");
+    message.text.append(widened.text);
+    message.text.append("' type.\n");
+    checker.failed = true;
+}
+
 fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:], context: Span,
-                       first: i64, offset: i64) -> bool {
+                       first: i64, offset: i64, owner: i64 = -1, right: i64 = -1) -> bool {
     let span = contextual_array_type_span(checker, source, context.start, context.end);
     if span.start >= span.end { return false; }
     let members = checker.type_members;
     let tuple .= members[span.start];
     if tuple.kind != TypeSyntaxKind.Tuple || tuple.base_end != span.end || tuple.keyof { return false; }
+    if owner >= 0 && checker.no_implicit_any && !checker.strict_null_checks {
+        check_tuple_widening(checker, source, path, owner, right, first);
+    }
     var required = 0;
     var length = 0;
     var rest = TYPE_UNKNOWN;
     var expected = Diagnostics {};
-    if tuple.readonly_start >= 0 { expected.text.append("readonly "); }
+    if tuple.readonly_start >= 0 || spells(source, tuple.token, "readonly") { expected.text.append("readonly "); }
     expected.text.push('[');
     var at = span.start + 1;
     while at < span.end {
         let part .= members[at];
         let field = assignment_field_type(checker, source, Span { start: at + 1, end: part.end });
-        if field.types == TYPE_UNKNOWN || part.rest != field.array { return false; }
+        let any = part.end == at + 2 && spells(source, members[at + 1].token, "any");
+        if (field.types == TYPE_UNKNOWN && !any) || part.rest != field.array { return false; }
         if length > 0 { expected.text.append(", "); }
         if part.rest {
             if part.end != span.end { return false; }
@@ -1997,11 +2056,16 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
             if !part.optional { required += 1; }
             length += 1;
         }
-        let undefined_part = part.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
-        if undefined_part { expected.text.push('('); }
+        let labeled = part.token.start != members[at + 1].token.start && part.token.kind == TokenKind.Identifier;
+        if labeled {
+            append_token(source, part.token, expected.text);
+            expected.text.append(if part.optional { "?: " } else { ": " });
+        }
+        let undefined_part = !any && part.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
+        if undefined_part && !labeled { expected.text.push('('); }
         append_assignment_field(expected, field);
-        if undefined_part { expected.text.append(" | undefined)"); }
-        if part.optional { expected.text.push('?'); }
+        if undefined_part { expected.text.append(if labeled { " | undefined" } else { " | undefined)" }); }
+        if part.optional && !labeled { expected.text.push('?'); }
         at = part.end;
     }
     expected.text.push(']');
@@ -2022,8 +2086,10 @@ fn check_tuple_literal(checker: Checker&, source: const u8[:], path: const u8[:]
         if count < length {
             let part .= members[at];
             target = primitive_type(source, members[at + 1].token);
-            if part.optional { target |= TYPE_UNDEFINED; }
-            if !assignable(types, target, checker.strict_null_checks) { return false; }
+            if target != TYPE_UNKNOWN {
+                if part.optional { target |= TYPE_UNDEFINED; }
+                if !assignable(types, target, checker.strict_null_checks) { return false; }
+            }
             at = part.end;
         } else if rest != TYPE_UNKNOWN && mismatch == TYPE_UNKNOWN && !assignable(types, rest, checker.strict_null_checks) {
             mismatch = types;

@@ -8755,6 +8755,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"tuple_widening_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False, "skipLibCheck": True,
+                                        "noImplicitAny": implicit, "strictNullChecks": strict_null},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": source,
+            },
+        )
+        for name, implicit, strict_null, source in (
+            ("length", False, False, "var a: [any]; var b = a = [undefined, null]; b = ['', ''];\n"),
+            ("implicit", True, False, "var a: [any]; var b = a = [undefined, null];\n"),
+            ("local", True, False, "function f() { let a: [any]; let b = a = [null, 2]; }\n"),
+            ("mixed", True, False, "var a: [any, any]; const b = a = [true, undefined];\n"),
+            ("strict", True, True, "let a: [any]; let b = a = [undefined, null];\n"),
+            ("annotated", True, False, "let a: [any]; let b: any = a = [null];\n"),
+            ("short", True, False, "let a: [any, any]; a = [1];\n"),
+            ("label", True, False, "let a: [x: number]; a = [1, 2];\n"),
+            ("optional", True, True, "let a: [x?: number]; a = [1, 2];\n"),
+            ("readonly", True, True, "let a: readonly [any]; a = [];\n"),
+            ("alias", True, False, "type Pair = [any, any]; let a: Pair; a = [];\n"),
+            ("exact", True, False, "let a: [any, any]; let b = a = [true, 1];\n"),
+        )
+    },
+    **{
         f"date_arity_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
