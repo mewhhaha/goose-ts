@@ -6806,6 +6806,13 @@ fn parameter_field_presence(checker: Checker&, slot: i64, name: const u8[:]) -> 
     return PropertyPresence.Missing;
 }
 
+fn key_preserving_utility(checker: Checker&, source: const u8[:], syntax: const TypeSyntax&) -> bool {
+    if syntax.kind != TypeSyntaxKind.Generic || syntax.arguments != 1 || syntax.keyof { return false; }
+    let utility = source[syntax.token.start..syntax.token.end];
+    return (utility == "Readonly" || utility == "Partial" || utility == "Required") &&
+           unshadowed_standard_type(checker, source, syntax.token);
+}
+
 recursive fn object_property_presence(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                      annotation: Span, name: const u8[:], remaining: i64,
                                      keyof_operand: bool = false) -> PropertyPresence, Token {
@@ -6856,8 +6863,7 @@ recursive fn object_property_presence(checker: Checker&, source: const u8[:], de
     }
     if syntax.kind == TypeSyntaxKind.Generic {
         let utility = source[syntax.token.start..syntax.token.end];
-        if (utility == "Readonly" || utility == "Partial") && syntax.arguments == 1 &&
-           unshadowed_standard_type(checker, source, syntax.token) {
+        if key_preserving_utility(checker, source, syntax) {
             return object_property_presence(checker, source, declarations, Span { start: span.start + 1, end: span.end },
                                             name, remaining - 1, keyof_operand);
         }
@@ -6979,11 +6985,8 @@ fn unrefined_object_receiver(checker: Checker&, source: const u8[:], declaration
 fn check_key_projection_access(checker: Checker&, source: const u8[:], path: const u8[:],
                                owner: i64, receiver: i64, annotation: Span, token: Token) {
     let head .= checker.type_members[annotation.start];
-    if head.kind != TypeSyntaxKind.Generic || head.arguments != 2 { return; }
-    let operand = property_utility_operand(checker, source, annotation);
-    if operand.end != operand.start + 1 || operand.end >= annotation.end { return; }
-    let base .= checker.type_members[operand.start];
-    if base.kind != TypeSyntaxKind.Name || base.token.kind != TokenKind.Identifier { return; }
+    let preserves = key_preserving_utility(checker, source, head);
+    if !preserves && (head.kind != TypeSyntaxKind.Generic || head.arguments != 2) { return; }
     let name = object_member_name(source, token);
     if object_prototype_property(name) { return; }
     let presence, _ = object_property_presence(checker, source, checker.declarations, annotation, name, 16);
@@ -6993,6 +6996,33 @@ fn check_key_projection_access(checker: Checker&, source: const u8[:], path: con
         let test .= checker.flow_discriminants[filter];
         if test.property_presence && !test.exclude && object_member_name(source, test.key) == name { return; }
     }
+    if preserves {
+        // The modifiers change, but the available names and spelling
+        // suggestions still come from the original property set.
+        var display = Diagnostics {};
+        var first = annotation.start;
+        while first < annotation.end && key_preserving_utility(checker, source, checker.type_members[first]) {
+            let item .= checker.type_members[first];
+            if item.base_end != annotation.end || item.end != annotation.end { return; }
+            append_token(source, item.token, display.text);
+            display.text.push('<');
+            first += 1;
+        }
+        let inner = Span { start: first, end: annotation.end };
+        if !append_intersection_property_type(checker, source, checker.declarations, inner, display) { return; }
+        for _ in annotation.start..first { display.text.push('>'); }
+        let start, end = object_member_span(checker, source, checker.declarations, first, annotation.end);
+        let closest = field_suggestion(checker, source, Span { start: start, end: end }, name);
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                                if closest >= 0 { object_member_name(source, checker.type_members[closest].token) } else { "" });
+        checker.failed = true;
+        return;
+    }
+    let operand = property_utility_operand(checker, source, annotation);
+    if operand.end != operand.start + 1 || operand.end >= annotation.end { return; }
+    let base .= checker.type_members[operand.start];
+    if base.kind != TypeSyntaxKind.Name || base.token.kind != TokenKind.Identifier { return; }
     let keys = Span { start: operand.end, end: annotation.end };
     var closest = -1;
     var distance = (name.len * 2 / 5 + 1) * 10;
@@ -63839,16 +63869,22 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if parsed.has_flow {
             for &test in expressions {
                 let spread = test.kind == ExpressionKind.ObjectMember && spells(source, test.token, "...");
-                if !spread && (test.kind != ExpressionKind.Unary || !spells(source, test.token, "typeof")) { continue; }
-                if test.left < 0 { continue; }
-                let input = ungroup(expressions, test.left);
+                let presence = test.kind == ExpressionKind.Binary && spells(source, test.token, "in");
+                if !spread && !presence && (test.kind != ExpressionKind.Unary || !spells(source, test.token, "typeof")) { continue; }
+                let operand = if presence { test.right } else { test.left };
+                if operand < 0 { continue; }
+                let input = ungroup(expressions, operand);
                 let value .= expressions[input];
                 if value.kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { continue; }
                 let symbol = get(checker.symbols, source[value.token.start..value.token.end]);
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
-                if spread {
+                if presence {
+                    // A positive in-test adds a key even to a closed property set.
+                    if annotation.start >= annotation.end ||
+                       !key_preserving_utility(checker, source, type_members[annotation.start]) { continue; }
+                } else if spread {
                     // Track assignments to a mixed union before spreading it.
                     if annotation.start >= annotation.end || type_members[annotation.start].end >= annotation.end ||
                        (!spells(source, declaration.keyword, "var") && !spells(source, declaration.keyword, "let")) { continue; }

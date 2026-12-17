@@ -849,6 +849,18 @@ CASES = {
         "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
         "class BadLocal extends Local {}\n"
     ),
+    "utility_keys_partial": (
+        'interface Fields { value: number; label?: string }\n'
+        'declare const partial: Partial<Fields>; delete partial.value; delete partial.missing;\n'
+        'declare const indexed: Partial<{ [key: string]: number }>; delete indexed.other;\n'
+        'if ("extra" in partial) { partial.extra; }\n'
+    ),
+    "utility_keys_modifiers": (
+        'interface Item { amount: number; label?: string }\n'
+        'declare const frozen: Readonly<Item>; frozen.amount; frozen.extra;\n'
+        'declare const required: Required<Item>; required.label; required.extra = 1;\n'
+        'declare const nested: Partial<Readonly<Item>>; nested.missing;\n'
+    ),
     "signature_array_inference": (
         'declare let id: { <T>(x: T): T }; declare let empty: { <S>(): S[] };\n'
         'id = empty;\n'
