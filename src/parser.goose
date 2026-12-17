@@ -980,10 +980,28 @@ struct ParameterListGrammar {
     failed: bool = false,
 }
 
-fn check_rest_parameter(parser: Parser&, source: const u8[:], start: i64, question: i64, first: i64, last: i64) {
+fn check_rest_default(parser: Parser&, source: const u8[:], start: i64, token: Token) {
+    let nullish = spells(source, token, "null") || spells(source, token, "undefined");
+    if nullish || literal_type(source, token) != TYPE_UNKNOWN || spells(source, token, "{") {
+        parser.grammar.push(GrammarIssue { start: start, code: 2370, strict_null_only: nullish });
+    }
+}
+
+fn check_rest_parameter(parser: Parser&, source: const u8[:], start: i64, question: i64, first: i64, last: i64,
+                        default_value: i64 = -1, expression_parameter: bool = false) {
     let another = spells(source, parser.current, ",") && !scan_spells(source, parser.current.end, ")");
     if question >= 0 && !another { parser.grammar.push(GrammarIssue { start: question, code: 1047 }); }
-    if first >= last { return; }
+    if first >= last {
+        if default_value >= 0 {
+            let value .= parser.expressions[ungroup(parser.expressions, default_value)];
+            if value.kind == ExpressionKind.Leaf || value.kind == ExpressionKind.Object {
+                check_rest_default(parser, source, start, value.token);
+            }
+        } else if expression_parameter && question >= 0 {
+            parser.grammar.push(GrammarIssue { start: start, code: 2370, strict_null_only: true });
+        }
+        return;
+    }
     let head .= parser.type_members[first];
     if head.kind == TypeSyntaxKind.ImplicitAny || (first + 1 == last && spells(source, head.token, "any")) { return; }
     let invalid = first + 1 == last && head.kind == TypeSyntaxKind.Name &&
@@ -2136,7 +2154,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 default_value = parse_parameter_initializer(parser, source, async_function && !invalid_async_arrow);
                 if default_value < 0 { return -1; }
             }
-            if rest { check_rest_parameter(parser, source, parameter_start, question, start, end); }
+            if rest { check_rest_parameter(parser, source, parameter_start, question, start, end, default_value, true); }
             check_parameter_order(parser, order, name, rest, optional, default_value >= 0);
             let parameter = add_expression(parser, Expression {
                 kind: ExpressionKind.ArrowParameter, token: name,
@@ -3636,6 +3654,7 @@ recursive fn parse_signature_parameters(parser: Parser&, source: const u8[:]) ->
                 count += 1;
             }
             if count == 0 { recover_syntax(parser, "TS1109: Expression expected."); }
+            if rest && !annotated && count == 1 { check_rest_default(parser, source, first.start, token); }
             if !annotated && count == 1 &&
                literal_type(source, token) != TYPE_UNKNOWN && !spells(source, token, "null") {
                 let end = parser.type_members.len + 1;
@@ -6627,7 +6646,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             default_value = parse_parameter_initializer(parser, source, declaration.async_function);
             if default_value < 0 { return false; }
         }
-        if rest { check_rest_parameter(parser, source, declaration_start, question, start, end); }
+        if rest { check_rest_parameter(parser, source, declaration_start, question, start, end, default_value, object_method); }
         check_parameter_order(parser, order, name, rest, optional, default_value >= 0);
         parser.parameters.push(Parameter {
             name: name, type_start: start, type_end: end, optional: optional, default_value: default_value,

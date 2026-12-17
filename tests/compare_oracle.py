@@ -9505,6 +9505,31 @@ custom.map(value => value);
         },
     ),
     **{
+        f"rest_parameter_shape_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"strict": strict, "target": "ES2015"}}),
+                "index.ts": source,
+            },
+        )
+        for name, strict, source in (
+            ("initializer", False, "class C { f(...a = 0) {} }\n"),
+            ("arrow_optional", True, "const f = (...arg?) => 0;\n"),
+            ("optional", True, "function f(...arg?) {} interface I { f(...arg?): void }\n"),
+            ("loose", False, "const f = (...arg?) => 0; function g(...arg = null) {}\n"),
+            ("strict", True, "const f = (...arg = null) => 0; function g(...arg = {}) {}\n"),
+            ("arrays", True, "function f(...arg = [1]) {} const g = (...arg = []) => 1;\n"),
+            ("class", False, "class C { f(...args: C) {} } const g = (...args: Date) => 0;\n"),
+            ("signature", True, "interface I { f(...a: Date): void; g(...b = 1): void }\n"),
+            ("object", True, "const o = { f(...a?) {} };\n"),
+            ("library", True, "function f(...a: ArrayLike<number>) {} function g(...a: Int8Array) {}\n"),
+            ("readonly", True, "function f(...a: ReadonlyArray<string>) {}\n"),
+            ("extends", True, "class C extends Array<number> {} function f(...a: C) {}\n"),
+            ("generic", True, "function f<Date extends unknown[]>(...args: Date) {}\n"),
+        )
+    },
+    **{
         f"template_index_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

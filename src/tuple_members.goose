@@ -421,6 +421,26 @@ fn invalid_jsdoc_modifier(checker: Checker&, source: const u8[:], path: const u8
     checker.failed = true;
 }
 
+fn non_array_rest_type(checker: Checker&, source: const u8[:], first: i64, last: i64) -> bool {
+    let span = contextual_type_span(checker, source, first, last);
+    if span.start >= span.end { return false; }
+    let head .= checker.type_members[span.start];
+    if head.base_end != span.end || head.keyof || head.intersection ||
+       (head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic) { return false; }
+    let name = source[head.token.start..head.token.end];
+    if declared_type_parameter(checker, source, name) || contains(checker.interface_heads, name) { return false; }
+    let origin, _ = class_annotation_origin(checker, source, span.start, span.end);
+    if origin >= 0 {
+        // Inherited or merged members may supply the array shape.
+        let class .= checker.all_declarations[origin];
+        return class.class_declaration && class.initializer < 0 && class.class_index_start < 0;
+    }
+    if !unshadowed_standard_type(checker, source, head.token) || global_binding(checker, name).has_type { return false; }
+    // Iteration or a numeric index alone does not satisfy a rest parameter.
+    return typed_array_element(name) != TYPE_UNKNOWN ||
+           contains_sorted_name("ArrayBuffer ArrayLike Boolean DataView Date Error EvalError Function IArguments Map Number Object Promise RangeError ReadonlyMap ReadonlySet ReferenceError RegExp Set String SyntaxError TypeError URIError WeakMap WeakSet", name);
+}
+
 fn check_rest_annotation(checker: Checker&, source: const u8[:], path: const u8[:], start: i64,
                          first: i64, last: i64, optional: bool, local_parameter: i64 = -1) {
     if first >= last || start < 0 || (optional && checker.strict_null_checks) { return; }
@@ -433,7 +453,11 @@ fn check_rest_annotation(checker: Checker&, source: const u8[:], path: const u8[
         let bound = checker.type_members[local_parameter].base_end;
         if bound > local_parameter + 1 &&
            tuple_spread(checker, source, local_parameter + 1, bound) != TupleSpread.Invalid { return; }
-    } else if tuple_spread(checker, source, first, last) != TupleSpread.Invalid { return; }
+    } else {
+        let shape = tuple_spread(checker, source, first, last);
+        if shape != TupleSpread.Invalid &&
+           (shape != TupleSpread.Unknown || !non_array_rest_type(checker, source, first, last)) { return; }
+    }
     grammar_error_at(checker, source, path, start, 2370);
 }
 
