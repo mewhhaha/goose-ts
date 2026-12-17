@@ -2847,7 +2847,7 @@ fn assignment_method(checker: Checker&, source: const u8[:], parent: i64, argume
     let method .= checker.all_declarations[index];
     if !method.function_declaration || method.static_member || method.accessor != 0 || method.computed_key >= 0 ||
        method.generic_count > 0 || method.async_function || method.generator || method.rest_parameter ||
-       is_constructor(source, method) || method.parameter_start == method.parameter_end { return false; }
+       is_constructor(source, method) { return false; }
     let visibility, _ = member_modifiers(source, method.statement_start, method.name.start);
     if visibility == 1 { return false; }
     let generic = Span { start: class.generic_start, end: class.generic_end };
@@ -2872,8 +2872,13 @@ fn assignment_method(checker: Checker&, source: const u8[:], parent: i64, argume
                                        Span { start: method.type_start, end: method.type_end });
         return append_signature_atom(checker, source, result, display);
     }
-    if method.body < 0 || checker.statements[method.body].child >= 0 { return false; }
-    display.text.append("void");
+    if method.body < 0 { return false; }
+    if checker.statements[method.body].child < 0 { display.text.append("void"); return true; }
+    let returned = sole_block_return(checker, method.body);
+    if returned < 0 { return false; }
+    let literal = literal_assignment_field(checker, source, returned);
+    if literal.array || (literal.types != TYPE_NUMBER && literal.types != TYPE_STRING && literal.types != TYPE_BOOLEAN) { return false; }
+    append_type(display, literal.types);
     return true;
 }
 
@@ -2890,12 +2895,52 @@ fn assignment_class_label(checker: Checker&, source: const u8[:], origin: i64, a
     return true;
 }
 
+fn method_parameter_difference(checker: Checker&, source: const u8[:], instance: i64, target: i64,
+                               supplied: i64, expected: i64, inputs: Span, outputs: Span, indent: const u8[:],
+                               detail: Diagnostics&) -> bool {
+    let actual .= checker.all_declarations[supplied];
+    let required .= checker.all_declarations[expected];
+    if actual.parameter_start == actual.parameter_end { return false; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    var a: i64[>..] = [];
+    var b: i64[>..] = [];
+    if !assignment_method(checker, source, instance, inputs, supplied, left, a) ||
+       !assignment_method(checker, source, target, outputs, expected, right, b) { return false; }
+    var explanation = Diagnostics {};
+    if actual.minimum_arguments > b.len {
+        explanation.text.append("  Target signature provides too few arguments. Expected ");
+        format(explanation.text, actual.minimum_arguments);
+        explanation.text.append(" or more, but got ");
+        format(explanation.text, b.len);
+        explanation.text.append(".\n");
+    } else {
+        for n in 0..a.len {
+            if n >= b.len { break; }
+            let input .= checker.parameters[actual.parameter_start + n];
+            let output .= checker.parameters[required.parameter_start + n];
+            if signature_atom_difference(checker, source, b[n], a[n], output.optional, input.optional,
+                                          true, explanation, true, input.name, output.name) { break; }
+        }
+    }
+    if explanation.text.len == 0 { return false; }
+    detail.text.append(left.text);
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(right.text);
+    detail.text.append("'.\n");
+    var start = true;
+    for byte in explanation.text {
+        if start { detail.text.append(indent); }
+        detail.text.push(byte);
+        start = byte == 10;
+    }
+    return true;
+}
+
 // A method may drop a parameter on one override and introduce an optional
 // parameter on the next. Compare the two assigned types even along a base chain.
 fn check_class_method_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
-                                  supplied: Span, expected: Span, argument: bool) -> bool {
-    let instance, inputs = class_annotation_origin(checker, source, supplied.start, supplied.end);
-    let target, outputs = class_annotation_origin(checker, source, expected.start, expected.end);
+                                  instance: i64, target: i64, inputs: Span, outputs: Span, argument: bool) -> bool {
     if instance < 0 || target < 0 || (instance == target && inputs.start == inputs.end) { return false; }
     var from = Diagnostics {};
     var to = Diagnostics {};
@@ -2907,38 +2952,14 @@ fn check_class_method_assignment(checker: Checker&, source: const u8[:], path: c
         let name = object_member_name(source, required.name);
         let found = single_instance_method(checker, source, instance, name);
         if found < 0 || single_instance_method(checker, source, target, name) != i { continue; }
-        let actual .= checker.all_declarations[found];
-        if actual.minimum_arguments > required.parameter_end - required.parameter_start { continue; }
-        var left = Diagnostics {};
-        var right = Diagnostics {};
-        var a: i64[>..] = [];
-        var b: i64[>..] = [];
-        if !assignment_method(checker, source, instance, inputs, found, left, a) ||
-           !assignment_method(checker, source, target, outputs, i, right, b) { continue; }
-        var explanation = Diagnostics {};
-        for n in 0..a.len {
-            if n >= b.len { break; }
-            let input .= checker.parameters[actual.parameter_start + n];
-            let output .= checker.parameters[required.parameter_start + n];
-            if !signature_atom_difference(checker, source, b[n], a[n], output.optional, input.optional,
-                                           true, explanation, true, input.name, output.name) { continue; }
-            report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
-            let detail = checker.diagnostics;
-            detail.text.append("  Types of property '");
-            detail.text.append(name);
-            detail.text.append("' are incompatible.\n    Type '");
-            detail.text.append(left.text);
-            detail.text.append("' is not assignable to type '");
-            detail.text.append(right.text);
-            detail.text.append("'.\n");
-            var start = true;
-            for byte in explanation.text {
-                if start { detail.text.append("    "); }
-                detail.text.push(byte);
-                start = byte == 10;
-            }
-            return true;
-        }
+        var detail = Diagnostics {};
+        if !method_parameter_difference(checker, source, instance, target, found, i, inputs, outputs, "    ", detail) { continue; }
+        report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
+        checker.diagnostics.text.append("  Types of property '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("' are incompatible.\n    Type '");
+        checker.diagnostics.text.append(detail.text);
+        return true;
     }
     return false;
 }
@@ -2955,8 +2976,10 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     let supplied = Span { start: start, end: end };
     if target < 0 {
-        return !node.construct && start >= 0 && start < end &&
-               check_class_method_assignment(checker, source, path, offset, supplied, context, argument);
+        if node.construct || start < 0 || start >= end { return false; }
+        let actual, inputs = class_annotation_origin(checker, source, start, end);
+        let expected, outputs = class_annotation_origin(checker, source, context.start, context.end);
+        return check_class_method_assignment(checker, source, path, offset, actual, expected, inputs, outputs, argument);
     }
     var instance, many, readonly = assignment_class(checker, source, supplied);
     if node.construct || start == end {
@@ -2976,8 +2999,8 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     if instance < checker.declaration_base || instance >= checker.declaration_base + checker.declarations.len ||
        many != array || (readonly && !frozen) || checker.all_declarations[instance].generic_count > 0 { return false; }
     if check_instance_assignment(checker, source, path, instance, target, offset, argument, array, readonly, frozen) { return true; }
-    return !array && !node.construct && start >= 0 && start < end &&
-           check_class_method_assignment(checker, source, path, offset, supplied, context, argument);
+    let empty = Span { start: 0, end: 0 };
+    return !array && check_class_method_assignment(checker, source, path, offset, instance, target, empty, empty, argument);
 }
 
 fn check_empty_instance(checker: Checker&, source: const u8[:], path: const u8[:], target: i64, offset: i64) -> bool {

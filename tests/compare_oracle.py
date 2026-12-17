@@ -849,6 +849,17 @@ CASES = {
         "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
         "class BadLocal extends Local {}\n"
     ),
+    "override_method_arity": (
+        'class Base { run() { return 1; } }\n'
+        'class Extra extends Base { run(input: string) { return 2; } }\n'
+        'class Optional extends Base { run(input?: string) { return 2; } }\n'
+        'const invalid: Base = new Extra();\n'
+    ),
+    "override_method_parameter": (
+        'class Base { run(x: number) {} }\n'
+        'class Child extends Base { run(input?: string) {} }\n'
+        'declare const child: Child; const base: Base = child;\n'
+    ),
     "private_setter_access": (
         'class Box {\n'
         '  set #value(v: number) {}\n'

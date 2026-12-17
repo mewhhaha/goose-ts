@@ -1589,6 +1589,22 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
             continue;
         }
         if generic { continue; }
+        if field.function_declaration && !field.static_member && field.accessor == 0 && field.computed_key < 0 &&
+           field.parameter_start < field.parameter_end && source[field.name.start] != '#' {
+            let name = object_member_name(source, field.name);
+            let instance = checker.declaration_base + owner;
+            let actual = checker.declaration_base + index;
+            let empty = Span { start: 0, end: 0 };
+            var detail = Diagnostics {};
+            if single_instance_method(checker, source, instance, name) == actual &&
+               single_instance_method(checker, source, base, name) == prior &&
+               method_parameter_difference(checker, source, instance, base, actual, prior, empty, empty, "  ", detail) {
+                begin_contract_error(checker, source, path, field.name, declaration.name, checker.all_declarations[base].name, owner);
+                checker.diagnostics.text.append(detail.text);
+                incompatible = true;
+                continue;
+            }
+        }
         let expected, method = class_contract_type(checker, source, prior);
         let optional = scan_spells(source, checker.all_declarations[prior].name.end, "?");
         if field.static_member {
