@@ -33377,13 +33377,19 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                    (collection.types & TYPE_UNDEFINED) == 0 { 2790 }
                            else if expressions[operand].kind == ExpressionKind.Property &&
                               symbol_source(checker, source, owner, operand) == SymbolSource.WellKnown { 2704 }
-                           else { delete_operand_error(checker, source, declarations, expressions, owner, operand) };
+                           else { delete_operand_error(checker, source, path, declarations, expressions, owner, operand) };
                 if code != 0 {
                     let value .= expressions[operand];
                     let target = if value.kind == ExpressionKind.TypeAssertion && value.left >= 0 &&
                                      expressions[value.left].token.start < value.token.start { value.left } else { operand };
                     seek_diagnostic(checker, source, expression_start(expressions, target));
                     report_invalid_delete(checker.diagnostics, path, checker.position, code);
+                    checker.failed = true;
+                }
+                // A private identifier is illegal even when the field is optional.
+                if expressions[operand].kind == ExpressionKind.Property && source[expressions[operand].token.start] == '#' {
+                    seek_diagnostic(checker, source, expression_start(expressions, operand));
+                    report_invalid_delete(checker.diagnostics, path, checker.position, 18011);
                     checker.failed = true;
                 }
             }
@@ -34610,13 +34616,118 @@ recursive fn ambient_property_receiver(checker: Checker&, source: const u8[:], e
     return AmbientPropertyType {};
 }
 
-fn delete_operand_error(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+fn report_declared_index_write(checker: Checker&, source: const u8[:], path: const u8[:],
+                                index_shape: i64, index_signature: i64, index_class: i64, expected: u8) {
+    let declarations = checker.declarations;
+    if index_class >= 0 {
+        var display: u8[>..] = [];
+        if checker.type_members[index_signature].static_index { display.append("typeof "); }
+        append_token(source, declarations[index_class].name, display);
+        report_readonly_index_signature(checker.diagnostics, path, checker.position, display, "", TYPE_UNKNOWN, expected);
+    } else {
+        let shape = checker.type_members[index_shape];
+        let signature = checker.type_members[index_signature];
+        let name = if shape.kind == TypeSyntaxKind.Name { source[shape.token.start..shape.token.end] } else { "" };
+        let key = source[signature.token.start..signature.token.end];
+        let key_type = resolve_annotation(checker, source, declarations, checker.type_members,
+                                          index_signature + 1, signature.base_end);
+        report_readonly_index_signature(checker.diagnostics, path, checker.position, name, key, key_type, expected);
+    }
+}
+
+fn report_enum_index_write(checker: Checker&, path: const u8[:], member: EnumReference) {
+    let definition = get(checker.enum_definitions, member.origin);
+    var display: u8[>..] = [];
+    display.append("typeof ");
+    if definition != null { append_enum_display(checker, definition, true, display, member.origin); }
+    report_readonly_index_signature(checker.diagnostics, path, checker.position, display, "", TYPE_NUMBER, TYPE_STRING);
+}
+
+fn required_delete_error(checker: Checker&, source: const u8[:], start: i64, end: i64) -> i64 {
+    let types = resolve_annotation(checker, source, checker.declarations, checker.type_members, start, end);
+    if types == TYPE_NEVER || (!checker.exact_optional_property_types && (types & TYPE_UNDEFINED) != 0) ||
+       annotation_is_unknown(checker, source, Span { start: start, end: end }) ||
+       exported_annotation_kind(checker, source, start, end) == UntypedKind.Any { return 0; }
+    return 2790;
+}
+
+fn declared_delete_error(checker: Checker&, source: const u8[:], index: i64) -> i64 {
+    if !checker.strict_null_checks { return 0; }
+    let field .= checker.declarations[index];
+    if scan_spells(source, field.name.end, "?") { return 0; }
+    if field.function_declaration { return 2790; }
+    if field.type_start < field.type_end { return required_delete_error(checker, source, field.type_start, field.type_end); }
+    let types = class_field_primitive(checker, source, checker.declaration_base + index);
+    return if types != TYPE_UNKNOWN && (types & TYPE_UNDEFINED) == 0 { 2790 } else { 0 };
+}
+
+fn delete_operand_error(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                         expressions: const Expression[:], owner: i64, operand: i64) -> i64 {
     let target .= expressions[operand];
     if target.kind != ExpressionKind.Property && target.kind != ExpressionKind.Element { return 2703; }
+    var index_class = -1;
+    let shape, signature = assignment_index_signature(checker, source, declarations, expressions, owner, operand, index_class);
+    if signature >= 0 && checker.type_members[signature].readonly_property {
+        let item .= checker.type_members[signature];
+        let expected = resolve_annotation(checker, source, declarations, checker.type_members, item.base_end, item.end);
+        seek_diagnostic(checker, source, expression_start(expressions, operand));
+        report_declared_index_write(checker, source, path, shape, signature, index_class, expected);
+        checker.failed = true;
+        return 0;
+    }
+    if checker.has_enum_bindings {
+        let member = enum_member_reference(checker, source, expressions, owner, operand);
+        if member.reverse {
+            seek_diagnostic(checker, source, expression_start(expressions, operand));
+            report_enum_index_write(checker, path, member);
+            checker.failed = true;
+            return 0;
+        }
+        if member.found { return 2704; }
+    }
     let key = member_key(expressions, operand);
     if key.kind == TokenKind.End { return 0; }
     let name = object_member_name(source, key);
+    if checker.namespace_declarations.count > 0 {
+        let parent = local_namespace_receiver(checker, source, declarations[owner], expressions, owner, target.left);
+        if parent >= 0 {
+            let symbol = scoped_namespace_member(checker, source, parent, name, false, false, true);
+            if symbol >= 0 {
+                if spells(source, declarations[symbol].keyword, "const") { return 2704; }
+                return declared_delete_error(checker, source, symbol);
+            }
+        }
+    }
+    if checker.has_class_binding {
+        let receiver = class_property_receiver(checker, source, expressions, owner, ungroup(expressions, target.left));
+        if receiver.origin >= 0 {
+            collect_class_members(checker, receiver.origin);
+            var local = -1;
+            for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+                if member.static_member != receiver.static || member.name != name { continue; }
+                if member.readonly { return 2704; }
+                local = member.declaration - checker.declaration_base;
+                if local < 0 || local >= declarations.len { return 0; }
+                break;
+            }
+            if local >= 0 {
+                if declarations[local].accessor != 0 {
+                    var readonly = false;
+                    var accessor = false;
+                    class_member_type(checker, source, expressions, owner, target.left, TYPE_STRING, name, readonly, true, accessor);
+                    if readonly { return 2704; }
+                }
+                return declared_delete_error(checker, source, local);
+            }
+        }
+    }
+    if name == "length" || name == "name" || name == "prototype" {
+        let symbol = module_value_reference(checker, source, expressions, owner, target.left);
+        if symbol >= 0 && (declarations[symbol].class_declaration || declarations[symbol].function_declaration) {
+            if name == "length" || (name == "name" && (checker.libraries & LIB_ES2015_CORE) != 0) { return 2704; }
+            if name == "prototype" && declarations[symbol].class_declaration && checker.strict_null_checks { return 2790; }
+        }
+    }
     if checker.strict_null_checks && standard_global_function(checker.libraries, name) &&
        standard_static_receiver(checker, source, declarations, expressions, owner, target.left, "globalThis") {
         return 2790;
@@ -34638,11 +34749,7 @@ fn delete_operand_error(checker: Checker&, source: const u8[:], declarations: co
         let property .= checker.type_members[field];
         if property.readonly_property { return 2704; }
         if !checker.strict_null_checks || property.optional { return 0; }
-        let types = resolve_annotation(checker, source, declarations, checker.type_members, start, end);
-        if types == TYPE_NEVER || (!checker.exact_optional_property_types && (types & TYPE_UNDEFINED) != 0) ||
-           annotation_is_unknown(checker, source, Span { start: start, end: end }) ||
-           exported_annotation_kind(checker, source, start, end) == UntypedKind.Any { return 0; }
-        return 2790;
+        return required_delete_error(checker, source, start, end);
     }
     if (checker.libraries & LIB_DOM) != 0 {
         let receiver = dom_expression_type(checker, source, expressions, owner, target.left, 16);
@@ -36297,27 +36404,12 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                          expression_start(expressions, target_expression.right)
                      } else { property_key.start };
         seek_diagnostic(checker, source, offset);
-        if code == 2542 && index_class >= 0 {
-            var display: u8[>..] = [];
-            if checker.type_members[index_signature].static_index { display.append("typeof "); }
-            append_token(source, declarations[index_class].name, display);
-            report_readonly_index_signature(checker.diagnostics, path, checker.position, display, "", TYPE_UNKNOWN, expected);
-        } else if code == 2542 && index_signature >= 0 {
-            let shape = checker.type_members[index_shape];
-            let signature = checker.type_members[index_signature];
-            let name = if shape.kind == TypeSyntaxKind.Name { source[shape.token.start..shape.token.end] } else { "" };
-            let key = source[signature.token.start..signature.token.end];
-            let key_type = resolve_annotation(checker, source, declarations, checker.type_members,
-                                              index_signature + 1, signature.base_end);
-            report_readonly_index_signature(checker.diagnostics, path, checker.position, name, key, key_type, expected);
+        if code == 2542 && index_signature >= 0 {
+            report_declared_index_write(checker, source, path, index_shape, index_signature, index_class, expected);
         } else if code == 2542 && checker.has_enum_bindings &&
                   enum_member_reference(checker, source, expressions, owner, target_index).reverse {
             let member = enum_member_reference(checker, source, expressions, owner, target_index);
-            let definition = get(checker.enum_definitions, member.origin);
-            var display: u8[>..] = [];
-            display.append("typeof ");
-            if definition != null { append_enum_display(checker, definition, true, display, member.origin); }
-            report_readonly_index_signature(checker.diagnostics, path, checker.position, display, "", TYPE_NUMBER, TYPE_STRING);
+            report_enum_index_write(checker, path, member);
         } else if code == 2540 || code == 2542 {
             let name = if readonly_name.start < readonly_name.end && target_expression.kind == ExpressionKind.Element {
                 source[readonly_name.start..readonly_name.end]

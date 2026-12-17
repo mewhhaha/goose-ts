@@ -1249,6 +1249,8 @@ fn report_invalid_delete(message: Diagnostics&, path: const u8[:], position: Dia
         message.text.append("TS2703: The operand of a 'delete' operator must be a property reference.\n");
     } else if code == 2704 {
         message.text.append("TS2704: The operand of a 'delete' operator cannot be a read-only property.\n");
+    } else if code == 18011 {
+        message.text.append("TS18011: The operand of a 'delete' operator cannot be a private identifier.\n");
     } else {
         message.text.append("TS2790: The operand of a 'delete' operator must be optional.\n");
     }

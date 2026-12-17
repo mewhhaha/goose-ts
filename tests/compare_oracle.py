@@ -4797,6 +4797,50 @@ STANDARD_LIBRARY_AVAILABILITY = (
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
     **{
+        f"delete_member_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "strict": True, "target": "es2015",
+                }, "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for case, source in {
+            "private": (
+                'class C {\n'
+                '    #value = 1; #opt?: string; readonly #fixed = 2;\n'
+                '    clear() { delete ((this.#value)); delete this.#opt; delete this.#fixed; }\n'
+                '}\n'
+            ),
+            "index": (
+                'interface Table { readonly [s: string]: number | undefined; count: number; flag?: number }\n'
+                'declare const map: Table, key: string;\n'
+                'delete ((map["entry"])); delete map.extra; delete map[key];\n'
+                'delete map.count; delete map["flag"];\n'
+                'declare const other: { readonly [k: number]: string }; delete other[0];\n'
+            ),
+            "enum": (
+                'enum Mode { A, B }\n'
+                'delete Mode.A; delete Mode["B"]; delete Mode[0];\n'
+                'function local(Mode: { A?: number }) { delete Mode.A; }\n'
+            ),
+            "class": (
+                'class Base { readonly locked = 1; required = 2; optional?: string; }\n'
+                'class Child extends Base {}\n'
+                'const item = new Child();\n'
+                'delete item.locked; delete item["required"]; delete item.optional;\n'
+                'delete Child.name; delete Child["length"];\n'
+            ),
+            "namespace": (
+                'namespace M { export var n: number; export let opt: string | undefined; export const fixed = 1; }\n'
+                'delete M.n; delete M["fixed"]; delete M.opt;\n'
+                'function local(M: { n?: number }) { delete M.n; }\n'
+            ),
+        }.items()
+    },
+    **{
         f"index_literal_{case}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
