@@ -34850,6 +34850,9 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
         let b = right & ~TYPE_NULLISH;
         if report && incompatible_primitive_operator(a, b, relational) {
             incompatible_operands(checker, source, path, owner, expression, a, b, false);
+        } else if report && relational && ((left == TYPE_UNKNOWN && right == TYPE_NUMBER) ||
+                                           (right == TYPE_UNKNOWN && left == TYPE_NUMBER)) {
+            check_numeric_comparison(checker, source, path, owner, expression, left == TYPE_NUMBER);
         }
         if relational { return TYPE_BOOLEAN; }
         if report && !checker.strict_null_checks && ((left | right) & TYPE_NULLISH) != 0 &&

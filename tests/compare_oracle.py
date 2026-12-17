@@ -2586,6 +2586,21 @@ CASES = {
     "syntax_operand_unmatched": 'x = a >> ); const y = b + );\n',
     "syntax_operand_await_decorator": 'class C { @await ["key"]() {} } export {};\n',
     "syntax_operand_statement": 'if (a) ¬ * bar; if (b) *x;\n',
+    **{
+        f"numeric_comparison_{name}": source + "\n"
+        for name, source in (
+            ("object", "declare let a: { a: 1 }; a > 1;"),
+            ("intersection", "declare let b: { a: 1 } & { b: number }; b > 1;"),
+            ("promise", "declare const t: number | Promise<number>; t >= 0;"),
+            ("reversed", "declare const t: Promise<number> | number; 0 <= t;"),
+            ("union", "declare const t: { value: string } | number; t > 0;"),
+            ("guarded", "declare const t: number | Promise<number>; if (typeof t === 'number') t > 0;"),
+            ("assigned", "declare let t: number | Promise<number>; t = 1; t > 0;"),
+            ("empty", "declare const t: { a: 1 } & { a: 2 }; t > 0;"),
+            ("branded", "declare const t: number & { brand: string }; t >= 0;"),
+            ("any", "declare const t: any; t >= 0;"),
+        )
+    },
     "syntax_missing_relational_operand": '1 >\n> 2;\n',
     "syntax_invalid_unicode_name": r'var \u0031x = 0;',
     "syntax_invalid_unicode_suffix": r'var x\u003',

@@ -325,6 +325,78 @@ fn incompatible_operands(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+fn check_numeric_comparison(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            expression: const Expression&, number_first: bool) {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, if number_first { expression.right } else { expression.left });
+    let operand .= expressions[index];
+    if operand.kind != ExpressionKind.Leaf || operand.token.kind != TokenKind.Identifier { return; }
+    let first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if first >= last || initial >= 0 { return; }
+    let context .= checker.declarations[owner];
+    let slot = saved_flow_slot(checker, source, context, expressions, index);
+    if slot >= 0 {
+        if flow_at(checker, slot, index).value >= 0 { return; }
+    } else {
+        // Some module bindings have no flow slot. A previous use may have
+        // narrowed or assigned the operand, so require a direct first read.
+        let root = if context.executable_statement && context.body >= 0 &&
+                      checker.statements[context.body].kind == StatementKind.Expression {
+            checker.statements[context.body].expression
+        } else { context.initializer };
+        if root < 0 || expressions[ungroup(expressions, root)].token.start != expression.token.start { return; }
+        let name = source[operand.token.start..operand.token.end];
+        for &prior in expressions[..index] {
+            if prior.kind == ExpressionKind.Leaf && spells(source, prior.token, name) { return; }
+        }
+    }
+
+    // One nonnumeric branch invalidates a numeric comparison. Intersecting
+    // with number instead creates a numeric subtype, and conflicting tags
+    // can reduce an entire intersection to never.
+    let nodes = checker.type_members;
+    let span = Span { start: first, end: last };
+    let impossible, _ = impossible_iterator_type(checker, source, span, 8);
+    if impossible { return; }
+    var number = false;
+    var objects = 0;
+    var at = first;
+    var display = Diagnostics {};
+    while at < last {
+        let part .= nodes[at];
+        if part.end <= at || part.end > last || part.keyof { return; }
+        let branch = Span { start: at, end: part.end };
+        if part.kind == TypeSyntaxKind.Name && part.end == at + 1 && spells(source, part.token, "number") {
+            if part.intersection || number { return; }
+            number = true;
+        } else {
+            let promise = part.kind == TypeSyntaxKind.Generic && part.base_end == part.end &&
+                          spells(source, part.token, "Promise") && unshadowed_standard_type(checker, source, part.token);
+            if !promise && !object_operand_annotation(checker, source, owner, branch) { return; }
+            if part.intersection && (number || objects == 0) { return; }
+            if objects > 0 { display.text.append(if part.intersection { " & " } else { " | " }); }
+            if part.kind == TypeSyntaxKind.Object && part.end == part.base_end {
+                let fields = Span { start: at + 1, end: part.end };
+                if !append_jsx_object_annotation(checker, source, checker.declarations, fields, display, 24) { return; }
+            } else if part.kind == TypeSyntaxKind.Name && spells(source, part.token, "object") && at + 1 == part.end {
+                display.text.append("object");
+            } else if !append_jsx_prop_annotation(checker, source, checker.declarations, branch, false, display) { return; }
+            objects += 1;
+        }
+        at = part.end;
+    }
+    if objects == 0 { return; }
+    var description = Diagnostics {};
+    if number { description.text.append("number | "); }
+    description.text.append(display.text);
+    let op = expression.token;
+    seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+    report_incompatible_operator(checker.diagnostics, path, checker.position, source[op.start..op.end],
+                                 if number_first { "number" } else { description.text[..] },
+                                 if number_first { description.text[..] } else { "number" });
+    checker.failed = true;
+}
+
 fn operand_types(types: u8, strict_null_checks: bool) -> u8 {
     let defined = types & ~TYPE_NULLISH;
     return if strict_null_checks || defined == TYPE_UNKNOWN { types } else { defined };
