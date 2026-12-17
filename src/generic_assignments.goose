@@ -2964,15 +2964,187 @@ fn check_class_method_assignment(checker: Checker&, source: const u8[:], path: c
     return false;
 }
 
+fn symbol_field_difference(checker: Checker&, source: const u8[:], key: const u8[:], actual: Span, required: Span,
+                           optional: bool, accepts_optional: bool, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let implicit = checker.strict_null_checks && !checker.exact_optional_property_types;
+    let nullable = optional && implicit;
+    var input = ambient_primitive_type(source, nodes, actual.start, actual.end);
+    var target = ambient_primitive_type(source, nodes, required.start, required.end);
+    if input != TYPE_UNKNOWN && target != TYPE_UNKNOWN {
+        if nullable { input |= TYPE_UNDEFINED; }
+        if accepts_optional && implicit { target |= TYPE_UNDEFINED; }
+        if assignable(input, target, checker.strict_null_checks) { return false; }
+        detail.text.append("  Types of property '");
+        detail.text.append(key);
+        detail.text.append("' are incompatible.\n    Type '");
+        append_type(detail, input);
+        detail.text.append("' is not assignable to type '");
+        append_type(detail, argument_target(input, target));
+        detail.text.append("'.\n");
+        let label = if target == (TYPE_BOOLEAN | TYPE_UNDEFINED) { "boolean | undefined" } else { "" };
+        append_union_mismatch(detail, input, target, false, label, "    ");
+        return true;
+    }
+    if !plain_object_fields(checker, source, actual) || !plain_object_fields(checker, source, required) { return false; }
+    let from = Span { start: actual.start + 1, end: actual.end };
+    let to = Span { start: required.start + 1, end: required.end };
+    var missing: Span[5] = default<Span[5]>();
+    let count, conflict, supplied = compare_plain_fields(checker, source, from, to, missing);
+    if nullable && accepts_optional && count == 0 && conflict < 0 { return false; }
+    if count > 0 || nullable {
+        var a = Diagnostics {};
+        var b = Diagnostics {};
+        if !append_jsx_object_annotation(checker, source, checker.declarations, from, a, 4) ||
+           !append_jsx_object_annotation(checker, source, checker.declarations, to, b, 4) { return false; }
+        detail.text.append("  Types of property '");
+        detail.text.append(key);
+        detail.text.append("' are incompatible.\n    ");
+        if nullable {
+            detail.text.append("Type '");
+            detail.text.append(a.text);
+            detail.text.append(" | undefined' is not assignable to type '");
+            detail.text.append(b.text);
+            if accepts_optional {
+                detail.text.append(" | undefined'.\n      ");
+                return callback_field_difference(checker, source, from, to, a.text, b.text, detail);
+            }
+            detail.text.append("'.\n      Type 'undefined' is not assignable to type '");
+            detail.text.append(b.text);
+            detail.text.append("'.\n");
+            return true;
+        }
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(detail, "", checker.position, a.text, b.text, source, missing[..shown], count - shown, false, true);
+        return true;
+    }
+    if conflict < 0 { return false; }
+    detail.text.append("  The types of '");
+    detail.text.append(key);
+    detail.text.push('.');
+    append_token(source, nodes[conflict].token, detail.text);
+    detail.text.append("' are incompatible between these types.\n    Type '");
+    append_token(source, nodes[supplied].token, detail.text);
+    detail.text.append("' is not assignable to type '");
+    append_token(source, nodes[conflict + 1].token, detail.text);
+    detail.text.append("'.\n");
+    return true;
+}
+
+fn check_symbol_field_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                 instance: i64, contract: i64, to_class: bool, argument: bool, report: bool) -> bool {
+    let limit = checker.declaration_base + checker.declarations.len;
+    if instance < checker.declaration_base || instance >= limit || contract < checker.declaration_base || contract >= limit { return false; }
+    let class .= checker.all_declarations[instance];
+    let parent .= checker.all_declarations[contract];
+    if !class.class_declaration || !parent.interface_type || class.generic_count != 0 || parent.generic_count != 0 { return false; }
+    let class_name = source[class.name.start..class.name.end];
+    let interface_name = source[parent.name.start..parent.name.end];
+    let from = if to_class { interface_name } else { class_name };
+    let to = if to_class { class_name } else { interface_name };
+    let shape = declaration_type_shape(checker.type_members, parent);
+    var next = interface_heritage_end(checker.type_members, shape.start, shape.end);
+    while next < shape.end {
+        let item .= checker.type_members[next];
+        next = item.end;
+        if item.kind != TypeSyntaxKind.ComputedProperty { continue; }
+        let label, symbol = interface_symbol_key(checker, source, item);
+        if !unique_symbol_source(symbol) { continue; }
+        let name = if symbol == SymbolSource.Unique { object_member_name(source, item.token) } else {
+            let property, _ = property_binding_key(source, label);
+            property
+        };
+        let index, _, _ = computed_implementation(checker, source, instance, name, symbol);
+        if index <= instance || index > instance + class.class_member_count { continue; }
+        let field .= checker.all_declarations[index];
+        if field.function_declaration { continue; }
+        let class_optional = scan_spells(source, field.name.end, "?");
+        let visibility, _ = member_modifiers(source, field.statement_start, field.name.start);
+        let key = source[label.start..label.end];
+        var detail = Diagnostics {};
+        var exact_optional = false;
+        if visibility != 0 {
+            detail.text.append("  Property '");
+            detail.text.append(key);
+            if visibility == 2 && to_class {
+                detail.text.append("' is protected but type '");
+                detail.text.append(interface_name);
+                detail.text.append("' is not a class derived from '");
+                detail.text.append(class_name);
+            } else {
+                detail.text.append(if visibility == 1 { "' is private in type '" } else { "' is protected in type '" });
+                detail.text.append(class_name);
+                detail.text.append(if visibility == 1 { "' but not in type '" } else { "' but public in type '" });
+                detail.text.append(interface_name);
+            }
+            detail.text.append("'.\n");
+        } else {
+            let optional = if to_class { item.optional } else { class_optional };
+            let accepts_optional = if to_class { class_optional } else { item.optional };
+            let a = Span { start: field.type_start, end: field.type_end };
+            let b = Span { start: item.base_end, end: item.end };
+            let actual = if to_class { b } else { a };
+            let required = if to_class { a } else { b };
+            if !symbol_field_difference(checker, source, key, actual, required, optional, accepts_optional, detail) {
+                if !optional || accepts_optional { continue; }
+                detail.text.append("  Property '");
+                detail.text.append(key);
+                detail.text.append("' is optional in type '");
+                detail.text.append(from);
+                detail.text.append("' but required in type '");
+                detail.text.append(to);
+                detail.text.append("'.\n");
+            } else if accepts_optional && checker.exact_optional_property_types {
+                let input = ambient_primitive_type(source, checker.type_members, actual.start, actual.end);
+                let target = ambient_primitive_type(source, checker.type_members, required.start, required.end);
+                exact_optional = (input & TYPE_UNDEFINED) != 0 && (target & TYPE_UNDEFINED) == 0;
+            }
+        }
+        if report {
+            report_assignment_difference(checker, source, path, offset, from, to, argument, exact_optional);
+            checker.diagnostics.text.append(detail.text);
+        }
+        return true;
+    }
+    return false;
+}
+
+// Use the same comparison to choose an overload and to diagnose the final
+// argument. A later overload can accept an input rejected by an earlier one.
+fn check_symbol_input(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, value: i64,
+                      target: Span, offset: i64, argument: bool, report: bool) -> bool {
+    let node .= checker.expressions[value];
+    if target.start < 0 || target.start + 1 != target.end || (!node.construct && node.kind != ExpressionKind.Leaf) { return false; }
+    let expected, _ = class_annotation_origin(checker, source, target.start, target.end);
+    if expected < checker.declaration_base || expected >= checker.declaration_base + checker.declarations.len ||
+       (!checker.all_declarations[expected].interface_type && !checker.all_declarations[expected].class_declaration) { return false; }
+    let actual = if node.construct {
+        class_value_origin(checker, source, checker.expressions, owner, node.left)
+    } else {
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+        if start < 0 || start + 1 != end { return false; }
+        let origin, _ = class_annotation_origin(checker, source, start, end);
+        origin
+    };
+    if checker.all_declarations[expected].interface_type {
+        return check_symbol_field_assignment(checker, source, path, offset, actual, expected, false, argument, report);
+    }
+    return check_symbol_field_assignment(checker, source, path, offset, expected, actual, true, argument, report);
+}
+
 fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, offset: i64, argument: bool) -> bool {
     let target, array, frozen = assignment_class(checker, source, context);
     if target < 0 && (context.start < 0 || context.start >= context.end ||
-                      checker.type_members[context.start].kind != TypeSyntaxKind.Generic) { return false; }
+                      (checker.type_members[context.start].kind != TypeSyntaxKind.Generic &&
+                       checker.type_members[context.start].kind != TypeSyntaxKind.Name)) { return false; }
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     let node .= expressions[index];
     if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
+    if target < 0 && context.start + 1 == context.end {
+        return check_symbol_input(checker, source, path, owner, index, context, offset, argument, true);
+    }
     let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     let supplied = Span { start: start, end: end };
     if target < 0 {
@@ -2982,6 +3154,10 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         return check_class_method_assignment(checker, source, path, offset, actual, expected, inputs, outputs, argument);
     }
     var instance, many, readonly = assignment_class(checker, source, supplied);
+    if instance < 0 && !array && !node.construct && start >= 0 && start + 1 == end {
+        let contract, _ = class_annotation_origin(checker, source, start, end);
+        return check_symbol_field_assignment(checker, source, path, offset, target, contract, true, argument, true);
+    }
     if node.construct || start == end {
         let origin = if initializer >= 0 { ungroup(expressions, initializer) } else { index };
         let call .= expressions[origin];
@@ -4716,9 +4892,16 @@ fn append_collection_source(checker: Checker&, source: const u8[:], input: i64, 
 }
 
 fn report_assignment_difference(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
-                                supplied: const u8[:], expected: const u8[:], argument: bool) {
+                                supplied: const u8[:], expected: const u8[:], argument: bool, exact_optional: bool = false) {
     seek_diagnostic(checker, source, offset);
-    if argument {
+    if exact_optional {
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append(if argument { "TS2379: Argument of type '" } else { "TS2375: Type '" });
+        checker.diagnostics.text.append(supplied);
+        checker.diagnostics.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
+        checker.diagnostics.text.append(expected);
+        checker.diagnostics.text.append("' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.\n");
+    } else if argument {
         append_diagnostic_position(checker.diagnostics, path, checker.position);
         checker.diagnostics.text.append("TS2345: Argument of type '");
         checker.diagnostics.text.append(supplied);

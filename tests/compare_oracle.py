@@ -849,6 +849,33 @@ CASES = {
         "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
         "class BadLocal extends Local {}\n"
     ),
+    "symbol_relation_optional": (
+        'declare class Box { [Symbol.iterator]: { x: string }; }\n'
+        'interface Maybe { [Symbol.iterator]?: { x: string }; }\n'
+        'declare const maybe: Maybe; const box: Box = maybe;\n'
+        'const valid: Maybe = new Box();\n'
+    ),
+    "symbol_relation_overload": (
+        'declare const key: unique symbol;\n'
+        'declare class Box { [key]: { x: string; y: number }; }\n'
+        'interface Narrow { [key]: { x: string }; }\n'
+        'declare function read(value: Box): number;\n'
+        'declare function read(value: any): string;\n'
+        'declare const narrow: Narrow; const text: string = read(narrow);\n'
+        'const num: number = read(new Box());\n'
+    ),
+    "symbol_relation_object": (
+        'declare class Box { [Symbol.iterator]: { x: string; y: number }; }\n'
+        'interface Narrow { [Symbol.iterator]: { x: string }; }\n'
+        'declare const narrow: Narrow; const box: Box = narrow;\n'
+        'const valid: Narrow = new Box();\n'
+    ),
+    "symbol_relation_visibility": (
+        'declare class Box { private [Symbol.iterator]: { x: number }; }\n'
+        'interface Visible { [Symbol.iterator]: { x: number }; }\n'
+        'declare const visible: Visible; const box: Box = visible;\n'
+        'const invalid: Visible = new Box();\n'
+    ),
     "override_callback_query": (
         'declare const basic: { x: string };\n'
         'declare const specific: { x: string; y: number };\n'

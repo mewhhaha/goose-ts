@@ -18013,6 +18013,8 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 let param .= checker.parameters[parameter];
                 let target = Span { start: param.type_start, end: param.type_end };
                 let item = ungroup(expressions, input);
+                if index + 1 < end && checker.has_class_binding && expected == TYPE_UNKNOWN && actual == TYPE_UNKNOWN &&
+                   check_symbol_input(checker, source, "", owner, item, target, 0, true, false) { break; }
                 if index + 1 < end && checker.has_enum_bindings && target.start < target.end &&
                    !(actual == TYPE_UNDEFINED && (param.optional || param.default_value >= 0)) &&
                    enum_annotation_reference(checker, source, target).origin >= 0 &&

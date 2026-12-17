@@ -1413,6 +1413,21 @@ fn override_accepts(checker: Checker&, actual: OverrideType, target: OverrideTyp
 
 // Substitute the direct base's type parameters before comparing the field.
 // The derived class's own parameters stay free and are checked via their bounds.
+fn plain_object_fields(checker: Checker&, source: const u8[:], input: Span) -> bool {
+    let nodes = checker.type_members;
+    if input.start < 0 || input.start >= input.end || nodes[input.start].kind != TypeSyntaxKind.Object ||
+       nodes[input.start].base_end != input.end || nodes[input.start].keyof { return false; }
+    var at = input.start + 1;
+    while at < input.end {
+        let member .= nodes[at];
+        if member.kind != TypeSyntaxKind.ObjectProperty || member.token.kind != TokenKind.Identifier ||
+           member.end != at + 2 || (nodes[at + 1].kind != TypeSyntaxKind.ImplicitAny &&
+           primitive_type(source, nodes[at + 1].token) == TYPE_UNKNOWN) { return false; }
+        at = member.end;
+    }
+    return true;
+}
+
 fn callback_field_input(checker: Checker&, source: const u8[:], field: const Declaration&,
                         display: Diagnostics&, object: Diagnostics&) -> Span, i64 {
     let empty = Span { start: 0, end: 0 };
@@ -1433,16 +1448,8 @@ fn callback_field_input(checker: Checker&, source: const u8[:], field: const Dec
         if value.function_declaration || value.class_declaration { return empty, -1; }
         input = Span { start: value.type_start, end: value.type_end };
     }
-    if input.start >= input.end || nodes[input.start].kind != TypeSyntaxKind.Object ||
-       nodes[input.start].base_end != input.end || nodes[input.start].keyof { return empty, -1; }
+    if !plain_object_fields(checker, source, input) { return empty, -1; }
     let fields = Span { start: input.start + 1, end: input.end };
-    var at = fields.start;
-    while at < fields.end {
-        let member .= nodes[at];
-        if member.kind != TypeSyntaxKind.ObjectProperty || member.token.kind != TokenKind.Identifier ||
-           member.end != at + 2 || primitive_type(source, nodes[at + 1].token) == TYPE_UNKNOWN { return empty, -1; }
-        at = member.end;
-    }
     if !append_jsx_object_annotation(checker, source, checker.declarations, fields, object, 4) { return empty, -1; }
     display.text.push('(');
     append_token(source, nodes[index].token, display.text);
@@ -1453,10 +1460,8 @@ fn callback_field_input(checker: Checker&, source: const u8[:], field: const Dec
     return fields, index;
 }
 
-fn callback_field_difference(checker: Checker&, source: const u8[:], from: Span, to: Span,
-                             actual: const u8[:], required: const u8[:], detail: Diagnostics&) -> bool {
+fn compare_plain_fields(checker: Checker&, source: const u8[:], from: Span, to: Span, missing: Span[5]&) -> i64, i64, i64 {
     let nodes = checker.type_members;
-    var missing: Span[5] = default<Span[5]>();
     var count = 0;
     var conflict = -1;
     var supplied = -1;
@@ -1471,6 +1476,7 @@ fn callback_field_difference(checker: Checker&, source: const u8[:], from: Span,
                 count += 1;
             }
         } else if conflict < 0 && !member.optional && !nodes[start - 1].optional &&
+                  nodes[start].kind != TypeSyntaxKind.ImplicitAny && nodes[at + 1].kind != TypeSyntaxKind.ImplicitAny &&
                   !assignable(primitive_type(source, nodes[start].token), primitive_type(source, nodes[at + 1].token),
                               checker.strict_null_checks) {
             conflict = at;
@@ -1478,6 +1484,14 @@ fn callback_field_difference(checker: Checker&, source: const u8[:], from: Span,
         }
         at = member.end;
     }
+    return count, conflict, supplied;
+}
+
+fn callback_field_difference(checker: Checker&, source: const u8[:], from: Span, to: Span,
+                             actual: const u8[:], required: const u8[:], detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    var missing: Span[5] = default<Span[5]>();
+    let count, conflict, supplied = compare_plain_fields(checker, source, from, to, missing);
     if count > 0 {
         let shown = if count > 5 { 4 } else { count };
         report_missing_required_properties(detail, "", checker.position, actual, required, source, missing[..shown], count - shown, false, true);
