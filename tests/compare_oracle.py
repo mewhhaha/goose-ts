@@ -3298,6 +3298,16 @@ CASES = {
         '        switch (this.optional) { case "ready": case "waiting": return 1; }\n'
         '    }\n'
         '}\n',
+    "switch_indexed_literals":
+        'declare function unreachable(value: never): never;\n'
+        'function select(i: number) {\n'
+        '    const value = ["start" as const, "stop" as const][i];\n'
+        '    switch (value) { case "start": case "stop": return; default: unreachable(value); }\n'
+        '}\n'
+        'function widened(i: number): number {\n'
+        '    const value = ["start"][i];\n'
+        '    switch (value) { case "start": return 1; }\n'
+        '}\n',
     "switch_exhaustive_const_tuple":
         'const modes = ["start", "stop"] as const;\n'
         'type Mode = (typeof modes)[number];\n'
@@ -5330,6 +5340,28 @@ export const deliberate = Effect.gen(function* () {
                 '}\n'
                 'export function shadow(URL: any) {\n'
                 '    new URL("https://example.com").pathname.split("/").map(part => part);\n'
+                '}\n',
+        },
+    ),
+    "switch_indexed_literals_unchecked": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2022",'
+                             '"noUncheckedIndexedAccess":true},"files":["main.ts"]}',
+            "main.ts":
+                'declare function unreachable(value: never): never;\n'
+                'function select() {\n'
+                '    const value = ["start" as const][Math.random()];\n'
+                '    switch (value) { case "start": case undefined: return; default: unreachable(value); }\n'
+                '}\n'
+                'function numeric(i: number) {\n'
+                '    const next = ([1, 2] as const)[i];\n'
+                '    switch (next) { case 1: case 2: case undefined: return; default: unreachable(next); }\n'
+                '}\n'
+                'function partial(i: number): number {\n'
+                '    const value = ["start" as const][i];\n'
+                '    switch (value) { case "start": return 1; }\n'
                 '}\n',
         },
     ),

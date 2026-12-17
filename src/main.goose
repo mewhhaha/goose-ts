@@ -20870,6 +20870,17 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
     return -1;
 }
 
+fn math_method(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+               owner: i64, callee: const Expression&) -> bool {
+    if callee.kind != ExpressionKind.Property { return false; }
+    let name = source[callee.token.start..callee.token.end];
+    if name == "min" || name == "max" || name == "round" || name == "floor" || name == "ceil" ||
+       name == "random" || name == "pow" || name == "abs" || name == "sqrt" || name == "trunc" {
+        return standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Math");
+    }
+    return false;
+}
+
 fn nonconstructable_builtin(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                             owner: i64, index: i64) -> bool {
     let callee .= expressions[index];
@@ -20884,11 +20895,7 @@ fn nonconstructable_builtin(checker: Checker&, source: const u8[:], expressions:
     if name == "for" || name == "keyFor" {
         return standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Symbol");
     }
-    if name == "min" || name == "max" || name == "round" || name == "floor" || name == "ceil" ||
-       name == "random" || name == "pow" || name == "abs" || name == "sqrt" || name == "trunc" {
-        return standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Math");
-    }
-    return false;
+    return math_method(checker, source, expressions, owner, callee);
 }
 
 fn non_tuple_spread(checker: Checker&, source: const u8[:], owner: i64, input: i64, span: Span) -> bool {
@@ -35765,14 +35772,59 @@ fn const_tuple_literal(source: const u8[:], expressions: const Expression[:], el
 fn switch_covers_const_tuple(checker: Checker&, source: const u8[:], index: i64, cases: const Token[:],
                             nullish: SwitchNullish) -> bool {
     let tuple = const_tuple_type_query(checker, source, index);
+    return switch_covers_array(checker, source, tuple, cases, nullish, true);
+}
+
+fn switch_covers_array(checker: Checker&, source: const u8[:], tuple: i64, cases: const Token[:],
+                       nullish: SwitchNullish, frozen: bool) -> bool {
     if tuple < 0 || checker.expressions[tuple].left < 0 { return false; }
     var element = checker.expressions[tuple].left;
     while element >= 0 {
-        let token = const_tuple_literal(source, checker.expressions, element);
+        var item = element;
+        if !frozen {
+            // Mutable arrays widen ordinary literals. Each entry must retain its literal type.
+            let entry .= checker.expressions[element];
+            if entry.left < 0 || spells(source, entry.token, "...") { return false; }
+            item = ungroup(checker.expressions, entry.left);
+            if checker.expressions[item].kind != ExpressionKind.ConstAssertion { return false; }
+        }
+        let token = const_tuple_literal(source, checker.expressions, item);
         if token.kind == TokenKind.End || !switch_covers_literal(source, cases, source, token, nullish) { return false; }
         element = checker.expressions[element].right;
     }
     return true;
+}
+
+fn switch_covers_indexed_array(checker: Checker&, source: const u8[:], access: const Expression&,
+                               cases: const Token[:], nullish: SwitchNullish) -> bool {
+    let expressions = checker.expressions;
+    var array = ungroup(expressions, access.left);
+    let frozen = expressions[array].kind == ExpressionKind.ConstAssertion;
+    if frozen { array = ungroup(expressions, expressions[array].left); }
+    if expressions[array].kind != ExpressionKind.Array || access.right < 0 { return false; }
+    if checker.strict_null_checks && checker.no_unchecked_indexed_access &&
+       !switch_covers_undefined(source, cases, nullish) { return false; }
+    let index = ungroup(expressions, access.right);
+    let key .= expressions[index];
+    let owner = checker.type_owner;
+    if !(key.kind == ExpressionKind.Call && !key.construct &&
+         math_method(checker, source, expressions, owner, expressions[ungroup(expressions, key.left)])) {
+        let function .= checker.declarations[owner];
+        let slot = flow_slot(checker, source, function, expressions, index);
+        var span = Span { start: 0, end: 0 };
+        if slot < 0 {
+            span = switch_call_annotation(checker, source, expressions, function, key);
+        } else if slot < checker.locals.len {
+            let local .= checker.locals[slot];
+            span = Span { start: local.type_start, end: local.type_end };
+        } else if slot < checker.locals.len + checker.parameters.len {
+            let parameter .= checker.parameters[slot - checker.locals.len];
+            if parameter.rest || parameter.optional || parameter.binding >= 0 { return false; }
+            span = Span { start: parameter.type_start, end: parameter.type_end };
+        }
+        if span.start + 1 != span.end || !spells(source, checker.type_members[span.start].token, "number") { return false; }
+    }
+    return switch_covers_array(checker, source, array, cases, nullish, frozen);
 }
 
 // Published object fields omit nullish union arms. Keep those arms alongside
@@ -36191,6 +36243,8 @@ recursive fn switch_covers_expression(checker: Checker&, source: const u8[:], fu
                 span = Span { start: initial.type_start, end: initial.type_end };
             } else if path.len == 0 && initial.kind == ExpressionKind.Leaf && plain_discriminant_literal(source, initial.token) {
                 return switch_covers_literal(source, cases, source, initial.token, nullish);
+            } else if path.len == 0 && initial.kind == ExpressionKind.Element {
+                return switch_covers_indexed_array(checker, source, initial, cases, nullish);
             } else {
                 span = switch_call_annotation(checker, source, expressions, function, initial);
             }
