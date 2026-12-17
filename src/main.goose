@@ -472,6 +472,7 @@ struct ControlFlow {
 struct ValueState {
     module_flow_slot: i32 = -1,
     paired_class_function: i32 = -1,
+    invalid_inferred_promise: bool = false,
     guarded_receiver: bool = false,
     const_union: bool = false,
     publish_signature: bool = false,
@@ -26686,6 +26687,61 @@ fn check_yield_result(checker: Checker&, source: const u8[:], path: const u8[:],
     checker.failed = true;
 }
 
+// A callable then must accept a fulfillment callback. A data property
+// named then does not by itself turn a value into a promise.
+fn invalid_then_method(checker: Checker&, source: const u8[:], origin: i64) -> bool {
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
+    let class .= checker.all_declarations[origin];
+    if !class.class_declaration || class.initializer >= 0 { return false; }
+    var then = -1;
+    for index in origin + 1..origin + 1 + class.class_member_count {
+        let member .= checker.all_declarations[index];
+        if member.static_member || member.static_block || member.computed_key >= 0 ||
+           !spells(source, member.name, "then") { continue; }
+        if then >= 0 || !member.function_declaration || member.accessor != 0 || member.rest_parameter ||
+           member.generic_count > 0 || scan_spells(source, member.name.end, "?") { return false; }
+        then = index;
+    }
+    if then < 0 { return false; }
+    let method .= checker.all_declarations[then];
+    let first = runtime_parameters(source, checker.parameters, method);
+    if first == method.parameter_end { return true; }
+    let callback .= checker.parameters[first];
+    if callback.type_start + 1 != callback.type_end { return false; }
+    let node .= checker.type_members[callback.type_start];
+    return node.kind == TypeSyntaxKind.Name && !node.keyof &&
+           (primitive_type(source, node.token) != TYPE_UNKNOWN || spells(source, node.token, "any") ||
+            spells(source, node.token, "unknown"));
+}
+
+fn invalid_then_operand(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    if input < 0 || !checker.has_class_binding { return false; }
+    let index = ungroup(checker.expressions, input);
+    let node .= checker.expressions[index];
+    if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
+    var annotation = Span { start: 0, end: 0 };
+    let origin, _ = class_instance_origin(checker, source, checker.expressions, owner, index, annotation);
+    return invalid_then_method(checker, source, origin);
+}
+
+fn invalid_async_return(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        input: i64, offset: i64) -> bool {
+    let function .= checker.declarations[owner];
+    let inferred = function.type_start == function.type_end;
+    let value .= checker.expressions[ungroup(checker.expressions, input)];
+    let awaited = value.kind == ExpressionKind.Unary && spells(source, value.token, "await");
+    if !invalid_then_operand(checker, source, owner, if awaited { value.left } else { input }) { return false; }
+    // An explicit return checks the result of await. The operand is
+    // diagnosed separately at the await keyword.
+    if awaited && !inferred { return true; }
+    if inferred && checker.values[owner].invalid_inferred_promise { return true; }
+    if inferred { checker.values[owner].invalid_inferred_promise = true; }
+    seek_diagnostic(checker, source, if inferred { function.name.start } else { offset });
+    report_invalid_then(checker.diagnostics, path, checker.position, false);
+    checker.failed = true;
+    return true;
+}
+
 // Async generators yield the value passed to a thenable's fulfillment callback.
 fn awaited_yield_class(checker: Checker&, source: const u8[:], origin: i64) -> i64 {
     var instance = origin;
@@ -32937,6 +32993,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 else if checker.commonjs_source { report_commonjs_await(checker.diagnostics, path, checker.position); }
                 checker.failed = true;
             }
+        }
+        if report && invalid_then_operand(checker, source, owner, expression.left) {
+            seek_diagnostic(checker, source, token.start);
+            report_invalid_then(checker.diagnostics, path, checker.position, true);
+            checker.failed = true;
         }
         return check_awaited_expression(checker, source, path, declarations, expressions,
                                         owner, expression.left, report);
@@ -39855,10 +39916,13 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 if required { grammar_error_at(checker, source, path, statement.token.start, 7030); }
             }
             let async_return = if arrow { checker.arrow_scopes[checker.arrow_scopes.len - 1].async_function } else { declarations[owner].async_function };
-            let annotation_error = result.start < result.end && (!generator || checked == TYPE_NULL || checked == TYPE_UNDEFINED) &&
+            let invalid_promise = async_return && !generator && !arrow && has_expression &&
+                invalid_async_return(checker, source, path, owner, statement.expression, statement.token.start);
+            let annotation_error = invalid_promise || (result.start < result.end &&
+                (!generator || checked == TYPE_NULL || checked == TYPE_UNDEFINED) &&
                 check_annotated_assignment(checker, source, path, owner,
                 result.start, result.end, returned_assignment_input(checker, source, owner, statement.expression, async_return),
-                checked, statement.token.start);
+                checked, statement.token.start));
             if !annotation_error && expected != TYPE_UNKNOWN && checked != TYPE_UNKNOWN && !assignable(checked, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, statement.token.start);
                 report_expression_mismatch(checker, source, path, owner, statement.expression, checked, expected);
@@ -65519,6 +65583,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             check_declared_export(checker, source, input_path, declaration.name);
         }
         var async_payload = Span { start: 0, end: 0 };
+        var invalid_then = false;
         if declaration.function_declaration {
             // Ambient classes can omit the types of their private signatures.
             // A bodyless overload in an implemented class still needs types.
@@ -65633,6 +65698,17 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     if !append_jsx_prop_annotation(checker, source, declarations, async_payload, false, suggestion) {
                         suggestion.text.resize(0);
                     }
+                } else if members.len == 1 && members[0].kind == TypeSyntaxKind.Object {
+                    suggestion.text.append("{}");
+                } else if members.len == 1 && members[0].kind == TypeSyntaxKind.Name && !members[0].keyof {
+                    let token = members[0].token;
+                    if spells(source, token, "any") || spells(source, token, "unknown") {
+                        append_token(source, token, suggestion.text);
+                    } else {
+                        let origin, _ = class_annotation_origin(checker, source, result.start, result.end);
+                        invalid_then = invalid_then_method(checker, source, origin);
+                        if invalid_then { suggestion.text.append("void"); }
+                    }
                 }
                 if checker.values[index].annotation != TYPE_UNKNOWN || suggestion.text.len > 0 {
                     seek_diagnostic(checker, source, members[0].token.start);
@@ -65709,7 +65785,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let start = if promised { declaration.type_start + 1 } else { declaration.type_start };
                 let result = if async_payload.start < async_payload.end { async_payload }
                              else { Span { start: start, end: declaration.type_end } };
-                check_return_end(checker, source, input_path, declaration.type_start, result.start, result.end, annotation, flow);
+                check_return_end(checker, source, input_path, declaration.type_start, result.start, result.end,
+                                 if invalid_then { TYPE_VOID } else { annotation }, flow);
             } else if checker.no_implicit_returns && declaration.accessor != 's' && flow.falls_through && flow.returns_value {
                 grammar_error_at(checker, source, input_path, declaration.name.start, 7030);
             }

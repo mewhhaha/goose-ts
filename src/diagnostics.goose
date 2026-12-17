@@ -1513,6 +1513,13 @@ fn report_type_argument_count(message: Diagnostics&, path: const u8[:], position
     }
 }
 
+fn report_invalid_then(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, awaited: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append(if awaited { "TS1320: Type of 'await' operand" }
+                         else { "TS1058: The return type of an async function" });
+    message.text.append(" must either be a valid promise or must not contain a callable 'then' member.\n");
+}
+
 fn report_async_return_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, types: u8,
                             suggestion: const u8[:] = "") {
     append_diagnostic_position(message, path, position);

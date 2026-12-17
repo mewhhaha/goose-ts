@@ -4416,6 +4416,31 @@ CASES = {
                        '    return await (loaded + 1);\n'
                        '}\n'
                        'export async function forward(): Promise<number> { return read(); }\n',
+    "async_then_operand": (
+        'declare class Bad { then(): void } declare const bad: Bad;\n'
+        'async function load() { await bad; }\n'
+        'async function nested() { return await bad; }\n'
+        'async function explicit(): Promise<void> { return bad; }\n'
+    ),
+    "async_then_signature": (
+        'declare class Bad { then(value: number): void }\n'
+        'async function invalid(): Bad {}\n'
+        'async function anyResult(): any {}\n'
+        'async function empty(): {} {}\n'
+        'async function unknownResult(): unknown {}\n'
+    ),
+    "async_then_branches": (
+        'declare class Bad { then(): void } declare const bad: Bad;\n'
+        'async function pick(b: boolean) { if (b) return bad; return new Bad(); }\n'
+        'async function wrap(): Promise<void> { return await bad; }\n'
+    ),
+    "async_then_valid": (
+        'declare class Good { then(cb: (data: string) => void): void }\n'
+        'declare class ObjectValue { then: string }\n'
+        'declare const ok: Good; declare const other: ObjectValue;\n'
+        'async function load() { await ok; return ok; }\n'
+        'async function read() { await other; return other; }\n'
+    ),
     "async_contract_subclass": (
         'namespace X { export class P<T> extends Promise<T> {} }\n'
         'async function empty(): X.P<void> {}\n'
