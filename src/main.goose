@@ -41300,10 +41300,18 @@ fn lexical_value_in_type(checker: Checker&, source: const u8[:], token: const To
     return false;
 }
 
+fn signature_pattern_contains(source: const u8[:], token: Token, name: const u8[:]) -> bool {
+    var parser = Parser { current: token, list_keyword: token };
+    let pattern = signature_pattern(parser, source, token);
+    return pattern >= 0 && binding_contains(source, parser.expressions, pattern, name);
+}
+
 fn signature_query_parameter(source: const u8[:], members: const TypeSyntax[:],
                              start: i64, query: i64, name: const u8[:]) -> bool {
     for index in start..query {
         let signature .= members[index];
+        if signature.setter_binding_start >= 0 && query < signature.end &&
+           signature_pattern_contains(source, scan(source, signature.setter_binding_start), name) { return true; }
         if signature.base_end <= query || (signature.kind != TypeSyntaxKind.Function &&
            signature.kind != TypeSyntaxKind.GenericFunction) { continue; }
         var parameter = index + 1;
@@ -41311,11 +41319,7 @@ fn signature_query_parameter(source: const u8[:], members: const TypeSyntax[:],
             let item .= members[parameter];
             if item.kind == TypeSyntaxKind.SignatureParameter {
                 if spells(source, item.token, name) { return true; }
-                if item.token.kind == TokenKind.Punctuation {
-                    var parser = Parser { current: item.token, list_keyword: item.token };
-                    let pattern = signature_pattern(parser, source, item.token);
-                    if pattern >= 0 && binding_contains(source, parser.expressions, pattern, name) { return true; }
-                }
+                if item.token.kind == TokenKind.Punctuation && signature_pattern_contains(source, item.token, name) { return true; }
             } else if item.kind != TypeSyntaxKind.TypeParameter || query < item.end { break; }
             parameter = item.end;
         }
@@ -41581,7 +41585,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         if syntax.kind == TypeSyntaxKind.Tuple {
             check_tuple_members(checker, source, path, start + index, syntax.base_end);
         }
-        if syntax.kind == TypeSyntaxKind.SignatureParameter && syntax.token.kind == TokenKind.Punctuation {
+        if (syntax.kind == TypeSyntaxKind.SignatureParameter && syntax.token.kind == TokenKind.Punctuation) ||
+           (syntax.setter_binding_start >= 0 && index + 1 < members.len && members[index + 1].kind != TypeSyntaxKind.ImplicitAny) {
             check_signature_pattern(checker, source, path, start, start + index);
         }
         if syntax.kind == TypeSyntaxKind.SignatureParameter && syntax.rest {
@@ -41624,12 +41629,15 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                             checker.type_members[field.argument_end].arguments == 7033)) {
                     seek_diagnostic(checker, source, field.token.start);
                     report_unannotated_setter(checker.diagnostics, path, checker.position, name);
-                    if field.kind != TypeSyntaxKind.PairedSetter {
+                    if field.kind != TypeSyntaxKind.PairedSetter && field.setter_binding_start < 0 {
                         seek_diagnostic(checker, source, syntax.token.start);
                         report_implicit_any_parameter(checker.diagnostics, path, checker.position, object_member_name(source, syntax.token), false);
                     }
                     checker.failed = true;
                 }
+            }
+            if syntax.arguments == 7032 && index > 0 && members[index - 1].setter_binding_start >= 0 {
+                check_signature_pattern(checker, source, path, start, start + index - 1);
             }
             if checker.no_implicit_any && (syntax.arguments == 7006 || syntax.arguments == 7019 ||
                                           syntax.arguments == 7008 || syntax.arguments == 7039) {

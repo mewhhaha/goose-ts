@@ -695,11 +695,13 @@ fn check_signature_pattern(checker: Checker&, source: const u8[:], path: const u
     let members = checker.type_members;
     let parameter .= members[index];
     let annotation = Span { start: index + 1, end: parameter.end };
-    if source[parameter.token.start] == '[' {
-        check_array_binding_annotation(checker, source, path, parameter.token.start, annotation);
+    let setter = parameter.setter_binding_start >= 0;
+    let token = if setter { scan(source, parameter.setter_binding_start) } else { parameter.token };
+    if source[token.start] == '[' {
+        check_array_binding_annotation(checker, source, path, token.start, annotation);
     }
-    var parser = Parser { current: parameter.token, list_keyword: parameter.token };
-    let pattern = signature_pattern(parser, source, parameter.token);
+    var parser = Parser { current: token, list_keyword: token };
+    let pattern = signature_pattern(parser, source, token);
     if pattern < 0 { return; }
     var end = parameter.end;
     for at in start..index {
@@ -707,8 +709,9 @@ fn check_signature_pattern(checker: Checker&, source: const u8[:], path: const u
         if (parent.kind == TypeSyntaxKind.Function || parent.kind == TypeSyntaxKind.GenericFunction) &&
            parent.base_end >= parameter.end { end = parent.base_end; }
     }
-    let scope = members[parameter.end..end];
-    let implicit = checker.no_implicit_any && index + 1 < parameter.end && members[index + 1].kind == TypeSyntaxKind.ImplicitAny &&
+    let scope = if setter { members[annotation.start..annotation.end] } else { members[parameter.end..end] };
+    let implicit = checker.no_implicit_any && parameter.kind != TypeSyntaxKind.PairedSetter &&
+                   index + 1 < parameter.end && members[index + 1].kind == TypeSyntaxKind.ImplicitAny &&
                    !all_unused_renames(source, parser.expressions, pattern, scope);
     check_signature_elements(checker, source, path, parser.expressions, pattern, scope, implicit);
     if annotation.start >= annotation.end { return; }

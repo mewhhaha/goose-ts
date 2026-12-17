@@ -2963,6 +2963,16 @@ CASES = {
         'try {} catch ({a}: number) { a; }\n'
         'try {} catch ({nested: [x]}: any) { x; }\n'
     ),
+    "setter_signature_binding_patterns": (
+        "interface Named { name: string }\n"
+        "interface Access {\n"
+        "  get entry(): Named; set entry({ name: alias }: Named);\n"
+        "  set source({ name: used }: Named & { saved: typeof used });\n"
+        "  set pair([x, y]: [string]); set other({ missing }: Named);\n"
+        "  set implicit({ value }); set optional([item]);\n"
+        "}\n"
+        "type Extra = { set ['key']({ name: renamed }: Named) };\n"
+    ),
     "ambient_binding_patterns": (
         'declare var [a,b]; declare var {c,d};\n'
         'declare const {label}: {label:string};\n'

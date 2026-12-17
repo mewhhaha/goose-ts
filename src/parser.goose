@@ -233,6 +233,7 @@ struct TypeSyntax {
     jsdoc_suffix: u8 = 0,
     jsdoc_prefix: i32 = -1,
     jsdoc_bangs: i32 = 0,
+    setter_binding_start: i32 = -1,
     string_index: i64 = -1,
     number_index: i64 = -1,
     argument_end: i64 = 0,
@@ -3972,7 +3973,13 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             advance(parser, source);
             if setter {
                 parameter = advance(parser, source);
-                if parameter.kind != TokenKind.Identifier { return false; }
+                if spells(source, parameter, "{") || spells(source, parameter, "[") {
+                    // Keep the setter value type in the same slot as a simple
+                    // parameter, including when a getter is paired later.
+                    parser.type_members[index].setter_binding_start = parameter.start as i32;
+                    parameter.end = signature_binding_end(parser, source, if spells(source, parameter, "{") { '}' } else { ']' });
+                    if parameter.end < 0 { return false; }
+                } else if parameter.kind != TokenKind.Identifier { return false; }
                 if spells(source, parser.current, ":") {
                     advance(parser, source);
                     if !parse_type_members(parser, source) { return false; }
