@@ -3989,6 +3989,23 @@ STANDARD_LIBRARY_AVAILABILITY = (
 
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
+    **{
+        f"circular_local_initializers_{mode}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "strict": True, "noImplicitAny": enabled, "target": "es2015",
+                }, "files": ["main.ts"]}),
+                "main.ts": (
+                    "function run() { const local = local; return local; }\n"
+                    "for (let i = i; ; ) { break; }\n"
+                    "function* gen() { var value = yield `x${value}`; }\n"
+                ),
+            },
+        )
+        for mode, enabled in (("off", False), ("on", True))
+    },
     "nested_ambient_module_scopes": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

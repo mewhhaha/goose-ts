@@ -33386,7 +33386,7 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
                           else if state.conflict == LocalConflict.Catch { 2492 } else { 2451 });
         checker.failed = true;
     }
-    if state.circular {
+    if checker.no_implicit_any && state.circular {
         seek_diagnostic(checker, source, name.start);
         report_circular_value(checker.diagnostics, path, checker.position, text, false);
         checker.failed = true;
