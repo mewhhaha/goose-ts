@@ -59,6 +59,7 @@ struct Declaration {
     invalid_module_name: bool = false,
     star_export: bool = false,
     statement_start: i64 = 0,
+    trailing_comment: i32 = -1,
     type_only_reference: bool = false,
     dependency: i64 = -1,
     export_start: i64 = 0,
@@ -4765,6 +4766,10 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     if spells(source, parser.current, "=") {
         advance(parser, source);
         let initializer_start = parser.current.start;
+        if recover_invalid_character(parser, source, "TS1109: Expression expected.") {
+            while recover_invalid_character(parser, source, "TS1134: Variable declaration expected.") {}
+            if parser.current.kind == TokenKind.End { return binding, true; }
+        }
         if spells(source, parser.current, ";") || spells(source, parser.current, ",") {
             recover_syntax(parser, "TS1109: Expression expected.");
             return binding, true;
@@ -5536,6 +5541,13 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         } else if spells(source, token, "await") && spells(source, parser.current, "=>") {
             recover_syntax(parser, "TS1005: ';' expected.");
             advance(parser, source);
+        } else if token.kind == TokenKind.Identifier && token.end == parser.previous_end &&
+                  spells(source, parser.current, "@") && scan(source, parser.current.end).kind == TokenKind.Invalid {
+            parser.recovered.push(ParseIssue { start: token.start, message: "TS1434: Unexpected keyword or identifier." });
+            advance(parser, source);
+            recover_invalid_character(parser, source, "TS1109: Expression expected.");
+        } else if recover_invalid_character(parser, source) {
+            while recover_invalid_character(parser, source) {}
         } else if token.kind == TokenKind.Identifier && token.end == parser.previous_end &&
                   starts_misplaced_member(source, parser.current) {
             parser.recovered.push(ParseIssue { start: token.start, message: "TS1434: Unexpected keyword or identifier." });
@@ -7707,10 +7719,23 @@ recursive fn collect_binding_declarations(parser: Parser&, root: Declaration, in
 }
 
 // A non-identifier Unicode character can span multiple scanner bytes.
-fn recover_invalid_character(parser: Parser&, source: const u8[:]) -> bool {
+fn recover_invalid_character(parser: Parser&, source: const u8[:],
+                             expected: const u8[:] = "TS1128: Declaration or statement expected.") -> bool {
     let token = parser.current;
     if token.kind != TokenKind.Invalid || token.end != token.start + 1 ||
        source[token.start] == 34 || source[token.start] == 39 || source[token.start] == '/' { return false; }
+    // A replacement character encountered as a token ends scanning. It is
+    // ordinary text inside a literal or comment. The file diagnostic belongs
+    // at offset zero, before any earlier errors encountered by the scanner.
+    if source[token.start] == 0xef && byte_at(source, token.end) == 0xbf && byte_at(source, token.end + 1) == 0xbd {
+        if parser.recovered.len == 0 || parser.recovered[parser.recovered.len - 1].start != 0 {
+            parser.recovered.push(ParseIssue { start: 0, message: "TS1490: File appears to be binary." });
+            insert_last_parse_issue(parser, 0);
+        }
+        if token.start > 0 { recover_syntax(parser, expected); }
+        parser.current = scan(source, source.len);
+        return true;
+    }
     recover_syntax(parser, "TS1127: Invalid character.");
     if source[token.start] >= 0xc2 {
         while parser.current.end < source.len && (source[parser.current.end] & 0xc0) == 0x80 &&
@@ -8493,6 +8518,13 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
               !((parser.global_augmentation || parser.namespace_body || parser.recovered.len > 0) && spells(source, parser.current, "}")) {
         if !declaration.qualified_import && !declaration.alias { return declaration, false; }
         recover_syntax(parser, "TS1005: ';' expected.");
+    }
+    if !declaration.alias && !declaration.module_import && !declaration.reexport {
+        var at = parser.previous_end;
+        while at < parser.current.start && (source[at] == 32 || source[at] == 9) { at += 1; }
+        if at + 1 < parser.current.start && source[at] == '/' && source[at + 1] == '/' {
+            declaration.trailing_comment = at as i32;
+        }
     }
     parser.continuing_list = false;
     return declaration, true;

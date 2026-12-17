@@ -1427,6 +1427,11 @@ CASES = {
     "syntax_missing_rest_name": 'function f(...  ) {}\n',
     "syntax_missing_arrow_rest_name": 'const f = (...) => true;\n',
     "syntax_missing_shift_operand": '1 >>/**/= 2;\n',
+    "syntax_binary_token": '\ufffd\x04\x04\ufffd',
+    "syntax_binary_after_invalid": '// input\nword@\x04\ufffd\x04',
+    "syntax_binary_initializer": 'let x = \ufffdrest;',
+    "syntax_binary_literal": 'const value = "\ufffd"; // \ufffd\nconst text = `\ufffd`;\n',
+    "syntax_binary_comments": 'let x: number = 1;   // keep\r\nconst y = 2, z = 3; // last',
     "syntax_recovery_predicate": 'if (<value is string>(value === undefined)) { work(); }\n'
                                  'if ((value === undefined) as value is string) {}\n',
     "syntax_recovery_assertion": 'const first = <value is T>(expr); const other = <A B>expr;\n',

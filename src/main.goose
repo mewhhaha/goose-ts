@@ -44373,7 +44373,15 @@ fn emit_declaration(source: const u8[:], declaration: Declaration, body: BodySyn
         else { output.append("void 0"); }
         if environment > 0 { resource_registration_end(output, declaration.resource); }
     }
-    if declaration.ends_statement { output.append(";\n"); }
+    if declaration.ends_statement {
+        output.push(';');
+        if declaration.trailing_comment >= 0 {
+            let start = declaration.trailing_comment as i64;
+            output.push(' ');
+            output.append(source[start..next_line_break(source, start + 2)]);
+        }
+        output.push(10);
+    }
     else { output.append(", "); }
 }
 
