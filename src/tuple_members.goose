@@ -202,9 +202,31 @@ fn check_frozen_tuple_index(checker: Checker&, source: const u8[:], path: const 
     checker.failed = true;
 }
 
+fn check_widened_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         target: i64, value: i64) {
+    let expressions = checker.expressions;
+    if value >= 0 {
+        var index = ungroup(expressions, value);
+        while expressions[index].kind == ExpressionKind.NonNullAssertion {
+            index = ungroup(expressions, expressions[index].left);
+        }
+        if !nullish_array_alternative(checker, source, owner, index) { return; }
+    }
+    var binding = target;
+    if expressions[target].kind == ExpressionKind.BindingDefault {
+        if !nullish_array_alternative(checker, source, owner, ungroup(expressions, expressions[target].right)) { return; }
+        binding = expressions[target].left;
+    }
+    if expressions[binding].kind != ExpressionKind.Leaf { return; }
+    let name = expressions[binding].token;
+    seek_diagnostic(checker, source, name.start);
+    report_implicit_any_binding(checker.diagnostics, path, checker.position, source[name.start..name.end]);
+    checker.failed = true;
+}
+
 recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                  pattern: i64, input: i64, context: Span, binding: bool = false,
-                                 exact: bool = false) -> i64 {
+                                 exact: bool = false, widen: bool = false) -> i64 {
     let expressions = checker.expressions;
     let root .= expressions[pattern];
     if root.left < 0 || (input < 0 && context.start >= context.end) { return -1; }
@@ -230,7 +252,7 @@ recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: c
                 let span = if annotated { indexed_element_annotation(checker, source, annotation.start, annotation.end, position) }
                            else { Span { start: 0, end: 0 } };
                 let value = if item >= 0 { expressions[item].left } else { -1 };
-                check_tuple_pattern(checker, source, path, owner, member.left, value, span, true, exact || frozen >= 0);
+                check_tuple_pattern(checker, source, path, owner, member.left, value, span, true, exact || frozen >= 0, widen);
             } else if member.left >= 0 && expressions[member.left].kind == ExpressionKind.Object {
                 if annotated {
                     let span = indexed_element_annotation(checker, source, annotation.start, annotation.end, position);
@@ -239,6 +261,8 @@ recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: c
                     let value = ungroup(expressions, expressions[item].left);
                     check_literal_binding(checker, source, path, owner, member.left, value, true, frozen >= 0, true, 16);
                 }
+            } else if widen && member.left >= 0 && item >= 0 {
+                check_widened_binding(checker, source, path, owner, member.left, expressions[item].left);
             }
             part = member.right;
             if item >= 0 { item = expressions[item].right; }

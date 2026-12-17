@@ -8755,6 +8755,33 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"array_binding_widening_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False, "skipLibCheck": True,
+                                        "noImplicitAny": True, "strictNullChecks": strict_null},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": source,
+            },
+        )
+        for name, strict_null, source in (
+            ("pair", False, "var [a, b] = [undefined, null];\n"),
+            ("local", False, "function f() { let [a, b] = [1, null]; }\n"),
+            ("nested", False, "const [[a,b], c] = [[1,null],undefined];\n"),
+            ("strict", True, "let [a,b] = [null,undefined];\n"),
+            ("typed", False, "const [a,b]: [any,any] = [null,undefined];\n"),
+            ("frozen", False, "const [a] = [null] as const;\n"),
+            ("defaults", False, "let [a = 1, b = null] = [null, undefined];\n"),
+            ("hole", False, "let [,b] = [1, void 0];\n"),
+            ("bounds", False, "let [a,b] = [null];\n"),
+            ("shadow", False, "function f(undefined: string) { let [a] = [undefined]; }\n"),
+            ("argument", False, "function f([a]: [any]) {} f([null]);\n"),
+        )
+    },
+    **{
         f"tuple_widening_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

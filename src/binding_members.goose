@@ -339,7 +339,8 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
         return;
     }
     if array {
-        check_tuple_pattern(checker, source, path, owner, pattern, input, context, true);
+        let widen = !argument && context.start == context.end && checker.no_implicit_any && !checker.strict_null_checks;
+        check_tuple_pattern(checker, source, path, owner, pattern, input, context, true, false, widen);
         return;
     }
     var part = expressions[pattern].left;
