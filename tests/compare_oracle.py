@@ -5653,6 +5653,31 @@ STANDARD_LIBRARY_AVAILABILITY = (
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
     **{
+        f"declaration_cycle_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "strict": True, "target": "es2015", **options,
+                }, "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for case, options, source in [
+            ("named", {"declaration": True}, "var x = function self() { return self; };\n"),
+            ("anonymous", {"declaration": True}, "var y = function() { return y; };\n"),
+            ("arrow", {"declaration": True}, "const x = () => { return x; };\n"),
+            ("export", {"declaration": True}, "export const x = () => x;\n"),
+            ("nested", {"declaration": True}, "export const x = () => () => x;\n"),
+            ("composite", {"composite": True}, "const x = () => x;\n"),
+            ("private", {"declaration": True}, "export {}; const x = () => x;\n"),
+            ("annotation", {"declaration": True}, "const x: () => any = () => x;\n"),
+            ("shadow", {"declaration": True}, "var x = function self(self: any) { return self; };\n"),
+            ("ordinary", {"declaration": True}, "function f() { return f; }\n"),
+            ("disabled", {"declaration": False}, "const x = () => x;\n"),
+        ]
+    },
+    **{
         f"delete_member_{case}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

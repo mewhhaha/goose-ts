@@ -1,3 +1,48 @@
+// A function declaration can name its own type. Serializing an inferred
+// function expression instead expands the returned signature again.
+fn self_returning_initializer(checker: Checker&, source: const u8[:], declaration: const Declaration&) -> bool {
+    if declaration.initializer < 0 || declaration.type_start != declaration.type_end ||
+       declaration.binding_leaf || declaration.class_member || declaration.namespace_owner >= 0 ||
+       (checker.is_module && !declaration.exported) || !module_variable_declaration(source, declaration) { return false; }
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, declaration.initializer);
+    let outer .= expressions[root];
+    if outer.kind != ExpressionKind.Arrow { return false; }
+    var next = root;
+    for _ in 24 {
+        let function .= expressions[next];
+        if function.type_start != function.type_end || function.async_function || function.generator { return false; }
+        let returned = sole_return_expression(checker, function);
+        if returned < 0 { return false; }
+        next = ungroup(expressions, returned);
+        let result .= expressions[next];
+        if result.kind == ExpressionKind.Arrow {
+            if function.right >= 0 || result.alternate >= 0 { return false; }
+            continue;
+        }
+        if result.kind != ExpressionKind.Leaf || result.token.kind != TokenKind.Identifier { return false; }
+        let name = object_member_name(source, result.token);
+        var param = function.right;
+        while param >= 0 {
+            let argument .= expressions[param];
+            if argument.binding >= 0 || spells(source, argument.token, name) { return false; }
+            param = argument.right;
+        }
+        return spells(source, declaration.name, name) ||
+               (outer.alternate >= 0 && spells(source, expressions[outer.alternate].token, name));
+    }
+    return false;
+}
+
+fn report_declaration_cycle(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
+    seek_diagnostic(checker, source, token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS5088: The inferred type of '");
+    checker.diagnostics.text.append(object_member_name(source, token));
+    checker.diagnostics.text.append("' references a type with a cyclic structure which cannot be trivially serialized. A type annotation is necessary.\n");
+    checker.failed = true;
+}
+
 fn circular_annotation(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
     seek_diagnostic(checker, source, token.start);
     append_diagnostic_position(checker.diagnostics, path, checker.position);
