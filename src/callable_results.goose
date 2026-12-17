@@ -191,6 +191,67 @@ fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, 
     return true;
 }
 
+// When a generic signature is contextually instantiated, a parameter can
+// supply the element type of its result. Uninferred variables fall back to
+// their constraint or unknown. Keep the written signature for the headline.
+fn signature_array_difference(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                              target: CallableAnnotation, depth: i64, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let result = signature_binding(checker, source, target, target.returns.start, SignatureScope {});
+    if nodes[result].kind != TypeSyntaxKind.TypeParameter { return false; }
+    let constrained = nodes[result].base_end > result + 1;
+    if constrained && !spells(source, nodes[result + 1].token, "object") { return false; }
+    let element = signature_binding(checker, source, signature, signature.returns.start, SignatureScope {});
+    var inferred = if nodes[element].kind != TypeSyntaxKind.TypeParameter { element }
+                   else if nodes[element].base_end > element + 1 { element + 1 } else { -1 };
+    var left = signature.parameters.start;
+    var right = target.parameters.start;
+    while left < signature.parameters.end && right < target.parameters.end {
+        let a .= nodes[left];
+        let b .= nodes[right];
+        if a.rest || b.rest || b.optional { return false; }
+        let param = signature_binding(checker, source, signature, left + 1, SignatureScope {});
+        let variable = nodes[param].kind == TypeSyntaxKind.TypeParameter;
+        if variable && nodes[param].base_end == param + 1 {
+            if param == element {
+                if inferred >= 0 && !spells(source, nodes[inferred].token, object_member_name(source, nodes[right + 1].token)) {
+                    return false;
+                }
+                inferred = right + 1;
+            }
+        } else {
+            let accepted = if variable { param + 1 } else { param };
+            let required = signature_binding(checker, source, target, right + 1, SignatureScope {});
+            let required_generic = nodes[required].kind == TypeSyntaxKind.TypeParameter;
+            let from = annotation_member_type(source, nodes[required].token);
+            let to = annotation_member_type(source, nodes[accepted].token);
+            if required_generic && nodes[required].base_end > required + 1 { return false; }
+            if to != TYPE_UNKNOWN && (required_generic || (from != TYPE_UNKNOWN && !assignable(from, to))) {
+                append_parameter_conflict(source, a.token, b.token, detail);
+                detail.text.append("    ");
+                append_signature_mismatch(checker, source, Span { start: right + 1, end: b.end },
+                                          Span { start: accepted, end: accepted + 1 }, false, false, detail, false);
+                return true;
+            }
+        }
+        left = a.end;
+        right = b.end;
+    }
+    var actual = Diagnostics {};
+    if inferred < 0 { actual.text.append("unknown"); }
+    else if !append_bound_atom(checker, source, inferred, actual) { return false; }
+    for _ in depth { actual.text.append("[]"); }
+    let token = nodes[result].token;
+    let name = source[token.start..token.end];
+    detail.text.append("  Type '");
+    detail.text.append(actual.text);
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(name);
+    detail.text.append("'.\n  ");
+    append_parameter_mismatch(detail, actual.text, name, if constrained { "object" } else { "" });
+    return true;
+}
+
 fn signature_result_difference(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
                                target: CallableAnnotation, detail: Diagnostics&) -> bool {
     let nodes = checker.type_members;
@@ -1947,11 +2008,21 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         if constructor { supplied.text.append(if abstract_source { "abstract new " } else { "new " }); }
         var minimum = 0;
         var total = 0;
+        var depth = 0;
         if function_value >= 0 {
             if !append_function_value(checker, source, owner, function_value, supplied) { return false; }
         } else {
+            if type_parameter_index(source, checker.type_members, expected.generics, expected.returns) >= 0 {
+                while !signature_atom(checker, signature.returns) {
+                    let result = inference_projection(checker, source, checker.type_members, signature.returns.start, signature.returns.end);
+                    if result.kind != InferenceShapeKind.Array { return false; }
+                    signature.returns = Span { start: result.start, end: result.end };
+                    depth += 1;
+                }
+            }
             minimum, total = append_simple_signature(checker, source, signature, supplied, false, true);
             if minimum < 0 { return false; }
+            for _ in depth { supplied.text.append("[]"); }
         }
         if signature_atom(checker, input) {
             supplied.text.clear();
@@ -1966,8 +2037,11 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
             detail.text.append("'.\n");
         } else if abstract_source && !abstract_target {
             detail.text.append("  Cannot assign an abstract constructor type to a non-abstract constructor type.\n");
-        } else if !signature_parameter_difference(checker, source, signature, expected, minimum, total, count, detail) &&
-                  !signature_result_difference(checker, source, signature, expected, detail) { return false; }
+        } else if !signature_parameter_difference(checker, source, signature, expected, minimum, total, count, detail) {
+            if depth > 0 {
+                if !signature_array_difference(checker, source, signature, expected, depth, detail) { return false; }
+            } else if !signature_result_difference(checker, source, signature, expected, detail) { return false; }
+        }
     }
     if signature_atom(checker, target) {
         wanted.text.clear();

@@ -849,6 +849,18 @@ CASES = {
         "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
         "class BadLocal extends Local {}\n"
     ),
+    "signature_array_inference": (
+        'declare let id: { <T>(x: T): T }; declare let empty: { <S>(): S[] };\n'
+        'id = empty;\n'
+        'declare const wrap: <S>(value: S) => Array<S>; id = wrap;\n'
+        'const valid: <T>(x: T) => T[] = wrap;\n'
+    ),
+    "signature_array_constructor": (
+        'declare const nested: new <S extends string>() => S[][];\n'
+        'const bad: new <T>() => T = nested;\n'
+        'declare const wrap: new <S>(s: S) => S[];\n'
+        'const other: new <T>(x: number) => T = wrap;\n'
+    ),
     "signature_object_call": (
         'interface Apply { (value: number): string; }\n'
         'declare const obj: Object; declare let apply: Apply; apply = obj;\n'
