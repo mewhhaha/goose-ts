@@ -502,7 +502,8 @@ fn binding_contains_key(checker: Checker&, source: const u8[:], owner: i64, patt
 }
 
 fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          item: const Expression&, annotation: Span, value: i64, frozen: bool = false) {
+                          item: const Expression&, annotation: Span, value: i64, frozen: bool = false,
+                          catch_receiver: const u8[:] = "") {
     let expressions = checker.expressions;
     let input = ungroup(expressions, item.alternate);
     var types = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
@@ -526,6 +527,14 @@ fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8
               else { computed_context_name(checker, source, expressions, owner, input) };
     let annotated = annotation.start < annotation.end;
     let offset = expression_start(expressions, item.alternate);
+    if catch_receiver.len > 0 && (resolved.kind != TokenKind.End || key.len > 0) {
+        if checker.strict_null_checks || !object_prototype_property(key) {
+            seek_diagnostic(checker, source, offset);
+            report_missing_property(checker.diagnostics, path, checker.position, key, catch_receiver);
+            checker.failed = true;
+        }
+        return;
+    }
     if key.len > 0 {
         if !annotated && value >= 0 && expressions[value].kind == ExpressionKind.Object &&
            binding_source_property(checker, source, owner, value, key) < 0 && !object_prototype_property(key) {
@@ -540,13 +549,14 @@ fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8
     if annotated {
         let head .= checker.type_members[annotation.start];
         if head.kind != TypeSyntaxKind.Object || head.end != annotation.end || head.base_end != head.end { return; }
-    } else if value < 0 || expressions[value].kind != ExpressionKind.Object { return; }
+    } else if catch_receiver.len == 0 && (value < 0 || expressions[value].kind != ExpressionKind.Object) { return; }
     for kind in [TYPE_NUMBER, TYPE_STRING] {
         if (types & kind) == 0 { continue; }
         if annotated && select_object_index(checker, source, checker.declarations, checker.type_members,
                                              kind, false, "", annotation.start + 1, annotation.end) >= 0 { continue; }
         var display = Diagnostics {};
-        if annotated {
+        if catch_receiver.len > 0 { display.text.append(catch_receiver); }
+        else if annotated {
             if !append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display) { return; }
         } else if !append_binding_source(checker, source, owner, value, frozen, display) { return; }
         seek_diagnostic(checker, source, offset);

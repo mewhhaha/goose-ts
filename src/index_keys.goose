@@ -380,7 +380,8 @@ fn check_binding_key(checker: Checker&, source: const u8[:], path: const u8[:], 
         if first + 1 == last && (spells(source, checker.type_members[first].token, "symbol") ||
            spells(source, checker.type_members[first].token, "any")) {
             let token = checker.type_members[first].token;
-            invalid_index_key(checker, source, path, key.token.start, source[token.start..token.end]);
+            invalid_index_key(checker, source, path, key.token.start,
+                              if checker.type_members[first].unique_symbol { "unique symbol" } else { source[token.start..token.end] });
         }
     } else if circular || (local_reference(checker, input) < 0 && flow_value_binding(checker, source, checker.declarations[owner], name) < 0 &&
                !contains(checker.imports, name) && !global_binding(checker, name).has_value &&

@@ -38172,42 +38172,50 @@ recursive fn check_iteration_head(checker: Checker&, source: const u8[:], path: 
 }
 
 fn check_catch_binding(checker: Checker&, source: const u8[:], path: const u8[:],
-                       expressions: const Expression[:], binding: Statement) {
+                       expressions: const Expression[:], owner: i64, binding: Statement) -> bool {
     let index = binding.expression;
     let start = if index < 0 { checker.locals[binding.child].type_start } else { expressions[index].type_start };
     let end = if index < 0 { checker.locals[binding.child].type_end } else { expressions[index].type_end };
     if start < end {
         let token = checker.type_members[start].token;
-        if end == start + 1 && spells(source, token, "any") { return; }
+        if end == start + 1 && spells(source, token, "any") { return false; }
         if end != start + 1 || !spells(source, token, "unknown") {
             seek_diagnostic(checker, source, token.start);
             report_catch_annotation(checker.diagnostics, path, checker.position);
             checker.failed = true;
-            return;
+            return false;
         }
-    } else if !checker.unknown_catch { return; }
-    if index < 0 { return; }
+    } else if !checker.unknown_catch { return false; }
+    if index < 0 { return false; }
     let pattern = expressions[index];
     seek_diagnostic(checker, source, pattern.token.start);
     if pattern.kind == ExpressionKind.Array {
         report_non_iterable(checker.diagnostics, path, checker.position, "unknown", false);
     } else if pattern.left < 0 {
+        if !checker.strict_null_checks { return true; }
         report_unknown_receiver(checker.diagnostics, path, checker.position);
     } else {
+        // Without strict null checks the apparent object type of unknown
+        // includes the inherited Object members. Rest still requires an object.
+        let receiver = if checker.strict_null_checks { "unknown" } else { "{}" };
         var member = pattern.left;
         while member >= 0 {
             let item = expressions[member];
             if spells(source, item.token, "...") {
                 seek_diagnostic(checker, source, expressions[item.left].token.start);
                 report_invalid_object_rest(checker.diagnostics, path, checker.position);
-            } else {
-                seek_diagnostic(checker, source, item.token.start);
-                report_missing_property(checker.diagnostics, path, checker.position, object_member_name(source, item.token), "unknown");
+                checker.failed = true;
+            } else if item.alternate >= 0 {
+                check_computed_binding(checker, source, path, owner, item, Span { start: 0, end: 0 }, -1, false, receiver);
+            } else if checker.strict_null_checks || !object_prototype_property(object_member_name(source, item.token)) {
+                missing_binding_member(checker, source, path, item.token, receiver);
             }
             member = item.right;
         }
+        return true;
     }
     checker.failed = true;
+    return false;
 }
 
 fn report_implementation_name(checker: Checker&, source: const u8[:], path: const u8[:], actual: Token, expected: Token) {
@@ -38392,8 +38400,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                         check_strict_identifier(checker, source, path, owner, local.name, true);
                     }
                 }
-                check_catch_binding(checker, source, path, expressions, binding);
-                check_pattern_expressions(checker, source, path, declarations, expressions, owner, binding.expression);
+                let inferred_object = check_catch_binding(checker, source, path, expressions, owner, binding);
+                check_pattern_expressions(checker, source, path, declarations, expressions, owner, binding.expression,
+                                          Span { start: 0, end: 0 }, inferred_object);
             }
             handler = check_statement(checker, source, path, declarations, expressions, owner, statement.alternate, report);
         }

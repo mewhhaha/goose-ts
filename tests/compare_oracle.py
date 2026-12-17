@@ -5492,6 +5492,24 @@ export const deliberate = Effect.gen(function* () {
                 '}\n',
         },
     ),
+    "catch_binding_without_strict_null_checks": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015","strictNullChecks":false,'
+                             '"useUnknownInCatchVariables":true},"files":["main.ts"]}',
+            "main.ts":
+                'try {} catch ({}) {}\n'
+                'try {} catch ({ toString, constructor: ctor }) { toString; ctor; }\n'
+                'try {} catch ({ message, valueOf, ...rest }) { message; valueOf; rest; }\n'
+                'try {} catch ({ nested: { x } }: unknown) { x; }\n'
+                'try {} catch ({ ["key"]: alias, code = 123 }) { alias; code; }\n'
+                'declare const key: string, marker: unique symbol;\n'
+                'try {} catch ({ [key]: a, [marker]: b }) { a; b; }\n'
+                'try {} catch ({ message }: any) { message; }\n'
+                'try {} catch ([value]: unknown) { value; }\n',
+        },
+    ),
     "assignment_iterator_instances": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
