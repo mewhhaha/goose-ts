@@ -9504,6 +9504,26 @@ custom.map(value => value);
                         'tuple(([, first, second = 1]) => { const missing: number = first; const wrong: string = second; });\n',
         },
     ),
+    **{
+        f"template_index_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "index.ts": source,
+            },
+        )
+        for name, source in (
+            ("string", "`abc${0}abc`[`0`]; const n: number = 'abc'[`1`];\n"),
+            ("array", "function f(a: number[]) { const x: string = a[`0`]; const n: number = a[`length`]; }\n"),
+            ("tuple", "function f(a: [number, string]) { const x: string = a[`0`]; a[`2`]; a[`-1`]; }\n"),
+            ("bounds", "function f(a: [number, string]) { const x: string = a[`1.5`]; a[`-1.5`]; a[`2` as const]; }\n"),
+            ("nan", "function f(a: [string, number]) { const x: boolean = a[`NaN`]; }\n"),
+            ("annotation", "function f(a: boolean[], k: `${number}`) { const x: string = a[k]; }\n"),
+            ("interpolation", "function f(a: number[], n: number) { const s: string = a[`${n}`]; a[`x${n}`]; }\n"),
+            ("invalid", "function f(a: number[], k: `${bigint}`) { a[k]; a[`01`]; a[`bad`]; 'abc'[`bad`]; }\n"),
+        )
+    },
     "array_and_tuple_indexed_reads": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

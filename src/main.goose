@@ -31400,6 +31400,29 @@ fn for_in_array_source(checker: Checker&, source: const u8[:], declarations: con
            syntax.base_end == annotation.end && !syntax.keyof;
 }
 
+recursive fn numeric_template_key(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  expressions: const Expression[:], owner: i64, index: i64) -> bool {
+    let key .= expressions[index];
+    if key.kind == ExpressionKind.Template {
+        // Only a single numeric substitution with no surrounding text is a numeric key.
+        if key.left < 0 || key.right < 0 || key.token.end != key.token.start + 3 { return false; }
+        let tail .= expressions[key.right];
+        return tail.right < 0 && tail.token.end == tail.token.start + 2 &&
+               check_expression(checker, source, path, checker.declarations, expressions, owner, key.left, false) == TYPE_NUMBER;
+    }
+    if key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.Identifier { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if first < 0 || first >= last || checker.type_members[first].kind != TypeSyntaxKind.Template { return false; }
+    let start = checker.type_members[first].token.end;
+    let delimiter = template_delimiter(source, start);
+    if delimiter < 0 { return false; }
+    if first + 1 == last && source[delimiter] == '`' { return numeric_index_name(source[start..delimiter]); }
+    if first + 2 != last || delimiter != start || source[delimiter] != '$' ||
+       !spells(source, checker.type_members[first + 1].token, "number") { return false; }
+    let close = scan(source, checker.type_members[first + 1].token.end);
+    return spells(source, close, "}") && close.end < source.len && source[close.end] == '`';
+}
+
 fn for_in_array_key(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                      expressions: const Expression[:], owner: i64, index: i64) -> bool {
     if expressions[index].kind != ExpressionKind.Leaf { return false; }
@@ -33477,14 +33500,22 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let access = index;
             let key = check_expression(checker, source, path, declarations, expressions,
                                        owner, expression.right, report);
-            let key_index = ungroup(expressions, expression.right);
+            let written = ungroup(expressions, expression.right);
+            let key_index = if expressions[written].kind == ExpressionKind.ConstAssertion {
+                ungroup(expressions, expressions[written].left)
+            } else { written };
             if check_key && key != TYPE_STRING && key != TYPE_NUMBER && key != TYPE_NEVER {
                 check_index_key(checker, source, path, owner, expression.right, key);
             }
             let index .= expressions[key_index];
-            let static_index = index.kind == ExpressionKind.Leaf && tuple_index_position(source, index.token) >= 0;
-            let numeric_index = key == TYPE_NUMBER || (key == TYPE_STRING &&
-                for_in_array_key(checker, source, declarations, expressions, owner, key_index));
+            let template_key = index.kind == ExpressionKind.Template && index.right < 0;
+            let literal_key = index.kind == ExpressionKind.Leaf || template_key;
+            let static_index = literal_key && tuple_index_position(source, index.token) >= 0;
+            let numeric_name = literal_key && !static_index && index.token.kind == TokenKind.String &&
+                               numeric_index_property(source, index.token);
+            let numeric_index = key == TYPE_NUMBER || numeric_name || (key == TYPE_STRING &&
+                (for_in_array_key(checker, source, declarations, expressions, owner, key_index) ||
+                 numeric_template_key(checker, source, path, expressions, owner, key_index)));
             if static_index && checker.arrow_scopes.len > 0 {
                 let tuple .= expressions[ungroup(expressions, expression.left)];
                 if tuple.kind == ExpressionKind.Leaf && tuple.token.kind == TokenKind.Identifier {
@@ -33503,7 +33534,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     }
                 }
             }
-            let named_key = index.kind == ExpressionKind.Leaf && index.token.kind == TokenKind.String;
+            let named_key = literal_key && index.token.kind == TokenKind.String;
             var indexed_collection = receiver == TYPE_STRING;
             if receiver == TYPE_STRING {
                 if numeric_index || static_index {
@@ -33530,7 +33561,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     }
                 }
                 receiver_annotation = Span { start: start, end: end };
-                let literal = index.kind == ExpressionKind.Leaf &&
+                let literal = literal_key &&
                               (index.token.kind == TokenKind.String || index.token.kind == TokenKind.Number);
                 if report && literal {
                     check_global_receiver(checker, source, path, receiver_annotation, index.token, access, true);
@@ -33586,7 +33617,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     let span, positional, array = indexed_collection_annotation(checker, source, declarations, start, end);
                     if span.start < span.end {
                         indexed_collection = positional || array.kind != InferenceShapeKind.Unknown;
-                        if positional && negative_tuple_index(source, expressions, index) {
+                        if positional && (negative_tuple_index(source, expressions, index) ||
+                           (numeric_name && source[index.token.start + 1] == '-')) {
+                            property = TYPE_UNDEFINED;
                             if report {
                                 seek_diagnostic(checker, source, expression_start(expressions, expression.right));
                                 report_negative_tuple_index(checker.diagnostics, path, checker.position);
@@ -33596,8 +33629,18 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                             property = tuple_element_type(checker, source, declarations, checker.type_members,
                                                           span.start + 1, span.end, index.token, !static_index,
                                                           checker.no_unchecked_indexed_access);
-                            if report && static_index && property == TYPE_UNKNOWN {
-                                check_tuple_index_bounds(checker, source, path, start, span, index.token);
+                            if numeric_name || (static_index && property == TYPE_UNKNOWN) {
+                                let length = fixed_tuple_length(checker.type_members, span);
+                                let position = tuple_index_position(source, index.token);
+                                if length >= 0 && (position < 0 || position >= length) {
+                                    // NaN still selects the union of element types for recovery.
+                                    if !numeric_name || object_member_name(source, index.token) != "NaN" {
+                                        property = TYPE_UNDEFINED;
+                                    }
+                                    if report {
+                                        report_tuple_bounds(checker, source, path, start, span, index.token, length, position);
+                                    }
+                                }
                             }
                         } else if !positional && (numeric_index || static_index) {
                             property = array.types;
@@ -33659,6 +33702,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 let root = ungroup(expressions, expression.left);
                 let evolving = root < checker.saved_facts.len && checker.saved_facts[root].fact.evolving_elements != TYPE_UNKNOWN;
                 invalid_key = !named_key && (indexed_collection || evolving);
+                if template_key && receiver == TYPE_STRING {
+                    let name = object_member_name(source, index.token);
+                    invalid_key = !numeric_index_property(source, index.token) && !object_prototype_property(name) &&
+                                  !contains_sorted_name(STRING_MEMBERS, name);
+                }
                 if named_key && (evolving || (indexed_collection && receiver == TYPE_UNKNOWN)) && !augmented_array(checker) {
                     let name = object_member_name(source, index.token);
                     invalid_key = !numeric_index_property(source, index.token) &&
@@ -41601,7 +41649,8 @@ fn negative_tuple_index(source: const u8[:], expressions: const Expression[:], e
         return item.kind == ExpressionKind.Leaf && item.token.kind == TokenKind.Number &&
                tuple_index_position(source, item.token) > 0;
     }
-    if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.String {
+    if (expression.kind == ExpressionKind.Leaf || (expression.kind == ExpressionKind.Template && expression.right < 0)) &&
+       expression.token.kind == TokenKind.String {
         let token = expression.token;
         if token.end - token.start > 3 && source[token.start + 1] == '-' {
             var digits = token;
@@ -41646,19 +41695,16 @@ fn fixed_tuple_length(members: const TypeSyntax[:], tuple: Span) -> i64 {
     return length;
 }
 
-fn check_tuple_index_bounds(checker: Checker&, source: const u8[:], path: const u8[:],
-                           annotation: i64, tuple: Span, token: Token) {
-    let position = tuple_index_position(source, token);
-    let length = fixed_tuple_length(checker.type_members, tuple);
-    if length < 0 { return; }
-    if position < length { return; }
+fn report_tuple_bounds(checker: Checker&, source: const u8[:], path: const u8[:],
+                       annotation: i64, tuple: Span, token: Token, length: i64, position: i64) {
     var display = Diagnostics {};
     let syntax = checker.type_members[annotation];
     if syntax.kind == TypeSyntaxKind.Name {
         append_token(source, syntax.token, display.text);
     } else if !append_tuple_diagnostic(checker, source, tuple, display) { return; }
     seek_diagnostic(checker, source, token.start);
-    report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, position);
+    let label = if position < 0 { object_member_name(source, token) } else { "" };
+    report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, position, label);
     checker.failed = true;
 }
 
