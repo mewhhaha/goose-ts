@@ -5048,6 +5048,50 @@ class BadArity {}
 """,
         },
     ),
+    "parameter_check_constructor_key": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2015","experimentalDecorators":true,"strict":true},'
+                             '"files":["main.ts"]}',
+            "main.ts": """\
+declare function member(target: Function, key: string | symbol, index: number): void;
+declare function ctor(target: Function, key: undefined, index: number): void;
+declare function both(target: object, key: string | symbol | undefined, index: number): void;
+class Model {
+    constructor(@member x: number, @ctor y: string, @both z: number) {}
+    static create(@member x: number) {}
+}
+""",
+        },
+    ),
+    "parameter_check_decorator_separator": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2015","experimentalDecorators":true,"strict":false},'
+                             '"files":["main.ts"]}',
+            "main.ts": 'declare const dec: any;\nclass C { constructor(public @dec p: number) {} }\n'
+                       'class D { f(a: number @dec x: number) {} }\n',
+        },
+    ),
+    "parameter_check_rest": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2015","experimentalDecorators":true,"strict":true},'
+                             '"files":["main.ts"]}',
+            "main.ts": """\
+declare const dec: any;
+class C { constructor(public ...args) {} }
+class D { constructor(@dec readonly ...values) {} }
+class E { constructor(@dec private field) {} }
+function f(...values: (string | number)[]) {}
+function g(...values: Array<string | number>) {}
+f(1, "two"); f(1, "two", false); g(true);
+""",
+        },
+    ),
     "legacy_decorator_member_arity": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

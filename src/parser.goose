@@ -6236,6 +6236,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         if parser.current.kind == TokenKind.End { break; }
         if recover_empty_parameter(parser, source) { continue; }
         let parameter_start = parser.previous_end;
+        let declaration_start = parser.current.start;
         let decorators = if spells(source, parser.current, "@") { parse_decorators(parser, source) } else { -1 };
         if decorators == -2 { return false; }
         var rest = spells(source, parser.current, "...");
@@ -6272,7 +6273,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             });
         } else if property_modifier {
             if spells(source, name, "...") {
-                parser.grammar.push(GrammarIssue { start: modifier_start, code: 1317 });
+                parser.grammar.push(GrammarIssue { start: declaration_start, code: 1317 });
                 rest = true;
                 rest_start = name.start;
                 name = advance(parser, source);
@@ -6322,7 +6323,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             default_value = parse_parameter_initializer(parser, source, declaration.async_function);
             if default_value < 0 { return false; }
         }
-        if rest { check_rest_parameter(parser, source, rest_start, question, start, end); }
+        if rest { check_rest_parameter(parser, source, declaration_start, question, start, end); }
         check_parameter_order(parser, order, name, rest, optional, default_value >= 0);
         parser.parameters.push(Parameter {
             name: name, type_start: start, type_end: end, optional: optional, default_value: default_value,
@@ -6340,7 +6341,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             advance(parser, source);
             continue;
         }
-        if parser.current.kind == TokenKind.Identifier || spells(source, parser.current, "{") {
+        if parser.current.kind == TokenKind.Identifier || spells(source, parser.current, "{") || spells(source, parser.current, "@") {
             recover_syntax(parser, "TS1005: ',' expected.");
             continue;
         }

@@ -37514,10 +37514,60 @@ fn decorator_context_property(checker: Checker&, source: const u8[:], expression
     return TYPE_UNKNOWN;
 }
 
+// Legacy parameter decorators on a constructor receive undefined in
+// place of the property key passed to a method parameter decorator.
+fn check_constructor_decorator_key(checker: Checker&, source: const u8[:], path: const u8[:], key: i64, offset: i64) {
+    let parameter .= checker.parameters[key];
+    if parameter.optional || parameter.default_value >= 0 || parameter.rest ||
+       parameter.type_start >= parameter.type_end || !checker.strict_null_checks { return; }
+    let annotation = Span { start: parameter.type_start, end: parameter.type_end };
+    var display = Diagnostics {};
+    var primitives = TYPE_UNKNOWN;
+    var symbol = false;
+    var object = false;
+    var strings = false;
+    for at in annotation.start..annotation.end {
+        let item .= checker.type_members[at];
+        if item.kind != TypeSyntaxKind.Name || item.end != at + 1 || item.intersection || item.keyof { return; }
+        let kind = primitive_type(source, item.token);
+        if kind != TYPE_UNKNOWN { primitives |= kind; }
+        else if spells(source, item.token, "symbol") { symbol = true; }
+        else if spells(source, item.token, "object") { object = true; }
+        else if item.token.kind == TokenKind.String { strings = true; }
+        else { return; }
+    }
+    if (primitives & (TYPE_VOID | TYPE_UNDEFINED)) != 0 { return; }
+    append_type(display, primitives & ~(TYPE_NEVER | TYPE_NULL));
+    if symbol {
+        if display.text.len > 0 { display.text.append(" | "); }
+        display.text.append("symbol");
+    }
+    if object {
+        if display.text.len > 0 { display.text.append(" | "); }
+        display.text.append("object");
+    }
+    if strings && (primitives & TYPE_STRING) == 0 {
+        if display.text.len > 0 { display.text.append(" | "); }
+        if !append_jsx_union_literals(checker, source, annotation, display) { return; }
+    }
+    if (primitives & TYPE_NULL) != 0 {
+        if display.text.len > 0 { display.text.append(" | "); }
+        display.text.append("null");
+    }
+    if display.text.len == 0 { display.text.append("never"); }
+    seek_diagnostic(checker, source, offset);
+    append_decorator_signature(checker.diagnostics, path, checker.position, 1239);
+    checker.diagnostics.text.append("  Argument of type 'undefined' is not assignable to parameter of type '");
+    checker.diagnostics.text.append(display.text);
+    checker.diagnostics.text.append("'.\n");
+    checker.failed = true;
+}
+
 recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: const u8[:],
                                   declarations: const Declaration[:], expressions: const Expression[:],
                                   owner: i64, head: i64, placement: i64, signature: i64,
-                                  field: bool = false, computed: bool = false, instance: bool = false) {
+                                  field: bool = false, computed: bool = false, instance: bool = false,
+                                  constructor_parameter: bool = false) {
     if head < 0 { return; }
     if placement != 0 {
         seek_diagnostic(checker, source, expressions[head].token.start);
@@ -37578,6 +37628,8 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
                 checker.failed = true;
             } else if legacy && instance && first >= 0 {
                 check_decorator_receiver(checker, source, path, owner, first, signature, expression_start(expressions, decorator.left));
+            } else if legacy && constructor_parameter && first >= 0 && arity.maximum >= 3 {
+                check_constructor_decorator_key(checker, source, path, first + 1, expression_start(expressions, decorator.left));
             }
         }
         index = decorator.right;
@@ -37619,7 +37671,7 @@ recursive fn check_declaration_decorators(checker: Checker&, source: const u8[:]
             if parameter.decorators < 0 { continue; }
             let placement = if !allowed { 1206 } else { 0 };
             check_decorator_list(checker, source, path, declarations, expressions, owner, parameter.decorators,
-                                 placement, 1239);
+                                 placement, 1239, false, false, false, decorated_constructor(source, declaration));
         }
     }
 }
@@ -63299,6 +63351,17 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                        syntax.base_end + 1 == syntax.end && type_members[syntax.base_end].kind == TypeSyntaxKind.ArraySuffix {
                         checker.values[index].rest_element = resolve_named_type(checker, source, declarations,
                                                                                  type_members, syntax.token);
+                    } else if syntax.kind == TypeSyntaxKind.Group || syntax.kind == TypeSyntaxKind.Generic {
+                        let array = inference_projection(checker, source, type_members, rest.type_start, rest.type_end);
+                        if array.kind == InferenceShapeKind.Array || array.kind == InferenceShapeKind.ReadonlyArray {
+                            var start = array.start;
+                            while start < array.end && type_members[start].kind == TypeSyntaxKind.Group &&
+                                  type_members[start].base_end == array.end { start += 1; }
+                            if start < array.end && primitive_constraint(source, type_members, start, array.end) {
+                                checker.values[index].rest_element = resolve_annotation(checker, source, declarations,
+                                                                                        type_members, start, array.end);
+                            }
+                        }
                     }
                 }
             }
@@ -64508,8 +64571,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     checker.failed = true;
                 }
                 check_type_names(checker, source, input_path, parameter.type_start, parameter.type_end);
+                let parameter_offset = if parameter.decorators >= 0 { expressions[parameter.decorators].token.start }
+                                       else if parameter.property_start >= 0 { parameter.property_start }
+                                       else if parameter.rest { parameter.rest_start } else { parameter.name.start };
                 if parameter.rest {
-                    check_rest_annotation(checker, source, input_path, parameter.rest_start, parameter.type_start,
+                    check_rest_annotation(checker, source, input_path, parameter_offset, parameter.type_start,
                                           parameter.type_end, parameter.optional);
                 }
                 if parameter.default_value >= 0 {
@@ -64536,8 +64602,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                         check_implicit_binding_elements(checker, source, input_path, expressions, parameter.binding);
                     } else {
                         let name = parameter.name;
-                        seek_diagnostic(checker, source, if parameter.rest { parameter.rest_start }
-                                        else if parameter.property_start >= 0 { parameter.property_start } else { name.start });
+                        seek_diagnostic(checker, source, parameter_offset);
                         report_implicit_any_parameter(checker.diagnostics, input_path, checker.position,
                                                       source[name.start..name.end], parameter.rest);
                         checker.failed = true;
