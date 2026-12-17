@@ -44170,6 +44170,48 @@ fn check_ambient_namespace_type(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+// Computed type keys store their first token, not an expression tree.
+// Resolve each namespace segment with the same export rules as a value access.
+fn check_namespace_key(checker: Checker&, source: const u8[:], path: const u8[:], key: TypeSyntax, space: i64) {
+    let root = key.token;
+    if !instantiated_namespace(checker, source, space) {
+        seek_diagnostic(checker, source, root.start);
+        report_namespace_as_value(checker.diagnostics, path, checker.position, source[root.start..root.end]);
+        checker.failed = true;
+        return;
+    }
+    var parent = space;
+    var next = scan(source, root.end);
+    while spells(source, next, ".") || spells(source, next, "[") {
+        let indexed = spells(source, next, "[");
+        let property = scan(source, next.end);
+        if indexed {
+            if property.kind != TokenKind.String || !scan_spells(source, property.end, "]") { return; }
+            next = scan(source, scan(source, property.end).end);
+        } else {
+            if property.kind != TokenKind.Identifier { return; }
+            next = scan(source, property.end);
+        }
+        let name = object_member_name(source, property);
+        if scoped_namespace_member(checker, source, parent, name, false, false, true) >= 0 { return; }
+        let child = scoped_namespace_member(checker, source, parent, name, false, true, true);
+        if child >= 0 && instantiated_namespace(checker, source, child) {
+            parent = child;
+            continue;
+        }
+        if object_prototype_property(name) { break; }
+        let receiver = checker.declarations[parent].name;
+        report_missing_namespace_member(checker, source, path, property, source[receiver.start..receiver.end],
+                                        if indexed { root.start } else { -1 }, parent);
+        return;
+    }
+    if spells(source, next, "]") {
+        seek_diagnostic(checker, source, root.start - key.arguments);
+        report_computed_property_key(checker.diagnostics, path, checker.position);
+        checker.failed = true;
+    }
+}
+
 fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                     start: i64, end: i64, ambient_module: bool = false, modules: const AmbientModule[:] = []) {
     let members = checker.type_members[start..end];
@@ -44556,6 +44598,12 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             if !lexical_value_in_type(checker, source, token, name) &&
                !contains(checker.symbols, name) && !contains(checker.imports, name) &&
                !global_binding(checker, name).has_value && !standard_value(checker.libraries, name) {
+                if lexical_namespace_member(checker, source, name, false) >= 0 { continue; }
+                let space = lexical_namespace_member(checker, source, name, false, true);
+                if space >= 0 {
+                    check_namespace_key(checker, source, path, syntax, space);
+                    continue;
+                }
                 seek_diagnostic(checker, source, token.start);
                 report_unknown_name(checker.diagnostics, path, checker.position, name);
                 checker.failed = true;

@@ -13371,6 +13371,25 @@ numberError().pipe(recover({ denied: e => { const wrong: string = e.reason; retu
             ),
         },
     ),
+    **{
+        f"computed_namespace_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "main.ts": source,
+            },
+        )
+        for name, source in (
+            ("symbol", "declare namespace N { const key: unique symbol; }\ndeclare const o: { [N.key]: string };\n"),
+            ("value", "namespace N { export const key = Symbol(); }\ninterface I { [N.key]: number }\n"),
+            ("nested", "declare namespace N { namespace Sub { const key: unique symbol; } }\ntype I = { [N.Sub.key](): void };\n"),
+            ("missing", "declare namespace N { const key: unique symbol; }\ninterface I { [N.other]: string }\n"),
+            ("hidden", "namespace N { const key = Symbol(); }\ntype I = { [N.key]: number };\n"),
+            ("type_only", "declare namespace N { interface Only {} }\ninterface I { [N.key]: number }\n"),
+            ("unknown", "declare const obj: { [Missing.key]: string };\n"),
+        )
+    },
     "computed_symbol_callbacks": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
