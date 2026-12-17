@@ -4626,6 +4626,16 @@ fn resource_declaration_kind(source: const u8[:], first: Token, for_initializer:
 
 fn variable_list_continues(parser: Parser&, source: const u8[:], for_initializer: bool = false) -> bool {
     let next = parser.current;
+    if !for_initializer && !next.line_break && spells(source, next, "(") {
+        // A parameter list after a variable name starts a separate
+        // expression. Let arrow recovery handle a following function body.
+        recover_syntax(parser, "TS1005: ',' expected.");
+        if parse_sequence(parser, source) >= 0 && spells(source, parser.current, "{") {
+            recover_syntax(parser, "TS1005: ';' expected.");
+            parse_statement(parser, source);
+        }
+        return false;
+    }
     if !for_initializer && !next.line_break && spells(source, next, "`") {
         recover_syntax(parser, "TS1005: ',' expected.");
         if parse_template(parser, source, advance(parser, source)) < 0 && parser.error_start == source.len {
@@ -6953,11 +6963,14 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             return true;
         }
         let declaration_keyword = spells(source, parser.current, "class") || spells(source, parser.current, "enum") ||
-                                  spells(source, parser.current, "var") || spells(source, parser.current, "function");
+                                  spells(source, parser.current, "var") || spells(source, parser.current, "let") ||
+                                  spells(source, parser.current, "function");
         let block_keyword = spells(source, parser.current, "try") || spells(source, parser.current, "do");
-        if declaration_keyword || block_keyword {
+        let receiver = spells(source, parser.current, "this");
+        if declaration_keyword || block_keyword || receiver {
             let next = scan(source, parser.current.end);
             if (declaration_keyword && !next.line_break && next.kind == TokenKind.Identifier) ||
+               (receiver && spells(source, next, ".")) ||
                (block_keyword && spells(source, next, "{")) {
                 recover_syntax(parser, "TS1068: Unexpected token. A constructor, method, accessor, or property was expected.");
                 // End the class here and let the enclosing scope consume the statement.
@@ -7038,6 +7051,11 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             }
             name = advance(parser, source);
         }
+        if name.start != statement_start && (spells(source, name, "var") || spells(source, name, "let")) &&
+           !parser.current.line_break && parser.current.kind == TokenKind.Identifier {
+            parser.recovered.push(ParseIssue { start: name.start, message: "TS1440: Variable declaration not allowed at this location." });
+            continue;
+        }
         // A bare block after a modifier ends the class. Leave the block
         // for the enclosing statement parser, including any nested errors.
         if name.kind == TokenKind.Identifier && !spells(source, name, "static") && spells(source, parser.current, "{") {
@@ -7076,6 +7094,16 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             accessor = if spells(source, name, "get") { 'g' } else { 's' };
             name = advance(parser, source);
             if async_start >= 0 { parser.grammar.push(GrammarIssue { start: async_start, code: 1042 }); }
+        }
+        if name.kind == TokenKind.Identifier && !parser.current.line_break &&
+           (spells(source, parser.current, ".") || spells(source, parser.current, "[")) {
+            // Resume at the property name, or at the computed member.
+            parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
+            if spells(source, parser.current, ".") {
+                recover_syntax(parser, "TS1068: Unexpected token. A constructor, method, accessor, or property was expected.");
+                advance(parser, source);
+            }
+            continue;
         }
         if name.kind == TokenKind.Identifier && source[name.start] == '#' {
             if accessibility >= 0 { parser.grammar.push(GrammarIssue { start: accessibility, code: 18010 }); }

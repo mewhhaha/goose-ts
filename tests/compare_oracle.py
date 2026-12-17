@@ -1427,6 +1427,10 @@ CASES = {
     "syntax_missing_rest_name": 'function f(...  ) {}\n',
     "syntax_missing_arrow_rest_name": 'const f = (...) => true;\n',
     "syntax_missing_shift_operand": '1 >>/**/= 2;\n',
+    "syntax_member_variable": 'class C { public const var export field = 1; var constructor() {} }\n',
+    "syntax_member_arrow": 'var first(x: number) { return x; }\nclass C { let next() { } }\n',
+    "syntax_member_receiver": 'class C { constructor() { public this.value = 1; } }\n'
+                              'class D { constructor() { private this["key"] = 2; } }\n',
     "syntax_declaration_for_header": 'for (let x: T) { use(x); }\n',
     "syntax_declaration_for_empty": 'for (var index = 0) {}\n',
     "syntax_declaration_parens": 'var(first); label: var(--second);\n',
