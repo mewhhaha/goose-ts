@@ -24977,8 +24977,9 @@ fn compare_instance_members(checker: Checker&, source: const u8[:], actual: i64,
             if name == "constructor" || object_prototype_property(name) || (static_side && function_object_property(name)) { continue; }
             if contract_redeclares(checker, source, overrides, name) { continue; }
             var found = false;
+            let required = ClassPropertyName { name: name, declaration: index };
             for &member in checker.class_members[members.start..members.end] {
-                if member.static_member != static_side || member.name != name { continue; }
+                if member.static_member != static_side || !same_class_key(checker, member, required) { continue; }
                 found = true;
                 let expected = instantiated_field_type(checker, source, index, target, output);
                 let supplied = instantiated_field_type(checker, source, member.declaration, actual, input);

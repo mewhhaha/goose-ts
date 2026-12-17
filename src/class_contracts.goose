@@ -481,6 +481,33 @@ fn contract_redeclares(checker: Checker&, source: const u8[:], overrides: Contra
     return false;
 }
 
+// Compare the bound property keys, but quote the original spelling of the
+// required declaration in an accessibility diagnostic.
+fn class_key_text(checker: Checker&, member: const ClassPropertyName&, bytes: u8[>..]&, raw: bool) -> const u8[:] {
+    if member.declaration < 0 { return member.name; }
+    let token = checker.all_declarations[member.declaration].name;
+    if token.kind != TokenKind.String && token.kind != TokenKind.Number { return member.name; }
+    let file = declaration_source_index(checker, member.declaration);
+    if file < 0 { return member.name; }
+    let span = checker.parsed_files[file].source;
+    let text = checker.published_sources[span.start..span.end];
+    if raw { return text[token.start..token.end]; }
+    let key, _ = member_binding_key(text, token, bytes);
+    return key;
+}
+
+fn same_class_key(checker: Checker&, left: const ClassPropertyName&, right: const ClassPropertyName&) -> bool {
+    let a = if left.declaration >= 0 { checker.all_declarations[left.declaration].name.kind } else { TokenKind.Identifier };
+    let b = if right.declaration >= 0 { checker.all_declarations[right.declaration].name.kind } else { TokenKind.Identifier };
+    if a != TokenKind.Number && a != TokenKind.String && b != TokenKind.Number && b != TokenKind.String {
+        return left.name == right.name;
+    }
+    var bytes: u8[>..] = [];
+    let x = class_key_text(checker, left, bytes, false);
+    let y = class_key_text(checker, right, bytes, false);
+    return x == y;
+}
+
 fn class_restriction(checker: Checker&, actual: i64, target: i64, static_side: bool,
                      source: const u8[:] = "", overrides: ContractOverrides = ContractOverrides {}) -> ClassRestriction {
     collect_class_members(checker, actual);
@@ -493,7 +520,7 @@ fn class_restriction(checker: Checker&, actual: i64, target: i64, static_side: b
         if contract_redeclares(checker, source, overrides, expected.name) { continue; }
         for j in from.start..from.end {
             let member .= checker.class_members[j];
-            if member.static_member != static_side || member.name != expected.name { continue; }
+            if member.static_member != static_side || !same_class_key(checker, member, expected) { continue; }
             if member.declaring_class == expected.declaring_class || member.declaring_class < 0 { break; }
             var conflict = expected.visibility == 1 || member.visibility == 1;
             if expected.name[0] == '#' || (!conflict && expected.visibility == 2) {
@@ -506,7 +533,7 @@ fn class_restriction(checker: Checker&, actual: i64, target: i64, static_side: b
             var hidden = false;
             for k in to.start..i {
                 let prior .= checker.class_members[k];
-                if prior.static_member == static_side && prior.name == expected.name { hidden = true; break; }
+                if prior.static_member == static_side && same_class_key(checker, prior, expected) { hidden = true; break; }
             }
             if !hidden { return ClassRestriction { supplied: j, required: i }; }
             break;
@@ -520,12 +547,14 @@ fn append_class_restriction(checker: Checker&, conflict: ClassRestriction, actua
     let member .= checker.class_members[conflict.supplied];
     let expected .= checker.class_members[conflict.required];
     let message = checker.diagnostics;
+    var bytes: u8[>..] = [];
+    let name = class_key_text(checker, expected, bytes, true);
     if member.visibility == 1 && expected.visibility == 1 {
         message.text.append("  Types have separate declarations of a private property '");
-        message.text.append(member.name);
+        message.text.append(name);
     } else {
         message.text.append("  Property '");
-        message.text.append(member.name);
+        message.text.append(name);
         if member.name[0] == '#' {
             message.text.append("' in type '");
             message.text.append(class_display_name(checker, actual));
@@ -1135,8 +1164,12 @@ fn append_override_arguments(checker: Checker&, source: const u8[:], start: i64,
 fn check_override_kind(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
                        key: const u8[:], position: i64, accessor: bool, visibility: u8, index: i64 = -1) {
     if visibility == 1 || key.len == 0 || key[0] == '#' { return; }
+    let field_index = if index >= 0 && checker.declarations[index].computed_key < 0 {
+        checker.declaration_base + index
+    } else { -1 };
+    let current = ClassPropertyName { name: key, declaration: field_index };
     for &prior in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
-        if prior.static_member || prior.name != key { continue; }
+        if prior.static_member || !same_class_key(checker, prior, current) { continue; }
         if prior.visibility == 1 || prior.declaring_class < 0 { return; }
         var previous_accessor = false;
         if prior.declaration >= 0 {
@@ -1164,7 +1197,8 @@ fn check_override_kind(checker: Checker&, source: const u8[:], path: const u8[:]
             let message = checker.diagnostics;
             append_diagnostic_position(message, path, checker.position);
             message.text.append("TS2612: Property '");
-            message.text.append(key);
+            var bytes: u8[>..] = [];
+            message.text.append(class_key_text(checker, prior, bytes, true));
             message.text.append("' will overwrite the base property in '");
             message.text.append(class_display_name(checker, base));
             append_override_arguments(checker, source, heritage.type_start, heritage.type_end);
@@ -1176,7 +1210,8 @@ fn check_override_kind(checker: Checker&, source: const u8[:], path: const u8[:]
         let message = checker.diagnostics;
         append_diagnostic_position(message, path, checker.position);
         message.text.append(if accessor { "TS2611: '" } else { "TS2610: '" });
-        message.text.append(key);
+        var bytes: u8[>..] = [];
+        message.text.append(class_key_text(checker, prior, bytes, true));
         message.text.append(if accessor { "' is defined as a property in class '" } else { "' is defined as an accessor in class '" });
         message.text.append(class_display_name(checker, base));
         append_override_arguments(checker, source, heritage.type_start, heritage.type_end);

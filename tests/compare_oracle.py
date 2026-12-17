@@ -93,6 +93,19 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "access_key_quotes": "class A { public '1'!: number; } class B extends A { private '1'!: number; }\n",
+    "access_key_mixed": 'class A { private "key"!: number; } class B extends A { key!: number; }\n',
+    "access_key_protected": "class A { 'a'!: string; } class B extends A { protected a!: string; }\n",
+    "access_key_accessor": "class A { get 'a'() { return 1; } } class B extends A { a = 2; }\n",
+    "access_key_override": "class A { 0x10 = 1; } class B extends A { get 16() { return 2; } }\n",
+    "access_key_identifier": "class A { a!: number; } class B extends A { private 'a'!: number; }\n",
+    "access_key_separate": (
+        "class A { private 'p'!: number; } class B { private p!: number; }\n"
+        "declare let a: A, b: B; a = b;\n"
+    ),
+    "access_key_numeric": "class A { 0x10!: number; } class B extends A { private 16!: number; }\n",
+    "access_key_different": "class A { 0x10!: number; } class B extends A { private '0x10'!: number; }\n",
+    "access_key_escape": r"class A { '\u0061'!: number; } class B extends A { private a!: number; }" + "\n",
     "base_identity_records": (
         "interface A { f(): { x: number } } interface B { f(): { y: number } }\n"
         "interface C extends A, B {}\n"
