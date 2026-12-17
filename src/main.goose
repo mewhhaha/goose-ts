@@ -4531,7 +4531,7 @@ fn push_module_property_guard(checker: Checker&, source: const u8[:], expression
     if !present || test.kind != ExpressionKind.Binary || !spells(source, test.token, "in") { return; }
     let key = presence_key(expressions[ungroup(expressions, test.left)]);
     if key.kind == TokenKind.End { return; }
-    let symbol = module_const_reference(checker, source, expressions, owner, test.right);
+    let symbol = module_value_reference(checker, source, expressions, owner, test.right);
     if symbol >= 0 {
         let slot = checker.module_property_guard_count;
         let entry = ModulePropertyGuard { symbol: symbol, key: key };
@@ -5196,7 +5196,8 @@ fn multiple_named_interfaces(checker: Checker&, name: const u8[:],
     return false;
 }
 
-fn named_closed_index_type(checker: Checker&, source: const u8[:], annotation: Span) -> Span, bool {
+fn named_closed_index_type(checker: Checker&, source: const u8[:], annotation: Span,
+                           allow_empty: bool = false) -> Span, bool {
     let empty = Span { start: 0, end: 0 };
     let resolved = contextual_type_span(checker, source, annotation.start, annotation.end);
     if resolved.start >= resolved.end { return empty, false; }
@@ -5227,6 +5228,10 @@ fn named_closed_index_type(checker: Checker&, source: const u8[:], annotation: S
     if declaration.interface_type && declaration.member_start < 0 &&
        other_named_interface(checker, name, declaration.name.start) { return empty, false; }
     let first, last = object_member_span(checker, source, checker.declarations, span.start, span.end);
+    if allow_empty && declaration.interface_type && first == last {
+        let fields = declaration_type_shape(checker.type_members, declaration);
+        if fields.start == fields.end { return Span { start: token.start, end: token.end }, false; }
+    }
     if first >= last || inherited_property_may_exist(checker, source, checker.declarations, "",
                                                      Span { start: first, end: last }) { return empty, false; }
     return Span { start: token.start, end: token.end }, false;
@@ -5268,17 +5273,85 @@ fn index_parameter_binding(checker: Checker&, source: const u8[:], name: const u
     return find_type_parameter(checker.type_members, source, name, checker.generic_start, checker.generic_end);
 }
 
+fn check_named_literal_index(checker: Checker&, source: const u8[:], path: const u8[:],
+                             expressions: const Expression[:], owner: i64, access: i64, types: u8) {
+    let element .= expressions[access];
+    let input .= expressions[ungroup(expressions, element.right)];
+    if input.kind != ExpressionKind.Leaf && input.kind != ExpressionKind.Unary { return; }
+    let base = ungroup(expressions, element.left);
+    if !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, base) { return; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, base);
+    if first + 1 != last { return; }
+    let named, remote = named_closed_index_type(checker, source, Span { start: first, end: last }, true);
+    if remote || named.start == named.end { return; }
+    let start, end = object_member_span(checker, source, checker.declarations, first, last);
+    let fields = Span { start: start, end: end };
+    var bytes: u8[>..] = [];
+    if !diagnostic_literal_key(source, expressions, element.right, types, bytes) { return; }
+    let key = bytes[..];
+    if object_prototype_property(key) { return; }
+    if checker.module_property_guard_count > 0 {
+        let symbol = module_value_reference(checker, source, expressions, owner, base);
+        for entry in checker.module_property_guards[..checker.module_property_guard_count] {
+            if entry.symbol == symbol && object_member_name(source, entry.key) == key { return; }
+        }
+    }
+    // Check declared and inherited names using the same canonical spelling
+    // as the lookup, including numeric and escaped property declarations.
+    var pending: Span[>..<] = [];
+    pending.push(fields);
+    var best = if types == TYPE_STRING { (key.len * 2 / 5 + 1) * 10 } else { 0 };
+    var suggestion: u8[>..] = [];
+    var field: u8[>..] = [];
+    var cursor = 0;
+    while cursor < pending.len {
+        let span = pending[cursor];
+        cursor += 1;
+        var at = span.start;
+        while at < span.end {
+            let item .= checker.type_members[at];
+            if item.end <= at || item.end > span.end { return; }
+            if item.kind == TypeSyntaxKind.ObjectProperty {
+                field.clear();
+                if !append_index_key(source, item.token, field) || field[..] == key { return; }
+                let score = property_spelling_distance(key, field[..], best);
+                if score < best {
+                    best = score;
+                    suggestion.clear();
+                    suggestion.append(field[..]);
+                }
+            } else if item.kind == TypeSyntaxKind.Name {
+                let parent = get(checker.aliases, source[item.token.start..item.token.end]);
+                if parent == null || !checker.declarations[parent].interface_type { return; }
+                let inherited = declaration_type_shape(checker.type_members, checker.declarations[parent]);
+                var seen = false;
+                for prior in pending { if prior.start == inherited.start { seen = true; break; } }
+                if !seen { pending.push(inherited); }
+            } else if item.kind != TypeSyntaxKind.Function && item.kind != TypeSyntaxKind.GenericFunction { return; }
+            at = item.end;
+        }
+    }
+    let receiver = source[named.start..named.end];
+    if suggestion.len > 0 {
+        seek_diagnostic(checker, source, expression_start(expressions, element.right));
+        report_missing_property(checker.diagnostics, path, checker.position, key, receiver, suggestion[..]);
+    } else {
+        seek_diagnostic(checker, source, expression_start(expressions, access));
+        report_missing_object_index(checker.diagnostics, path, checker.position, receiver, key, key, types == TYPE_STRING, "");
+    }
+    checker.failed = true;
+}
+
 fn check_literal_object_index(checker: Checker&, source: const u8[:], path: const u8[:],
-                              expressions: const Expression[:], owner: i64, access: i64, types: u8) {
+                              expressions: const Expression[:], owner: i64, access: i64, types: u8,
+                              value: i64, literal: i64 = -1) {
     let element .= expressions[access];
     let base = ungroup(expressions, element.left);
-    let value = if expressions[base].kind == ExpressionKind.Object { base }
-                else { prior_variable_initializer(checker, source, expressions, owner, base,
-                                                  element.token.start, true, false, false, true) };
-    if value < 0 || expressions[value].kind != ExpressionKind.Object { return; }
     var key: u8[>..] = [];
-    if !diagnostic_literal_key(source, expressions, element.right, types, key) ||
-       object_prototype_property(key[..]) { return; }
+    if literal >= 0 {
+        if !append_index_key(source, checker.type_members[literal].token, key) { return; }
+    } else if !diagnostic_literal_key(source, expressions, element.right, types, key) { return; }
+    if object_prototype_property(key[..]) { return; }
     var display = Diagnostics {};
     if !append_closed_index_object(checker, source, expressions, value, false, display, 12, owner) { return; }
     var best = (key.len * 2 / 5 + 1) * 10;
@@ -5316,14 +5389,43 @@ fn check_object_index_signature(checker: Checker&, source: const u8[:], path: co
     let loop_key = if types == TYPE_STRING { local_reference(checker, ungroup(expressions, element.right)) } else { -1 };
     let property_iteration = loop_key >= 0 && checker.locals[loop_key].property_iteration;
     if !checker.no_implicit_any && types != TYPE_UNKNOWN { return; }
+    let base = ungroup(expressions, element.left);
+    // A fresh object literal is indexed by its known keys. A wide string or
+    // number reads the union of its values, with no missing property to name.
+    if expressions[base].kind == ExpressionKind.Object && (types == TYPE_STRING || types == TYPE_NUMBER) {
+        let input = ungroup(expressions, element.right);
+        let index .= expressions[input];
+        if index.kind == ExpressionKind.Leaf && index.token.kind == TokenKind.Identifier {
+            if !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, input) { return; }
+            let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+            var keys: i64[>..<] = [];
+            for at in first..last {
+                let part .= checker.type_members[at];
+                if part.kind != TypeSyntaxKind.Name || part.end != at + 1 || part.intersection || part.keyof ||
+                   (part.token.kind != TokenKind.String && part.token.kind != TokenKind.Number) { return; }
+                keys.push(at);
+            }
+            let nodes = checker.type_members;
+            sort(keys) { a, b => compare(object_member_name(source, nodes[a].token), object_member_name(source, nodes[b].token)) < 0 }
+            for at, pos in keys {
+                if pos > 0 && object_member_name(source, nodes[at].token) ==
+                   object_member_name(source, nodes[keys[pos - 1]].token) { continue; }
+                check_literal_object_index(checker, source, path, expressions, owner, access, types, base, at);
+            }
+        } else { check_literal_object_index(checker, source, path, expressions, owner, access, types, base); }
+        return;
+    }
     if !property_iteration && types != TYPE_UNKNOWN &&
        !wide_index_key(checker, source, expressions, owner, element.right, types) {
         if types == TYPE_STRING || types == TYPE_NUMBER {
-            check_literal_object_index(checker, source, path, expressions, owner, access, types);
+            let value = prior_variable_initializer(checker, source, expressions, owner, base,
+                                                   element.token.start, true, false, false, true);
+            if value >= 0 && expressions[value].kind == ExpressionKind.Object {
+                check_literal_object_index(checker, source, path, expressions, owner, access, types, value);
+            } else { check_named_literal_index(checker, source, path, expressions, owner, access, types); }
         }
         return;
     }
-    let base = ungroup(expressions, element.left);
     var published = Span { start: 0, end: 0 };
     if checker.indexed_object_displays.count > 0 {
         let imported .= imported_value_member(checker, source, checker.declarations, expressions, owner, base);
@@ -39709,7 +39811,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             test_condition_reference(checker, source, path, expressions, owner, statement.expression);
         }
         let guards = checker.module_property_guard_count;
-        let guarded = report && checker.has_generic_object_result && statement.kind == StatementKind.If;
+        let guarded = report && (checker.has_generic_object_result || checker.no_implicit_any) && statement.kind == StatementKind.If;
         if guarded { push_module_property_guard(checker, source, expressions, owner, statement.expression, true); }
         let array_targets = checker.for_in_array_slots.len;
         if statement.kind == StatementKind.ForIn && statement.iteration_target >= 0 {

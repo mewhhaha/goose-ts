@@ -4869,6 +4869,26 @@ PROJECT_CASES = {
             },
         )
         for case, source in {
+            "lookup_interface": (
+                'interface Base { foof: number }\n'
+                'interface Dict extends Base { other?: boolean; 0x1a: string }\n'
+                'declare const obj: Dict;\n'
+                'obj["foof"]; obj["other"]; obj["foo"]; obj["missing"]; obj[0];\n'
+                'obj["toString"]; obj[26]; if ("tag" in obj) obj["tag"];\n'
+            ),
+            "lookup_empty": (
+                'interface Empty {}\n'
+                'interface Open { [key: string]: boolean }\n'
+                'declare const empty: Empty, openMap: Open;\n'
+                'empty["missing"]; openMap["missing"];\n'
+            ),
+            "lookup_fresh": (
+                'function wide(key: string) { return { x: 1, y: 2 }[key]; }\n'
+                'function finite(key: "x" | "z") { return { x: 1, y: 2 }[key]; }\n'
+                'function repeated(key: "z" | "b" | "z") { return { x: 1 }[key]; }\n'
+                'function numeric(key: 1 | 2) { return { 1: 1, 2: 2 }[key]; }\n'
+                'function variable(key: string) { const obj = { x: 1 }; return obj[key]; }\n'
+            ),
             "freshness": (
                 'const a = {}["missing"];\n'
                 'const b = { alpha: 1 }["alpa"];\n'
