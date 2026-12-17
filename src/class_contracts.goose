@@ -1094,6 +1094,11 @@ fn overridden_member(checker: Checker&, source: const u8[:], index: i64, base: i
         }
         return -1;
     }
+    return lookup_class_member_key(checker, source, base, field.static_member, name, symbol);
+}
+
+fn lookup_class_member_key(checker: Checker&, source: const u8[:], base: i64, static: bool,
+                           name: const u8[:], symbol: SymbolSource) -> i64 {
     // The shared name list omits computed keys. Walk in declaration order
     // so a computed override can shadow a plain name on an earlier base.
     var current = base;
@@ -1102,7 +1107,7 @@ fn overridden_member(checker: Checker&, source: const u8[:], index: i64, base: i
         let first = current - checker.declaration_base + 1;
         for prior in first..first + checker.all_declarations[current].class_member_count {
             let member .= checker.declarations[prior];
-            if member.static_block || member.static_member != field.static_member { continue; }
+            if member.static_block || member.static_member != static { continue; }
             let key, kind = contract_member_key(checker, source, prior);
             if kind == symbol && key == name { return checker.declaration_base + prior; }
         }

@@ -2346,6 +2346,21 @@ CASES = {
                                        'export type Generic<T> = { [key: T]: number };\n'
                                        'export type Valid = { [key: string | "single" | never]: number };\n'
                                        'export type AlsoValid = { [key: symbol | number]: number };\n',
+    "class_index_write_static":
+        'class C { static [s: string]: number; static [n: number]: 42; }\n'
+        'C.a = 2; C[1] = 42; C[2] = 2; C["1"] = 3;\n',
+    "class_index_write_readonly":
+        'class C { static readonly [s: string]: number; static readonly [n: number]: 42 | 23; static value = 1; }\n'
+        'C.value = 2; C.foo = 2; C["text"] = "str"; C[1] = 2; C[2] = 42;\n',
+    "class_index_write_instance":
+        'class C { readonly [s: string]: number; readonly [n: number]: 42; value = 1; }\n'
+        'const c = new C(); c.value = 2; c.foo = 2; c[1] = 2; c[2] = 42;\n',
+    "class_index_write_computed":
+        'const key = "foo"; class C { static readonly [s: string]: number; static [key] = 1; }\n'
+        'C.foo = 2; C["foo"] = 3; C[key] = 4; C.other = 5;\n',
+    "class_index_write_modifiers":
+        'interface I { static readonly [key: string]: number; static x: number; }\n'
+        'type T = { public [i: number]: string };\n',
     "index_signature_writes": 'interface Labels { [key: string]: string; }\n'
                               'interface ReadonlyLabels { readonly [key: string]: string; }\n'
                               'export function update(labels: Labels, ro: ReadonlyLabels, key: string): void {\n'

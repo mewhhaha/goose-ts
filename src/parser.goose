@@ -3985,13 +3985,20 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             ended_early = true;
             break;
         }
-        while !parser.current.line_break && valid_method_name(source, parser.current) &&
-              !spells(source, property, "readonly") && (class_modifier(source, property) ||
+        var invalid_start = -1;
+        var readonly_modifier = false;
+        while valid_method_name(source, parser.current) &&
+              (!parser.current.line_break || spells(source, property, "readonly")) && (class_modifier(source, property) ||
               spells(source, property, "accessor") || spells(source, property, "declare") || spells(source, property, "export")) {
-            if property.start == property_start { parser.grammar.push(GrammarIssue { start: property_start, code: 1070 }); }
+            if spells(source, property, "readonly") { readonly_modifier = true; }
+            else if invalid_start < 0 { invalid_start = property.start; }
             property = advance(parser, source);
         }
-        let invalid_modifier = property.start != property_start;
+        let invalid_modifier = invalid_start >= 0;
+        if invalid_modifier {
+            let indexed = spells(source, property, "[") && index_parameters_follow(source, parser.current);
+            parser.grammar.push(GrammarIssue { start: invalid_start, code: if indexed { 1071 } else { 1070 } });
+        }
         let generic_call = spells(source, property, "<");
         if generic_call && (spells(source, parser.current, "}") ||
            ((spells(source, parser.current, "-") || spells(source, parser.current, "+")) &&
@@ -4007,12 +4014,6 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
         let construct_signature = spells(source, property, "new") &&
                                   (spells(source, parser.current, "(") || spells(source, parser.current, "<"));
         let generic_signature = generic_call || (construct_signature && spells(source, parser.current, "<"));
-        let readonly_modifier = spells(source, property, "readonly") &&
-           (parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String ||
-            parser.current.kind == TokenKind.Number || spells(source, parser.current, "["));
-        if readonly_modifier {
-            property = advance(parser, source);
-        }
         var accessor: u8 = 0;
         if parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.String ||
            parser.current.kind == TokenKind.Number || spells(source, parser.current, "[") {

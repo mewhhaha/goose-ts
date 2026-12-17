@@ -33996,12 +33996,12 @@ fn check_assignment_assertion(checker: Checker&, source: const u8[:], path: cons
 }
 
 fn assignment_index_signature(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                              expressions: const Expression[:], owner: i64, target: i64) -> i64, i64 {
+                              expressions: const Expression[:], owner: i64, target: i64, index_class: i64&) -> i64, i64 {
     let expression = expressions[target];
     if expression.kind != ExpressionKind.Property && expression.kind != ExpressionKind.Element { return -1, -1; }
     let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
     let first, last = object_member_span(checker, source, declarations, start, end);
-    if first >= last { return -1, -1; }
+    if first >= last && !checker.has_class_indexes { return -1, -1; }
     var key_type = TYPE_STRING;
     var literal = true;
     var token = expression.token;
@@ -34014,6 +34014,36 @@ fn assignment_index_signature(checker: Checker&, source: const u8[:], declaratio
                   (index.token.kind == TokenKind.String || index.token.kind == TokenKind.Number);
         token = index.token;
         name = if literal { object_member_name(source, token) } else { "" };
+    }
+    if first >= last {
+        let shape = class_property_receiver(checker, source, expressions, owner, ungroup(expressions, expression.left));
+        let local = shape.origin - checker.declaration_base;
+        if local < 0 || local >= declarations.len || declarations[local].class_index_start < 0 ||
+           declarations[local].generic_count > 0 { return -1, -1; }
+        if !literal {
+            let key, symbolic, known = constant_property_key(checker, source, owner, expression.right);
+            if known && !symbolic {
+                name = key;
+                literal = true;
+            }
+        }
+        // A declared member takes precedence over an index signature, even
+        // when the signature and the named property differ in writability.
+        if literal {
+            if object_prototype_property(name) || (shape.static && function_object_property(name)) { return -1, -1; }
+            collect_class_members(checker, shape.origin);
+            for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+                if member.static_member == shape.static && member.name == name { return -1, -1; }
+            }
+            if !checker.class_members_complete &&
+               lookup_class_member_key(checker, source, shape.origin, shape.static, name, SymbolSource.None) >= 0 {
+                return -1, -1;
+            }
+        }
+        let _, found, signature = class_index_signature(checker, source, shape.origin, shape.static, key_type, name, false);
+        if !found || signature < 0 { return -1, -1; }
+        index_class = local;
+        return -1, signature;
     }
     let signature = select_object_index(checker, source, declarations, checker.type_members, key_type, literal, name, first, last);
     if signature >= 0 && checker.type_members[signature].kind == TypeSyntaxKind.IndexSignature {
@@ -35765,8 +35795,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     let check_target = report || (!property && operator != '=');
     var index_shape = -1;
     var index_signature = -1;
+    var index_class = -1;
     if report && property {
-        index_shape, index_signature = assignment_index_signature(checker, source, declarations, expressions, owner, target_index);
+        index_shape, index_signature = assignment_index_signature(checker, source, declarations, expressions, owner, target_index, index_class);
     }
     var record_types = TYPE_UNKNOWN;
     var record_target = false;
@@ -35852,6 +35883,13 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     reads_target && !logical && code == 0 && left != TYPE_UNKNOWN { left } else { expected };
     let assigned = if logical { right } else { actual };
     var annotation_error = false;
+    if index_class >= 0 && operator == '=' && !projected && !for_in && statement.expression >= 0 {
+        let signature .= checker.type_members[index_signature];
+        let span = Span { start: signature.base_end, end: signature.end };
+        let input = ungroup(expressions, statement.expression);
+        annotation_error = check_contextual_literal(checker, source, path, expressions[input], span, assigned,
+            expression_start(expressions, statement.child), false, input, owner);
+    }
     if write_receiver.start < write_receiver.end && code == 0 && !record_target &&
        checker.type_members[write_receiver.start].end < write_receiver.end {
         let token = if target_expression.kind == ExpressionKind.Property { target_expression.token }
@@ -35937,7 +35975,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         seek_diagnostic(checker, source, expression_start(expressions, statement.child));
         report_iteration_head(checker.diagnostics, path, checker.position, 2405);
         checker.failed = true;
-    } else if (mismatch || default_mismatch) && code != 2540 && code != 2542 &&
+    } else if (mismatch || default_mismatch) && code != 2540 && (code != 2542 || index_class >= 0) &&
        !(collection.readonly && collection.positional) {
         let offset = if asserted || property {
             expression_start(expressions, statement.child)
@@ -36050,7 +36088,12 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                          expression_start(expressions, target_expression.right)
                      } else { property_key.start };
         seek_diagnostic(checker, source, offset);
-        if code == 2542 && index_signature >= 0 {
+        if code == 2542 && index_class >= 0 {
+            var display: u8[>..] = [];
+            if checker.type_members[index_signature].static_index { display.append("typeof "); }
+            append_token(source, declarations[index_class].name, display);
+            report_readonly_index_signature(checker.diagnostics, path, checker.position, display, "", TYPE_UNKNOWN, expected);
+        } else if code == 2542 && index_signature >= 0 {
             let shape = checker.type_members[index_shape];
             let signature = checker.type_members[index_signature];
             let name = if shape.kind == TypeSyntaxKind.Name { source[shape.token.start..shape.token.end] } else { "" };
