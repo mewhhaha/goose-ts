@@ -32459,7 +32459,7 @@ fn check_early_local_enum(checker: Checker&, source: const u8[:], path: const u8
        (checker.local_classes[binding.enum_binding].const_enum && !checker.isolated_modules) ||
        !runs_in_current_flow(checker, checker.local_states[local].function_expression) { return; }
     seek_diagnostic(checker, source, token.start);
-    report_early_reference(checker.diagnostics, path, checker.position, source[token.start..token.end], true, false, false, true);
+    report_early_reference(checker.diagnostics, path, checker.position, source[binding.name.start..binding.name.end], true, false, false, true);
     checker.failed = true;
 }
 
@@ -32478,9 +32478,11 @@ fn check_early_class_or_enum(checker: Checker&, source: const u8[:], path: const
        (!declaration.class_declaration && !declaration.enum_declaration) ||
        (target == owner && !checker.checking_member_key && checker.decorator_depth < 0) || current.function_declaration ||
        (current.class_member && !current.static_member && !current.static_block) ||
-       !runs_in_current_flow(checker, -1) || !spells(source, token, source[declaration.name.start..declaration.name.end]) { return; }
+       !runs_in_current_flow(checker, -1) { return; }
+    let declared = source[declaration.name.start..declaration.name.end];
+    if !spells(source, token, declared) && !escaped_member_match(source[token.start..token.end], declared) { return; }
     seek_diagnostic(checker, source, token.start);
-    report_early_reference(checker.diagnostics, path, checker.position, source[token.start..token.end],
+    report_early_reference(checker.diagnostics, path, checker.position, declared,
                            true, false, declaration.class_declaration, declaration.enum_declaration);
     checker.failed = true;
 }
@@ -32686,7 +32688,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         if binding.iteration_source >= 0 && token.start < binding.initialization_end && checker.local_states[local].circular {
             if report && before && runs_in_current_flow(checker, checker.local_states[local].function_expression) {
                 seek_diagnostic(checker, source, token.start);
-                report_early_reference(checker.diagnostics, path, checker.position, name, true, false, false);
+                report_early_reference(checker.diagnostics, path, checker.position, source[binding.name.start..binding.name.end], true, false);
                 checker.failed = true;
             }
             return TYPE_UNKNOWN;
@@ -32728,7 +32730,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                              !has_query_cycle(checker, source, binding.name, binding.type_start, binding.type_end, owner, local);
             if before || unassigned {
                 seek_diagnostic(checker, source, token.start);
-                report_early_reference(checker.diagnostics, path, checker.position, name, before, unassigned, binding.class_binding);
+                report_early_reference(checker.diagnostics, path, checker.position, source[binding.name.start..binding.name.end],
+                                       before, unassigned, binding.class_binding);
                 checker.failed = true;
             }
         }
@@ -32766,7 +32769,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                     requires_assignment(checker, source, member.type_start, member.type_end, checker.values[scoped].types);
                 if before || unassigned {
                     seek_diagnostic(checker, source, token.start);
-                    report_early_reference(checker.diagnostics, path, checker.position, name, before, unassigned);
+                    report_early_reference(checker.diagnostics, path, checker.position, source[member.name.start..member.name.end],
+                                           before, unassigned);
                     checker.failed = true;
                 }
             }
@@ -32885,7 +32889,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         let unassigned = unassigned_module_read(checker, source, owner, target, index, before_declaration, deferred, asserted);
         if block_scoped || unassigned {
             seek_diagnostic(checker, source, token.start);
-            report_early_reference(checker.diagnostics, path, checker.position, name, block_scoped, unassigned);
+            report_early_reference(checker.diagnostics, path, checker.position, source[declaration.name.start..declaration.name.end],
+                                   block_scoped, unassigned);
             checker.failed = true;
         }
     }

@@ -3595,6 +3595,32 @@ fn recover_empty_parameter(parser: Parser&, source: const u8[:]) -> bool {
     return true;
 }
 
+fn recover_parameter_start(parser: Parser&, source: const u8[:]) -> bool {
+    let token = parser.current;
+    if token.kind == TokenKind.Invalid {
+        return recover_invalid_character(parser, source, "TS1138: Parameter declaration expected.");
+    }
+    if spells(source, token, "#") { advance(parser, source); return true; }
+    if token.kind != TokenKind.Punctuation { return false; }
+    if spells(source, token, "?") || spells(source, token, "*") {
+        recover_syntax(parser, "TS1003: Identifier expected.");
+        advance(parser, source);
+        if spells(source, parser.current, ":") { advance(parser, source); }
+        return true;
+    }
+    let unary = unary_operator(source, token);
+    let slash = spells(source, token, "/");
+    if !unary && !slash && !spells(source, token, ":") && !spells(source, token, "=") &&
+       !spells(source, token, "=>") && !spells(source, token, ";") { return false; }
+    recover_syntax(parser, "TS1138: Parameter declaration expected.");
+    advance(parser, source);
+    if spells(source, parser.current, ")") {
+        if unary { recover_syntax(parser, "TS1109: Expression expected."); }
+        if slash { recover_syntax(parser, "TS1005: ';' expected."); }
+    }
+    return true;
+}
+
 fn check_signature_parameter_names(parser: Parser&, source: const u8[:], first: i64) {
     var seen = HashTable<const u8[:], PropertyBinding> {};
     var at = first;
@@ -6623,7 +6649,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     var order = ParameterListGrammar {};
     while !spells(source, parser.current, ")") {
         if parser.current.kind == TokenKind.End { break; }
-        if recover_empty_parameter(parser, source) { continue; }
+        if recover_empty_parameter(parser, source) || recover_parameter_start(parser, source) { continue; }
         let parameter_start = parser.previous_end;
         let declaration_start = parser.current.start;
         let decorators = if spells(source, parser.current, "@") { parse_decorators(parser, source) } else { -1 };
