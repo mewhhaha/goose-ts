@@ -93,6 +93,22 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "merge_index_inherit": (
+        "interface B { [i: number]: { x: number; y: number } }\n"
+        "interface D extends B { 1: { x: number } }\ninterface D extends B { '1': { x: number } }\n"
+    ),
+    "merge_index_reverse": (
+        "interface B { [s: string]: number }\ninterface D { 'a': string }\ninterface D extends B { a: string }\n"
+    ),
+    "merge_index_first": "interface D { [s: string]: number; a: string }\ninterface D { 'a': string }\n",
+    "merge_index_last": "interface D { a: string }\ninterface D { [s: string]: number; 'a': string }\n",
+    "merge_index_change": "interface D { a: string }\ninterface D { [s: string]: number; 'a': number }\n",
+    "merge_index_compatible": "interface D { a: number }\ninterface D { [s: string]: number; 'a': string }\n",
+    "merge_index_distinct": "interface D { [s: string]: number; a: string }\ninterface D { b: string }\n",
+    "merge_index_nested": (
+        "interface D { [s: string]: object; x: { [n: number]: string; 1: number } }\n"
+        "interface D { y: { [s: string]: number; a: string } }\n"
+    ),
     "access_owner_base": "class A { run() {} } class B extends A {} class C extends B { private run() {} }\n",
     "access_owner_shared": "class A { private x = 1; } class B extends A {} class C extends B {} let a: A = new C();\n",
     "access_owner_static": "class A { private static x = 1; } class B extends A {} class C extends B { static x = 2; }\n",

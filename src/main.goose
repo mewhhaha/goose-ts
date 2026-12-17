@@ -43588,6 +43588,12 @@ fn report_interface_cycle(checker: Checker&, source: const u8[:], path: const u8
     }
 }
 
+fn index_data_property(source: const u8[:], field: const TypeSyntax&) -> bool {
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 { return false; }
+    let separator = scan(source, type_property_token(source, field).end);
+    return spells(source, separator, ":") || (spells(source, separator, "?") && scan_spells(source, separator.end, ":"));
+}
+
 fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
     let members = checker.type_members;
     let root = declaration_type_shape(members, checker.declarations[owner]);
@@ -43763,13 +43769,21 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
             let name = object_member_name(source, field.token);
             if contains(seen, name) { continue; }
             insert(seen, name, true);
+            // Overloads visit later declaration groups first. The final binding
+            // for a repeated data property holds its original declaration.
+            let combined = merged >= 0 && base.branch < 0 && index_data_property(source, field);
+            if combined {
+                let bound = get(properties, name);
+                if bound != null && bound.overloaded && members[bound.index].token.start < field.token.start &&
+                   index_data_property(source, members[bound.index]) { field = members[bound.index]; }
+            }
             let own: i64[2] = [field.number_index, field.string_index];
             field.string_index = -1;
             field.number_index = -1;
             for slot in 2 {
-                let target = signatures[slot];
+                let target = if combined && own[slot] >= 0 { own[slot] } else { signatures[slot] };
                 if target < 0 { continue; }
-                if branches[slot] == base.branch && (merged < 0 || base.branch >= 0 || own[slot] >= 0) { continue; }
+                if !combined && branches[slot] == base.branch && (merged < 0 || base.branch >= 0 || own[slot] >= 0) { continue; }
                 if slot == 0 && !numeric_index_property(source, field.token) { continue; }
                 if base.branch >= 0 {
                     // A shared ancestor or matching property from both bases
@@ -44329,9 +44343,16 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
     var mapped_keys: MappedKeyScope[>..<] = [];
     var inferred: InferredTypeScope[>..<] = [];
     var namespace_imports: InferredTypeScope[>..<] = [];
+    var merged_member = -1;
+    if checker.type_owner >= 0 {
+        let part .= checker.declarations[checker.type_owner];
+        if part.interface_type && part.member_start >= 0 && part.type_start == start { merged_member = start; }
+    }
     for index in members.len {
         while mapped_keys.len > 0 && mapped_keys[mapped_keys.len - 1].end <= index { mapped_keys.pop(); }
         let syntax .= members[index];
+        let direct = start + index == merged_member;
+        if direct { merged_member = syntax.end; }
         if syntax.jsdoc_prefix >= 0 {
             var prefix = syntax.jsdoc_prefix as i64;
             while prefix < syntax.token.start && (source[prefix] == '?' || source[prefix] == '!') {
@@ -44517,7 +44538,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                                                  checker.type_members[syntax.base_end].token.start);
             }
         }
-        if syntax.string_index >= 0 || syntax.number_index >= 0 {
+        // Direct properties of merged interfaces are checked against the
+        // combined shape in check_interface_heritage. Nested objects stay local.
+        if (syntax.string_index >= 0 || syntax.number_index >= 0) && !(direct && index_data_property(source, syntax)) {
             check_index_member_compatibility(checker, source, path, syntax);
         }
         if syntax.kind == TypeSyntaxKind.IndexSignature {
