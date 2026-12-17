@@ -1092,6 +1092,25 @@ CASES = {
         'class Child extends Base { run(input?: string) {} }\n'
         'declare const child: Child; const base: Base = child;\n'
     ),
+    "primitive_binding_undefined_query": (
+        'let a: typeof undefined = null; a = 1; a = undefined;\n'
+        'let text = "x"; let truth = true;\n'
+        'const b: typeof undefined = text; const c: typeof undefined = truth;\n'
+        'function write(x: typeof undefined) { x = "text"; }\n'
+    ),
+    "primitive_binding_shadow": (
+        'function read(undefined: number) { const x: typeof undefined = 3; }\n'
+        'const arrow = (undefined: number) => { let x: typeof undefined = 1; };\n'
+        'function local() { let undefined = 2; const y: typeof undefined = 3; }\n'
+        'function check() { let z: typeof undefined = null; z = false; }\n'
+    ),
+    "primitive_binding_generic": (
+        'var num = 1; let text = "a"; const truth = true;\n'
+        'function change<T>(value: T) {\n'
+        '  let copy = value; value = copy;\n'
+        '  value = num; value = text; value = truth;\n'
+        '}\n'
+    ),
     "instance_member_specialization": (
         'class Base<T> { data!: T; }\n'
         'class Derived<U> extends Base<string> { extra!: U; }\n'

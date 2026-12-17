@@ -40874,6 +40874,68 @@ recursive fn query_this_field(checker: Checker&, source: const u8[:], key: Token
     return types, -1;
 }
 
+fn undefined_query_type(checker: Checker&, source: const u8[:], token: Token) -> u8 {
+    let name = "undefined";
+    let owner = checker.type_owner;
+    if owner >= 0 && owner < checker.declarations.len {
+        let function = checker.declarations[owner];
+        // Annotation resolution also runs outside the binding pass.
+        // Use the recorded block ranges to find the nearest shadow.
+        var nearest = -1;
+        var local = -1;
+        var shadow = -1;
+        if function.local_start >= 0 && function.local_end <= checker.local_states.len {
+            for index in function.local_start..function.local_end {
+                let scope_index = checker.local_states[index].scope;
+                if scope_index < 0 { continue; }
+                let scope = checker.statements[scope_index];
+                if scope.token.start > token.start || token.start >= scope.scope_end { continue; }
+                if scope.token.start > nearest && spells(source, checker.locals[index].name, name) {
+                    nearest = scope.token.start;
+                    local = index;
+                    shadow = -1;
+                }
+                let arrow = checker.local_states[index].function_expression;
+                if arrow < 0 { continue; }
+                let body = checker.expressions[arrow].body;
+                if body < 0 || checker.statements[body].token.start <= nearest { continue; }
+                var next = checker.expressions[arrow].right;
+                while next >= 0 {
+                    let param = checker.expressions[next];
+                    if spells(source, param.token, name) {
+                        nearest = checker.statements[body].token.start;
+                        local = -1;
+                        shadow = next;
+                        break;
+                    }
+                    next = param.right;
+                }
+            }
+        }
+        if shadow >= 0 {
+            let param = checker.expressions[shadow];
+            return ambient_primitive_type(source, checker.type_members, param.left, param.alternate);
+        }
+        if local >= 0 {
+            let item = checker.locals[local];
+            if item.type_start < item.type_end {
+                return ambient_primitive_type(source, checker.type_members, item.type_start, item.type_end);
+            }
+            if item.initializer < 0 || !item.mutable { return TYPE_UNKNOWN; }
+            let value = iteration_expression(checker.expressions, item.initializer);
+            return if value.kind == ExpressionKind.Leaf { literal_type(source, value.token) } else { TYPE_UNKNOWN };
+        }
+        if arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 { return TYPE_UNKNOWN; }
+        let parameter = find_parameter(checker, source, function, name);
+        if parameter >= 0 {
+            let param = checker.parameters[parameter];
+            return ambient_primitive_type(source, checker.type_members, param.type_start, param.type_end);
+        }
+    }
+    if checker.strict_null_checks && visible_local(checker, name) < 0 { return TYPE_UNDEFINED; }
+    return TYPE_UNKNOWN;
+}
+
 recursive fn resolve_type_query(checker: Checker&, source: const u8[:],
                                 declarations: const Declaration[:], members: const TypeSyntax[:],
                                 syntax: TypeSyntax, child_start: i64) -> u8 {
@@ -40901,7 +40963,11 @@ recursive fn resolve_type_query(checker: Checker&, source: const u8[:],
     }
     let entry = get(checker.symbols, name);
     if entry == null {
-        if !syntax.keyof && child_start == syntax.base_end { return global_binding(checker, name).value_type; }
+        if !syntax.keyof && child_start == syntax.base_end {
+            let binding = global_binding(checker, name);
+            if name == "undefined" && !binding.has_value { return undefined_query_type(checker, source, token); }
+            return binding.value_type;
+        }
         return TYPE_UNKNOWN;
     }
     let target: i64 = entry;

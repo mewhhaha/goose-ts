@@ -7123,7 +7123,17 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
         if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier &&
            literal_type(source, expression.token) == TYPE_UNKNOWN && !spells(source, expression.token, "undefined") {
             let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
-            if start >= end || index_type_parameter(checker, source, start, end) >= 0 { return false; }
+            if start < end {
+                if index_type_parameter(checker, source, start, end) >= 0 { return false; }
+            } else {
+                // A binding initialized with a primitive literal has an independent
+                // type, unlike an unannotated copy of a generic value.
+                if (actual & (TYPE_STRING | TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN)) == 0 { return false; }
+                let prior = prior_variable_initializer(checker, source, checker.expressions, owner, index,
+                                                       expression.token.start, false);
+                if prior < 0 || checker.expressions[prior].kind != ExpressionKind.Leaf ||
+                   literal_type(source, checker.expressions[prior].token) != actual { return false; }
+            }
         } else if expression.kind == ExpressionKind.TypeAssertion {
             if index_type_parameter(checker, source, expression.type_start, expression.type_end) >= 0 { return false; }
         } else if expression.kind != ExpressionKind.Leaf && expression.kind != ExpressionKind.Binary &&
