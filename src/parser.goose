@@ -1768,7 +1768,7 @@ recursive fn parse_decorators(parser: Parser&, source: const u8[:], head: i64 = 
         parser.has_decorator_syntax = true;
         let token = advance(parser, source);
         if spells(source, parser.current, "enum") || spells(source, parser.current, "class") ||
-           spells(source, parser.current, "export") {
+           spells(source, parser.current, "export") || spells(source, parser.current, "<") {
             recover_syntax(parser, "TS1109: Expression expected.");
             break;
         }
@@ -2191,7 +2191,17 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             let start = parser.type_members.len;
             let is_const = spells(source, parser.current, "const");
             if is_const { advance(parser, source); }
-            else if !parse_type_members(parser, source) { return -1; }
+            else if !parse_type_members(parser, source) {
+                // In an incomplete import type inside an assertion, the
+                // operand is missing at the end of the last consumed token.
+                // At the same offset, retain the earlier options error only.
+                if parser.current.kind == TokenKind.End && parser.error_start == parser.current.start &&
+                   parser.error_message == "TS1005: '{' expected." && parser.previous_end < parser.error_start &&
+                   byte_at(source, parser.previous_end - 1) == ',' {
+                    parser.recovered.push(ParseIssue { start: parser.previous_end, message: "TS1109: Expression expected." });
+                }
+                return -1;
+            }
             if !type_list_close(parser, source) { return -1; }
             advance(parser, source);
             let end = parser.type_members.len;
@@ -6929,11 +6939,17 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
 fn parse_import_type_options(parser: Parser&, source: const u8[:]) -> i64 {
     advance(parser, source);
     if spells(source, parser.current, ")") { return 0; }
+    if parser.current.kind == TokenKind.End {
+        return syntax_error(parser, parser.current.start, "TS1005: '{' expected.");
+    }
     if !spells(source, parser.current, "{") { return -1; }
     advance(parser, source);
     let attributes = advance(parser, source);
     if object_member_name(source, attributes) != "with" || !spells(source, parser.current, ":") { return -1; }
     advance(parser, source);
+    if parser.current.kind == TokenKind.End {
+        return syntax_error(parser, parser.current.start, "TS1005: '{' expected.");
+    }
     if !spells(source, parser.current, "{") { return -1; }
     advance(parser, source);
     let key = advance(parser, source);

@@ -11203,6 +11203,22 @@ register("disabled", { skip: true });
 """,
         },
     ),
+    "recover_incomplete_import_type_options": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2015","noEmit":true},'
+                '"files":["asserted.ts","control.ts","decorated.ts","expression.ts","query.ts","same-offset.ts","typed.ts"]}',
+            "decorated.ts": '@<[[import(Unknown,\r\n',
+            "asserted.ts": 'const value = <import("module", /* space before EOF */\n',
+            "typed.ts": 'type MissingOptions = import("module",\n',
+            "query.ts": 'type MissingAttributes = typeof import("module", { with:\n',
+            "same-offset.ts": '<import("module",',
+            "expression.ts": 'import("module",\n',
+            "control.ts": '@<number>0;\nconst value2: string = 123;\n',
+        },
+    ),
     "import_type_resolution_mode": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
