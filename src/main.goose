@@ -32726,11 +32726,16 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
 fn nonnumeric_object_operand(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> bool {
     var annotation = Span { start: 0, end: 0 };
     if assignment_source_annotation(checker, source, owner, value, annotation).len > 0 { return true; }
-    if annotation.start >= annotation.end { return false; }
     let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, value);
     if slot >= 0 {
         let allowed = narrow_nullish_type(checker, source, owner, flow_at(checker, slot, value).value, TYPE_ALL);
         if allowed == TYPE_NUMBER || allowed == TYPE_BIGINT { return false; }
+    }
+    if annotation.start >= annotation.end {
+        let node .= checker.expressions[value];
+        if node.kind != ExpressionKind.Leaf { return false; }
+        let initial = inferred_array_initializer(checker, source, checker.expressions, owner, value, node.token.start);
+        return initial >= 0 && checker.expressions[initial].kind == ExpressionKind.Array;
     }
     return object_operand_annotation(checker, source, owner, annotation);
 }
@@ -32739,6 +32744,8 @@ fn object_operand_annotation(checker: Checker&, source: const u8[:], owner: i64,
                              include_nonprimitive: bool = true) -> bool {
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
     if span.start >= span.end { return false; }
+    let array = resolved_array_annotation_shape(checker, source, checker.declarations, span, false);
+    if array.kind != InferenceShapeKind.Unknown { return true; }
     let head .= checker.type_members[span.start];
     if head.keyof || head.end != span.end || head.base_end != span.end { return false; }
     if head.kind == TypeSyntaxKind.Object { return true; }
@@ -32749,7 +32756,7 @@ fn object_operand_annotation(checker: Checker&, source: const u8[:], owner: i64,
 }
 
 fn check_numeric_operand(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                         index: i64, types: u8, code: i64, bitwise: bool = false) {
+                         index: i64, types: u8, code: i64, check_full_type: bool = false) {
     let expressions = checker.expressions;
     if types == TYPE_UNKNOWN {
         let value = ungroup(expressions, index);
@@ -32763,10 +32770,10 @@ fn check_numeric_operand(checker: Checker&, source: const u8[:], path: const u8[
         }
         return;
     }
-    // Bitwise operators diagnose nullability here. Other arithmetic operators
-    // have already checked it before testing the remaining constituents.
-    let defined = if bitwise { types } else { types & ~TYPE_NULLISH };
-    if bitwise || (defined != 0 && (defined & ~(TYPE_NUMBER | TYPE_BIGINT | TYPE_NEVER)) != 0) {
+    // Bitwise and assignment operators diagnose nullability here. Other
+    // arithmetic operators have already checked it at the operand.
+    let defined = if check_full_type { types } else { types & ~TYPE_NULLISH };
+    if check_full_type || (defined != 0 && (defined & ~(TYPE_NUMBER | TYPE_BIGINT | TYPE_NEVER)) != 0) {
         check_arithmetic_operand(checker, source, path, expressions, index, defined, code);
     }
 }
@@ -35308,23 +35315,23 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         report_boolean_bitwise(checker.diagnostics, path, checker.position, source[offset..offset + 2]);
         checker.failed = true;
     }
-    let check_operands = !boolean_bitwise && reads_target && !logical && (code == 0 || code == 2448) &&
-                         actual == TYPE_UNKNOWN && left != TYPE_UNKNOWN && right != TYPE_UNKNOWN;
     let addition = !update && operator == '+';
-    if reads_target && !projected && !logical && (left == TYPE_UNKNOWN || right == TYPE_UNKNOWN) {
+    let check_operands = !boolean_bitwise && reads_target && !logical && actual == TYPE_UNKNOWN &&
+                         (!addition || (left != TYPE_UNKNOWN && right != TYPE_UNKNOWN));
+    let check_left = check_operands && (code == 0 || code == 2448);
+    if reads_target && !projected && addition && (left == TYPE_UNKNOWN || right == TYPE_UNKNOWN) {
         check_symbol_operator(checker, source, path, owner, statement.child, statement.expression, left, right,
-                              if addition { "+=" } else { "" }, false, code != 0 && code != 2448);
+                              "+=", false, code != 0 && code != 2448);
     }
     let left_nullish = left & TYPE_NULLISH;
     let right_nullish = right & TYPE_NULLISH;
-    if check_operands && !addition && left_nullish == 0 {
-        check_arithmetic_operand(checker, source, path, expressions, statement.child, left,
-                                 if update { 2356 } else { 2362 });
-    } else if update && property && left == TYPE_UNKNOWN && checker.has_member_array_guards &&
+    if update && property && left == TYPE_UNKNOWN && checker.has_member_array_guards &&
               guarded_member_array(checker, source, declarations[owner], expressions, target_index) {
         seek_diagnostic(checker, source, expression_start(expressions, target_index));
         report_arithmetic_operand(checker.diagnostics, path, checker.position, 2356);
         checker.failed = true;
+    } else if check_left && !addition && left_nullish == 0 {
+        check_numeric_operand(checker, source, path, owner, statement.child, left, if update { 2356 } else { 2362 }, true);
     }
     if collection.readonly {
         report_collection_write(checker, source, path, expressions, owner, statement.child, collection);
@@ -35340,11 +35347,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         checker.write_target = previous;
         checker.accessor_write_target = accessor;
     }
-    if check_operands && left_nullish != 0 {
+    if check_left && left_nullish != 0 {
         check_arithmetic_operand(checker, source, path, expressions, statement.child, left,
                                  if update { 2356 } else { 2362 });
     }
-    if check_operands && addition {
+    if check_left && addition {
         let left_value = left & ~TYPE_NULLISH;
         let right_value = right & ~TYPE_NULLISH;
         if left_value != TYPE_UNKNOWN && right_value != TYPE_UNKNOWN &&
@@ -35406,7 +35413,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     if !update && !projected {
         if check_operands && (!addition || right_nullish != 0) {
-            check_arithmetic_operand(checker, source, path, expressions, statement.expression, right, 2363);
+            check_numeric_operand(checker, source, path, owner, statement.expression, right, 2363, true);
         }
         var context = Span { start: 0, end: 0 };
         let rhs = expressions[ungroup(expressions, statement.expression)];
@@ -62625,7 +62632,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
-                if annotation.start >= annotation.end || !object_operand_annotation(checker, source, symbol, annotation, false) { continue; }
+                if annotation.start >= annotation.end {
+                    if declaration.initializer < 0 ||
+                       expressions[ungroup(expressions, declaration.initializer)].kind != ExpressionKind.Array { continue; }
+                } else if !object_operand_annotation(checker, source, symbol, annotation, false) { continue; }
                 checker.values[symbol].guarded_receiver = true;
                 receiver_flow = true;
             }

@@ -35,6 +35,15 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "compound_numeric_operands": (
+        "declare let loose: any, text: string, value: {}, count: number;\n"
+        "let numbers: number[] = [1], tuple: [number] = [2];\n"
+        "text *= loose; value **= null; count %= value; value >>= {};\n"
+        "++numbers; numbers--; --tuple; numbers[0]++; tuple[0] *= 3;\n"
+        "loose *= count; loose |= numbers; count *= loose;\n"
+        "declare const fixed: {}; fixed *= {}; fixed++;\n"
+        "let inferred = [1]; if (typeof inferred === 'number') inferred * 2; else inferred++;\n"
+    ),
     "object_arithmetic_operands": (
         "declare const record: { n: number }, boxed: Object, free: any;\n"
         "const product = record * 2, power = 2 ** boxed;\n"
