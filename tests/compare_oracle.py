@@ -3620,6 +3620,31 @@ CASES = {
                                     '        const wrongIndex: string = index;\n'
                                     '    });\n'
                                     '}\n',
+    "class_contract_generic_parameter": (
+        'class Box<T> { map(input: T): T { return input; } }\n'
+        'class C implements Box<number> { map(x: string): string { return x; } }\n'
+    ),
+    "class_contract_generic_result": (
+        'class Box<T> { map(input: T): T { return input; } }\n'
+        'class C<V> implements Box<V> { map<U>(x: U): number { return 0; } }\n'
+    ),
+    "class_contract_generic_shadow": (
+        'class Box<T> { map<T>(input: T): T { return input; } }\n'
+        'class C implements Box<string> { map(x: string): string { return x; } }\n'
+    ),
+    "class_contract_generic_identity": (
+        'class Box<T> { map<T>(input: T): T { return input; } }\n'
+        'class C implements Box<string> { map<U>(x: U): U { return x; } }\n'
+    ),
+    "class_contract_generic_reserved": (
+        'class Box<T> { map<T>(input: T): T { return input; } }\n'
+        'class C implements Box<string> { map<string>(x: string): string { return null; } }\n'
+    ),
+    "class_contract_generic_keyword": (
+        'function convert<number>(x: number): number { return null; }\n'
+        'function test<unknown>(x: unknown): unknown { return null; }\n'
+        'function keep<T>(x: T): T { return null; }\n'
+    ),
     "generic_contract_parameter": (
         'interface Box<T> { map(input: T): T }\n'
         'class C implements Box<number> { map(x: string): string { return x; } }\n'

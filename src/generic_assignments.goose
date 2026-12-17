@@ -7036,6 +7036,9 @@ fn check_nullish_structure(checker: Checker&, source: const u8[:], path: const u
 }
 
 fn assignment_type_parameter(checker: Checker&, source: const u8[:], start: i64, end: i64) -> i64 {
+    // Invalid parameter names still produce TS2368, but references to a
+    // type keyword keep their usual meaning during error recovery.
+    if start >= 0 && start + 1 == end && keyword_type(source, checker.type_members[start].token) { return -1; }
     let index = index_type_parameter(checker, source, start, end);
     let class = checker.static_class_generics;
     if index >= class.start && index < class.end { return -1; }

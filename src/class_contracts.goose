@@ -1694,7 +1694,8 @@ fn check_builtin_function_contract(checker: Checker&, source: const u8[:], path:
 fn contract_atom(checker: Checker&, source: const u8[:], span: Span, method: Span,
                  outer: Span, arguments: Span) -> i64, bool {
     if !signature_atom(checker, span) { return -1, false; }
-    if type_parameter_index(source, checker.type_members, method, span) >= 0 { return span.start, true; }
+    if !keyword_type(source, checker.type_members[span.start].token) &&
+       type_parameter_index(source, checker.type_members, method, span) >= 0 { return span.start, true; }
     let resolved = method_annotation(checker, source, outer, arguments, span);
     let kind = primitive_type(source, checker.type_members[resolved.start].token);
     if kind == TYPE_STRING || kind == TYPE_NUMBER || kind == TYPE_BOOLEAN || kind == TYPE_BIGINT {
@@ -1731,7 +1732,8 @@ fn check_generic_methods(checker: Checker&, source: const u8[:], path: const u8[
         let kind = primitive_type(source, arg);
         if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN && kind != TYPE_BIGINT { return; }
     } else if generics.end - generics.start != class.generic_count { return; }
-    let shape = declaration_type_shape(nodes, parent);
+    let empty = Span { start: 0, end: 0 };
+    let shape = if parent.interface_type { declaration_type_shape(nodes, parent) } else { empty };
     let start = interface_heritage_end(nodes, shape.start, shape.end);
     let origin = checker.declaration_base + owner;
     for index in origin + 1..origin + 1 + class.class_member_count {
@@ -1740,28 +1742,49 @@ fn check_generic_methods(checker: Checker&, source: const u8[:], path: const u8[
            method.accessor != 0 || method.parameter_end != method.parameter_start + 1 ||
            method.generic_count > 1 || (method.generic_count == 1 && method.generic_end != method.generic_start + 1) { continue; }
         let name = object_member_name(source, method.name);
-        let first, last = own_property_annotation(checker, source, name, start, shape.end);
-        if first >= last || single_instance_method(checker, source, origin, name) != index { continue; }
-        let next, end = own_property_annotation(checker, source, name, last, shape.end);
-        if next < end { continue; }
-        let expected = callable_annotation(checker, source, first, last);
-        let required = expected.generics;
-        if expected.parameters.end != expected.parameters.start + 2 ||
-           required.end - required.start != expected.generic_count || expected.generic_count > 1 { continue; }
-        let wanted .= nodes[expected.parameters.start];
+        if single_instance_method(checker, source, origin, name) != index { continue; }
+        var required = empty;
+        var parameter_type_span = empty;
+        var return_type_span = empty;
+        var expected_name = method.name;
+        if parent.class_declaration {
+            let member = single_instance_method(checker, source, checker.declaration_base + target, name);
+            if member < 0 { continue; }
+            let expected .= checker.all_declarations[member];
+            if expected.accessor != 0 || expected.parameter_end != expected.parameter_start + 1 ||
+               expected.generic_count > 1 || (expected.generic_count == 1 && expected.generic_end != expected.generic_start + 1) { continue; }
+            let wanted .= checker.parameters[expected.parameter_start];
+            if wanted.optional || wanted.rest || wanted.binding >= 0 || wanted.default_value >= 0 { continue; }
+            if expected.generic_count > 0 { required = Span { start: expected.generic_start, end: expected.generic_end }; }
+            expected_name = wanted.name;
+            parameter_type_span = Span { start: wanted.type_start, end: wanted.type_end };
+            return_type_span = Span { start: expected.type_start, end: expected.type_end };
+        } else {
+            let first, last = own_property_annotation(checker, source, name, start, shape.end);
+            if first >= last { continue; }
+            let next, end = own_property_annotation(checker, source, name, last, shape.end);
+            if next < end { continue; }
+            let expected = callable_annotation(checker, source, first, last);
+            required = expected.generics;
+            if expected.parameters.end != expected.parameters.start + 2 ||
+               required.end - required.start != expected.generic_count || expected.generic_count > 1 { continue; }
+            let wanted .= nodes[expected.parameters.start];
+            if wanted.optional || wanted.rest { continue; }
+            expected_name = wanted.token;
+            parameter_type_span = Span { start: expected.parameters.start + 1, end: expected.parameters.end };
+            return_type_span = expected.returns;
+        }
         let actual .= checker.parameters[method.parameter_start];
-        if wanted.optional || wanted.rest || actual.optional || actual.rest || actual.binding >= 0 ||
-           actual.default_value >= 0 || spells(source, actual.name, "this") || spells(source, wanted.token, "this") { continue; }
-        let empty = Span { start: 0, end: 0 };
+        if actual.optional || actual.rest || actual.binding >= 0 || actual.default_value >= 0 ||
+           spells(source, actual.name, "this") || spells(source, expected_name, "this") { continue; }
         // A non-generic method inherits the class span for name lookup.
         let provided = if method.generic_count == 0 { empty } else { Span { start: method.generic_start, end: method.generic_end } };
         let input, flexible = contract_atom(checker, source, Span { start: actual.type_start, end: actual.type_end },
                                             provided, empty, empty);
         let result, inferred = contract_atom(checker, source, Span { start: method.type_start, end: method.type_end },
                                              provided, empty, empty);
-        let formal, abstract_input = contract_atom(checker, source,
-            Span { start: expected.parameters.start + 1, end: expected.parameters.end }, required, outer, arguments);
-        let returned, abstract_result = contract_atom(checker, source, expected.returns, required, outer, arguments);
+        let formal, abstract_input = contract_atom(checker, source, parameter_type_span, required, outer, arguments);
+        let returned, abstract_result = contract_atom(checker, source, return_type_span, required, outer, arguments);
         if input < 0 || result < 0 || formal < 0 || returned < 0 { continue; }
         let parameter_type = source[nodes[formal].token.start..nodes[formal].token.end];
         let result_type = source[nodes[returned].token.start..nodes[returned].token.end];
@@ -1775,10 +1798,10 @@ fn check_generic_methods(checker: Checker&, source: const u8[:], path: const u8[
         let message = checker.diagnostics;
         append_contract_method(checker, source, provided, actual.name, input, result, message);
         message.text.append("' is not assignable to type '");
-        append_contract_method(checker, source, required, wanted.token, formal, returned, message);
+        append_contract_method(checker, source, required, expected_name, formal, returned, message);
         message.text.append("'.\n  ");
         if incompatible {
-            append_parameter_conflict(source, actual.name, wanted.token, message);
+            append_parameter_conflict(source, actual.name, expected_name, message);
             message.text.append("      ");
         } else { message.text.append("  "); }
         let from = if incompatible { formal } else { result };
@@ -1801,7 +1824,8 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         if declaration.class_index_start >= 0 && target >= 0 && checker.declarations[target].interface_type {
             check_index_contract(checker, source, path, owner, target, Span { start: entry + 1, end: next });
         }
-        if target >= 0 && checker.declarations[target].interface_type && checker.type_members[entry].kind == TypeSyntaxKind.Generic {
+        if target >= 0 && (checker.declarations[target].interface_type || checker.declarations[target].class_declaration) &&
+           checker.type_members[entry].kind == TypeSyntaxKind.Generic {
             check_generic_methods(checker, source, path, owner, target, Span { start: entry + 1, end: next });
         }
         if declaration.generic_count > 0 { entry = next; continue; }
