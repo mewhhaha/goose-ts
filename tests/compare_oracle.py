@@ -35,6 +35,15 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "object_arithmetic_operands": (
+        "declare const record: { n: number }, boxed: Object, free: any;\n"
+        "const product = record * 2, power = 2 ** boxed;\n"
+        "const mask = boxed & record, shift = record >> 1;\n"
+        "const either = free | boxed, ok = free * record.n;\n"
+        "const flags = true & false;\n"
+        "if (typeof boxed === 'number') boxed ** 2;\n"
+        "if (typeof record === 'number') record * 2;\n"
+    ),
     "computed_index_assignment": (
         "interface Flags { [key: string]: boolean; [key: number]: boolean }\n"
         "interface Counts { [key: number]: number }\n"

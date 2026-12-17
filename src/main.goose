@@ -32723,24 +32723,50 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     return check_binary_right(checker, source, path, declarations, expressions, owner, expression, report, left);
 }
 
+fn nonnumeric_object_operand(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> bool {
+    var annotation = Span { start: 0, end: 0 };
+    if assignment_source_annotation(checker, source, owner, value, annotation).len > 0 { return true; }
+    if annotation.start >= annotation.end { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, value);
+    if slot >= 0 {
+        let allowed = narrow_nullish_type(checker, source, owner, flow_at(checker, slot, value).value, TYPE_ALL);
+        if allowed == TYPE_NUMBER || allowed == TYPE_BIGINT { return false; }
+    }
+    return object_operand_annotation(checker, source, owner, annotation);
+}
+
+fn object_operand_annotation(checker: Checker&, source: const u8[:], owner: i64, annotation: Span,
+                             include_nonprimitive: bool = true) -> bool {
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start >= span.end { return false; }
+    let head .= checker.type_members[span.start];
+    if head.keyof || head.end != span.end || head.base_end != span.end { return false; }
+    if head.kind == TypeSyntaxKind.Object { return true; }
+    if head.kind != TypeSyntaxKind.Name { return false; }
+    return (include_nonprimitive && spells(source, head.token, "object")) ||
+           (spells(source, head.token, "Object") && standard_type(checker.libraries, "Object") &&
+            !contains(checker.imports, "Object") && type_view_target(checker, source, owner, "Object") < 0);
+}
+
 fn check_numeric_operand(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                         index: i64, types: u8, code: i64) {
+                         index: i64, types: u8, code: i64, bitwise: bool = false) {
     let expressions = checker.expressions;
     if types == TYPE_UNKNOWN {
         let value = ungroup(expressions, index);
         let node .= expressions[value];
         if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array || node.kind == ExpressionKind.Arrow ||
-           node.token.kind == TokenKind.RegExp || standard_assignment_source(checker, source, owner, value).len > 0 ||
-           declared_object_source(checker, source, owner, value) || symbol_source(checker, source, owner, value) != SymbolSource.None {
+           node.token.kind == TokenKind.RegExp || nonnumeric_object_operand(checker, source, owner, value) ||
+           symbol_source(checker, source, owner, value) != SymbolSource.None {
             seek_diagnostic(checker, source, expression_start(expressions, index));
             report_arithmetic_operand(checker.diagnostics, path, checker.position, code);
             checker.failed = true;
         }
         return;
     }
-    // Nullability is reported at the operand before testing its remaining constituents.
-    let defined = types & ~TYPE_NULLISH;
-    if defined != 0 && (defined & ~(TYPE_NUMBER | TYPE_BIGINT | TYPE_NEVER)) != 0 {
+    // Bitwise operators diagnose nullability here. Other arithmetic operators
+    // have already checked it before testing the remaining constituents.
+    let defined = if bitwise { types } else { types & ~TYPE_NULLISH };
+    if bitwise || (defined != 0 && (defined & ~(TYPE_NUMBER | TYPE_BIGINT | TYPE_NEVER)) != 0) {
         check_arithmetic_operand(checker, source, path, expressions, index, defined, code);
     }
 }
@@ -32754,13 +32780,13 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     let bitwise = precedence >= PRECEDENCE_BITWISE_OR && precedence <= PRECEDENCE_BITWISE_AND;
     let shift_or_bitwise = bitwise || precedence == PRECEDENCE_SHIFT;
     var boolean_bitwise = false;
-    if report && shift_or_bitwise && !arithmetic_operand(left) && left != TYPE_UNKNOWN {
+    if report && shift_or_bitwise && !arithmetic_operand(left) {
         if bitwise && left == TYPE_BOOLEAN {
             let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, false);
             boolean_bitwise = operand_types(right, checker.strict_null_checks) == TYPE_BOOLEAN;
         }
         if !boolean_bitwise {
-            check_arithmetic_operand(checker, source, path, expressions, expression.left, left, 2362);
+            check_numeric_operand(checker, source, path, owner, expression.left, left, 2362, true);
         }
     }
     let right_type = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
@@ -32785,7 +32811,7 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     let unsigned_shift = spells(source, token, ">>>");
     let numeric = precedence >= PRECEDENCE_MULTIPLICATIVE || spells(source, token, "-");
     if report && !numeric && (left == TYPE_UNKNOWN || right == TYPE_UNKNOWN) &&
-       (shift_or_bitwise || precedence == PRECEDENCE_RELATIONAL || precedence == PRECEDENCE_EQUALITY || spells(source, token, "+")) {
+       (precedence == PRECEDENCE_RELATIONAL || precedence == PRECEDENCE_EQUALITY || spells(source, token, "+")) {
         check_symbol_operator(checker, source, path, owner, expression.left, expression.right, left, right,
                               source[token.start..token.end], precedence == PRECEDENCE_EQUALITY);
     }
@@ -32821,7 +32847,7 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
                 report_boolean_bitwise(checker.diagnostics, path, checker.position, source[token.start..token.end]);
                 checker.failed = true;
             } else {
-                check_arithmetic_operand(checker, source, path, expressions, expression.right, right, 2363);
+                check_numeric_operand(checker, source, path, owner, expression.right, right, 2363, true);
             }
         }
         if left == TYPE_BIGINT && right == TYPE_BIGINT && !unsigned_shift { return TYPE_BIGINT; }
@@ -62583,6 +62609,23 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if value.kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { continue; }
                 let symbol = get(checker.symbols, source[value.token.start..value.token.end]);
                 if symbol == null { continue; }
+                checker.values[symbol].guarded_receiver = true;
+                receiver_flow = true;
+            }
+        }
+        // Structural types and Object can intersect a primitive in a typeof
+        // guard. The nonprimitive keyword object would narrow to never.
+        if parsed.has_flow {
+            for &test in expressions {
+                if test.kind != ExpressionKind.Unary || !spells(source, test.token, "typeof") { continue; }
+                let input = ungroup(expressions, test.left);
+                let value .= expressions[input];
+                if value.kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { continue; }
+                let symbol = get(checker.symbols, source[value.token.start..value.token.end]);
+                if symbol == null { continue; }
+                let declaration .= declarations[symbol];
+                let annotation = Span { start: declaration.type_start, end: declaration.type_end };
+                if annotation.start >= annotation.end || !object_operand_annotation(checker, source, symbol, annotation, false) { continue; }
                 checker.values[symbol].guarded_receiver = true;
                 receiver_flow = true;
             }
