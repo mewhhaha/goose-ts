@@ -32799,6 +32799,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if report && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "Symbol") &&
            standard_static_receiver(checker, source, declarations, expressions, owner, expression.left, "Symbol") {
             check_symbol_member(checker, source, path, token);
+        } else if report && receiver.kind == ExpressionKind.Leaf && (checker.libraries & LIB_SCRIPT_HOST) != 0 &&
+                  (spells(source, receiver.token, "WScript") || spells(source, receiver.token, "WSH")) {
+            let host = source[receiver.token.start..receiver.token.end];
+            if standard_static_receiver(checker, source, declarations, expressions, owner, expression.left, host) &&
+               lexical_namespace_member(checker, source, host, false) < 0 {
+                check_script_host_member(checker, source, path, token);
+            }
         }
         if import_meta_expression(source, expressions, expression.left) {
             let dom = (checker.libraries & LIB_DOM) != 0;

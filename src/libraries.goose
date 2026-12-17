@@ -178,6 +178,7 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
     if name.len == 0 { return 0, 0; }
     match name[0] {
         'A' => {
+            if name == "ActiveXObject" { return LIB_SCRIPT_HOST, LIB_SCRIPT_HOST; }
             if name == "AggregateError" { return LIB_AGGREGATE_ERROR, LIB_AGGREGATE_ERROR; }
             if name == "Atomics" { return LIB_SHARED_MEMORY, LIB_SHARED_MEMORY; }
             if name == "AggregateErrorConstructor" { return LIB_AGGREGATE_ERROR, 0; }
@@ -203,6 +204,8 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
             if name == "DataView" || name == "Date" { return LIB_ES5, LIB_ES5; }
         },
         'E' => {
+            if name == "Enumerator" { return LIB_SCRIPT_HOST, LIB_SCRIPT_HOST; }
+            if name == "EnumeratorConstructor" { return LIB_SCRIPT_HOST, 0; }
             if name == "Error" || name == "EvalError" { return LIB_ES5, LIB_ES5; }
             if name == "ErrorOptions" { return LIB_ERROR_OPTIONS, 0; }
             if name == "Exclude" || name == "Extract" { return LIB_ES5, 0; }
@@ -221,6 +224,7 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
             }
         },
         'I' => {
+            if name == "ITextWriter" { return LIB_SCRIPT_HOST, 0; }
             if name == "Infinity" { return 0, LIB_ES5; }
             if name == "Intl" { return 0, LIB_INTL_VALUES; }
             if name == "InstanceType" { return LIB_ES5, 0; }
@@ -287,6 +291,7 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
             if name == "ReadonlyMap" || name == "ReadonlySet" { return LIB_COLLECTIONS | LIB_ITERABLE, 0; }
         },
         'S' => {
+            if name == "SafeArray" { return LIB_SCRIPT_HOST, LIB_SCRIPT_HOST; }
             if name == "Set" { return LIB_COLLECTIONS | LIB_ITERABLE, LIB_COLLECTIONS; }
             if name == "SharedArrayBuffer" { return LIB_SHARED_MEMORY, LIB_SHARED_MEMORY; }
             if name == "SharedArrayBufferConstructor" { return LIB_SHARED_MEMORY, 0; }
@@ -297,6 +302,9 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
             if name == "SymbolConstructor" { return LIB_SYMBOL, 0; }
         },
         'T' => {
+            if name == "TextStreamBase" || name == "TextStreamReader" || name == "TextStreamWriter" {
+                return LIB_SCRIPT_HOST, 0;
+            }
             if name == "TypeError" { return LIB_ES5, LIB_ES5; }
         },
         'U' => {
@@ -307,7 +315,12 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
                 name == "Uint8ClampedArray" { return LIB_ES5, LIB_ES5; }
             if name == "Uncapitalize" || name == "Uppercase" { return LIB_ES5, 0; }
         },
+        'V' => {
+            if name == "VBArray" || name == "VarDate" { return LIB_SCRIPT_HOST, LIB_SCRIPT_HOST; }
+            if name == "VBArrayConstructor" { return LIB_SCRIPT_HOST, 0; }
+        },
         'W' => {
+            if name == "WScript" || name == "WSH" { return 0, LIB_SCRIPT_HOST; }
             if name == "WeakMap" || name == "WeakSet" { return LIB_COLLECTIONS | LIB_ITERABLE, LIB_COLLECTIONS; }
             if name == "WeakMapConstructor" || name == "WeakSetConstructor" { return LIB_COLLECTIONS | LIB_ITERABLE, 0; }
             if name == "WeakRef" { return LIB_WEAK_REFS, LIB_WEAK_REFS; }
@@ -511,6 +524,10 @@ fn standard_type_arity(name: const u8[:]) -> i64, i64, const u8[:] {
         return 1, 3, "<T, TReturn, TNext>";
     }
     if name == "Generator" || name == "AsyncGenerator" { return 0, 3, "<T, TReturn, TNext>"; }
+    if name == "Enumerator" || name == "SafeArray" || name == "VBArray" { return 0, 1, "<T>"; }
+    if contains_sorted_name("ActiveXObject EnumeratorConstructor ITextWriter TextStreamBase TextStreamReader TextStreamWriter VBArrayConstructor VarDate", name) {
+        return 0, 0, "";
+    }
     if name == "IteratorResult" { return 1, 2, ""; }
     if name == "IteratorYieldResult" { return 1, 1, "<TYield>"; }
     if name == "IteratorReturnResult" { return 1, 1, "<TReturn>"; }

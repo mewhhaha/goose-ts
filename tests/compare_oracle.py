@@ -7961,6 +7961,30 @@ batch(new Sized(), new Sized());
             ("modern", "ES2018", "function* f() {}\nasync function* g() {}\nlet [a] = 'abc';\n"),
         )
     },
+    **{
+        f"script_host_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True, "skipLibCheck": True,
+                    **({"lib": libraries} if libraries else {}),
+                }}),
+                "index.ts": source,
+            },
+        )
+        for name, libraries, source in (
+            ("default", None, 'WScript.Echo("hello"); WSH.StdOut.Write("text");\n'),
+            ("explicit", ["ES2015", "ScriptHost"], 'new ActiveXObject("A"); WSH.Sleep(1);\n'),
+            ("streams", None, "declare var a: ITextWriter, b: TextStreamBase, c: TextStreamReader, d: TextStreamWriter;\n"),
+            ("generics", None, "declare var a: SafeArray, b: VBArray<string>, c: Enumerator<number>, d: VarDate;\n"),
+            ("arity", None, "type A = Enumerator<string, number>; type B = VarDate<number>;\n"),
+            ("value", None, "type A = typeof WSH; type B = WScript;\n"),
+            ("members", None, "WScript.echo(1); WSH.NoSuchMember;\n"),
+            ("omitted", ["ES2015", "DOM"], "WScript.Echo(1); WSH.Quit(); type T = ActiveXObject;\n"),
+            ("shadow", None, "function f(WScript: string) { WScript.Echo(1); }\n"),
+        )
+    },
     "es5_iteration_dom": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

@@ -99,6 +99,17 @@ fn check_library_member(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+fn check_script_host_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
+    let name = source[token.start..token.end];
+    let members = "Arguments BuildVersion ConnectObject CreateObject DisconnectObject Echo FullName GetObject Interactive Name Path Quit ScriptFullName ScriptName Sleep StdErr StdIn StdOut Version";
+    if contains_sorted_name(members, name) || object_prototype_property(name) { return; }
+    // WSH aliases the anonymous object type declared by WScript.
+    let display = "{ Echo(s: any): void; StdErr: TextStreamWriter; StdOut: TextStreamWriter; Arguments: { length: number; Item(n: number): string; }; ScriptFullName: string; ... 13 more ...; Sleep(intTime: number): void; }";
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display, primitive_suggestion(name, members));
+    checker.failed = true;
+}
+
 fn check_symbol_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
     let name = source[token.start..token.end];
     if name == "for" || name == "keyFor" || function_object_property(name) || object_prototype_property(name) { return; }
