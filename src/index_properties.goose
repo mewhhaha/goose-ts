@@ -272,17 +272,8 @@ fn check_index_contract(checker: Checker&, source: const u8[:], path: const u8[:
         message.text.append(detail.text);
         checker.failed = true;
     }
-    if parent.generic_count == 1 && ordinal < 0 && primitive_type(source, nodes[to].token) == TYPE_UNKNOWN {
-        let constraint = parameter_constraint(checker, parent.generic_start);
-        if !signature_atom(checker, constraint) { return; }
-        let count, _ = index_record_fields(checker, source, owner, to, constraint.start, missing);
-        if count <= 0 { return; }
-        let shown = if count > 5 { 4 } else { count };
-        seek_diagnostic(checker, source, nodes[to].token.start);
-        report_missing_required_properties(checker.diagnostics, path, checker.position, target,
-            object_member_name(source, nodes[constraint.start].token), source, missing[..shown], count - shown);
-        checker.failed = true;
-    }
+    // The type argument's constraint is checked at the reference itself,
+    // independently of whether the derived type declares an index signature.
 }
 
 // Return the value annotation of a single index signature, substituting

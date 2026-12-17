@@ -1092,6 +1092,35 @@ CASES = {
         'class Child extends Base { run(input?: string) {} }\n'
         'declare const child: Child; const base: Base = child;\n'
     ),
+    "interface_constraint_inherited": (
+        'interface A { a: string } interface B extends A { b: number }\n'
+        'interface C extends B { c: number } interface D { b: number }\n'
+        'interface Pair<X, Y extends B> { x: X; y: Y }\n'
+        'let ok: Pair<A, C>, bad: Pair<C, A>, inherited: Pair<A, D>;\n'
+        'let free: Pair<A, any>, bottom: Pair<A, never>;\n'
+    ),
+    "interface_constraint_index": (
+        'interface Item { value: string }\n'
+        'interface Named extends Item { "id": number; [key: string]: any }\n'
+        'interface Table<T extends Named> { [name: string]: T }\n'
+        'interface Bad extends Table<Item> { [name: string]: Named }\n'
+        'interface Good extends Item { id: number }\n'
+        'interface Valid extends Table<Good> { [name: string]: Good }\n'
+    ),
+    "interface_constraint_calls": (
+        'interface Key { id: number } interface Entry extends Key { name: string }\n'
+        'interface Empty {} interface Named { name: string }\n'
+        'declare function read<T extends Entry>(): T;\n'
+        'read<Empty>(); read<Named>(); read<Entry>();\n'
+    ),
+    "interface_constraint_diamond": (
+        'interface Base { id: number } interface Left extends Base { left: number }\n'
+        'interface Right extends Base { right: string }\n'
+        'interface Both extends Left, Right { opt?: boolean }\n'
+        'interface Empty {} interface Good { id: number; left: number; right: string }\n'
+        'type Box<T extends Both> = { value: T };\n'
+        'let valid: Box<Good>, invalid: Box<Empty>;\n'
+    ),
     "void_input_classes": (
         'class C { x = 1; } interface I { x: number; }\n'
         'declare let c: C, i: I; let v: void;\n'

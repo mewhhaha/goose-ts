@@ -19449,10 +19449,96 @@ fn check_structural_constraint(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+fn constraint_field_present(source: const u8[:], nodes: const TypeSyntax[:], fields: const i64[:], key: const u8[:]) -> bool {
+    for index in fields {
+        if object_member_name(source, nodes[index].token) == key { return true; }
+    }
+    return false;
+}
+
+// Only diagnose absent fields when the complete set of inherited properties
+// is known. A shared base contributes each property once.
+fn constraint_interface_fields(checker: Checker&, source: const u8[:], root: i64, fields: i64[>..<]&) -> bool {
+    let nodes = checker.type_members;
+    var pending: i64[>..<] = [root];
+    var visited: i64[>..<] = [];
+    while pending.len > 0 {
+        let index = pending.pop();
+        if index < checker.declaration_base || index >= checker.declaration_base + checker.declarations.len { return false; }
+        let declaration .= checker.all_declarations[index];
+        if !declaration.interface_type || declaration.generic_count != 0 { return false; }
+        var seen = false;
+        for other in visited {
+            if other == index { seen = true; break; }
+        }
+        if seen { continue; }
+        visited.push(index);
+        let span = declaration_type_shape(nodes, declaration);
+        var at = span.start;
+        while at < span.end {
+            let field .= nodes[at];
+            if field.end <= at || field.end > span.end || field.keyof { return false; }
+            if field.kind == TypeSyntaxKind.Name && field.end == at + 1 {
+                let parent, _ = class_annotation_origin(checker, source, at, field.end);
+                pending.push(parent);
+            } else if field.kind == TypeSyntaxKind.ObjectProperty &&
+                      (field.token.kind == TokenKind.Identifier || field.token.kind == TokenKind.String ||
+                       field.token.kind == TokenKind.Number) {
+                let key = object_member_name(source, field.token);
+                if !constraint_field_present(source, nodes, fields, key) { fields.push(at); }
+            } else if field.kind != TypeSyntaxKind.IndexSignature { return false; }
+            at = field.end;
+        }
+    }
+    if visited.len > 1 {
+        let own = declaration_type_shape(nodes, checker.all_declarations[root]);
+        sort(fields) { a, b =>
+            let direct = own.start <= a && a < own.end;
+            let other = own.start <= b && b < own.end;
+            if direct != other { direct } else { nodes[a].token.start < nodes[b].token.start }
+        }
+    }
+    return true;
+}
+
+fn check_interface_constraint(checker: Checker&, source: const u8[:], path: const u8[:],
+                              first: i64, argument: const TypeSyntax&) -> bool {
+    let nodes = checker.type_members;
+    let target, _ = class_annotation_origin(checker, source, first, first + 1);
+    if target < 0 || !checker.all_declarations[target].interface_type { return false; }
+    let input, _ = named_annotation_origin(checker, source, argument.end - 1, argument);
+    if input < 0 || input == target { return false; }
+    var wanted: i64[>..<] = [];
+    var supplied: i64[>..<] = [];
+    if !constraint_interface_fields(checker, source, target, wanted) || wanted.len == 0 ||
+       !constraint_interface_fields(checker, source, input, supplied) { return false; }
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    for index in wanted {
+        let field .= nodes[index];
+        if field.optional { continue; }
+        let key = object_member_name(source, field.token);
+        if constraint_field_present(source, nodes, supplied, key) || object_prototype_property(key) { continue; }
+        if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
+        count += 1;
+    }
+    if count == 0 { return false; }
+    let shown = if count > 5 { 4 } else { count };
+    let bound = nodes[first].token;
+    seek_diagnostic(checker, source, argument.token.start);
+    report_missing_required_properties(checker.diagnostics, path, checker.position,
+        source[argument.token.start..argument.token.end], source[bound.start..bound.end], source, missing[..shown], count - shown);
+    checker.failed = true;
+    return true;
+}
+
 fn check_object_constraint(checker: Checker&, source: const u8[:], path: const u8[:],
                            first: i64, last: i64, argument: const TypeSyntax&) -> bool {
     if first >= last || argument.kind != TypeSyntaxKind.Name || argument.keyof || argument.base_end != argument.end { return false; }
     let bound .= checker.type_members[first];
+    if first + 1 == last && bound.kind == TypeSyntaxKind.Name && !bound.keyof &&
+       argument.argument_end == argument.end && argument.token.kind == TokenKind.Identifier &&
+       !spells(source, bound.token, "object") && check_interface_constraint(checker, source, path, first, argument) { return true; }
     let object = bound.kind == TypeSyntaxKind.Object && bound.end == last && bound.base_end == last && !bound.keyof;
     let empty = object && last == first + 1;
     if !object && (last != first + 1 || bound.kind != TypeSyntaxKind.Name || bound.keyof || !spells(source, bound.token, "object")) { return false; }
