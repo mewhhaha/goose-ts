@@ -31803,6 +31803,31 @@ fn constructor_shadows_field_reference(checker: Checker&, source: const u8[:], o
     return false;
 }
 
+fn unassigned_module_read(checker: Checker&, source: const u8[:], owner: i64, target: i64, index: i64,
+                         before_declaration: bool, deferred: bool, asserted: bool) -> bool {
+    let declarations = checker.declarations;
+    let declaration .= declarations[target];
+    let module_slot = checker.values[target].module_flow_slot as i64;
+    let namespace_owner = declarations[owner].namespace_owner;
+    let name = source[declaration.name.start..declaration.name.end];
+    let assigned = module_slot >= 0 && checker.saved_facts[index].slot == module_slot &&
+                   checker.saved_facts[index].fact.assigned;
+    let field = declarations[owner].class_member && !declarations[owner].static_block;
+    // A namespace captures outer variables. Only private uninitialized
+    // let bindings of an external module require assignment across it.
+    let captured = namespace_owner >= 0 && (!checker.is_module || declaration.exported ||
+                   declaration.initializer >= 0 || !spells(source, declaration.keyword, "let"));
+    return !captured && !asserted && !declaration.ambient && !declarations[owner].ambient &&
+           !deferred && !assigned && (!field || checker.is_module) &&
+           (before_declaration || (declaration.initializer < 0 && declaration.assignment_assertion < 0)) &&
+           !declaration.class_declaration && !declaration.binding_leaf &&
+           (checker.is_module || !spells(source, declaration.keyword, "var") ||
+            !standard_value(checker.libraries, name)) &&
+           requires_assignment(checker, source, declaration.type_start, declaration.type_end,
+                               checker.values[target].types) &&
+           !has_query_cycle(checker, source, declaration.name, declaration.type_start, declaration.type_end);
+}
+
 recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                                    expressions: const Expression[:], owner: i64, index: i64, report: bool,
                                    shorthand: bool = false, asserted: bool = false) -> u8 {
@@ -32123,22 +32148,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         let before_declaration = !declaration.ambient && !declarations[owner].ambient && target >= owner && !deferred &&
             !(declaration.binding_leaf && earlier_binding(expressions, declaration.binding_pattern, declaration.name.start, index));
         let block_scoped = before_declaration && !declaration.class_declaration && !spells(source, declaration.keyword, "var");
-        let assigned = module_slot >= 0 && checker.saved_facts[index].slot == module_slot &&
-                       checker.saved_facts[index].fact.assigned;
-        let field = declarations[owner].class_member && !declarations[owner].static_block;
-        // A namespace captures outer variables. Only private uninitialized
-        // let bindings of an external module require assignment across it.
-        let captured = namespace_owner >= 0 && (!checker.is_module || declaration.exported ||
-                       declaration.initializer >= 0 || !spells(source, declaration.keyword, "let"));
-        let unassigned = !captured && !asserted && !declaration.ambient && !declarations[owner].ambient &&
-                         !deferred && !assigned && (!field || checker.is_module) &&
-                         (before_declaration || (declaration.initializer < 0 && declaration.assignment_assertion < 0)) &&
-                         !declaration.class_declaration && !declaration.binding_leaf &&
-                         (checker.is_module || !spells(source, declaration.keyword, "var") ||
-                          !standard_value(checker.libraries, name)) &&
-                         requires_assignment(checker, source, declaration.type_start, declaration.type_end,
-                                             checker.values[target].types) &&
-                         !has_query_cycle(checker, source, declaration.name, declaration.type_start, declaration.type_end);
+        let unassigned = unassigned_module_read(checker, source, owner, target, index, before_declaration, deferred, asserted);
         if block_scoped || unassigned {
             seek_diagnostic(checker, source, token.start);
             report_early_reference(checker.diagnostics, path, checker.position, name, block_scoped, unassigned);

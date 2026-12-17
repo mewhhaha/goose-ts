@@ -4970,11 +4970,63 @@ fn check_template_array_literal(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+// An erroneous read before definite assignment retains its declared type,
+// even in a branch that would otherwise exclude the primitive constituent.
+fn check_unassigned_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          target: Span, index: i64, offset: i64, argument: bool) -> bool {
+    let nodes = checker.type_members;
+    if owner < 0 || !checker.strict_null_checks || target.start + 1 != target.end ||
+       nodes[target.start].kind != TypeSyntaxKind.Name || nodes[target.start].keyof { return false; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if start < 0 || start + 2 != end || checker.declarations[owner].function_declaration ||
+       checker.arrow_scopes.len > 0 || !runs_in_current_flow(checker, -1) { return false; }
+    let input = checker.expressions[index].token;
+    let binding = flow_value_binding(checker, source, checker.declarations[owner], source[input.start..input.end]);
+    if binding < 0 || checker.declarations[binding].type_start != start ||
+       !unassigned_module_read(checker, source, owner, binding, index, binding >= owner, false, false) { return false; }
+    for at in start..end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.intersection || part.keyof || part.end != at + 1 { return false; }
+    }
+    let token = nodes[target.start].token;
+    let name = source[token.start..token.end];
+    let other = if spells(source, nodes[start].token, name) { start + 1 }
+                else if spells(source, nodes[start + 1].token, name) { start } else { return false; };
+    let primitive = primitive_type(source, nodes[other].token);
+    if primitive != TYPE_STRING && primitive != TYPE_NUMBER && primitive != TYPE_BOOLEAN && primitive != TYPE_BIGINT {
+        return false;
+    }
+    let first, last = object_member_span(checker, source, checker.declarations, target.start, target.end);
+    var weak = false;
+    if first < last {
+        let rejected, no_common_key = incompatible_primitive_fields(checker, source, Span { start: first, end: last }, primitive);
+        if rejected == TYPE_UNKNOWN { return false; }
+        weak = no_common_key;
+    } else if !primitive_missing_class_field(checker, source, target, primitive) { return false; }
+    var actual = Diagnostics {};
+    append_type(actual, primitive);
+    actual.text.append(" | ");
+    actual.text.append(name);
+    report_assignment_difference(checker, source, path, offset, actual.text, name, argument);
+    checker.diagnostics.text.append("  Type '");
+    // A weak target reports the first failing literal without widening it.
+    if weak && primitive == TYPE_BOOLEAN { checker.diagnostics.text.append("false"); }
+    else { append_type(checker.diagnostics, primitive); }
+    checker.diagnostics.text.append(if weak { "' has no properties in common with type '" }
+                                    else { "' is not assignable to type '" });
+    checker.diagnostics.text.append(name);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                           inferred_element: Span = Span { start: 0, end: 0 }) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
-    let array .= checker.expressions[ungroup(checker.expressions, value)];
+    let index = ungroup(checker.expressions, value);
+    let array .= checker.expressions[index];
+    if array.kind == ExpressionKind.Leaf && inferred_element.start == inferred_element.end &&
+       check_unassigned_union(checker, source, path, owner, context, index, offset, argument) { return true; }
     if context.start + 1 == context.end && inferred_element.start == inferred_element.end &&
        (array.kind == ExpressionKind.Object || array.kind == ExpressionKind.Array) &&
        check_template_array_literal(checker, source, path, checker.type_members[context.start], array, offset) { return true; }

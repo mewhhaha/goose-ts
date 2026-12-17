@@ -1092,6 +1092,28 @@ CASES = {
         'class Child extends Base { run(input?: string) {} }\n'
         'declare const child: Child; const base: Base = child;\n'
     ),
+    "unassigned_union_guard": (
+        'class Box { private tag!: string }\n'
+        'var input: string | Box; var out: Box;\n'
+        'if (typeof input !== "string") { out = input; }\n'
+        'if (typeof input === "string") {} else { out = input; }\n'
+    ),
+    "unassigned_union_reverse": (
+        'interface Box { data: string }\n'
+        'let input: Box | number; let result: Box = input;\n'
+    ),
+    "unassigned_union_weak_argument": (
+        'interface Options { tag?: string }\n'
+        'declare function use(x: Options): void;\n'
+        'let input: boolean | Options; use(input);\n'
+    ),
+    "unassigned_union_flow": (
+        'class Box { private key!: string }\n'
+        'declare var input: boolean | Box; var out: Box;\n'
+        'if (typeof input !== "boolean") { out = input; }\n'
+        'let initialized: Box | boolean; initialized = new Box(); out = initialized;\n'
+        'class Empty {} let value: Empty | number; let compatible: Empty = value;\n'
+    ),
     "template_array_literal": (
         'declare function tag(x: TemplateStringsArray, ...args: number[]): void;\n'
         'tag({}); tag({ length: 2 }); tag([]); tag(["a"]);\n'
