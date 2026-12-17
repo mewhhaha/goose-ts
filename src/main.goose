@@ -27481,6 +27481,67 @@ fn required_iterator_method(checker: Checker&, source: const u8[:], owner: i64, 
     return value.alternate;
 }
 
+// Incompatible literal tags reduce an intersection to never. Only carry
+// that result across a union when every alternative is impossible. The
+// second result identifies a single conflicting intersection after dropping
+// explicit never alternatives, which retains the type parameter's name.
+recursive fn impossible_iterator_type(checker: Checker&, source: const u8[:], span: Span, depth: i64) -> bool, bool {
+    if depth == 0 || span.start >= span.end { return false, false; }
+    let nodes = checker.type_members;
+    var tags: i64[32] = default<i64[32]>();
+    var count = 0;
+    var impossible = false;
+    var conflicts = 0;
+    var conflict = true;
+    var at = span.start;
+    while at < span.end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > span.end || part.keyof || part.base_end != part.end { return false, false; }
+        if at > span.start && !part.intersection {
+            if !impossible { return false, false; }
+            count = 0;
+            if conflict { conflicts += 1; }
+            conflict = true;
+            impossible = false;
+        }
+        if part.kind == TypeSyntaxKind.Group {
+            let empty, nested = impossible_iterator_type(checker, source, Span { start: at + 1, end: part.end }, depth - 1);
+            if !empty { return false, false; }
+            impossible = true;
+            conflict = conflict && nested;
+        } else if part.kind == TypeSyntaxKind.Name && spells(source, part.token, "never") {
+            impossible = true;
+            conflict = false;
+        } else if part.kind == TypeSyntaxKind.Object {
+            let previous = count;
+            var field = at + 1;
+            while field < part.end {
+                let property .= nodes[field];
+                if property.end <= field || property.end > part.end { return false, false; }
+                if property.kind == TypeSyntaxKind.ObjectProperty && property.token.kind == TokenKind.Identifier &&
+                   property.end == field + 2 &&
+                   discriminant_literals(checker, source, Span { start: field + 1, end: property.end }) {
+                    for i in previous {
+                        let prior = tags[i];
+                        if (property.optional && nodes[prior].optional) ||
+                           !spells(source, nodes[prior].token, object_member_name(source, property.token)) { continue; }
+                        if !discriminant_literal_equal(source, nodes[prior + 1].token, nodes[field + 1].token) {
+                            impossible = true;
+                        }
+                    }
+                    if count >= tags.len { return false, false; }
+                    tags[count] = field;
+                    count += 1;
+                }
+                field = property.end;
+            }
+        } else { return false, false; }
+        at = part.end;
+    }
+    if conflict { conflicts += 1; }
+    return impossible, impossible && conflicts == 1;
+}
+
 fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8[:],
                           expressions: const Expression[:], owner: i64, index: i64, input_types: u8,
                           kind: IterationKind, pattern: i64 = -1) {
@@ -27536,6 +27597,23 @@ fn check_iterator_operand(checker: Checker&, source: const u8[:], path: const u8
     if types == TYPE_UNKNOWN && class.origin < 0 && label.len == 0 && target.kind == ExpressionKind.Leaf {
         let leaf = ungroup(expressions, index);
         let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, leaf);
+        if !legacy && first < last && (kind == IterationKind.Binding || loop_operand) {
+            let parameter = index_type_parameter(checker, source, first, last);
+            let span = if parameter >= 0 { parameter_constraint(checker, parameter) }
+                       else { contextual_type_span(checker, source, first, last) };
+            if span.start < span.end && (parameter >= 0 || checker.type_members[span.start].end < span.end) {
+                let impossible, single_conflict = impossible_iterator_type(checker, source, span, 12);
+                if impossible {
+                    let token = checker.type_members[first].token;
+                    let name = if parameter >= 0 && single_conflict { source[token.start..token.end] } else { "never" };
+                    seek_diagnostic(checker, source, if pattern >= 0 { expressions[pattern].token.start }
+                                                     else { expression_start(expressions, index) });
+                    report_non_iterable(checker.diagnostics, path, checker.position, name, asynchronous);
+                    checker.failed = true;
+                    return;
+                }
+            }
+        }
         if first == last {
             let symbol = module_value_reference(checker, source, expressions, owner, leaf);
             if symbol >= 0 && checker.declarations[symbol].function_declaration &&

@@ -93,6 +93,24 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "iterator_conflict_binding": 'declare const x: { k: "a" } & { k: "b" }; const [a] = x;\n',
+    "iterator_conflict_loop": "declare const x: { k: true } & { k: false }; for (const a of x) {}\n",
+    "iterator_conflict_constraint": (
+        'function read<T extends { k: "a" } & { k: "b" }>(x: T) { const [a] = x; }\n'
+    ),
+    "iterator_conflict_constraint_never": (
+        "function f<T extends never | { k: 1 } & { k: 2 }>(x: T) { const [a] = x; }\n"
+        "function g<T extends never>(x: T) { const [a] = x; }\n"
+    ),
+    "iterator_conflict_union": (
+        'declare const x: ({ k: "a" } & { k: "b" }) | ({ j: 1 } & { j: 2 }); const [a] = x;\n'
+    ),
+    "iterator_conflict_reachable": (
+        'declare const x: number[] | ({ k: "a" } & { k: "b" }); const [a] = x;\n'
+    ),
+    "iterator_conflict_alias": "type A = { a: 1, k: 1 } & { b: 2, k: 2 }; declare const x: A; const [a] = x;\n",
+    "iterator_conflict_spread": "declare const x: { k: 1 } & { k: 2 }; const a = [...x];\n",
+    "iterator_conflict_array": "declare const x: ({ k: 1 } & { k: 2 })[]; const [a] = x;\n",
     "indexed_function_cycle": "function cycle() { return [cycle][0](); }\n",
     "indexed_function_repeated": "function f() { return [f, f][1](); }\n",
     "indexed_function_annotated": "function f(): number { return [f][0](); }\n",
