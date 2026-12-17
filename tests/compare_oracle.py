@@ -849,6 +849,25 @@ CASES = {
         "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
         "class BadLocal extends Local {}\n"
     ),
+    "signature_object_call": (
+        'interface Apply { (value: number): string; }\n'
+        'declare const obj: Object; declare let apply: Apply; apply = obj;\n'
+        'declare const fn: Function; const invalid: <T>(x: T) => T = fn;\n'
+        'const valid: Object = apply;\n'
+    ),
+    "signature_object_construct": (
+        'interface Factory { new (x: number): string; }\n'
+        'declare const obj: Object; declare let make: Factory; make = obj;\n'
+        'declare function use(factory: new () => any): void; use(obj);\n'
+        'declare const other: object; const invalid: { new(): any } = other;\n'
+    ),
+    "signature_object_narrowing": (
+        'declare let x: Object; declare let e: Error;\n'
+        'if (typeof x === "function") { const f: () => void = x; }\n'
+        'if (typeof e === "function") { const f: () => void = e; }\n'
+        'declare function g(a: () => void): string; declare function g(a: any): number;\n'
+        'const c: number = g(x);\n'
+    ),
     "symbol_relation_optional": (
         'declare class Box { [Symbol.iterator]: { x: string }; }\n'
         'interface Maybe { [Symbol.iterator]?: { x: string }; }\n'

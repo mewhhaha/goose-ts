@@ -897,6 +897,7 @@ struct FlowValue {
     operator: u8 = '=',
     mask: u8 = TYPE_ALL,
     structural: bool = false,
+    function_guard: bool = false,
     asserts_type: bool = false,
 }
 
@@ -13040,7 +13041,8 @@ fn exclude_index_literal(checker: Checker&, source: const u8[:], function: const
 fn narrow_reference(checker: Checker&, source: const u8[:], function: const Declaration&,
                     expressions: const Expression[:], index: i64, mask: u8, structural: bool = false,
                     predicate: i64 = -1, asserts_type: bool = false, class_origin: i32 = -1, included_literal: i32 = -1,
-                    guarded_key: i32 = -1, instance_constructor: i32 = -1, interface_guard: i32 = -1) {
+                    guarded_key: i32 = -1, instance_constructor: i32 = -1, interface_guard: i32 = -1,
+                    function_guard: bool = false) {
     if checker.flow_facts.len == 0 { return; }
     var target = ungroup(expressions, index);
     while expressions[target].kind == ExpressionKind.NonNullAssertion {
@@ -13059,6 +13061,7 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
         let value = checker.flow_values[fact.value];
         if value.kind == FlowValueKind.Narrow && (value.mask & mask) == value.mask &&
            (!structural || value.structural) && (predicate == -1 || value.right == predicate) &&
+           (!function_guard || value.function_guard) &&
            (guarded_key < 0 || value.guarded_key == guarded_key) &&
            (instance_constructor < 0 || value.instance_constructor == instance_constructor) &&
            (interface_guard == -1 || value.interface_guard == interface_guard) &&
@@ -13068,7 +13071,8 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
     let value = checker.flow_values.len;
     checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, interface_guard: interface_guard,
                                        included_literal: included_literal, guarded_key: guarded_key, instance_constructor: instance_constructor,
-                                       right: predicate, mask: mask, structural: structural, asserts_type: asserts_type });
+                                       right: predicate, mask: mask, structural: structural, asserts_type: asserts_type,
+                                       function_guard: function_guard });
     var narrowed = fact;
     narrowed.value = value;
     // An uninitialized binding can hold undefined until a guard excludes it.
@@ -14449,6 +14453,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             var mask = TYPE_UNKNOWN;
             let equal = source[token.start] == '=';
             var structural = false;
+            var function_guard = false;
             let strict = token.end - token.start == 3;
             if other.kind == ExpressionKind.Leaf && literal_type(source, other.token) == TYPE_BOOLEAN &&
                (operand.kind == ExpressionKind.Call || boolean_guard_expression(checker, source, function, expressions, target, 0)) {
@@ -14468,6 +14473,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                     if equal == truthy && other.token.kind == TokenKind.String {
                         let name = object_member_name(source, other.token);
                         structural = name == "object" || name == "function" || name == "symbol";
+                        function_guard = name == "function";
                         if name == "function" || name == "symbol" { mask = TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID); }
                     }
                 }
@@ -14489,7 +14495,8 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 if equal != truthy { mask = TYPE_ALL & ~mask; }
                 let primitive = operand.kind == ExpressionKind.Unary && equal == truthy &&
                                 (mask == TYPE_STRING || mask == TYPE_NUMBER || mask == TYPE_BOOLEAN || mask == TYPE_BIGINT);
-                narrow_reference(checker, source, function, expressions, target, mask, structural, -1, primitive);
+                narrow_reference(checker, source, function, expressions, target, mask, structural, -1, primitive,
+                                 -1, -1, -1, -1, -1, function_guard);
                 if (operand.kind != ExpressionKind.Unary || equal == truthy) && (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
                     narrow_optional_chain(checker, source, function, expressions, target);
                 }
@@ -18015,6 +18022,14 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 let item = ungroup(expressions, input);
                 if index + 1 < end && checker.has_class_binding && expected == TYPE_UNKNOWN && actual == TYPE_UNKNOWN &&
                    check_symbol_input(checker, source, "", owner, item, target, 0, true, false) { break; }
+                if index + 1 < end && expected == TYPE_UNKNOWN && actual == TYPE_UNKNOWN &&
+                   (expressions[item].kind == ExpressionKind.Leaf || expressions[item].kind == ExpressionKind.Property) {
+                    let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, item);
+                    if standard_signature_input(checker, source, owner, item, Span { start: first, end: last }).len > 0 {
+                        let callable, _, _ = assignment_signature(checker, source, target);
+                        if callable.returns.start < callable.returns.end { break; }
+                    }
+                }
                 if index + 1 < end && checker.has_enum_bindings && target.start < target.end &&
                    !(actual == TYPE_UNDEFINED && (param.optional || param.default_value >= 0)) &&
                    enum_annotation_reference(checker, source, target).origin >= 0 &&
@@ -63820,7 +63835,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
         }
         // Structural types and Object can intersect a primitive in a typeof
-        // guard. The nonprimitive keyword object would narrow to never.
+        // guard. A function guard also narrows nonprimitive object types.
         if parsed.has_flow {
             for &test in expressions {
                 let spread = test.kind == ExpressionKind.ObjectMember && spells(source, test.token, "...");
@@ -63840,7 +63855,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 } else if annotation.start >= annotation.end {
                     if declaration.initializer < 0 ||
                        expressions[ungroup(expressions, declaration.initializer)].kind != ExpressionKind.Array { continue; }
-                } else if !object_operand_annotation(checker, source, symbol, annotation, false) { continue; }
+                } else if !object_operand_annotation(checker, source, symbol, annotation, false) &&
+                          standard_signature_input(checker, source, -1, -1, annotation).len == 0 { continue; }
                 checker.values[symbol].guarded_receiver = true;
                 receiver_flow = true;
             }

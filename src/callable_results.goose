@@ -1843,6 +1843,33 @@ fn check_instance_constructor_signature(checker: Checker&, source: const u8[:], 
     return true;
 }
 
+// Function permits calls, but it does not promise a particular call or
+// construct signature. The standard object types promise neither.
+fn standard_signature_input(checker: Checker&, source: const u8[:], owner: i64, value: i64, input: Span) -> const u8[:] {
+    if !signature_atom(checker, input) { return ""; }
+    let token = checker.type_members[input.start].token;
+    let name = source[token.start..token.end];
+    if name != "object" && (!(name == "Object" || name == "Function" || standard_assignment_object(name)) ||
+                            !unshadowed_standard_type(checker, source, token)) { return ""; }
+    if owner >= 0 && value >= 0 && checker.flow_facts.len > 0 {
+        let target = ungroup(checker.expressions, value);
+        let slot = discriminant_flow_slot(checker, source, checker.declarations[owner], checker.expressions, target);
+        if slot >= 0 {
+            var at = flow_at(checker, slot, target).value;
+            while at >= 0 {
+                let flow .= checker.flow_values[at];
+                if flow.kind != FlowValueKind.Narrow { break; }
+                if flow.function_guard {
+                    return if standard_assignment_object(name) { "" } else { "Function" };
+                }
+                if flow.structural { return ""; }
+                at = flow.left;
+            }
+        }
+    }
+    return name;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -1879,9 +1906,12 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
             }
         }
     }
+    let without_signature = if actual == TYPE_UNKNOWN && function_value < 0 {
+        standard_signature_input(checker, source, owner, value, input)
+    } else { "" };
     if actual == TYPE_UNKNOWN && function_value < 0 {
         let resolved, creates, abstract_input = assignment_signature(checker, source, input);
-        if resolved.returns.start >= resolved.returns.end { return false; }
+        if resolved.returns.start >= resolved.returns.end && without_signature.len == 0 { return false; }
         signature = resolved;
         constructor = creates;
         abstract_source = abstract_input;
@@ -1902,6 +1932,17 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
            !primitive_enum_display(checker, source, owner, ungroup(checker.expressions, value), input, supplied, true) {
             append_type(supplied, actual);
         }
+    } else if without_signature.len > 0 {
+        supplied.text.append(without_signature);
+        if without_signature == "Object" {
+            detail.text.append("  The 'Object' type is assignable to very few other types. Did you mean to use the 'any' type instead?\n  ");
+        }
+        detail.text.append("  Type '");
+        detail.text.append(if without_signature == "object" { "{}" } else { without_signature });
+        detail.text.append("' provides no match for the signature '");
+        if construct { detail.text.append("new "); }
+        append_simple_signature(checker, source, expected, detail, true, true);
+        detail.text.append("'.\n");
     } else {
         if constructor { supplied.text.append(if abstract_source { "abstract new " } else { "new " }); }
         var minimum = 0;
