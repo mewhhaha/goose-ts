@@ -1513,10 +1513,12 @@ fn report_type_argument_count(message: Diagnostics&, path: const u8[:], position
     }
 }
 
-fn report_async_return_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, types: u8) {
+fn report_async_return_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, types: u8,
+                            suggestion: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS1064: The return type of an async function or method must be the global Promise<T> type. Did you mean to write 'Promise<");
-    append_type(message, types);
+    if suggestion.len > 0 { message.text.append(suggestion); }
+    else { append_type(message, types); }
     message.text.append(">'?\n");
 }
 

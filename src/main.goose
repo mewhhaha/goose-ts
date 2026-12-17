@@ -44251,6 +44251,45 @@ fn find_type_parameter(members: const TypeSyntax[:], source: const u8[:], name: 
     return -1;
 }
 
+// An async declaration must name the global Promise. For a derived type,
+// use the inherited fulfillment type for the suggestion and body checks.
+fn async_contract_payload(checker: Checker&, source: const u8[:], owner: i64, annotation: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.type_members;
+    let head .= nodes[annotation.start];
+    if head.arguments != 1 || head.keyof || head.end != annotation.end || head.base_end != annotation.end ||
+       (head.kind != TypeSyntaxKind.Generic && head.kind != TypeSyntaxKind.Qualified) { return empty; }
+    let view = TypeView { syntax: annotation, owner: owner };
+    let argument = type_argument_view(checker, view, 0).syntax;
+    if argument.start >= argument.end { return empty; }
+    if head.kind == TypeSyntaxKind.Generic && spells(source, head.token, "PromiseLike") &&
+       unshadowed_standard_type(checker, source, head.token) { return argument; }
+    let origin = type_view_declaration(checker, source, view);
+    if origin < 0 { return empty; }
+    let declaration .= checker.declarations[origin];
+    if declaration.generic_count != 1 { return empty; }
+    var payload = empty;
+    if declaration.class_declaration && declaration.initializer >= 0 {
+        let base .= checker.expressions[declaration.initializer];
+        if base.kind != ExpressionKind.Leaf || !spells(source, base.token, "Promise") ||
+           !unshadowed_standard_type(checker, source, base.token) { return empty; }
+        payload = Span { start: base.type_start, end: base.type_end };
+    } else if declaration.interface_type {
+        let shape = declaration_type_shape(nodes, declaration);
+        let end = interface_heritage_end(nodes, shape.start, shape.end);
+        if end <= shape.start || !promise_return_type(source, nodes[shape.start..end]) ||
+           nodes[shape.start].end != end || !unshadowed_standard_type(checker, source, nodes[shape.start].token) {
+            return empty;
+        }
+        payload = Span { start: shape.start + 1, end: end };
+    }
+    if payload.start + 1 != payload.end || nodes[payload.start].kind != TypeSyntaxKind.Name ||
+       nodes[payload.start].keyof { return empty; }
+    let parameters = Span { start: declaration.generic_start, end: declaration.generic_end };
+    if type_parameter_index(source, nodes, parameters, payload) >= 0 { return argument; }
+    return if primitive_type(source, nodes[payload.start].token) != TYPE_UNKNOWN { payload } else { empty };
+}
+
 fn awaited_return_annotation(checker: Checker&, source: const u8[:], annotation: Span) -> Span {
     if annotation.start >= annotation.end { return annotation; }
     let resolved = contextual_type_span(checker, source, annotation.start, annotation.end);
@@ -65479,6 +65518,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.function_declaration && declaration.exported && !declaration.default_export {
             check_declared_export(checker, source, input_path, declaration.name);
         }
+        var async_payload = Span { start: 0, end: 0 };
         if declaration.function_declaration {
             // Ambient classes can omit the types of their private signatures.
             // A bodyless overload in an implemented class still needs types.
@@ -65583,12 +65623,23 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 }
             }
             if declaration.async_function && !declaration.generator && members.len > 0 &&
-               !(promise_return_type(source, members) && members[0].end == declaration.type_end) &&
-               checker.values[index].annotation != TYPE_UNKNOWN {
-                seek_diagnostic(checker, source, members[0].token.start);
-                report_async_return_type(checker.diagnostics, input_path, checker.position,
-                                         checker.values[index].annotation);
-                checker.failed = true;
+               !(promise_return_type(source, members) && members[0].end == declaration.type_end) {
+                let result = Span { start: declaration.type_start, end: declaration.type_end };
+                async_payload = async_contract_payload(checker, source, index, result);
+                var suggestion = Diagnostics {};
+                if async_payload.start < async_payload.end {
+                    checker.values[index].annotation = resolve_annotation(checker, source, declarations, type_members,
+                                                                          async_payload.start, async_payload.end);
+                    if !append_jsx_prop_annotation(checker, source, declarations, async_payload, false, suggestion) {
+                        suggestion.text.resize(0);
+                    }
+                }
+                if checker.values[index].annotation != TYPE_UNKNOWN || suggestion.text.len > 0 {
+                    seek_diagnostic(checker, source, members[0].token.start);
+                    report_async_return_type(checker.diagnostics, input_path, checker.position,
+                                             checker.values[index].annotation, suggestion.text);
+                    checker.failed = true;
+                }
             }
             check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end);
         }
@@ -65656,7 +65707,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let promised = declaration.async_function && promise_return_type(source, members) &&
                                members[0].end == declaration.type_end;
                 let start = if promised { declaration.type_start + 1 } else { declaration.type_start };
-                check_return_end(checker, source, input_path, declaration.type_start, start, declaration.type_end, annotation, flow);
+                let result = if async_payload.start < async_payload.end { async_payload }
+                             else { Span { start: start, end: declaration.type_end } };
+                check_return_end(checker, source, input_path, declaration.type_start, result.start, result.end, annotation, flow);
             } else if checker.no_implicit_returns && declaration.accessor != 's' && flow.falls_through && flow.returns_value {
                 grammar_error_at(checker, source, input_path, declaration.name.start, 7030);
             }

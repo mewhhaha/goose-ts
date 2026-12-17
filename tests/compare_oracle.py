@@ -4416,6 +4416,27 @@ CASES = {
                        '    return await (loaded + 1);\n'
                        '}\n'
                        'export async function forward(): Promise<number> { return read(); }\n',
+    "async_contract_subclass": (
+        'namespace X { export class P<T> extends Promise<T> {} }\n'
+        'async function empty(): X.P<void> {}\n'
+        'async function load(): X.P<number[]> { return [1]; }\n'
+    ),
+    "async_contract_inherited": (
+        'class Task<T> extends Promise<T> {}\n'
+        'interface Work<T> extends Promise<T> {}\n'
+        'async function first(): Task<void> {}\n'
+        'async function second(): Work<number> { return 2; }\n'
+    ),
+    "async_contract_fixed": (
+        'class Task<T> extends Promise<string> {}\n'
+        'async function read(): Task<number> { return 1; }\n'
+        'async function missing(): Task<void> {}\n'
+    ),
+    "async_contract_alias": (
+        'namespace X { export type P<T> = Promise<T> }\n'
+        'async function empty(): X.P<void> {}\n'
+        'async function read(): Promise<number> { return 1; }\n'
+    ),
     "async_function_errors": 'async function wrong(): number { return 1; }\n'
                              'async function payload(): Promise<string> { return 1; }\n'
                              'async function unwrapped(): Promise<string> { return await wrong(); }\n',
