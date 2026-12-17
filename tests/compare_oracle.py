@@ -93,6 +93,29 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "enum_record_empty": "enum E { a, b } var x = E; var x: {};\n",
+    "enum_record_missing": "enum E { a = 'a', b = 'b' } var x: typeof E; var x: { readonly a: E.a };\n",
+    "enum_record_query": "enum E { a } enum E { b = 1 } var x: typeof E; var x = E;\n",
+    "enum_record_merged": (
+        "enum E { a } enum E { b = 1 } var x = E;\n"
+        "var x: { readonly a: E; readonly b: E; readonly [key: number]: string };\n"
+    ),
+    "enum_record_reverse": (
+        "enum E { a, b } var x: { readonly a: E.a; readonly b: E.b }; var x = E;\n"
+    ),
+    "enum_record_member": (
+        "enum E { a, b } var x = E; var x: { readonly [i: number]: string; readonly a: E.a; readonly b: E.b };\n"
+    ),
+    "enum_record_alias": (
+        "enum E { a = 1, b = 1 } var x = E; var x: { readonly a: E; readonly b: E; readonly [i: number]: string };\n"
+    ),
+    "enum_record_duplicate": (
+        "enum E { a, b } var x = E;\n"
+        "var x: { readonly a: E; readonly b: E; readonly [i: number]: string; readonly [j: number]: string };\n"
+    ),
+    "enum_record_string": "enum E { a = 'a', b = 'b' } var x = E; var x: { readonly a: E.a; readonly b: E.b };\n",
+    "enum_record_swapped": "enum E { a = 'a', b = 'b' } var x = E; var x: { readonly a: E.b; readonly b: E.a };\n",
+    "enum_record_readonly": "enum E { a } var x = E; var x: { a: E; readonly [i: number]: string };\n",
     "contract_result_required": (
         "interface I { f(): { x: string; y: number } }\nclass C implements I { f(): string { return ''; } }\n"
     ),

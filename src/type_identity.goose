@@ -295,7 +295,7 @@ fn describe_variable(checker: Checker&, source: const u8[:], input: VariableIden
         }
         if span.start + 1 == span.end && head.kind == TypeSyntaxKind.Query {
             let target = get(checker.symbols, source[head.token.start..head.token.end]);
-            if target != null && checker.declarations[target].class_declaration {
+            if target != null && (checker.declarations[target].class_declaration || checker.declarations[target].enum_declaration) {
                 display.text.append("typeof ");
                 append_token(source, head.token, display.text);
                 return VariableKind.Constructor, checker.declaration_base + target;
@@ -487,6 +487,72 @@ fn distinct_instances(checker: Checker&, source: const u8[:], first: i64, second
     return false;
 }
 
+// The value side of an enum has readonly member types, plus a reverse
+// index for numeric values. Equal constants share a single member type.
+fn enum_record_difference(checker: Checker&, source: const u8[:], origin: i64, shape: Span, display: Diagnostics&) -> bool {
+    let definition = get(checker.enum_definitions, origin);
+    let nodes = checker.type_members;
+    if definition == null || definition.inlined || shape.start >= shape.end || nodes[shape.start].kind != TypeSyntaxKind.Object ||
+       nodes[shape.start].base_end != shape.end || definition.members.start == definition.members.end { return false; }
+    let members = definition.members;
+    let first = checker.enum_values[members.start].value;
+    var single = true;
+    for entry in checker.enum_values[members.start..members.end] {
+        if !entry.value.known { return false; }
+        if !equal_enum_constants(checker, first, entry.value) { single = false; }
+    }
+    var different = false;
+    var indexed = false;
+    display.text.push('{');
+    var at = shape.start + 1;
+    while at < shape.end {
+        let item .= nodes[at];
+        at = item.end;
+        if item.kind != TypeSyntaxKind.IndexSignature { continue; }
+        if item.arguments != 1 || !spells(source, nodes[item.base_end - 1].token, "number") ||
+           item.base_end + 1 != item.end { return false; }
+        if indexed { continue; }
+        indexed = true;
+        let value = primitive_type(source, nodes[item.base_end].token);
+        if value == TYPE_UNKNOWN { return false; }
+        if value != TYPE_STRING || !item.readonly_property { different = true; }
+        display.text.append(if item.readonly_property { " readonly [" } else { " [" });
+        append_token(source, item.token, display.text);
+        display.text.append(": number]: ");
+        append_type(display, value);
+        display.text.push(';');
+    }
+    if indexed != enum_reverse_index(definition) { different = true; }
+    var properties = 0;
+    at = shape.start + 1;
+    while at < shape.end {
+        let item .= nodes[at];
+        at = item.end;
+        if item.kind == TypeSyntaxKind.IndexSignature { continue; }
+        if item.kind != TypeSyntaxKind.ObjectProperty || item.optional || item.arguments > 0 { return false; }
+        let named = find_enum_member(checker.enum_values, checker.published_sources, members, object_member_name(source, item.token));
+        if named < 0 { return false; }
+        properties += 1;
+        let reference = enum_annotation_reference(checker, source, Span { start: item.base_end, end: item.end });
+        let other = get(checker.enum_definitions, reference.origin);
+        if other == null || other.members.start != members.start || reference.choices.start < reference.choices.end { return false; }
+        if !item.readonly_property || (!single && (!reference.found ||
+           !equal_enum_constants(checker, checker.enum_values[named].value, reference.value))) { different = true; }
+        display.text.append(if item.readonly_property { " readonly " } else { " " });
+        append_token(source, item.token, display.text);
+        display.text.append(": ");
+        append_enum_display(checker, definition, false, display.text, origin);
+        if reference.found && !single {
+            let name = checker.enum_values[reference.member].name;
+            display.text.push('.');
+            display.text.append(checker.published_sources[name.start..name.end]);
+        }
+        display.text.push(';');
+    }
+    display.text.append(if indexed || properties > 0 { " }" } else { "}" });
+    return different || properties < members.end - members.start;
+}
+
 fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
                      name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
     let first = variable_array_annotation(checker, source, left);
@@ -495,6 +561,13 @@ fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], 
     var after = Diagnostics {};
     let a, x = describe_variable(checker, source, left, first, before);
     let b, y = describe_variable(checker, source, right, second, after);
+    if (a == VariableKind.Constructor && b == VariableKind.Unresolved &&
+        enum_record_difference(checker, source, x, right.view.syntax, after)) ||
+       (b == VariableKind.Constructor && a == VariableKind.Unresolved &&
+        enum_record_difference(checker, source, y, left.view.syntax, before)) {
+        report_redeclared_variable_type(checker, source, path, token, name, left.types, right.types, before.text, after.text);
+        return;
+    }
     if a != b && ((a == VariableKind.Primitive && !definite_primitive(checker, source, left)) ||
                    (b == VariableKind.Primitive && !definite_primitive(checker, source, right))) {
         if (left.types != TYPE_UNKNOWN || left.label.len > 0) && (right.types != TYPE_UNKNOWN || right.label.len > 0) &&
