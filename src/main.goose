@@ -45382,6 +45382,15 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
         }
     }
     syntax.is_module = syntax.is_module || parser.has_import_meta;
+    // The first import or export can follow the decorated declaration.
+    if syntax.is_module {
+        for offset in parser.module_await_decorators {
+            var insertion = parser.recovered.len;
+            while insertion > 0 && parser.recovered[insertion - 1].start > offset { insertion -= 1; }
+            parser.recovered.push(ParseIssue { start: offset, message: "TS1109: Expression expected." });
+            insert_last_parse_issue(parser, insertion);
+        }
+    }
 }
 
 struct ReferenceIssue { span: Span, code: i64 }

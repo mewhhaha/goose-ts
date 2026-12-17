@@ -444,6 +444,7 @@ struct ParseIssue {
 
 root struct Parser {
     recovered: ParseIssue[>..] = [],
+    module_await_decorators: i64[>..] = [],
     grammar: GrammarIssue[>..] = [],
     error_start: i64 = -1,
     error_message: const u8[:] = "",
@@ -1130,7 +1131,13 @@ fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instant
     var count = 0;
     loop {
         let argument = parser.type_members.len;
-        if !parse_type_argument(parser, source, TypeContext.Other) { break; }
+        if spells(source, parser.current, ",") {
+            recover_syntax(parser, "TS1110: Type expected.");
+            let end = argument + 1;
+            parser.type_members.push(TypeSyntax {
+                kind: TypeSyntaxKind.ImplicitAny, token: parser.current, base_end: end, end: end,
+            });
+        } else if !parse_type_argument(parser, source, TypeContext.Other) { break; }
         parser.type_members[argument].argument_end = parser.type_members.len;
         count += 1;
         if spells(source, parser.current, ">") {
@@ -1700,9 +1707,19 @@ recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Tok
 enum ExpressionEnd { Statement, List, Group, ForUpdate }
 
 recursive fn parse_sequence(parser: Parser&, source: const u8[:], terminator: ExpressionEnd = ExpressionEnd.Statement) -> i64 {
-    var left = parse_expression(parser, source, 1, true, terminator);
+    // Keep the comma for the sequence parser so it can still consume the
+    // following expression and recover at the next separator.
+    let missing = spells(source, parser.current, ",");
+    if missing { recover_syntax(parser, "TS1109: Expression expected."); }
+    var left = if missing { add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: parser.current }) }
+               else { parse_expression(parser, source, 1, true, terminator) };
     while left >= 0 && spells(source, parser.current, ",") {
         let comma = advance(parser, source);
+        if spells(source, parser.current, ",") || spells(source, parser.current, ")") ||
+           spells(source, parser.current, ";") || spells(source, parser.current, "]") {
+            recover_syntax(parser, "TS1109: Expression expected.");
+            continue;
+        }
         let right = parse_expression(parser, source, 1, true, terminator);
         if right < 0 { return -1; }
         left = add_expression(parser, Expression { kind: ExpressionKind.Binary, token: comma, left: left, right: right });
@@ -1789,6 +1806,14 @@ recursive fn parse_decorators(parser: Parser&, source: const u8[:], head: i64 = 
             break;
         }
         if parser.current.kind != TokenKind.Identifier && !spells(source, parser.current, "(") { return -2; }
+        // A decorator starts with a left-hand-side expression. An unparenthesized
+        // await cannot take the following computed member name as its operand.
+        if spells(source, parser.current, "await") {
+            if parser.await_allowed { recover_syntax(parser, "TS1109: Expression expected."); }
+            else if parser.top_level_await && !parser.namespace_body {
+                parser.module_await_decorators.push(parser.current.start);
+            }
+        }
         let value = parse_expression(parser, source, PRECEDENCE_DECORATOR);
         if value < 0 { return -2; }
         // A second list can only come from the other side of an export modifier.
@@ -2525,7 +2550,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                spells(source, parser.current, "]") || spells(source, parser.current, "}")) {
         recover_syntax(parser, "TS1109: Expression expected.");
         return add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
-    } else if unary_operator(source, first) || (spells(source, first, "await") &&
+    } else if unary_operator(source, first) || (minimum != PRECEDENCE_DECORATOR && spells(source, first, "await") &&
               (parser.await_allowed || unambiguous_await_operand(source, parser.current, allow_in) ||
                (((parser.top_level_await && !parser.namespace_body) || parser.class_static_block) &&
                 await_operand_follows(source, parser.current)))) {
@@ -2693,6 +2718,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             var comma_offset = -1;
             while !spells(source, parser.current, ")") {
                 let start = parser.current;
+                if spells(source, start, ",") {
+                    recover_syntax(parser, "TS1135: Argument expression expected.");
+                    advance(parser, source);
+                    continue;
+                }
                 if spells(source, start, "return") || spells(source, start, "throw") {
                     return syntax_error(parser, start.start, "TS1135: Argument expression expected.");
                 }
@@ -2794,8 +2824,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if logical_operator(source, operator) != LogicalOperator.None { parser.has_flow = true; }
         if precedence == PRECEDENCE_EXPONENT { parser.has_exponent = true; }
         let right_minimum = if precedence == PRECEDENCE_EXPONENT { precedence } else { precedence + 1 };
-        // Leave the switch label for the enclosing clause parser.
-        if spells(source, parser.current, "case") || spells(source, parser.current, "default") {
+        // Leave delimiters and switch labels for their enclosing production.
+        if spells(source, parser.current, "case") || spells(source, parser.current, "default") ||
+           spells(source, parser.current, ",") || spells(source, parser.current, ";") ||
+           spells(source, parser.current, ")") || spells(source, parser.current, "]") || spells(source, parser.current, "}") {
             recover_syntax(parser, "TS1109: Expression expected.");
             return left;
         }
@@ -4621,6 +4653,10 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
     if spells(source, parser.current, "=") {
         advance(parser, source);
         let initializer_start = parser.current.start;
+        if spells(source, parser.current, ";") || spells(source, parser.current, ",") {
+            recover_syntax(parser, "TS1109: Expression expected.");
+            return binding, true;
+        }
         if spells(source, parser.current, "var") {
             recover_syntax(parser, "TS1109: Expression expected.");
             binding.initializer = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: advance(parser, source) });
@@ -4682,7 +4718,17 @@ fn add_statement(parser: Parser&, statement: Statement) -> i64 {
     return index;
 }
 
+fn recover_unmatched_delimiter(parser: Parser&, source: const u8[:]) {
+    // At statement level an unmatched closing delimiter cannot belong to
+    // the missing operand's enclosing expression. Resume after it.
+    if parser.recovered.len > 0 && parser.recovered[parser.recovered.len - 1].start == parser.current.start &&
+       (spells(source, parser.current, ")") || spells(source, parser.current, "]")) {
+        advance(parser, source);
+    }
+}
+
 fn finish_statement(parser: Parser&, source: const u8[:]) -> bool {
+    recover_unmatched_delimiter(parser, source);
     if spells(source, parser.current, ";") {
         advance(parser, source);
         return true;
@@ -4783,6 +4829,17 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
 
 recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool = false, class_body: bool = false,
                              namespace_block: bool = false, statement_list: bool = false) -> i64 {
+    if !statement_list {
+        while recover_invalid_character(parser, source) {
+            if parser.current.kind == TokenKind.End {
+                return add_statement(parser, Statement { kind: StatementKind.Empty, token: parser.current });
+            }
+        }
+        if spells(source, parser.current, "*") {
+            recover_syntax(parser, "TS1109: Expression expected.");
+            advance(parser, source);
+        }
+    }
     let token = parser.current;
     if statement_list {
         let operator = expression_operator(source, token);
@@ -8190,6 +8247,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         declaration.import_attributes = parser.current.start;
         if !parse_import_attributes(parser, source) { return declaration, false; }
     }
+    recover_unmatched_delimiter(parser, source);
     if spells(source, parser.current, ";") {
         advance(parser, source);
     } else if parser.current.kind != TokenKind.End && !parser.current.line_break &&
