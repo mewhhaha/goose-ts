@@ -224,6 +224,56 @@ fn check_widened_binding(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+fn check_array_rest_object(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           pattern: i64, input: i64, annotation: Span, frozen: i64) {
+    let inferred = if frozen < 0 && annotation.start == annotation.end && input >= 0 {
+        primitive_array_input(checker, source, owner, input)
+    } else { AssignmentArray {} };
+    let expressions = checker.expressions;
+    var display = Diagnostics {};
+    var length = -1;
+    if frozen >= 0 {
+        length = binding_tuple_literal(checker, source, owner, expressions[frozen], true, display);
+        if length < 0 { return; }
+    } else if annotation.start < annotation.end {
+        let tuple, positional, _ = indexed_collection_annotation(checker, source, checker.declarations,
+                                                                  annotation.start, annotation.end);
+        if positional {
+            length = fixed_tuple_length(checker.type_members, tuple);
+            if length < 0 || !append_tuple_diagnostic(checker, source, tuple, display) { return; }
+        }
+    }
+    if length < 0 {
+        let array = if annotation.start < annotation.end {
+            assignment_array_type(checker, source, annotation.start, annotation.end)
+        } else { inferred };
+        if !array.array || array.types == TYPE_UNKNOWN { return; }
+        append_assignment_array(checker, source, display, AssignmentArray { array: true, types: array.types });
+    }
+    // The rest value is a new mutable array, even for a readonly source.
+    let skip = if display.text.len >= 9 && display.text[..9] == "readonly " { 9 } else { 0 };
+    let text = display.text[skip..];
+    var next = expressions[pattern].left;
+    while next >= 0 {
+        let member .= expressions[next];
+        next = member.right;
+        if spells(source, member.token, "...") { continue; }
+        let key = binding_key_token(expressions, member);
+        if key.kind == TokenKind.End { continue; }
+        let position = tuple_index_position(source, key);
+        if length >= 0 && position >= length {
+            seek_diagnostic(checker, source, key.start);
+            report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, text, length, position, "");
+            checker.failed = true;
+        } else if !numeric_index_property(source, key) && !augmented_array(checker) {
+            let name = object_member_name(source, key);
+            if !contains_sorted_name(ARRAY_MEMBERS, name) && !object_prototype_property(name) {
+                missing_binding_member(checker, source, path, key, text);
+            }
+        }
+    }
+}
+
 recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                  pattern: i64, input: i64, context: Span, binding: bool = false,
                                  exact: bool = false, widen: bool = false) -> i64 {
@@ -236,6 +286,12 @@ recursive fn check_tuple_pattern(checker: Checker&, source: const u8[:], path: c
         let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
         if first < last { annotation = Span { start: first, end: last }; }
         else { annotation, frozen = asserted_tuple(checker, source, owner, input); }
+    }
+    let first .= expressions[root.left];
+    if first.right < 0 && first.left >= 0 && spells(source, first.token, "...") &&
+       expressions[first.left].kind == ExpressionKind.Object {
+        check_array_rest_object(checker, source, path, owner, first.left, input, annotation, frozen);
+        return -1;
     }
     // Assignment patterns already recurse in check_assignment_pattern.
     // For declarations, project each nested binding from the same slot.

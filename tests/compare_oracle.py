@@ -990,6 +990,18 @@ CASES = {
         "    return Derived;\n"
         "}\n"
     ),
+    "rest_object_binding": "var [...{0: a, b}] = [0, 1];\n",
+    "rest_object_assignment": 'var a: string, b: number; [...{0: a = "", b}] = ["", 1];\n',
+    "rest_object_tuple": (
+        'var a: string, b: number; var t: [string, number] = ["", 1]; [...{0: a = "", b}] = t;\n'
+    ),
+    "rest_object_annotated": "let xs: number[] = []; var [...{foo: a, bar: b}] = xs;\n",
+    "rest_object_default": "let [...{b = 1}] = [true, false];\n",
+    "rest_object_computed": 'let [...{["b"]: c}] = [1, 2];\n',
+    "rest_object_empty": "let [...{b}] = [];\n",
+    "rest_object_const": 'let [...{b}] = ["", 1] as const;\n',
+    "rest_object_methods": "let [...{length: n, map: f, push: g}] = [1, 2];\n",
+    "rest_object_numeric": "let [...{3: x}] = [1, 2];\n",
     "namespace_overload_ambient": (
         "declare namespace M { export function f(): void; } namespace M { export function f() {} }\n"
     ),

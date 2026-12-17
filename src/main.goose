@@ -37054,7 +37054,8 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                                       declarations: const Declaration[:], expressions: const Expression[:],
                                       owner: i64, destination: i64, value: i64, annotation: Span,
                                       fallback: i64 = -1, iterable: i64 = -1, pattern: i64 = -1,
-                                      element_type: u8 = TYPE_UNKNOWN, exact: bool = false) {
+                                      element_type: u8 = TYPE_UNKNOWN, exact: bool = false,
+                                      rest_element: u8 = TYPE_UNKNOWN) {
     let target .= expressions[assignment_operand(expressions, destination)];
     if assignment_default(source, target) {
         check_expression(checker, source, path, declarations, expressions, owner, target.right, true);
@@ -37163,8 +37164,16 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                 } else { projected };
                 let rest = spells(source, member.token, "...");
                 let before = checker.diagnostics.text.len;
+                var array_element = TYPE_UNKNOWN;
+                if rest && target.kind == ExpressionKind.Array && target.left == next && member.right < 0 &&
+                   initializer >= 0 && expressions[member.left].kind == ExpressionKind.Object {
+                    let array = primitive_array_input(checker, source, owner, initializer);
+                    if array.array { array_element = array.types; }
+                }
+                let numeric = rest_element != TYPE_UNKNOWN && numeric_index_property(source, binding_key_token(expressions, member));
                 check_assignment_pattern(checker, source, path, declarations, expressions, owner, member.left, item, context,
-                                         -1, iterable, pattern, if rest { TYPE_UNKNOWN } else { element_type }, frozen);
+                                         -1, iterable, pattern, if rest { TYPE_UNKNOWN } else if numeric { rest_element } else { element_type },
+                                         frozen, array_element);
                 // Check the projected instance only after validating the write (e.g. const).
                 if element_instance >= 0 && (!rest || member.right < 0) && checker.diagnostics.text.len == before {
                     check_iterator_instance_target(checker, source, path, owner, assignment_operand(expressions, member.left),
