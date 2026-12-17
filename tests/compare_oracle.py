@@ -849,6 +849,20 @@ CASES = {
         "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
         "class BadLocal extends Local {}\n"
     ),
+    "inherited_accessor_method": (
+        'class Base { get value() { return 1; } set value(v: number) {} }\n'
+        'class Derived extends Base { value() { return 1; } }\n'
+    ),
+    "inherited_accessor_callable": (
+        'class Base { get fn() { return () => 1; } static get other() { return 1; } }\n'
+        'class Mid extends Base {}\n'
+        'class Child extends Mid { override fn() { return 1; } other() { return 1; } }\n'
+    ),
+    "inherited_accessor_computed": (
+        'const key = "read";\n'
+        'class Base { get [key]() { return () => 1; } }\n'
+        'class Child extends Base { ["read"]() { return 1; } }\n'
+    ),
     "inherited_member_form": (
         'export {};\n'
         'class Base { m() { return 1; } p!: () => number; static s() { return 1; } }\n'

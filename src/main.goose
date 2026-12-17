@@ -61578,18 +61578,21 @@ fn check_inherited_member_form(checker: Checker&, source: const u8[:], path: con
     let member .= checker.declarations[current];
     let child .= checker.declarations[owner];
     if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len ||
-       child.anonymous || member.static_member || !member.function_declaration || member.computed_key >= 0 {
+       child.anonymous || member.static_member || !member.function_declaration {
         return;
     }
-    let name = object_member_name(source, member.name);
-    if name.len == 0 || name[0] == '#' || name == "constructor" { return; }
+    var digits: u8[>..] = [];
+    let name, symbol = override_key(checker, source, member.name, current, member.computed_key, digits);
+    if symbol == SymbolSource.Widened || name.len == 0 || name[0] == '#' || name == "constructor" { return; }
     let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
     if visibility == 1 { return; }
     // A get/set pair and an overload set each represent a single member.
     for index in owner + 1..current {
         let earlier .= checker.declarations[index];
-        if !earlier.static_member && !earlier.static_block && earlier.computed_key < 0 &&
-           object_member_name(source, earlier.name) == name { return; }
+        if earlier.static_member || earlier.static_block { continue; }
+        var previous: u8[>..] = [];
+        let key, kind = override_key(checker, source, earlier.name, index, earlier.computed_key, previous);
+        if kind == symbol && key == name { return; }
     }
     let parent = checker.declarations[base - checker.declaration_base];
     if parent.anonymous { return; }
@@ -61600,10 +61603,13 @@ fn check_inherited_member_form(checker: Checker&, source: const u8[:], path: con
         let declaration .= checker.declarations[ancestor - checker.declaration_base];
         for index in ancestor - checker.declaration_base + 1..ancestor - checker.declaration_base + 1 + declaration.class_member_count {
             let inherited .= checker.declarations[index];
-            if inherited.static_member || inherited.static_block || inherited.computed_key >= 0 { continue; }
-            let key = object_member_name(source, inherited.name);
+            if inherited.static_member || inherited.static_block { continue; }
+            var inherited_digits: u8[>..] = [];
+            let key, kind = override_key(checker, source, inherited.name, index, inherited.computed_key, inherited_digits);
+            if kind != symbol { continue; }
             var code = 0;
-            if inherited.function_declaration && key == "constructor" {
+            let constructor = is_constructor(source, inherited);
+            if constructor {
                 if member.accessor != 0 { continue; }
                 for &parameter in checker.parameters[inherited.parameter_start..inherited.parameter_end] {
                     if parameter.property && spells(source, parameter.name, name) {
@@ -61620,11 +61626,15 @@ fn check_inherited_member_form(checker: Checker&, source: const u8[:], path: con
                 if access == 1 { return; }
                 if member.accessor != 0 && inherited.accessor == 0 && inherited.function_declaration { code = 2423; }
                 if member.accessor == 0 && inherited.accessor == 0 && !inherited.function_declaration { code = 2425; }
+                if member.accessor == 0 && inherited.accessor != 0 { code = 2426; }
                 if code == 0 { return; }
             }
+            // Diagnostics show the inherited declaration's spelling, even
+            // when the derived declaration used a different computed key.
+            let display = if constructor { name } else { source[inherited.name.start..inherited.name.end] };
             seek_diagnostic(checker, source, member.name.start);
             report_inherited_member_form(checker.diagnostics, path, checker.position, code,
-                source[parent.name.start..parent.name.end], source[child.name.start..child.name.end], name);
+                source[parent.name.start..parent.name.end], source[child.name.start..child.name.end], display);
             checker.failed = true;
             return;
         }
