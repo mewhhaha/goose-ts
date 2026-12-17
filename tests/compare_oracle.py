@@ -5586,6 +5586,36 @@ class Scope {
                 'try {} catch ([value]: unknown) { value; }\n',
         },
     ),
+    "computed_class_writes": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+const key = Symbol();
+const fixed = Symbol();
+class Slots {
+    get [Symbol.hasInstance]() { return ""; }
+    set [Symbol.hasInstance](value) {}
+    get [key]() { return ""; }
+    set [key](value: number) {}
+    readonly [fixed] = 1;
+    static set ["size"](value: number) {}
+    get ["count"]() { return 1; }
+    update() { this[key] = ""; }
+}
+(new Slots)[Symbol.hasInstance] = 0;
+(new Slots)[Symbol.hasInstance] = "";
+const slots = new Slots();
+slots[key] = "";
+slots[key] = 0;
+slots[fixed] = 1;
+slots.count = 2;
+Slots.size = "";
+Slots["size"] = 0;
+""",
+        },
+    ),
     "computed_class_indexes": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

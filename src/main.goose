@@ -24373,6 +24373,11 @@ fn class_accessor_type(checker: Checker&, view: DeclaredType, member: ClassPrope
         if part.accessor == 'g' { getter = other.declaration; }
         if part.accessor == 's' { setter = other.declaration; }
     }
+    return accessor_pair_type(checker, view, getter, setter, readonly, writing, accessor);
+}
+
+fn accessor_pair_type(checker: Checker&, view: DeclaredType, getter: i64, setter: i64,
+                      readonly: bool&, writing: bool, accessor: bool&) -> u8 {
     if !writing { accessor = getter >= 0; }
     if writing && setter < 0 { readonly = true; return TYPE_UNKNOWN; }
     if setter >= 0 && (writing || getter < 0) {
@@ -24393,6 +24398,23 @@ fn class_accessor_type(checker: Checker&, view: DeclaredType, member: ClassPrope
     return class_annotation_primitive(checker, declared_type_slice(view, output.type_start, output.type_end));
 }
 
+fn class_property_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                           owner: i64, root: i64) -> IteratorClass {
+    let token = expressions[root].token;
+    if expressions[root].kind != ExpressionKind.Leaf || (!spells(source, token, "this") && !spells(source, token, "super")) {
+        return class_receiver_shape(checker, source, expressions, owner, root, true);
+    }
+    let parent = class_this_owner(checker, source, expressions, owner);
+    if parent < 0 { return IteratorClass {}; }
+    var origin = checker.declaration_base + parent;
+    if spells(source, token, "super") {
+        let heritage = get(checker.class_heritage, origin);
+        if heritage == null { return IteratorClass {}; }
+        origin = heritage.base;
+    }
+    return IteratorClass { origin: origin, static: checker.declarations[owner].static_member };
+}
+
 fn class_member_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                      owner: i64, receiver: i64, key: u8, name: const u8[:], readonly: bool&, writing: bool, accessor: bool&) -> u8 {
     if name.len > 0 && (checker.class_interface_name_mask & class_property_name_bit(name)) != 0 {
@@ -24402,25 +24424,10 @@ fn class_member_type(checker: Checker&, source: const u8[:], expressions: const 
     if key != TYPE_STRING && key != TYPE_NUMBER { return TYPE_UNKNOWN; }
     let root = ungroup(expressions, receiver);
     let token = expressions[root].token;
-    var origin = -1;
-    var static = false;
-    var arguments = Span { start: 0, end: 0 };
-    if expressions[root].kind == ExpressionKind.Leaf && (spells(source, token, "this") || spells(source, token, "super")) {
-        let parent = class_this_owner(checker, source, expressions, owner);
-        if parent < 0 { return TYPE_UNKNOWN; }
-        origin = checker.declaration_base + parent;
-        static = checker.declarations[owner].static_member;
-        if spells(source, token, "super") {
-            let heritage = get(checker.class_heritage, origin);
-            if heritage == null { return TYPE_UNKNOWN; }
-            origin = heritage.base;
-        }
-    } else {
-        let shape = class_receiver_shape(checker, source, expressions, owner, root, true);
-        origin = shape.origin;
-        static = shape.static;
-        arguments = shape.arguments;
-    }
+    let shape = class_property_receiver(checker, source, expressions, owner, root);
+    let origin = shape.origin;
+    let static = shape.static;
+    let arguments = shape.arguments;
     if origin < 0 { return TYPE_UNKNOWN; }
     if name.len > 0 {
         if object_prototype_property(name) { return TYPE_UNKNOWN; }
@@ -34213,11 +34220,88 @@ recursive fn const_object_receiver(checker: Checker&, source: const u8[:], expre
     return -1;
 }
 
+fn same_class_key(left: const u8[:], number: EnumConstant, right: const u8[:], other: EnumConstant) -> bool {
+    if number.known && other.known { return number.number == other.number; }
+    if !number.known && !other.known { return left == right; }
+    var digits: u8[>..] = [];
+    emit_enum_number(if number.known { number.number } else { other.number }, digits);
+    return digits[..] == (if number.known { right } else { left });
+}
+
+// The ordinary class member table excludes computed names. Resolve the key
+// on each side before pairing accessors, keeping the static side separate.
+fn computed_class_write(checker: Checker&, source: const u8[:], owner: i64, target: const Expression&,
+                        accessor: bool&, exact_optional: bool&, readonly_name: Span&) -> u8, bool {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, target.left);
+    let shape = class_property_receiver(checker, source, expressions, owner, root);
+    if shape.origin < checker.declaration_base || shape.origin >= checker.declaration_base + checker.declarations.len {
+        return TYPE_UNKNOWN, false;
+    }
+    collect_class_members(checker, shape.origin);
+    if checker.class_members_complete { return TYPE_UNKNOWN, false; }
+    let input = if target.kind == ExpressionKind.Element { target.right } else { -1 };
+    var number = EnumConstant {};
+    let name, symbol = class_expression_key(checker, source, target.token, owner, input, number);
+    if symbol == SymbolSource.Widened { return TYPE_UNKNOWN, false; }
+    var current = shape.origin;
+    var remaining = checker.declarations.len;
+    while current >= checker.declaration_base && current < checker.declaration_base + checker.declarations.len && remaining > 0 {
+        let parent = current - checker.declaration_base;
+        var getter = -1;
+        var setter = -1;
+        var computed = false;
+        for i in parent + 1..parent + 1 + checker.declarations[parent].class_member_count {
+            let member .= checker.declarations[i];
+            if member.static_block || member.static_member != shape.static { continue; }
+            var other = EnumConstant {};
+            let key, kind = class_expression_key(checker, source, member.name, i, member.computed_key, other);
+            if kind != symbol || !same_class_key(name, number, key, other) { continue; }
+            computed = computed || member.computed_key >= 0;
+            if member.accessor == 'g' { getter = checker.declaration_base + i; continue; }
+            if member.accessor == 's' { setter = checker.declaration_base + i; continue; }
+            if !computed || member.function_declaration { return TYPE_UNKNOWN, false; }
+            let _, readonly = member_modifiers(source, member.statement_start, member.name.start);
+            if readonly && (shape.static || current != shape.origin || !spells(source, expressions[root].token, "this") ||
+               !is_constructor(source, checker.declarations[owner]) || checker.arrow_scopes.len > 0) {
+                readonly_name = Span { start: member.name.start, end: member.name.end };
+            }
+            var types = class_field_primitive(checker, source, checker.declaration_base + i);
+            if types != TYPE_UNKNOWN && checker.strict_null_checks && scan_spells(source, member.name.end, "?") {
+                if checker.exact_optional_property_types { exact_optional = (types & TYPE_UNDEFINED) == 0; }
+                else { types |= TYPE_UNDEFINED; }
+            }
+            return types, true;
+        }
+        if getter >= 0 || setter >= 0 {
+            if !computed { return TYPE_UNKNOWN, false; }
+            accessor = true;
+            var readonly = false;
+            let view = DeclaredType { file: checker.file_id, owner: current };
+            let types = accessor_pair_type(checker, view, getter, setter, readonly, true, accessor);
+            if readonly {
+                let token = checker.all_declarations[getter].name;
+                readonly_name = Span { start: token.start, end: token.end };
+            }
+            return types, true;
+        }
+        let heritage = get(checker.class_heritage, current);
+        if heritage == null || heritage.ends_chain { break; }
+        current = heritage.base;
+        remaining -= 1;
+    }
+    return TYPE_UNKNOWN, false;
+}
+
 fn assignment_target(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                      expressions: const Expression[:], owner: i64, target: i64,
-                     accessor_target: bool&, exact_optional: bool&) -> u8, i64 {
+                     accessor_target: bool&, exact_optional: bool&, readonly_name: Span&) -> u8, i64 {
     let expression = expressions[target];
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
+        if checker.has_class_binding {
+            let types, known = computed_class_write(checker, source, owner, expression, accessor_target, exact_optional, readonly_name);
+            if known { return types, if readonly_name.start < readonly_name.end { 2540 } else { 0 }; }
+        }
         let key = if expression.kind == ExpressionKind.Property { expression.token }
                   else { expressions[ungroup(expressions, expression.right)].token };
         let literal = expression.kind == ExpressionKind.Property ||
@@ -35430,6 +35514,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     var code = 0;
     var accessor_target = false;
     var exact_optional = false;
+    var readonly_name = Span { start: 0, end: 0 };
     let collection = if report && index_signature < 0 && target_expression.kind == ExpressionKind.Element {
         collection_assignment(checker, source, declarations, expressions, owner, statement.child)
     } else { CollectionAssignment {} };
@@ -35444,7 +35529,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         expected = resolve_annotation(checker, source, declarations, checker.type_members, signature.base_end, signature.end);
         if signature.readonly_property { code = 2542; }
     } else if check_target {
-        expected, code = assignment_target(checker, source, declarations, expressions, owner, target_index, accessor_target, exact_optional);
+        expected, code = assignment_target(checker, source, declarations, expressions, owner, target_index,
+                                           accessor_target, exact_optional, readonly_name);
     }
     let reads_target = operator != '=' && code != 2630;
     if report && target_index == statement.child && target_expression.kind == ExpressionKind.Leaf &&
@@ -35670,7 +35756,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let property_key = if code == 2540 && target_expression.kind == ExpressionKind.Element {
             expressions[ungroup(expressions, target_expression.right)].token
         } else { token };
-        let offset = if code == 2542 { expression_start(expressions, statement.child) } else { property_key.start };
+        let offset = if code == 2542 { expression_start(expressions, statement.child) }
+                     else if readonly_name.start < readonly_name.end && target_expression.kind == ExpressionKind.Element {
+                         expression_start(expressions, target_expression.right)
+                     } else { property_key.start };
         seek_diagnostic(checker, source, offset);
         if code == 2542 && index_signature >= 0 {
             let shape = checker.type_members[index_shape];
@@ -35689,8 +35778,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             if definition != null { append_enum_display(checker, definition, true, display, member.origin); }
             report_readonly_index_signature(checker.diagnostics, path, checker.position, display, "", TYPE_NUMBER, TYPE_STRING);
         } else if code == 2540 || code == 2542 {
-            report_readonly_property(checker.diagnostics, path, checker.position, code == 2542,
-                                     object_member_name(source, property_key));
+            let name = if readonly_name.start < readonly_name.end && target_expression.kind == ExpressionKind.Element {
+                source[readonly_name.start..readonly_name.end]
+            } else { object_member_name(source, property_key) };
+            report_readonly_property(checker.diagnostics, path, checker.position, code == 2542, name);
         } else if code == 2708 {
             report_namespace_as_value(checker.diagnostics, path, checker.position, source[token.start..token.end]);
         } else if code == 2304 {
@@ -61016,8 +61107,9 @@ enum InheritedMember { Unknown, Absent, Present, Abstract }
 
 // Compare the property identified by the key, independently of how the
 // declaration spells it. Keep symbol identity separate from string names.
-fn class_expression_key(checker: Checker&, source: const u8[:], owner: i64, input: i64,
-                        digits: u8[>..]&) -> const u8[:], SymbolSource {
+fn class_expression_key(checker: Checker&, source: const u8[:], token: Token, owner: i64, input: i64,
+                        number: EnumConstant&) -> const u8[:], SymbolSource {
+    if input < 0 { return object_member_name(source, token), SymbolSource.None; }
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
     let expression .= expressions[index];
@@ -61031,8 +61123,8 @@ fn class_expression_key(checker: Checker&, source: const u8[:], owner: i64, inpu
             if item.value.types == TYPE_STRING {
                 return checker.enum_text[item.value.text.start..item.value.text.end], SymbolSource.None;
             }
-            emit_enum_number(item.value.number, digits);
-            return digits[..], SymbolSource.None;
+            number = item.value;
+            return "", SymbolSource.None;
         }
         let literal = computed_context_name(checker, source, expressions, owner, index);
         if literal.len > 0 { return literal, SymbolSource.None; }
@@ -61058,7 +61150,13 @@ fn class_expression_key(checker: Checker&, source: const u8[:], owner: i64, inpu
 fn override_key(checker: Checker&, source: const u8[:], name: Token, owner: i64, expression: i64,
                 digits: u8[>..]&) -> const u8[:], SymbolSource {
     if expression < 0 { return object_member_name(source, name), SymbolSource.None; }
-    if owner >= 0 { return class_expression_key(checker, source, owner, expression, digits); }
+    if owner >= 0 {
+        var number = EnumConstant {};
+        let key, kind = class_expression_key(checker, source, name, owner, expression, number);
+        if !number.known { return key, kind; }
+        emit_enum_number(number.number, digits);
+        return digits[..], kind;
+    }
     // Only literal keys and well-known symbols are self-contained across files.
     if property_name_token(source, name.start).end != name.end { return "", SymbolSource.Widened; }
     let text, well_known = property_binding_key(source, name);
