@@ -35770,6 +35770,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     var record_types = TYPE_UNKNOWN;
     var record_target = false;
+    var write_receiver = Span { start: 0, end: 0 };
     if report && property && index_signature < 0 {
         let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner,
                                                         target_expression.left);
@@ -35781,6 +35782,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let literal = dot || (access.kind == ExpressionKind.Leaf &&
                               (access.token.kind == TokenKind.Number || access.token.kind == TokenKind.String));
         let name = if literal { object_member_name(source, access.token) } else { "" };
+        if literal && operator == '=' && !projected && !for_in && statement.expression >= 0 {
+            write_receiver = contextual_type_span(checker, source, start, end);
+        }
         if !dot || !object_prototype_property(name) {
             let types, found, indexed = record_property(checker, source, declarations, start, end, key, literal, name);
             record_types = types;
@@ -35848,6 +35852,14 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     reads_target && !logical && code == 0 && left != TYPE_UNKNOWN { left } else { expected };
     let assigned = if logical { right } else { actual };
     var annotation_error = false;
+    if write_receiver.start < write_receiver.end && code == 0 && !record_target &&
+       checker.type_members[write_receiver.start].end < write_receiver.end {
+        let token = if target_expression.kind == ExpressionKind.Property { target_expression.token }
+                    else { expressions[ungroup(expressions, target_expression.right)].token };
+        annotation_error = check_intersection_write(checker, source, path, write_receiver, object_member_name(source, token),
+                                                    expressions[ungroup(expressions, statement.expression)], assigned,
+                                                    expression_start(expressions, statement.child));
+    }
     if iteration_input >= 0 && assigned == TYPE_UNKNOWN && target != TYPE_UNKNOWN && code == 0 {
         annotation_error = check_entry_write(checker, source, path, owner, iteration_input, target,
                                              expression_start(expressions, statement.child));

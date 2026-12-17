@@ -5892,6 +5892,120 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
     return check_parameter_assignment(checker, source, path, owner, first, last, value, actual, offset);
 }
 
+// A getter describes reads. For writes through an intersection collect the
+// setter parameter or writable field from each constituent independently.
+fn constituent_write_annotation(checker: Checker&, source: const u8[:], receiver: Span, key: const u8[:]) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let first, last = object_member_span(checker, source, checker.declarations, receiver.start, receiver.end);
+    if first < last {
+        let start, end = own_property_annotation(checker, source, key, first, last);
+        if start >= end { return empty; }
+        let field .= checker.type_members[start - 1];
+        if field.optional || field.readonly_property { return empty; }
+        if field.object_accessor == 'g' {
+            let setter = field.argument_end;
+            if setter <= 0 { return empty; }
+            return Span { start: setter, end: checker.type_members[setter - 1].end };
+        }
+        return Span { start: start, end: end };
+    }
+    let origin, array, _ = assignment_class(checker, source, receiver);
+    if origin < 0 || array { return empty; }
+    let parent = origin - checker.declaration_base;
+    for i in parent + 1..parent + 1 + checker.declarations[parent].class_member_count {
+        let field .= checker.declarations[i];
+        if field.static_member || field.static_block || field.computed_key >= 0 || field.accessor == 'g' ||
+           object_member_name(source, field.name) != key { continue; }
+        let visibility, readonly = member_modifiers(source, field.statement_start, field.name.start);
+        if visibility != 0 || readonly || scan_spells(source, field.name.end, "?") { return empty; }
+        if field.accessor == 's' {
+            let slot = setter_parameter(source, checker.parameters, field);
+            if slot >= field.parameter_end { return empty; }
+            let parameter .= checker.parameters[slot];
+            return Span { start: parameter.type_start, end: parameter.type_end };
+        }
+        if field.function_declaration { return empty; }
+        return Span { start: field.type_start, end: field.type_end };
+    }
+    return empty;
+}
+
+fn check_intersection_write(checker: Checker&, source: const u8[:], path: const u8[:], receiver: Span,
+                            key: const u8[:], input: const Expression&, actual: u8, offset: i64) -> bool {
+    if input.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, input.token) ||
+       actual != literal_type(source, input.token) || actual == TYPE_NULL { return false; }
+    let nodes = checker.type_members;
+    let second = nodes[receiver.start].end;
+    if second <= receiver.start || second >= receiver.end || !nodes[second].intersection { return false; }
+    var broad = TYPE_NUMBER | TYPE_STRING | TYPE_BOOLEAN;
+    var literals: Token[>..<] = [];
+    var parts: Span[>..<] = [];
+    var at = receiver.start;
+    while at < receiver.end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > receiver.end || (at != receiver.start && !part.intersection) { return false; }
+        let span = constituent_write_annotation(checker, source, Span { start: at, end: part.end }, key);
+        if span.start >= span.end { return false; }
+        var types = TYPE_UNKNOWN;
+        var yes = false;
+        var no = false;
+        for i in span.start..span.end {
+            let item .= nodes[i];
+            if item.kind != TypeSyntaxKind.Name || item.end != i + 1 || item.base_end != item.end ||
+               item.keyof || item.intersection { return false; }
+            let primitive = primitive_type(source, item.token);
+            if primitive == TYPE_NUMBER || primitive == TYPE_STRING || primitive == TYPE_BOOLEAN {
+                types |= primitive;
+            } else if primitive == TYPE_UNKNOWN && plain_discriminant_literal(source, item.token) {
+                yes = yes || spells(source, item.token, "true");
+                no = no || spells(source, item.token, "false");
+                literals.push(item.token);
+            } else { return false; }
+        }
+        if yes && no { types |= TYPE_BOOLEAN; }
+        broad &= types;
+        parts.push(span);
+        at = part.end;
+    }
+    if (broad & actual) != 0 { return false; }
+    // Keep a literal when every other annotation includes it explicitly or
+    // contains the corresponding primitive, regardless of constituent order.
+    var target = Diagnostics {};
+    if broad != TYPE_UNKNOWN { append_type(target, broad); }
+    let primitive_length = target.text.len;
+    sort(literals) { a, b => earlier_array_literal(source, a, b) }
+    for i in literals.len {
+        let literal = literals[i];
+        let kind = literal_type(source, literal);
+        if (broad & kind) != 0 || (i > 0 && discriminant_literal_equal(source, literal, literals[i - 1])) { continue; }
+        var accepted = true;
+        for part in parts {
+            var found = false;
+            for index in part.start..part.end {
+                let token = nodes[index].token;
+                if primitive_type(source, token) == kind || discriminant_literal_equal(source, token, literal) {
+                    found = true;
+                    break;
+                }
+            }
+            if !found { accepted = false; break; }
+        }
+        if !accepted { continue; }
+        if discriminant_literal_equal(source, literal, input.token) { return false; }
+        if target.text.len > 0 { target.text.append(" | "); }
+        if !append_assignment_literal(source, literal, target) { return false; }
+    }
+    // A conflicting discriminant can reduce the entire receiver to never.
+    if target.text.len == 0 { return false; }
+    var from = Diagnostics {};
+    if target.text.len == primitive_length { append_type(from, actual); }
+    else if !append_assignment_literal(source, input.token, from) { return false; }
+    seek_diagnostic(checker, source, offset);
+    report_named_type_mismatch(checker.diagnostics, path, checker.position, from.text, target.text);
+    checker.failed = true;
+    return true;
+}
+
 // Compare the nullish constituents separately when the same structural type
 // occurs on both sides. Optional bindings and properties can contribute an
 // implicit undefined even when their annotation has no union syntax.

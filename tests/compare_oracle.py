@@ -1461,6 +1461,22 @@ CASES = {
         'declare const sensor: Sensor;\n'
         'const wrong: string = sensor.value;\n'
         'const call: number = sensor.get();\n',
+    "intersection_write_field_setter":
+        'declare class Field { value: number; }\n'
+        'declare class Box { get value(): string; set value(v: string | 42); }\n'
+        'declare const item: Field & Box;\n'
+        'item.value = 42; item.value = 5; item["value"] = "str";\n',
+    "intersection_write_three_setters":
+        'declare class A { get value(): string; set value(v: string | number); }\n'
+        'declare class B { get value(): "yes"; set value(v: "yes" | number); }\n'
+        'declare class C { get value(): "yes"; set value(v: boolean | "yes"); }\n'
+        'declare const pair: A & B; declare const triple: A & B & C;\n'
+        'pair.value = 1; pair.value = "no"; triple.value = 1; triple["value"] = "yes";\n',
+    "intersection_write_signatures":
+        'interface A { get value(): string; set value(x: string | number); }\n'
+        'interface B { get value(): string; set value(x: string | boolean); }\n'
+        'declare const obj: A & B;\n'
+        'obj.value = "ok"; obj.value = 42; obj["value"] = true;\n',
     "interface_setters":
         'interface Sensor {\n'
         '    set value(input: number);\n'
