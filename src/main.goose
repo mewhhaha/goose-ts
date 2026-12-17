@@ -1929,6 +1929,7 @@ root struct Checker {
     all_parameters: const Parameter[:],
     all_specifiers: const ExportSpecifier[:],
     declared_types: DeclaredType[>..] = [],
+    union_callback_targets: DeclaredType[>..] = [],
     declared_type_bindings: DeclaredTypeBinding[>..] = [],
     declared_callback_parameters: HashTable<i64, i32>&,
     declared_context_scopes: i64 = 0,

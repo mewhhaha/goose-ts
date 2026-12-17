@@ -2793,15 +2793,72 @@ fn builtin_callback_parameter(checker: Checker&, part: DeclaredType, text: const
     return TYPE_UNKNOWN, false;
 }
 
+// A named property takes precedence over an index signature in each constituent.
+fn contextual_index_member(checker: Checker&, view: DeclaredType, name: const u8[:]) -> DeclaredType {
+    if view.file < 0 || view.syntax.start >= view.syntax.end { return DeclaredType {}; }
+    let nodes = declared_type_members(checker, view.file);
+    let source = declared_type_source(checker, view.file);
+    var i = view.syntax.start;
+    if view.nominal {
+        if !checker.all_declarations[view.owner].interface_type { return DeclaredType {}; }
+    } else {
+        if nodes[i].kind != TypeSyntaxKind.Object || nodes[i].base_end != view.syntax.end { return DeclaredType {}; }
+        i += 1;
+    }
+    var fallback = DeclaredType {};
+    while i < view.syntax.end {
+        let field .= nodes[i];
+        if field.kind == TypeSyntaxKind.IndexSignature && field.arguments == 1 {
+            let keys = broad_index_keys(source, nodes, i + 1, field.base_end);
+            let value = declared_type_slice(view, field.base_end, field.end);
+            if keys & TYPE_NUMBER != 0 && decimal_index_name(name) { return value; }
+            if keys & TYPE_STRING != 0 { fallback = value; }
+        }
+        i = field.end;
+    }
+    return fallback;
+}
+
+fn contextual_parameter_primitive(checker: Checker&, input: DeclaredType) -> u8 {
+    let view = resolve_declared_type(checker, input);
+    if view.file < 0 || view.nominal || view.array || view.syntax.start + 1 != view.syntax.end { return TYPE_UNKNOWN; }
+    let node .= declared_type_members(checker, view.file)[view.syntax.start];
+    if node.kind != TypeSyntaxKind.Name || node.keyof { return TYPE_UNKNOWN; }
+    return primitive_type(declared_type_source(checker, view.file), node.token);
+}
+
+// Compare after binding interface type arguments. Return types need not agree.
+fn matching_declared_callbacks(checker: Checker&, left: DeclaredType, right: DeclaredType) -> bool {
+    let a, x = declared_callable_type(checker, contextual_callback_member(checker, left));
+    let b, y = declared_callable_type(checker, contextual_callback_member(checker, right));
+    if a.file < 0 || b.file < 0 || x.generic_count != 0 || y.generic_count != 0 { return false; }
+    var i = x.parameters.start;
+    var j = y.parameters.start;
+    while i < x.parameters.end && j < y.parameters.end {
+        let l = declared_type_members(checker, a.file)[i];
+        let r = declared_type_members(checker, b.file)[j];
+        if l.rest || r.rest || l.optional != r.optional ||
+           spells(declared_type_source(checker, a.file), l.token, "this") ||
+           spells(declared_type_source(checker, b.file), r.token, "this") { return false; }
+        let t = contextual_parameter_primitive(checker, declared_type_slice(a, i + 1, l.end));
+        if t == TYPE_UNKNOWN || t != contextual_parameter_primitive(checker, declared_type_slice(b, j + 1, r.end)) {
+            return false;
+        }
+        i = l.end;
+        j = r.end;
+    }
+    return i == x.parameters.end && j == y.parameters.end;
+}
+
 recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, name: const u8[:],
-                                       remaining: i64 = 12) -> DeclaredType {
+                                       callback: bool, indexed: bool&, remaining: i64 = 12) -> DeclaredType {
     if remaining <= 0 { return DeclaredType {}; }
     let view = resolve_declared_type(checker, input);
     if view.file < 0 || view.syntax.start >= view.syntax.end { return DeclaredType {}; }
     if !view.nominal {
         let partial = declared_wrapper_argument(checker, view, "Partial");
         if partial.file >= 0 && standard_type(checker.libraries, "Partial") {
-            return contextual_declared_member(checker, partial, name, remaining - 1);
+            return contextual_declared_member(checker, partial, name, callback, indexed, remaining - 1);
         }
         let nodes = declared_type_members(checker, view.file);
         if nodes[view.syntax.start].end < view.syntax.end {
@@ -2826,9 +2883,29 @@ recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, 
                         }
                     }
                 }
-                let child = contextual_declared_member(checker, part, name, remaining - 1);
+                let before = checker.union_callback_targets.len;
+                var child = contextual_declared_member(checker, part, name, callback, indexed, remaining - 1);
+                if union && callback {
+                    if child.file < 0 {
+                        if checker.union_callback_targets.len != before { return DeclaredType {}; }
+                        // An ambiguous member (such as an overload set) isn't absent.
+                        if declared_member(checker, part, name, -1, remaining - 1).present { return DeclaredType {}; }
+                        child = contextual_index_member(checker, part, name);
+                        if child.file >= 0 { indexed = true; }
+                    }
+                    if child.file >= 0 && contextual_parameter_primitive(checker, child) != TYPE_UNKNOWN {
+                        index = node.end;
+                        continue;
+                    }
+                }
                 if child.file >= 0 {
-                    if found.file >= 0 { return DeclaredType {}; }
+                    if found.file >= 0 && (!union || !callback || !matching_declared_callbacks(checker, found, child)) {
+                        return DeclaredType {};
+                    }
+                    // Multiple signatures can agree on inputs but disagree on the result.
+                    if union && callback && checker.union_callback_targets.len == before {
+                        checker.union_callback_targets.push(child);
+                    }
                     found = child;
                 }
                 index = node.end;
@@ -3635,7 +3712,10 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                     return actual;
                 }
             }
-            let property = contextual_declared_member(checker, view, name);
+            var indexed = false;
+            let start = checker.union_callback_targets.len;
+            let property = contextual_declared_member(checker, view, name, kind == ExpressionKind.Arrow, indexed);
+            let targets = checker.union_callback_targets[start..];
             if kind == ExpressionKind.Arrow {
                 let callable, signature = declared_callable_type(checker, contextual_callback_member(checker, property));
                 let index = ungroup(checker.expressions, child);
@@ -3655,6 +3735,18 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                 }
                 parameters = contextual_declared_signature_callback(checker, callable, signature);
                 types.declared_callback = parameters.start >= 0;
+                if (indexed || targets.len > 1) && types.declared_callback && property.file == checker.file_id &&
+                   (object.start < checker.asserted_context.start || object.start >= checker.asserted_context.end) {
+                    let actual = check_expression(checker, source, path, checker.declarations, checker.expressions, owner,
+                                                  child, report, context, array, parameters, imported_object, types, true, nested_array);
+                    if targets.len > 1 {
+                        check_union_callback_result(checker, source, path, index, offset, parameters, targets);
+                    } else {
+                        check_assigned_member_result(checker, source, path, index, offset,
+                                                     CallbackArityError { callable: property }, parameters, true);
+                    }
+                    return actual;
+                }
             } else if kind == ExpressionKind.Object { types.declared_object = remember_declared_type(checker, property); }
         }
     }

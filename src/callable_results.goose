@@ -736,8 +736,73 @@ fn assigned_parameter_conflict(checker: Checker&, source: const u8[:], arrow: co
     return false;
 }
 
+// A callback must fit one complete signature. A union of its possible results
+// can fit the combined return type without fitting any individual branch.
+fn check_union_callback_result(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
+                               context: Span, targets: const DeclaredType[:]) {
+    let arrow .= checker.expressions[index];
+    let actual = checker.arrow_return_types[index].types;
+    if arrow.generator || arrow.async_function || arrow.generic_start < arrow.generic_end ||
+       actual == TYPE_UNKNOWN || actual == TYPE_NEVER { return; }
+    var expected = TYPE_NEVER;
+    for target in targets {
+        if target.file != checker.file_id { return; }
+        let view, signature = declared_callable_type(checker, contextual_callback_member(checker, target));
+        if view.file != checker.file_id || signature.generic_count > 0 { return; }
+        let result = declared_primitive_type(checker, declared_type_slice(view, signature.returns.start, signature.returns.end));
+        if result == TYPE_UNKNOWN || result == TYPE_VOID || assignable(actual, result, checker.strict_null_checks) { return; }
+        expected = union_types(expected, result);
+    }
+    if arrow.body < 0 && arrow.type_start == arrow.type_end && !assignable(actual, expected, checker.strict_null_checks) {
+        seek_diagnostic(checker, source, expression_start(checker.expressions, arrow.left));
+        report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+        checker.failed = true;
+        return;
+    }
+    // Show local signatures in declaration order, including for a reversed union.
+    var ordered: DeclaredType[>..<] = [];
+    ordered.append(targets);
+    sort(ordered) { a, b => a.syntax.start < b.syntax.start }
+    var wanted = Diagnostics {};
+    var first = TYPE_UNKNOWN;
+    var label = Span { start: 0, end: 0 };
+    for target in ordered {
+        let view, signature = declared_callable_type(checker, contextual_callback_member(checker, target));
+        if wanted.text.len > 0 { wanted.text.append(" | "); }
+        let node .= checker.type_members[target.syntax.start];
+        let named = node.kind == TypeSyntaxKind.Name && target.syntax.start + 1 == target.syntax.end;
+        if !named { wanted.text.push('('); }
+        let start = wanted.text.len;
+        if named { append_token(source, node.token, wanted.text); }
+        else {
+            let _, count = append_simple_signature(checker, source, signature, wanted);
+            if count < 0 { return; }
+        }
+        if first == TYPE_UNKNOWN {
+            first = declared_primitive_type(checker, declared_type_slice(view, signature.returns.start, signature.returns.end));
+            label = Span { start: start, end: wanted.text.len };
+        }
+        if !named { wanted.text.push(')'); }
+    }
+    var supplied = Diagnostics {};
+    let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: actual };
+    if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, attribute, supplied, context) { return; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    let message = checker.diagnostics;
+    message.text.append("  Type '");
+    message.text.append(supplied.text);
+    message.text.append("' is not assignable to type '");
+    message.text.append(wanted.text[label.start..label.end]);
+    message.text.append("'.\n    Type '");
+    append_type(message, actual);
+    message.text.append("' is not assignable to type '");
+    append_type(message, first);
+    message.text.append("'.\n");
+    append_union_mismatch(message, actual, first, false, "", "    ");
+}
+
 fn check_assigned_member_result(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
-                                arity: CallbackArityError, context: Span) {
+                                arity: CallbackArityError, context: Span, indexed: bool = false) {
     let arrow .= checker.expressions[index];
     if arrow.generator || arrow.generic_start < arrow.generic_end { return; }
     let view = arity.callable;
@@ -780,7 +845,10 @@ fn check_assigned_member_result(checker: Checker&, source: const u8[:], path: co
         }
     }
     var wanted = Diagnostics {};
-    if arity.method < 0 {
+    if indexed && view.syntax.start + 1 == view.syntax.end && checker.type_members[view.syntax.start].kind == TypeSyntaxKind.Name {
+        let token = checker.type_members[view.syntax.start].token;
+        wanted.text.append(source[token.start..token.end]);
+    } else if arity.method < 0 {
         let _, count = append_simple_signature(checker, source, signature, wanted);
         if count < 0 { return; }
     } else {

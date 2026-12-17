@@ -13185,6 +13185,60 @@ apply(1, { [Symbol.unscopables]: n => n.toUpperCase() });
         },
     ),
     **{
+        f"union_member_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2015"}}',
+                "main.ts": (
+                    'interface A { (a: number): number }\n'
+                    'interface B { (b: number): string }\n'
+                    'interface M<T> { foo(a: T): T }\n'
+                    'interface N<T> { foo(b: T): string }\n'
+                    'interface ByName { [key: string]: A }\n'
+                    'interface Num { [key: number]: B }\n'
+                    + f'const obj: {target} = {{ {prop}: v => {body} }};\n'
+                ),
+            },
+        )
+        for name, target, prop, body in (
+            ("string", "ByName | { foo: string }", "foo", "v"),
+            ("number", "Num | { 0: string }", "0", "v.toUpperCase()"),
+            ("quoted", "Num | ByName", "'1'", "{ const bad: string = v; return v; }"),
+            ("both", "ByName | { [k: string]: B }", "other", "v.toString()"),
+            ("return", "Num | { [k: string]: B }", "other", "v"),
+            ("block", "Num | { [k: string]: B }", "other", "{ const bad: string = v; return v; }"),
+            ("unrelated", "Num | ByName", "foo", "v.toUpperCase()"),
+            ("conflict", "ByName | N<string>", "foo", "v.toUpperCase()"),
+            ("property", "{ foo: A } | { foo: B }", "foo", "v"),
+            ("generic", "M<number> | N<number>", "foo", "v.toUpperCase()"),
+            ("mixed", "M<number> | N<string>", "foo", "v"),
+            ("overloaded", "M<number> | { foo(x: number): number; foo(x: string): string }", "foo", "v"),
+            ("optional", "M<number> | { foo(x?: number): string }", "foo", "v"),
+        )
+    },
+    **{
+        f"union_member_context_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2015"}}',
+                "main.ts": (
+                    'declare const value: string | number;\n'
+                    'interface Left { fn(a: string, b: number): string }\n'
+                    'interface Right { fn(c: string, d: number): number }\n'
+                    + f'const obj: {target} = {{ fn: (x, y) => {body} }};\n'
+                ),
+            },
+        )
+        for name, target, body in (
+            ("union", "Left | Right", "value"),
+            ("reverse", "Right | Left", "{ return value; }"),
+            ("other", "Left | Right", "true"),
+            ("valid", "Right | Left", "x"),
+        )
+    },
+    **{
         f"union_call_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
