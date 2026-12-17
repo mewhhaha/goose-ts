@@ -4946,6 +4946,60 @@ class BadArity {}
 """,
         },
     ),
+    "legacy_decorator_member_arity": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2022","experimentalDecorators":true,"strict":true},'
+                             '"files":["main.ts"]}',
+            "main.ts": """\
+declare function one(target: any): void;
+declare function two(target: any, key: any): void;
+declare function three(target: any, key: any, desc: any): void;
+declare function four(a: any, b: any, c: any, d: any): void;
+class Model {
+    @three accessor name = "";
+    @three static accessor count = 0;
+    @two accessor wrong = 0;
+    @four accessor extra = false;
+    @two field = 1;
+    @one short = 2;
+    @three long = 3;
+    @two get value() { return this.field; }
+    @two method(@two input: number) { return input; }
+    @one missingKey() {}
+    @three complete() {}
+}
+""",
+        },
+    ),
+    "legacy_decorator_member_receiver": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"es2015","experimentalDecorators":true,"strict":true},'
+                             '"files":["main.ts"]}',
+            "main.ts": """\
+declare function onClass(target: Function, key: string): void;
+declare function withDescriptor(target: Function, key: string, desc: PropertyDescriptor): void;
+class Model {
+    @onClass static method() {}
+    @onClass method() {}
+    @onClass field = 1;
+    @withDescriptor accessor value = 0;
+    @withDescriptor static accessor count = 0;
+}
+class Derived extends Model {
+    name = "";
+    @onClass get text() { return this.name; }
+}
+class Computed {
+    ["call"]() {}
+    @onClass ["read"]() {}
+}
+""",
+        },
+    ),
     "legacy_decorator_project_check": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

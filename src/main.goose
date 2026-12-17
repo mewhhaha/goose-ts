@@ -36944,7 +36944,7 @@ recursive fn check_method_function(checker: Checker&, source: const u8[:], path:
     checker.generator_class = previous_class;
 }
 
-fn decorator_callable_arity(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> CallableArity {
+fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> CallableArity, i64 {
     let index = ungroup(checker.expressions, value);
     let expression .= checker.expressions[index];
     if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier {
@@ -36958,7 +36958,7 @@ fn decorator_callable_arity(checker: Checker&, source: const u8[:], owner: i64, 
                 let declaration .= checker.declarations[bound];
                 if declaration.function_declaration {
                     if declaration.overload_signature || checker.values[bound].first_overload >= 0 {
-                        return CallableArity {};
+                        return CallableArity {}, -1;
                     }
                     let first = declaration.parameter_start;
                     let count = declaration.parameter_end - first;
@@ -36966,12 +36966,65 @@ fn decorator_callable_arity(checker: Checker&, source: const u8[:], owner: i64, 
                     return CallableArity {
                         minimum: max(0, declaration.minimum_arguments - receiver) as i32,
                         maximum: if declaration.rest_parameter { -1 } else { (count - receiver) as i32 },
-                    };
+                    }, if count > receiver && declaration.generic_count == 0 { first + receiver } else { -1 };
                 }
             }
         }
-    } else if expression.kind != ExpressionKind.Arrow { return CallableArity {}; }
-    return inferred_callable_arity(checker, source, owner, index);
+    } else if expression.kind != ExpressionKind.Arrow { return CallableArity {}, -1; }
+    return inferred_callable_arity(checker, source, owner, index), -1;
+}
+
+// Legacy instance decorators receive the prototype, typed as an instance
+// of the enclosing class. Only static members receive the constructor.
+fn check_decorator_receiver(checker: Checker&, source: const u8[:], path: const u8[:],
+                            owner: i64, first: i64, signature: i64, offset: i64) {
+    let parameter .= checker.parameters[first];
+    if parameter.type_end != parameter.type_start + 1 { return; }
+    let target .= checker.type_members[parameter.type_start];
+    if target.kind != TypeSyntaxKind.Name || target.keyof || !spells(source, target.token, "Function") ||
+       !unshadowed_standard_type(checker, source, target.token) { return; }
+    let class .= checker.declarations[owner];
+    if !class.class_declaration || class.anonymous || class.generic_count != 0 { return; }
+    collect_class_members(checker, checker.declaration_base + owner);
+    // The shared member list omits computed keys. In a class without a
+    // base we can include string literal keys from the current file.
+    var computed: Token[>..] = [];
+    if !checker.class_members_complete {
+        if class.initializer >= 0 { return; }
+        for &member in checker.declarations[owner + 1..owner + 1 + class.class_member_count] {
+            if member.static_member || member.computed_key < 0 { continue; }
+            let key .= checker.expressions[ungroup(checker.expressions, member.computed_key)];
+            if key.kind == ExpressionKind.Leaf && plain_projection_literal(source, key.token) { computed.push(key.token); }
+        }
+    }
+    let range = checker.class_members_range;
+    let names: const u8[:][10] = ["apply", "call", "bind", "prototype", "length", "arguments", "caller",
+                                  "name", "[Symbol.hasInstance]", "[Symbol.metadata]"];
+    var labels: u8[>..] = [];
+    var missing: Span[>..] = [];
+    for &name, index in names {
+        if (index == 7 && (checker.libraries & LIB_ES2015_CORE) == 0) ||
+           (index == 8 && (checker.libraries & LIB_WELL_KNOWN_SYMBOLS) == 0) ||
+           (index == 9 && (checker.libraries & LIB_SYMBOL_METADATA) == 0) { continue; }
+        var found = false;
+        for &member in checker.class_members[range.start..range.end] {
+            if !member.static_member && member.name == name { found = true; break; }
+        }
+        for &key in computed {
+            if object_member_name(source, key) == name { found = true; break; }
+        }
+        if found { continue; }
+        let start = labels.len;
+        labels.append(name);
+        missing.push(Span { start: start, end: labels.len });
+    }
+    if missing.len == 0 { return; }
+    seek_diagnostic(checker, source, offset);
+    append_decorator_signature(checker.diagnostics, path, checker.position, signature);
+    let shown = if missing.len > 5 { 4 } else { missing.len };
+    report_missing_required_properties(checker.diagnostics, path, checker.position, source[class.name.start..class.name.end],
+                                       "Function", labels, missing[..shown], missing.len - shown, true);
+    checker.failed = true;
 }
 
 fn decorator_context_property(checker: Checker&, source: const u8[:], expressions: const Expression[:],
@@ -37000,7 +37053,7 @@ fn decorator_context_property(checker: Checker&, source: const u8[:], expression
 recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: const u8[:],
                                   declarations: const Declaration[:], expressions: const Expression[:],
                                   owner: i64, head: i64, placement: i64, signature: i64,
-                                  field: bool = false, computed: bool = false) {
+                                  field: bool = false, computed: bool = false, instance: bool = false) {
     if head < 0 { return; }
     if placement != 0 {
         seek_diagnostic(checker, source, expressions[head].token.start);
@@ -37018,8 +37071,10 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
         }
         var context = ArrayCallbackContext {};
         let legacy = checker.experimental_decorators;
-        let arguments = if !legacy || signature == 1240 { 2 } else if signature == 1238 { 1 } else { 3 };
-        let arity = decorator_callable_arity(checker, source, owner, decorator.left);
+        // Legacy auto-accessors receive a descriptor even though they use
+        // the property decorator diagnostic. Ordinary fields do not.
+        let arguments = if !legacy || field { 2 } else if signature == 1238 { 1 } else { 3 };
+        let arity, first = decorator_callable(checker, source, owner, decorator.left);
         if arity.minimum <= arguments && expressions[ungroup(expressions, decorator.left)].kind == ExpressionKind.Arrow {
             context.parameters = arguments;
             context.second_element = TYPE_UNKNOWN;
@@ -37042,7 +37097,8 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
             report_primitive_decorator(checker.diagnostics, path, checker.position, signature, types);
             checker.failed = true;
         } else if types == TYPE_UNKNOWN {
-            let shortest = if legacy { arguments } else { 1 };
+            // Method and getter/setter decorators may omit the descriptor.
+            let shortest = if !legacy { 1 } else if signature == 1241 { 2 } else { arguments };
             if arity.minimum > arguments || (arity.maximum >= 0 && arity.maximum < shortest) {
                 let token = expressions[decorator.left].token;
                 if arity.minimum == 0 && expressions[decorator.left].kind == ExpressionKind.Leaf &&
@@ -37050,12 +37106,14 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
                     seek_diagnostic(checker, source, decorator.token.start);
                     report_decorator_factory(checker.diagnostics, path, checker.position, source[token.start..token.end]);
                 } else {
-                    let at = if arity.maximum == 0 { expression_start(expressions, decorator.left) } else { decorator.token.start };
+                    let at = if arity.minimum > arguments { decorator.token.start } else { expression_start(expressions, decorator.left) };
                     seek_diagnostic(checker, source, at);
                     let expected = if arity.minimum > arguments { arity.minimum } else { arity.maximum };
                     report_decorator_arity(checker.diagnostics, path, checker.position, signature, arguments, expected, arity.maximum < 0);
                 }
                 checker.failed = true;
+            } else if legacy && instance && first >= 0 {
+                check_decorator_receiver(checker, source, path, owner, first, signature, expression_start(expressions, decorator.left));
             }
         }
         index = decorator.right;
@@ -37088,7 +37146,8 @@ recursive fn check_declaration_decorators(checker: Checker&, source: const u8[:]
         let signature = if declaration.class_declaration { 1238 }
                         else if declaration.function_declaration { 1241 } else { 1240 };
         check_decorator_list(checker, source, path, declarations, expressions, owner, declaration.decorators, placement, signature,
-                             signature == 1240 && !declaration.auto_accessor, declaration.computed_key >= 0);
+                             signature == 1240 && !declaration.auto_accessor, declaration.computed_key >= 0,
+                             declaration.class_member && !declaration.static_member);
     }
     if declaration.parameter_start < declaration.parameter_end {
         let allowed = legacy && declaration.class_member && !class_expression && declaration.body >= 0;
