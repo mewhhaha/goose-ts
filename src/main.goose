@@ -863,6 +863,7 @@ struct FileVariable { owner: i64, local: i64 }
 struct FlowFact {
     value: i64 = -1,
     assigned: bool = false,
+    unreachable: bool = false,
     array: bool = false,
     element_mask: u8 = TYPE_ALL,
     // Empty initializers start at never. A write contributes its widened
@@ -2815,6 +2816,27 @@ fn argument_literal_display(checker: Checker&, source: const u8[:], owner: i64, 
                             actual: u8, expected: u8, display: Diagnostics&) -> u8 {
     let fallback = binding_literal_display(checker, source, owner, value, actual, expected, display);
     if fallback != TYPE_UNKNOWN { return fallback; }
+    // A fresh literal joined with a different broad primitive stays a
+    // literal in the union, even when the condition is always true or false.
+    if value >= 0 && (actual & (actual - 1)) != 0 {
+        let node .= checker.expressions[ungroup(checker.expressions, value)];
+        if node.kind == ExpressionKind.Conditional {
+            for arm in [node.right, node.alternate] {
+                let literal .= checker.expressions[ungroup(checker.expressions, arm)];
+                if literal.kind != ExpressionKind.Leaf { continue; }
+                let kind = literal_type(source, literal.token);
+                if (kind & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT) & actual) == 0 { continue; }
+                let other = ungroup(checker.expressions, if arm == node.right { node.alternate } else { node.right });
+                let reference .= checker.expressions[other];
+                if reference.kind != ExpressionKind.Leaf || reference.token.kind != TokenKind.Identifier { continue; }
+                let annotation = literal_reference_annotation(checker, source, owner, other);
+                if annotation.start < 0 || annotation.end != annotation.start + 1 ||
+                   primitive_type(source, checker.type_members[annotation.start].token) != (actual & ~kind) { continue; }
+                append_numeric_or_literal(source, literal.token, false, display);
+                if display.text.len > 0 { return kind; }
+            }
+        }
+    }
     // Keep literals for unit types and unions containing unit types.
     // Boolean itself widens, but contributes true and false to a union.
     let target = argument_target(actual, expected);
@@ -15048,7 +15070,12 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
         }
         if slot < 0 { return; }
         checker.saved_facts[index] = SavedFact { fact: checker.flow_facts[slot], slot: slot };
-        if checker.unreachable_flow { checker.saved_facts[index].fact.evolving_elements = TYPE_UNKNOWN; }
+        // Keep narrowing facts (including exhaustive switches) while marking
+        // reads that have no incoming assignment obligation.
+        if checker.unreachable_flow {
+            checker.saved_facts[index].fact.unreachable = true;
+            checker.saved_facts[index].fact.evolving_elements = TYPE_UNKNOWN;
+        }
         return;
     }
     if expression.kind == ExpressionKind.Class {
@@ -15123,12 +15150,23 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
         let operator = logical_operator(source, expression.token);
         let writes = checker.expression_writes;
         let start = checker.branch_facts.len;
+        let unreachable = checker.unreachable_flow;
+        var evaluate = true;
+        var alternate = true;
+        if expression.kind == ExpressionKind.Conditional ||
+           (expression.kind == ExpressionKind.Binary && (operator == LogicalOperator.And || operator == LogicalOperator.Or)) {
+            let condition = branch_condition(source, expressions, expression.left);
+            evaluate = if operator == LogicalOperator.Or { condition != 1 } else { condition != 0 };
+            alternate = if operator == LogicalOperator.Or { condition != 0 } else { condition != 1 };
+        }
         if expression.kind == ExpressionKind.Conditional {
             narrow_condition(checker, source, function, expressions, expression.left, true);
         } else if expression.kind == ExpressionKind.Binary && operator != LogicalOperator.None {
             narrow_rhs(checker, source, function, expressions, expression.left, operator);
         }
+        checker.unreachable_flow = unreachable || !evaluate;
         save_expression_flow(checker, source, function, expressions, expression.right);
+        checker.unreachable_flow = unreachable;
         if expression.kind == ExpressionKind.Conditional ||
            (expression.kind == ExpressionKind.Binary && operator != LogicalOperator.None) {
             // Either arm can assign a binding while the opposite guard establishes
@@ -15141,7 +15179,9 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
             let middle = checker.branch_facts.len;
             if expression.kind == ExpressionKind.Conditional {
                 narrow_condition(checker, source, function, expressions, expression.left, false);
+                checker.unreachable_flow = unreachable || !alternate;
                 save_expression_flow(checker, source, function, expressions, expression.alternate);
+                checker.unreachable_flow = unreachable;
             } else if operator == LogicalOperator.Coalesce {
                 narrow_reference(checker, source, function, expressions, expression.left, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID));
             } else {
@@ -15149,7 +15189,7 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
             }
             if checker.expression_writes != writes {
                 capture_branch(checker, checkpoint);
-                merge_branches(checker, start, middle, true, true);
+                merge_branches(checker, start, middle, evaluate, alternate);
             } else {
                 restore_flow(checker, checkpoint);
                 while checker.branch_facts.len > start { checker.branch_facts.pop(); }
@@ -32301,7 +32341,7 @@ fn unassigned_module_read(checker: Checker&, source: const u8[:], owner: i64, ta
     let namespace_owner = declarations[owner].namespace_owner;
     let name = source[declaration.name.start..declaration.name.end];
     let assigned = module_slot >= 0 && checker.saved_facts[index].slot == module_slot &&
-                   checker.saved_facts[index].fact.assigned;
+                   (checker.saved_facts[index].fact.assigned || checker.saved_facts[index].fact.unreachable);
     let field = declarations[owner].class_member && !declarations[owner].static_block;
     // A namespace captures outer variables. Only private uninitialized
     // let bindings of an external module require assignment across it.
@@ -32462,7 +32502,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             if report { report_bare_capture(checker, source, path, local, binding.name, token); }
             return TYPE_UNKNOWN;
         }
-        let pending = !fact.assigned && (binding.function_scoped || binding.initializer < 0) &&
+        let pending = !fact.assigned && !fact.unreachable && (binding.function_scoped || binding.initializer < 0) &&
                       (binding.iteration_source < 0 || binding.function_scoped) &&
                       binding.binding_source < 0 && binding.assignment_assertion < 0 &&
                       !binding.catch_parameter && !binding.parameter_binding && !binding.class_binding;
@@ -32479,7 +32519,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             let object_iteration = pending && !asserted && checker.strict_null_checks && assignment_type == TYPE_UNKNOWN &&
                                    binding.iteration_source >= 0 && binding.binding_root < 0 && !binding.property_iteration &&
                                    class_iterator_result(checker, source, expressions, owner, binding.iteration_source).instance >= 0;
-            let unassigned = !asserted && (before || pending) &&
+            let unassigned = !asserted && !fact.unreachable && (before || pending) &&
                              (object_iteration || requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type)) &&
                              !has_query_cycle(checker, source, binding.name, binding.type_start, binding.type_end, owner, local);
             if before || unassigned {
@@ -34711,6 +34751,27 @@ fn constant_condition(source: const u8[:], expressions: const Expression[:], ind
     if spells(source, expression.token, "true") { return 1; }
     if spells(source, expression.token, "false") { return 0; }
     return -1;
+}
+
+// Logical tests route each operand to a branch separately. A grouped
+// literal by itself is still an ordinary test, even inside a logical test.
+recursive fn branch_condition(source: const u8[:], expressions: const Expression[:], index: i64, depth: i64 = 0) -> i64 {
+    if index < 0 || expressions[index].kind == ExpressionKind.Leaf { return constant_condition(source, expressions, index); }
+    if depth >= 64 { return -1; }
+    let test .= expressions[ungroup(expressions, index)];
+    if test.kind == ExpressionKind.Unary && spells(source, test.token, "!") {
+        if expressions[ungroup(expressions, test.left)].kind == ExpressionKind.Leaf { return -1; }
+        let result = branch_condition(source, expressions, test.left, depth + 1);
+        return if result < 0 { -1 } else { 1 - result };
+    }
+    if test.kind != ExpressionKind.Binary { return -1; }
+    let operator = logical_operator(source, test.token);
+    if operator != LogicalOperator.And && operator != LogicalOperator.Or { return -1; }
+    let stop = if operator == LogicalOperator.And { 0 } else { 1 };
+    let left = branch_condition(source, expressions, test.left, depth + 1);
+    if left == stop { return stop; }
+    let right = branch_condition(source, expressions, test.right, depth + 1);
+    return if right == stop || left == right { right } else { -1 };
 }
 
 fn for_in_generic_key(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -38574,7 +38635,7 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
             control.reachable_return = reachable && statement.kind == StatementKind.Return;
             control.falls_through = false;
         } else if statement.kind == StatementKind.If {
-            let condition = constant_condition(source, expressions, statement.expression);
+            let condition = branch_condition(source, expressions, statement.expression);
             let checkpoint = checker.flow_changes.len;
             let branch_start = checker.branch_facts.len;
             narrow_condition(checker, source, function, expressions, statement.expression, true);

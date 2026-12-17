@@ -1300,6 +1300,44 @@ CASES = {
         'if (typeof x !== "string") { const ok: number | boolean = x; }\n'
         'const bad: number = x;\n'
     ),
+    "conditional_flow_literal": (
+        'var a: number; var b: number;\n'
+        'true ? a : b; false ? a : b;\n'
+    ),
+    "conditional_flow_local_write": (
+        'function test() { let a: number; let b: number;\n'
+        'false ? (a = 1) : (b = 2); a; b; }\n'
+    ),
+    "conditional_flow_dynamic": (
+        'declare var flag: boolean; var a: number; var b: number;\n'
+        'flag ? (a = 1) : (b = 2); a; b;\n'
+    ),
+    "conditional_flow_nested": (
+        'var a: number; var b: number;\n'
+        'true ? false ? a : b : a; a;\n'
+    ),
+    "conditional_flow_type_check": (
+        'let a: string; const n: number = true ? 0 : a;\n'
+        'false ? a.missing : 0;\n'
+    ),
+    "conditional_flow_before_declaration": (
+        'false ? a : missingName; let a: number;\n'
+    ),
+    "conditional_flow_short_circuit": (
+        'let a: number; true || a; false && a; a;\n'
+    ),
+    "conditional_flow_logical": (
+        'declare var flag: boolean; var x: number; var y: number;\n'
+        'flag || true ? x : y; if (flag && false) { x; } else { y; }\n'
+    ),
+    "conditional_flow_group": (
+        'var x: number; var y: number;\n'
+        '(true) ? x : y; !false ? x : y; (false || true) ? x : y;\n'
+    ),
+    "conditional_flow_logical_write": (
+        'let x: number; let y: number;\n'
+        'true && (x = 1); true || (y = 2); x; y;\n'
+    ),
     "unassigned_union_guard": (
         'class Box { private tag!: string }\n'
         'var input: string | Box; var out: Box;\n'
