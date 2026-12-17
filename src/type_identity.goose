@@ -553,12 +553,114 @@ fn enum_record_difference(checker: Checker&, source: const u8[:], origin: i64, s
     return different || properties < members.end - members.start;
 }
 
+// Compare inferred, single-call signatures by their types and arity. Names
+// appear in the diagnostic but do not participate in signature identity.
+fn variable_signature(checker: Checker&, source: const u8[:], input: VariableIdentity, display: Diagnostics&,
+                      types: u8[>..]&) -> i64, i64 {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let index = ungroup(expressions, input.initializer);
+    let value .= expressions[index];
+    let arrow = value.kind == ExpressionKind.Arrow;
+    var generics = Span { start: value.generic_start, end: value.generic_end };
+    var result = Span { start: value.type_start, end: value.type_end };
+    var next = value.right;
+    var end = -1;
+    if arrow {
+        if value.generator || value.async_function { return -1, 0; }
+    } else {
+        let target = result_function_target(checker, source, expressions, input.view.owner, index);
+        if target < 0 { return -1, 0; }
+        let fn_decl .= checker.declarations[target];
+        if fn_decl.generator || fn_decl.async_function || checker.values[target].first_overload >= 0 { return -1, 0; }
+        next = fn_decl.parameter_start;
+        end = fn_decl.parameter_end;
+        generics = Span { start: fn_decl.generic_start, end: fn_decl.generic_end };
+        result = Span { start: fn_decl.type_start, end: fn_decl.type_end };
+    }
+    for parameter in nodes[generics.start..generics.end] {
+        if parameter.kind != TypeSyntaxKind.TypeParameter || parameter.const_parameter { return -1, 0; }
+    }
+    if !append_signature_generics(checker, source, generics, display) { return -1, 0; }
+    display.text.push('(');
+    let start = types.len;
+    var required = 0;
+    while next != end {
+        var param: Parameter;
+        if arrow {
+            let item .= expressions[next];
+            param = Parameter { name: item.token, type_start: item.left, type_end: item.alternate,
+                                rest: item.rest, binding: item.binding, optional: item.optional, default_value: item.default_value };
+            next = item.right;
+        } else {
+            param = checker.parameters[next];
+            next += 1;
+        }
+        if param.rest || param.binding >= 0 || param.optional || spells(source, param.name, "this") { return -1, 0; }
+        let optional = param.default_value >= 0;
+        var kind = TYPE_UNKNOWN;
+        if param.type_start < param.type_end {
+            if param.type_start + 1 != param.type_end { return -1, 0; }
+            let token = nodes[param.type_start].token;
+            kind = primitive_type(source, token);
+            if kind == TYPE_UNKNOWN && !spells(source, token, "any") { return -1, 0; }
+        } else if optional {
+            let initial .= expressions[ungroup(expressions, param.default_value)];
+            if initial.kind != ExpressionKind.Leaf { return -1, 0; }
+            kind = literal_type(source, initial.token);
+            if kind == TYPE_UNKNOWN || (kind & TYPE_NULLISH) != 0 { return -1, 0; }
+        }
+        if !optional {
+            if required != types.len - start { return -1, 0; }
+            required += 1;
+        }
+        if types.len > start { display.text.append(", "); }
+        append_token(source, param.name, display.text);
+        display.text.append(if optional { "?: " } else { ": " });
+        if kind == TYPE_UNKNOWN { display.text.append("any"); }
+        else { append_type(display, kind); }
+        types.push(kind);
+    }
+    var returned = TYPE_UNKNOWN;
+    if result.start + 1 == result.end {
+        returned = primitive_type(source, nodes[result.start].token);
+    } else if arrow && result.start == result.end {
+        let at = if value.body >= 0 { sole_block_return(checker, value.body) } else { value.left };
+        if at >= 0 {
+            let body .= expressions[ungroup(expressions, at)];
+            if body.kind == ExpressionKind.Leaf { returned = literal_type(source, body.token); }
+        }
+        if (returned & TYPE_NULLISH) != 0 && !checker.strict_null_checks { return -1, 0; }
+    }
+    if returned == TYPE_UNKNOWN { return -1, 0; }
+    types.push(returned);
+    display.text.append(") => ");
+    append_type(display, returned);
+    return generics.end - generics.start, required;
+}
+
 fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
                      name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
     let first = variable_array_annotation(checker, source, left);
     let second = variable_array_annotation(checker, source, right);
     var before = Diagnostics {};
     var after = Diagnostics {};
+    if left.initializer >= 0 && right.initializer >= 0 && first.start == first.end && second.start == second.end {
+        var types: u8[>..] = [];
+        let left_count, left_min = variable_signature(checker, source, left, before, types);
+        if left_count >= 0 {
+            let split = types.len;
+            let right_count, right_min = variable_signature(checker, source, right, after, types);
+            if right_count >= 0 {
+                if left_count != right_count || left_min != right_min || types[..split] != types[split..] {
+                    report_redeclared_variable_type(checker, source, path, token, name, left.types, right.types, before.text, after.text);
+                }
+                return;
+            }
+        }
+        before.text.clear();
+        after.text.clear();
+    }
     let a, x = describe_variable(checker, source, left, first, before);
     let b, y = describe_variable(checker, source, right, second, after);
     if (a == VariableKind.Constructor && b == VariableKind.Unresolved &&

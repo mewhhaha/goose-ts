@@ -93,6 +93,15 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "repeat_function_generic": "var f = <T>() => 1; var f = <U>(x: number) => 1;\n",
+    "repeat_function_rename": "var f = <T>(x: number) => 1; var f = <U>(y: number) => 1;\n",
+    "repeat_function_default": "var f = <T>() => 1; var f = <T>(x = 1, y = 2) => 1;\n",
+    "repeat_function_count": "var f = (x: string) => 1; var f = (x: string, y: string) => 1;\n",
+    "repeat_function_type": "var f = (x: number) => 1; var f = (x: string) => 1;\n",
+    "repeat_function_result": "var f = (x: string) => 1; var f = (x: string) => '';\n",
+    "repeat_function_named": "function F(a: string): number { return 1; } var f = F; var f = (b: number) => '';\n",
+    "repeat_function_equivalent": "function F(a: string): number { return 1; } var f = F; var f = (b: string) => 2;\n",
+    "repeat_function_for": "function F(a: string): number { return 1; } for (var f = F;;) {} for (var f = (b: number) => '';;) {}\n",
     "enum_record_empty": "enum E { a, b } var x = E; var x: {};\n",
     "enum_record_missing": "enum E { a = 'a', b = 'b' } var x: typeof E; var x: { readonly a: E.a };\n",
     "enum_record_query": "enum E { a } enum E { b = 1 } var x: typeof E; var x = E;\n",
