@@ -1692,9 +1692,13 @@ fn check_builtin_function_contract(checker: Checker&, source: const u8[:], path:
 fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
     var entry = declaration.implements_start;
-    while declaration.generic_count == 0 && entry >= 0 && entry < declaration.type_end {
+    while (declaration.generic_count == 0 || declaration.class_index_start >= 0) && entry >= 0 && entry < declaration.type_end {
         let next = checker.type_members[entry].end;
         let target = local_record_declaration(checker, source, Span { start: entry, end: next }, owner);
+        if declaration.class_index_start >= 0 && target >= 0 && checker.declarations[target].interface_type {
+            check_index_contract(checker, source, path, owner, target, Span { start: entry + 1, end: next });
+        }
+        if declaration.generic_count > 0 { entry = next; continue; }
         if target >= 0 && checker.declarations[target].interface_type && checker.declarations[target].generic_count == 0 {
             check_implemented_interface(checker, source, path, owner, target);
         } else if target >= 0 && checker.declarations[target].class_declaration && checker.declarations[target].generic_count == 0 {
@@ -1705,6 +1709,11 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         entry = next;
     }
     if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len { return; }
+    if declaration.class_index_start >= 0 && declaration.initializer >= 0 {
+        let heritage .= checker.expressions[ungroup(checker.expressions, declaration.initializer)];
+        check_index_contract(checker, source, path, owner, base - checker.declaration_base,
+                             Span { start: heritage.type_start, end: heritage.type_end });
+    }
     let generic = checker.all_declarations[base].generic_count != 0;
     collect_class_members(checker, base);
     var incompatible = false;

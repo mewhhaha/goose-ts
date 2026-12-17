@@ -2662,6 +2662,49 @@ CASES = {
                                   'export const selected: Choice = 3;\n'
                                   'export const nested: Nested = 4;\n',
     "conditional_type_branch_error": 'export const wrong: string | number extends string ? string : boolean = "wrong";\n',
+    "index_heritage_class": (
+        'interface Item { id: string }\n'
+        'interface Named extends Item { name: string }\n'
+        'class Table { [n: number]: Named }\n'
+        'class Wide extends Table { [n: number]: Item }\n'
+        'class Scalar extends Table { [n: number]: string }\n'
+        'class Valid extends Table { [n: number]: Named }\n'
+    ),
+    "index_heritage_generic": (
+        'interface Item { id: string }\n'
+        'interface Named extends Item { name: string }\n'
+        'namespace Tables {\n'
+        '    class Table<T extends Item> { [k: string]: T }\n'
+        '    class Fixed<X extends Item> extends Table<X> { [k: string]: Named }\n'
+        '    class Wide<X extends Named> extends Table<X> { [k: string]: Item }\n'
+        '    class Valid<X extends Item> extends Table<X> { [k: string]: X }\n'
+        '}\n'
+    ),
+    "index_heritage_constraint": (
+        'interface Item { id: string }\n'
+        'interface Named extends Item { name: string }\n'
+        'class Table<T extends Named> { [k: string]: T }\n'
+        'class Invalid extends Table<Item> { [k: string]: string }\n'
+        'class Valid extends Table<Named> { [k: string]: Named }\n'
+    ),
+    "index_heritage_interface": (
+        'interface Item { id: string }\n'
+        'interface Named extends Item { name: string }\n'
+        'interface Table<T extends Item> { [n: number]: T }\n'
+        'interface Wide extends Table<Named> { [n: number]: Item }\n'
+        'interface Fixed<X extends Item> extends Table<X> { [n: number]: Named }\n'
+        'interface Valid extends Table<Item> { [n: number]: Named }\n'
+    ),
+    "index_heritage_implements": (
+        'interface Item { id: string }\n'
+        'interface Named extends Item { name: string }\n'
+        'interface Table<T extends Item> { [n: number]: T }\n'
+        'class Wide implements Table<Named> { [n: string]: Item }\n'
+        'class Fixed<X extends Item> implements Table<X> { [n: string]: Named }\n'
+        'class Valid implements Table<Item> { [n: string]: Named }\n'
+        'interface TextTable { [n: string]: Named }\n'
+        'class Missing implements TextTable { [n: number]: Named }\n'
+    ),
     "index_signature_member_compatibility": 'type Text = string;\n'
                                             'export interface Invalid {\n'
                                             '    count?: number;\n'

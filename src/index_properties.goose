@@ -112,6 +112,179 @@ fn check_computed_index_assignment(checker: Checker&, source: const u8[:], path:
     return true;
 }
 
+// Compare the declared signature itself. Looking up an inherited signature
+// here would compare the base with its own unsubstituted value type.
+fn own_contract_index(checker: Checker&, source: const u8[:], owner: i64) -> i64, u8 {
+    let declaration .= checker.declarations[owner];
+    let nodes = checker.type_members;
+    var index = declaration.class_index_start;
+    if declaration.interface_type {
+        let fields = declaration_type_shape(nodes, declaration);
+        index = interface_heritage_end(nodes, fields.start, fields.end);
+        if index >= fields.end || nodes[index].end != fields.end { return -1, TYPE_UNKNOWN; }
+    } else if !declaration.class_declaration || declaration.class_member_count != 0 ||
+              index < 0 || nodes[index].argument_end >= 0 { return -1, TYPE_UNKNOWN; }
+    let signature .= nodes[index];
+    if signature.kind != TypeSyntaxKind.IndexSignature || signature.static_index || signature.invalid_index_parameter ||
+       signature.arguments != 1 || signature.base_end + 1 != signature.end ||
+       !signature_atom(checker, Span { start: signature.base_end, end: signature.end }) { return -1, TYPE_UNKNOWN; }
+    let key = broad_index_keys(source, nodes, index + 1, signature.base_end);
+    if key != TYPE_STRING && key != TYPE_NUMBER { return -1, TYPE_UNKNOWN; }
+    return signature.base_end, key;
+}
+
+// Required fields are displayed in declaration order, followed by those
+// from the parent interface. Stop at an unresolved or cyclic base.
+fn index_record_fields(checker: Checker&, source: const u8[:], owner: i64, supplied: i64,
+                       required: i64, missing: Span[5]&) -> i64, bool {
+    let nodes = checker.type_members;
+    let actual = Span { start: supplied, end: supplied + 1 };
+    let origin = local_record_declaration(checker, source, actual, owner);
+    let scalar = primitive_type(source, nodes[supplied].token);
+    if origin < 0 {
+        if scalar != TYPE_NUMBER && scalar != TYPE_STRING && scalar != TYPE_BOOLEAN { return -1, false; }
+    } else if !checker.declarations[origin].interface_type || checker.declarations[origin].generic_count > 0 {
+        return -1, false;
+    }
+    var target = local_record_declaration(checker, source, Span { start: required, end: required + 1 }, owner);
+    var count = 0;
+    var compatible = true;
+    for depth in 16 {
+        if target < 0 { return -1, false; }
+        if target == origin { return count, compatible; }
+        let record .= checker.declarations[target];
+        if !record.interface_type || record.generic_count > 0 { return -1, false; }
+        let fields = declaration_type_shape(nodes, record);
+        let first = interface_heritage_end(nodes, fields.start, fields.end);
+        var index = first;
+        while index < fields.end {
+            let field .= nodes[index];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= index { return -1, false; }
+            index = field.end;
+            let key = object_member_name(source, field.token);
+            if field.optional || object_prototype_property(key) { continue; }
+            if origin < 0 {
+                if contains_sorted_name(primitive_members(scalar), key) { continue; }
+            } else {
+                let start, end = property_annotation_named(checker, source, checker.declarations, key, actual.start, actual.end);
+                if start < end {
+                    let from = ambient_primitive_type(source, nodes, start, end);
+                    let to = ambient_primitive_type(source, nodes, field.base_end, field.end);
+                    if nodes[start - 1].optional || !assignable(from, to, checker.strict_null_checks) { compatible = false; }
+                    continue;
+                }
+                if inherited_property_may_exist(checker, source, checker.declarations, key,
+                    declaration_type_shape(nodes, checker.declarations[origin])) { return -1, false; }
+            }
+            if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
+            count += 1;
+            compatible = false;
+        }
+        if first == fields.start { return count, compatible; }
+        if first != fields.start + 1 { return -1, false; }
+        target = local_record_declaration(checker, source, Span { start: fields.start, end: first }, target);
+    }
+    return -1, false;
+}
+
+fn check_index_contract(checker: Checker&, source: const u8[:], path: const u8[:],
+                        owner: i64, base: i64, arguments: Span) {
+    let derived .= checker.declarations[owner];
+    let parent .= checker.declarations[base];
+    let from, key = own_contract_index(checker, source, owner);
+    if from < 0 { return; }
+    let expected, required = own_contract_index(checker, source, base);
+    if expected < 0 { return; }
+    let nodes = checker.type_members;
+    var to = expected;
+    if parent.generic_count > 0 {
+        if parent.generic_count != 1 || !signature_atom(checker, arguments) ||
+           !spells(source, nodes[parent.generic_start].token, object_member_name(source, nodes[expected].token)) { return; }
+        to = arguments.start;
+    } else if arguments.start != arguments.end { return; }
+    let actual = object_member_name(source, nodes[from].token);
+    let target = object_member_name(source, nodes[to].token);
+    let implementation = derived.class_declaration && parent.interface_type;
+    let absent = key == TYPE_NUMBER && required == TYPE_STRING;
+    let parameters = Span { start: derived.generic_start, end: derived.generic_end };
+    let ordinal = type_parameter_index(source, nodes, parameters, Span { start: to, end: to + 1 });
+    var missing: Span[5] = default<Span[5]>();
+    var detail = Diagnostics {};
+    if absent {
+        // check_implemented_interface already reports missing non-generic signatures.
+        if !implementation || derived.initializer >= 0 ||
+           (derived.generic_count == 0 && parent.generic_count == 0) { return; }
+        detail.text.append("Index signature for type 'string' is missing in type '");
+        append_declared_generic_name(checker, source, derived, detail);
+        detail.text.append("'.\n");
+    } else if actual != target {
+        var bound = -1;
+        var count = 0;
+        if ordinal >= 0 {
+            // A value satisfying a bound need not be valid for every subtype of that bound.
+            if actual == "any" || actual == "never" || derived.generic_count != 1 { return; }
+            let constraint = parameter_constraint(checker, derived.generic_start);
+            if !signature_atom(checker, constraint) { return; }
+            let fields, compatible = index_record_fields(checker, source, owner, from, constraint.start, missing);
+            if fields < 0 { return; }
+            if compatible { bound = constraint.start; }
+        } else {
+            let fields, _ = index_record_fields(checker, source, owner, from, to, missing);
+            count = fields;
+        }
+        if ordinal >= 0 || count > 0 {
+            detail.text.push(39);
+            append_type(detail, key);
+            if key != required { detail.text.append("' and '"); append_type(detail, required); }
+            detail.text.append("' index signatures are incompatible.\n    ");
+            if ordinal >= 0 || primitive_type(source, nodes[from].token) != TYPE_UNKNOWN {
+                detail.text.append("Type '");
+                detail.text.append(actual);
+                detail.text.append("' is not assignable to type '");
+                detail.text.append(target);
+                detail.text.append("'.\n");
+                if ordinal >= 0 {
+                    detail.text.append("    ");
+                    append_parameter_mismatch(detail, actual, target,
+                        if bound >= 0 { object_member_name(source, nodes[bound].token) } else { "" });
+                }
+            } else {
+                let shown = if count > 5 { 4 } else { count };
+                report_missing_required_properties(detail, "", checker.position, actual, target, source,
+                                                   missing[..shown], count - shown, false, true);
+            }
+        }
+    }
+    if detail.text.len > 0 {
+        seek_diagnostic(checker, source, derived.name.start);
+        let message = checker.diagnostics;
+        append_diagnostic_position(message, path, checker.position);
+        if implementation { message.text.append("TS2420: Class '"); }
+        else if derived.interface_type { message.text.append("TS2430: Interface '"); }
+        else { message.text.append("TS2415: Class '"); }
+        append_declared_generic_name(checker, source, derived, message);
+        if implementation { message.text.append("' incorrectly implements interface '"); }
+        else if derived.interface_type { message.text.append("' incorrectly extends interface '"); }
+        else { message.text.append("' incorrectly extends base class '"); }
+        append_token(source, parent.name, message.text);
+        append_override_arguments(checker, source, arguments.start, arguments.end);
+        message.text.append("'.\n  ");
+        message.text.append(detail.text);
+        checker.failed = true;
+    }
+    if parent.generic_count == 1 && ordinal < 0 && primitive_type(source, nodes[to].token) == TYPE_UNKNOWN {
+        let constraint = parameter_constraint(checker, parent.generic_start);
+        if !signature_atom(checker, constraint) { return; }
+        let count, _ = index_record_fields(checker, source, owner, to, constraint.start, missing);
+        if count <= 0 { return; }
+        let shown = if count > 5 { 4 } else { count };
+        seek_diagnostic(checker, source, nodes[to].token.start);
+        report_missing_required_properties(checker.diagnostics, path, checker.position, target,
+            object_member_name(source, nodes[constraint.start].token), source, missing[..shown], count - shown);
+        checker.failed = true;
+    }
+}
+
 fn class_index_difference(checker: Checker&, source: const u8[:], origin: i64, base: i64) -> const u8[:], u8, u8 {
     if checker.all_declarations[origin].class_index_start >= 0 {
         let keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];

@@ -42010,6 +42010,13 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
     if heritage_end == root.start && merged < 0 { return; }
     if heritage_end > root.start {
         check_contract_types(checker, source, path, checker.declarations[owner], root.start, heritage_end);
+        if heritage_end < root.end && members[heritage_end].kind == TypeSyntaxKind.IndexSignature &&
+           members[root.start].end == heritage_end {
+            let base = local_record_declaration(checker, source, Span { start: root.start, end: heritage_end }, owner);
+            if base >= 0 && checker.declarations[base].interface_type {
+                check_index_contract(checker, source, path, owner, base, Span { start: root.start + 1, end: heritage_end });
+            }
+        }
     }
     if merged >= 0 {
         for prior in 0..owner {
