@@ -6992,6 +6992,34 @@ class BadArity {}
 """,
         },
     ),
+    **{
+        f"decorator_callable_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "experimentalDecorators": legacy,
+                                        "strict": True, "skipLibCheck": True},
+                    "files": ["main.ts"],
+                }),
+                "main.ts": source,
+            },
+        )
+        for name, legacy, source in (
+            ("class", True, "class D {} @D class C {}\n"),
+            ("modern", False, "declare class D {} @D class C {}\n"),
+            ("method", False, "class D {} class C { @D f() {} }\n"),
+            ("field", True, "class D {} class C { @D x = 1; }\n"),
+            ("parameter", True, "class D {} class C { constructor(@D x: any) {} }\n"),
+            ("shadow", True, "class D {} function f(D: any) { @D class C {} }\n"),
+            ("arity", True, "declare function d(): (t: Function, n: number) => void; @d() class C {}\n"),
+            ("rest", True, "declare function d(): (a: any, b: any, ...r: any[]) => void; @d() class C {}\n"),
+            ("optional", True, "declare function d(): (t: any, n?: number) => void; @d() class C {}\n"),
+            ("modern_arity", False, "declare function d(): (a: any, b: any, c: any) => void; @d() class C {}\n"),
+            ("factory", True, "declare function d(n: number): () => void; @d(1) class C {}\n"),
+            ("untyped", True, "declare function d(): any; @d() class C {}\n"),
+        )
+    },
     "parameter_check_constructor_key": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

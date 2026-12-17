@@ -39153,6 +39153,16 @@ recursive fn check_method_function(checker: Checker&, source: const u8[:], path:
 fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> CallableArity, i64 {
     let index = ungroup(checker.expressions, value);
     let expression .= checker.expressions[index];
+    if expression.kind == ExpressionKind.Call && !expression.construct {
+        let binding = module_value_reference(checker, source, checker.expressions, owner, expression.left);
+        if binding >= 0 && checker.values[binding].first_overload < 0 {
+            let factory .= checker.declarations[binding];
+            if factory.function_declaration && !factory.overload_signature && factory.type_start < factory.type_end &&
+               lexical_namespace_member(checker, source, source[factory.name.start..factory.name.end], false) < 0 {
+                return annotated_callable_arity(checker, source, Span { start: factory.type_start, end: factory.type_end }), -1;
+            }
+        }
+    }
     if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier {
         let token = expression.token;
         let name = source[token.start..token.end];
@@ -39305,6 +39315,20 @@ fn check_constructor_decorator_key(checker: Checker&, source: const u8[:], path:
     checker.failed = true;
 }
 
+fn decorator_class(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> i64 {
+    var binding = module_value_reference(checker, source, checker.expressions, owner, value);
+    if binding < 0 { return -1; }
+    let declaration .= checker.declarations[binding];
+    if lexical_namespace_member(checker, source, source[declaration.name.start..declaration.name.end], false) >= 0 { return -1; }
+    if spells(source, declaration.keyword, "const") && declaration.initializer >= 0 &&
+       declaration.type_start == declaration.type_end && !declaration.binding_leaf {
+        binding = module_value_reference(checker, source, checker.expressions, binding, declaration.initializer);
+    }
+    if binding < 0 || !checker.declarations[binding].class_declaration ||
+       checker.values[binding].paired_class_function >= 0 { return -1; }
+    return binding;
+}
+
 recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: const u8[:],
                                   declarations: const Declaration[:], expressions: const Expression[:],
                                   owner: i64, head: i64, placement: i64, signature: i64,
@@ -39348,7 +39372,15 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
                                      Span { start: 0, end: 0 }, context);
         checker.contextual_result = previous;
         checker.decorator_depth = previous_depth;
-        if types == TYPE_NUMBER || types == TYPE_STRING || types == TYPE_BOOLEAN {
+        let class = decorator_class(checker, source, owner, decorator.left);
+        if class >= 0 {
+            seek_diagnostic(checker, source, expression_start(expressions, decorator.left));
+            append_decorator_signature(checker.diagnostics, path, checker.position, signature);
+            checker.diagnostics.text.append("  This expression is not callable.\n    Type 'typeof ");
+            append_token(source, declarations[class].name, checker.diagnostics.text);
+            checker.diagnostics.text.append("' has no call signatures.\n");
+            checker.failed = true;
+        } else if types == TYPE_NUMBER || types == TYPE_STRING || types == TYPE_BOOLEAN {
             seek_diagnostic(checker, source, expression_start(expressions, decorator.left));
             report_primitive_decorator(checker.diagnostics, path, checker.position, signature, types);
             checker.failed = true;
@@ -39357,10 +39389,11 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
             let shortest = if !legacy { 1 } else if signature == 1241 { 2 } else { arguments };
             if arity.minimum > arguments || (arity.maximum >= 0 && arity.maximum < shortest) {
                 let token = expressions[decorator.left].token;
-                if arity.minimum == 0 && expressions[decorator.left].kind == ExpressionKind.Leaf &&
-                   token.kind == TokenKind.Identifier {
+                if arity.minimum == 0 && ((expressions[decorator.left].kind == ExpressionKind.Leaf &&
+                   token.kind == TokenKind.Identifier) || expressions[decorator.left].kind == ExpressionKind.Call) {
                     seek_diagnostic(checker, source, decorator.token.start);
-                    report_decorator_factory(checker.diagnostics, path, checker.position, source[token.start..token.end]);
+                    let start = expression_start(expressions, decorator.left);
+                    report_decorator_factory(checker.diagnostics, path, checker.position, source[start..decorator.token.end]);
                 } else {
                     let at = if arity.minimum > arguments { decorator.token.start } else { expression_start(expressions, decorator.left) };
                     seek_diagnostic(checker, source, at);

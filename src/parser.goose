@@ -1852,7 +1852,7 @@ recursive fn parse_decorators(parser: Parser&, source: const u8[:], head: i64 = 
     }
     while spells(source, parser.current, "@") {
         parser.has_decorator_syntax = true;
-        let token = advance(parser, source);
+        var token = advance(parser, source);
         if spells(source, parser.current, "enum") || spells(source, parser.current, "class") ||
            spells(source, parser.current, "export") || spells(source, parser.current, "<") {
             recover_syntax(parser, "TS1109: Expression expected.");
@@ -1869,6 +1869,8 @@ recursive fn parse_decorators(parser: Parser&, source: const u8[:], head: i64 = 
         }
         let value = parse_expression(parser, source, PRECEDENCE_DECORATOR);
         if value < 0 { return -2; }
+        // Keep the full spelling for decorator factory suggestions.
+        token.end = parser.previous_end;
         // A second list can only come from the other side of an export modifier.
         let node = add_expression(parser, Expression {
             kind: ExpressionKind.Argument, token: token, left: value, alternate: if repeated { head } else { -1 },
