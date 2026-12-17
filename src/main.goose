@@ -306,8 +306,9 @@ recursive fn emit_expression(source: const u8[:], body: BodySyntax,
         else { emit_expression(source, body, expression.left, indent, output); }
     } else if expression.kind == ExpressionKind.Group {
         let inner = expressions[expression.left];
-        if (inner.kind == ExpressionKind.TypeAssertion || inner.kind == ExpressionKind.Satisfies) &&
-           expressions[inner.left].kind == ExpressionKind.Leaf {
+        let erased = inner.kind == ExpressionKind.TypeAssertion || inner.kind == ExpressionKind.Satisfies;
+        if (erased && expressions[inner.left].kind == ExpressionKind.Leaf) ||
+           ((erased || inner.kind == ExpressionKind.ConstAssertion) && expressions[inner.left].kind == ExpressionKind.Array) {
             emit_expression(source, body, inner.left, indent, output);
             return;
         }

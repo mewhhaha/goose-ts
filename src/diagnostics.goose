@@ -1327,6 +1327,13 @@ fn report_disjoint_comparison(message: Diagnostics&, path: const u8[:], position
     message.text.append("' have no overlap.\n");
 }
 
+fn report_reference_equality(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, unequal: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2839: This condition will always return '");
+    message.text.append(if unequal { "true" } else { "false" });
+    message.text.append("' since JavaScript compares objects by reference, not value.\n");
+}
+
 fn report_constant_condition(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, truthy: bool) {
     append_diagnostic_position(message, path, position);
     message.text.append(if truthy { "TS2872: This kind of expression is always truthy.\n" }

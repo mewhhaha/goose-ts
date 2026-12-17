@@ -518,8 +518,22 @@ fn disjoint_record_union(checker: Checker&, source: const u8[:], owner: i64, inp
     return true;
 }
 
+// TS2839 inspects the immediate operand. Parentheses and type assertions
+// are distinct syntax nodes even when they contain an object literal.
+fn fresh_reference_operand(value: const Expression&) -> bool {
+    return value.kind == ExpressionKind.Object || value.kind == ExpressionKind.Array ||
+           value.kind == ExpressionKind.Arrow || value.kind == ExpressionKind.Class ||
+           (value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.RegExp);
+}
+
 fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           expression: const Expression&, lhs: u8, rhs: u8) {
+    if fresh_reference_operand(checker.expressions[expression.left]) ||
+       fresh_reference_operand(checker.expressions[expression.right]) {
+        seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
+        report_reference_equality(checker.diagnostics, path, checker.position, source[expression.token.start] == '!');
+        checker.failed = true;
+    }
     let left = operand_types(lhs, checker.strict_null_checks);
     let right = operand_types(rhs, checker.strict_null_checks);
     let allowed = TYPE_NUMBER | TYPE_BOOLEAN | TYPE_STRING | TYPE_BIGINT | TYPE_VOID;

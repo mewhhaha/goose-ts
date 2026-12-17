@@ -3530,6 +3530,24 @@ CASES = {
                                     '    value |= globalThis.BigInt(4);\n'
                                     '    return value++;\n'
                                     '}\n',
+    "reference_equality_literal": (
+        'declare const input: any;\n'
+        'if ({} === {}) {} if ([] != input) {}\n'
+        'input == { key: 1 }; input !== [1];\n'
+    ),
+    "reference_equality_function": (
+        'declare const input: any;\n'
+        'undefined === function named() {}; input != class {}; /x/ !== input;\n'
+    ),
+    "reference_equality_array_emit": (
+        'const values = ([1] as number[]); const lengthOfArray = ([2] satisfies number[]).length;\n'
+        'const grouped = ([3]); const asserted = ([4] as const);\n'
+    ),
+    "reference_equality_wrapped": (
+        'declare const input: any; const object = {};\n'
+        'input !== object; input === ({}); input == ([] as unknown);\n'
+        'input !== new Date(); input === (() => 1);\n'
+    ),
     "equality_overlap_void": (
         'declare let v: void, x: number, y: number | undefined;\n'
         'v === x; false != v; v == "x"; v !== y; v === undefined;\n'
