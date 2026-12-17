@@ -66866,15 +66866,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 check_object_binding_properties(checker, source, input_path, declarations, expressions, index, parameter.binding,
                                                 Span { start: parameter.type_start, end: parameter.type_end },
                                                 declaration.ambient && !declaration.overload_signature);
-                if parameter.default_value >= 0 && parameter.type_start < parameter.type_end {
+                let parameter_offset = parameter_diagnostic_start(parameter, expressions);
+                if !declaration.ambient && parameter.default_value >= 0 && parameter.type_start < parameter.type_end {
                     let expected = checker.parameter_types[parameter_index];
                     let actual = check_expression(checker, source, input_path, declarations, expressions,
                                                   index, parameter.default_value, false);
                     let annotation_error = (parameter.optional && actual == TYPE_UNDEFINED) ||
                         check_annotated_assignment(checker, source, input_path, index, parameter.type_start,
-                        parameter.type_end, parameter.default_value, actual, parameter.name.start);
+                        parameter.type_end, parameter.default_value, actual, parameter_offset);
                     if !annotation_error && expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
-                        seek_diagnostic(checker, source, parameter.name.start);
+                        seek_diagnostic(checker, source, parameter_offset);
                         report_type_mismatch(checker.diagnostics, input_path, checker.position, actual, expected);
                         checker.failed = true;
                     }
@@ -66887,14 +66888,14 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     checker.failed = true;
                 }
                 check_type_names(checker, source, input_path, parameter.type_start, parameter.type_end);
-                let parameter_offset = if parameter.decorators >= 0 { expressions[parameter.decorators].token.start }
-                                       else if parameter.property_start >= 0 { parameter.property_start }
-                                       else if parameter.rest { parameter.rest_start } else { parameter.name.start };
                 if parameter.rest {
                     check_rest_annotation(checker, source, input_path, parameter_offset, parameter.type_start,
                                           parameter.type_end, parameter.optional);
                 }
                 if parameter.default_value >= 0 {
+                    // A signature has no executable initializer. An untyped
+                    // overload still needs its default for parameter inference.
+                    if declaration.ambient && (!declaration.overload_signature || parameter.type_start < parameter.type_end) { continue; }
                     if (checker.no_implicit_any || checker.typescript) && parameter.binding >= 0 && parameter.type_start == parameter.type_end {
                         check_implicit_binding_elements(checker, source, input_path, expressions, parameter.binding, parameter.default_value);
                     }

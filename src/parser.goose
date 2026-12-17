@@ -6514,6 +6514,12 @@ fn check_expression_parameter_names(parser: Parser&, source: const u8[:], first:
     }
 }
 
+fn parameter_diagnostic_start(parameter: const Parameter&, expressions: const Expression[:]) -> i64 {
+    if parameter.decorators >= 0 { return expressions[parameter.decorators].token.start; }
+    if parameter.property_start >= 0 { return parameter.property_start; }
+    return if parameter.rest { parameter.rest_start } else { parameter.name.start };
+}
+
 fn check_parameter_names(parser: Parser&, source: const u8[:], start: i64, end: i64) {
     if start == end || (start + 1 == end && parser.parameters[start].binding < 0) { return; }
     var seen = HashTable<const u8[:], PropertyBinding> {};
@@ -6663,7 +6669,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             } else if spells(source, name, "[") || spells(source, name, "{") {
                 parser.grammar.push(GrammarIssue { start: modifier_start, code: 1187 });
             }
-            if !constructor { parser.grammar.push(GrammarIssue { start: modifier_start, code: 2369 }); }
+            if !constructor { parser.grammar.push(GrammarIssue { start: declaration_start, code: 2369 }); }
         }
         if name.kind == TokenKind.Identifier && source[name.start] == '#' {
             parser.recovered.push(ParseIssue { start: name.start, message: "TS18009: Private identifiers cannot be used as parameters." });
@@ -6820,9 +6826,10 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1183 });
     } else if declaration.ambient {
         for parameter in parser.parameters[declaration.parameter_start..declaration.parameter_end] {
-            if parameter.property { parser.grammar.push(GrammarIssue { start: parameter.property_start, code: 2369 }); }
+            let start = parameter_diagnostic_start(parameter, parser.expressions);
+            if parameter.property { parser.grammar.push(GrammarIssue { start: start, code: 2369 }); }
             if parameter.default_value >= 0 {
-                parser.grammar.push(GrammarIssue { start: parameter.name.start, code: 2371 });
+                parser.grammar.push(GrammarIssue { start: start, code: 2371 });
             }
         }
         parser.top_level_await = previous_top_level_await;

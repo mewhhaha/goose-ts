@@ -93,6 +93,18 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "default_location_ctor": "class C { constructor(public x: string = 1) {} }\n",
+    "default_location_generic": "class C<T, U> { constructor(a: T, private readonly b: U = a) {} }\n",
+    "default_location_trivia": "class C { constructor(protected /* prop */ a: number = '') {} }\n",
+    "default_location_method": "class C { m(public x: string = 1) {} }\n",
+    "default_location_ambient": "declare class C { constructor(public x: string = 1); }\n",
+    "default_location_namespace": "declare namespace N { class C { constructor(readonly x = 1); } }\n",
+    "default_location_overload": "function f(a: string = 1): void; function f(a?: string) {}\n",
+    "default_location_inferred": "function f(a = missing): void; function f(a?: string) {}\n",
+    "default_location_type": "declare function f(a: Unknown = missing): void;\n",
+    "default_location_body": "function f(a: string = missing) {}\n",
+    "default_location_rest": "declare function f(...args: string[] = []): void;\n",
+    "default_location_valid": "class C { constructor(private readonly count: number = 1) {} }\n",
     "repeat_value_instance": "class D<T> { x!: T; } var a: any; var a = new D<string>();\n",
     "repeat_value_argument": "class D<T> { x!: T; } var a: D<string>; var a = new D<number>();\n",
     "repeat_value_result": (
