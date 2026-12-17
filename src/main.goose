@@ -37091,6 +37091,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                 if view.name.start < view.name.end {
                     annotation_error = check_typed_array_target(checker, source, path, owner, view, statement.expression,
                                                                target_expression.token.start, false);
+                } else if checker.has_class_binding {
+                    annotation_error = check_inferred_constructor_write(checker, source, path, owner, target_index, statement.expression);
                 }
             }
         } else if assigned == TYPE_UNKNOWN && start == end && target != TYPE_UNKNOWN && statement.expression >= 0 {

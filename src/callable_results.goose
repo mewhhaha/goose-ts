@@ -1718,6 +1718,7 @@ struct ClassConstructor {
     parameters: Span = Span { start: 0, end: 0 },
     minimum: i64 = 0,
     visibility: u8 = 0,
+    declared: bool = false,
     rest: bool = false,
 }
 
@@ -1727,7 +1728,7 @@ fn class_constructor_signature(checker: Checker&, source: const u8[:], local: i6
     let ctor .= checker.declarations[index];
     let visibility, _ = member_modifiers(source, ctor.statement_start, ctor.name.start);
     return ClassConstructor { parameters: Span { start: ctor.parameter_start, end: ctor.parameter_end },
-                              minimum: ctor.minimum_arguments, visibility: visibility, rest: ctor.rest_parameter }, true;
+                              minimum: ctor.minimum_arguments, visibility: visibility, declared: true, rest: ctor.rest_parameter }, true;
 }
 
 fn constructor_value_difference(checker: Checker&, source: const u8[:], param: const Parameter&, name: Token,
@@ -1910,9 +1911,30 @@ fn queried_constructor_interface(checker: Checker&, source: const u8[:], owner: 
     return -1;
 }
 
+// A mutable binding initialized with a class keeps its constructor type
+// across writes. Resolve the initializer in its declaration's scope.
+fn check_inferred_constructor_write(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   owner: i64, index: i64, value: i64) -> bool {
+    let expressions = checker.expressions;
+    let token = expressions[index].token;
+    let initializer = prior_variable_initializer(checker, source, expressions, owner, index, token.start, false);
+    if initializer < 0 || expressions[initializer].kind != ExpressionKind.Leaf { return false; }
+    var scope = owner;
+    if local_reference(checker, index) < 0 {
+        let binding = get(checker.symbols, source[token.start..token.end]);
+        if binding == null || checker.declarations[owner].namespace_owner >= 0 { return false; }
+        scope = binding;
+    }
+    let origin = class_value_origin(checker, source, expressions, scope, initializer);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || !checker.declarations[local].class_declaration { return false; }
+    return check_constructor_assignment(checker, source, path, owner, Span { start: 0, end: 0 }, value,
+                                        CallableAnnotation {}, true, false, token.start, false, local);
+}
+
 fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 annotation: Span, value: i64, expected: CallableAnnotation, query: bool,
-                                abstract_target: bool, offset: i64, argument: bool) -> bool {
+                                abstract_target: bool, offset: i64, argument: bool, inferred: i64 = -1) -> bool {
     var origin = class_value_origin(checker, source, checker.expressions, owner, value);
     let direct = origin >= 0;
     if !direct && query && !argument {
@@ -1926,7 +1948,9 @@ fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: co
     var target = ClassConstructor {};
     var abstract = abstract_target;
     if query {
-        required = queried_class_origin(checker, source, checker.expressions, owner, annotation, false) - checker.declaration_base;
+        required = if inferred >= 0 { inferred } else {
+            queried_class_origin(checker, source, checker.expressions, owner, annotation, false) - checker.declaration_base
+        };
         if required < 0 || required >= checker.declarations.len || required == local {
             if !direct || checker.declarations[local].abstract_start < 0 { return false; }
             let target_interface = queried_constructor_interface(checker, source, owner, annotation);
@@ -1951,7 +1975,8 @@ fn check_constructor_assignment(checker: Checker&, source: const u8[:], path: co
     var comparison = ClassFieldComparison {};
     if !abstract && checker.declarations[local].abstract_start >= 0 {
         detail.text.append("  Cannot assign an abstract constructor type to a non-abstract constructor type.\n");
-    } else if (input.visibility == 1 && target.visibility != 1) || (input.visibility == 2 && target.visibility == 0) {
+    } else if (!query || target.declared) &&
+              ((input.visibility == 1 && target.visibility != 1) || (input.visibility == 2 && target.visibility == 0)) {
         detail.text.append("  Cannot assign a '");
         detail.text.append(if input.visibility == 1 { "private" } else { "protected" });
         detail.text.append("' constructor type to a '");

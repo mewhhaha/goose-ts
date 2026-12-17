@@ -430,6 +430,60 @@ CASES = {
         "class ImplementsOne extends Base6 { m1() {} }\n"
         "const implementsOne = class extends Base6 { m1() {} };\n"
     ),
+    "ctor_write_access": (
+        "class Open { constructor(public x: number) {} }\n"
+        "class DerivedOnly { protected constructor(public x: number) {} }\n"
+        "class Closed { private constructor(public x: number) {} }\n"
+        "let a = Open; a = DerivedOnly; a = Closed;\n"
+        "let b = DerivedOnly; b = Open; b = Closed;\n"
+        "let c = Closed; c = Open; c = DerivedOnly;\n"
+    ),
+    "ctor_write_local": (
+        "class Open { public constructor() {} }\n"
+        "class Hidden { private constructor() {} }\n"
+        "function f() { let ctor = Open; ctor = Hidden; }\n"
+        "function g(Hidden: typeof Open) { let ctor = Open; ctor = Hidden; }\n"
+    ),
+    "ctor_write_implicit": (
+        "class Implicit {}\n"
+        "class Explicit { constructor() {} }\n"
+        "class Hidden { private constructor() {} }\n"
+        "let a = Implicit; a = Hidden;\n"
+        "let b = Explicit; b = Hidden;\n"
+        "const c: typeof Implicit = Hidden;\n"
+    ),
+    "ctor_write_arity": (
+        "class Empty {}\n"
+        "class NeedsInput { protected constructor(x: number) {} }\n"
+        "let ctor = Empty; ctor = NeedsInput;\n"
+        "const direct: typeof Empty = NeedsInput;\n"
+    ),
+    "ctor_write_parameter": (
+        "class A { constructor(x: number) {} }\n"
+        "class B { constructor(y: string) {} }\n"
+        "let x = A; x = B;\n"
+    ),
+    "ctor_write_abstract": (
+        "class Concrete {}\n"
+        "abstract class Abstract {}\n"
+        "let x = Concrete; x = Abstract;\n"
+        "let y = Abstract; y = Concrete;\n"
+    ),
+    "ctor_write_shadow": (
+        "class A { constructor() {} }\n"
+        "class B { protected constructor() {} }\n"
+        "let x = A; function f(A: typeof B) { x = B; }\n"
+    ),
+    "ctor_write_fields": (
+        "class A { x = 1; }\n"
+        "class B {}\n"
+        "let ctor = A; ctor = B;\n"
+    ),
+    "ctor_write_static": (
+        "class A { static x = 1; }\n"
+        "class B {}\n"
+        "let ctor = A; ctor = B;\n"
+    ),
     "assign_abstract_constructor_bindings": (
         "class Concrete {}\n"
         "abstract class Abstract {}\n"
