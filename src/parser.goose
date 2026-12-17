@@ -2151,6 +2151,19 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             hoisted_function: minimum == PRECEDENCE_FUNCTION_DECLARATION, generator: generator,
             generic_start: generic_start, generic_end: generic_end,
         });
+        let next_operator = expression_operator(source, parser.current);
+        let assignment = assignment_operator(source, next_operator);
+        if !function_expression && block_body && terminator == ExpressionEnd.Statement &&
+           !next_operator.line_break && assignment != 0 && assignment != '=' {
+            recover_syntax(parser, "TS1005: ';' expected.");
+            parser.current = next_operator;
+            advance(parser, source);
+            if parser.current.kind != TokenKind.End && !spells(source, parser.current, ";") &&
+               !spells(source, parser.current, "}") && parse_expression(parser, source, 1, allow_in, terminator) < 0 {
+                return -1;
+            }
+            return left;
+        }
         if !function_expression && block_body && (logical_operator(source, parser.current) != LogicalOperator.None ||
            spells(source, parser.current, "?")) {
             let conditional = spells(source, parser.current, "?");
@@ -4606,13 +4619,13 @@ fn finish_statement(parser: Parser&, source: const u8[:]) -> bool {
 }
 
 recursive fn parse_function_body(parser: Parser&, source: const u8[:], class_body: bool = false,
-                                 missing_brace: bool = false) -> i64 {
+                                 missing_brace: bool = false, statement_list: bool = false) -> i64 {
     let enclosing = parser.function_variable_scope;
     let enclosing_variables = parser.has_function_variables;
     parser.function_variable_scope = true;
     parser.has_function_variables = false;
     let body = if missing_brace { parse_block_contents(parser, source, parser.current, false, false) }
-               else { parse_statement(parser, source, false, class_body) };
+               else { parse_statement(parser, source, false, class_body, false, statement_list) };
     if body >= 0 { parser.statements[body].has_function_variables = parser.has_function_variables; }
     parser.function_variable_scope = enclosing;
     parser.has_function_variables = enclosing_variables;
@@ -4671,7 +4684,7 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
             continue;
         }
         if namespace_block && spells(source, parser.current, "export") { advance(parser, source); }
-        let child = parse_statement(parser, source);
+        let child = parse_statement(parser, source, false, false, false, true);
         if child < 0 { return -1; }
         if head < 0 { head = child; }
         else { parser.statements[tail].next = child; }
@@ -4690,8 +4703,21 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
 }
 
 recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool = false, class_body: bool = false,
-                             namespace_block: bool = false) -> i64 {
+                             namespace_block: bool = false, statement_list: bool = false) -> i64 {
     let token = parser.current;
+    if statement_list {
+        let operator = expression_operator(source, token);
+        let assignment = assignment_operator(source, operator);
+        // A slash here can start a regexp, and a right shift is scanned
+        // differently outside an expression. Leave both to expression recovery.
+        if assignment != 0 && assignment != '=' && assignment != '/' &&
+           assignment != ASSIGNMENT_SHIFT_RIGHT && assignment != ASSIGNMENT_SHIFT_UNSIGNED {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            parser.current = operator;
+            advance(parser, source);
+            return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+        }
+    }
     // A switch consumes its own labels before entering parse_statement.
     // A stray case keyword leaves the expression for statement recovery.
     if spells(source, token, "case") {
@@ -5111,7 +5137,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             while parser.current.kind != TokenKind.End &&
                   !spells(source, parser.current, "}") && !spells(source, parser.current, "case") &&
                   !spells(source, parser.current, "default") {
-                let child = parse_statement(parser, source);
+                let child = parse_statement(parser, source, false, false, false, true);
                 if child < 0 { return -1; }
                 if head < 0 { head = child; }
                 else { parser.statements[tail].next = child; }
@@ -7457,7 +7483,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         let local_start = parser.locals.len;
         let body = if (parser.current.kind == TokenKind.End && decorators >= 0) || (decorated_using && parser.current.line_break) {
             add_statement(parser, Statement { kind: StatementKind.Empty, token: first })
-        } else { parse_function_body(parser, source) };
+        } else { parse_function_body(parser, source, false, false, true) };
         var statement = Declaration {
             keyword: first, name: first, type_start: 0, type_end: 0, alias: false,
             exported: false, export_list: false, module_import: false,

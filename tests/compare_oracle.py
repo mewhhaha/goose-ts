@@ -11203,6 +11203,51 @@ register("disabled", { skip: true });
 """,
         },
     ),
+    "recover_orphan_compound_assignments": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2022","noEmit":true},'
+                '"files":["arrows.ts","statements.ts","super.ts","valid.ts"]}',
+            "arrows.ts": """\
+let rhs = 2;
+() => {} **= rhs;
+() => {}
+*= rhs;
+() => {} += ;
+const next = ;
+""",
+            "statements.ts": """\
+{ label: 0 } *= 2;
+function declaration() {} += 3;
+function nested() {
+    { let value = 0; } ??= 4;
+    { 0; } <<= 1;
+    { 0; } **= ;
+}
+const following = ;
+""",
+            "super.ts": """\
+class Parent {}
+class Child extends Parent {
+    constructor() { super(); super *= 2; }
+    method() { super **= 3; }
+}
+""",
+            "valid.ts": """\
+export {};
+let total = 1;
+total += 2;
+total <<= 1;
+total >>>= 1;
+const arrow = () => total;
+class Parent { get n() { return 1; } set n(value: number) {} }
+class Child extends Parent { method() { super.n += arrow(); } }
+/=foo/;
+""",
+        },
+    ),
     "recover_incomplete_import_type_options": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
