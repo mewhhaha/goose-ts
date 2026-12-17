@@ -1092,6 +1092,33 @@ CASES = {
         'class Child extends Base { run(input?: string) {} }\n'
         'declare const child: Child; const base: Base = child;\n'
     ),
+    "private_scope_shadow": (
+        'class Outer {\n'
+        '  #value = 1; #other = 2;\n'
+        '  f() {\n'
+        '    class Inner {\n'
+        '      get #value() { return 3; }\n'
+        '      read(a: Outer, b: Inner) { a.#value; a.#other; b.#value; }\n'
+        '    }\n'
+        '    class Sibling { read(a: Outer) { a.#value; } }\n'
+        '  }\n'
+        '}\n'
+    ),
+    "private_scope_static": (
+        'class Outer {\n'
+        '  static #run() {}\n'
+        '  f() { class Inner { #run = 1; f() { class Nested { test() { Outer.#run(); } } } } }\n'
+        '}\n'
+    ),
+    "private_scope_any": (
+        'class Outer {\n'
+        '  #outer = 1;\n'
+        '  f() { return class Inner {\n'
+        '    #inner() {}\n'
+        '    read(a: any) { a.#outer; a.#inner(); a.#unknown; }\n'
+        '  }; }\n'
+        '}\n'
+    ),
     "private_setter_access": (
         'class Box {\n'
         '  set #value(v: number) {}\n'

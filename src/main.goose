@@ -27241,6 +27241,22 @@ fn check_private_getter(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+fn declares_private_name(source: const u8[:], members: const Declaration[:], name: const u8[:]) -> bool {
+    for &member in members {
+        if member.computed_key >= 0 || member.static_block || member.name.kind != TokenKind.Identifier { continue; }
+        let key = source[member.name.start..member.name.end];
+        if key == name || escaped_member_match(key, name) { return true; }
+    }
+    return false;
+}
+
+fn nested_private_name(checker: Checker&, source: const u8[:], name: const u8[:]) -> bool {
+    for index in checker.local_class_scopes {
+        if declares_private_name(source, local_class_members(checker, index), name) { return true; }
+    }
+    return false;
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     if !checker.has_class_binding && checker.local_receiver.class < 0 { return; }
@@ -27295,6 +27311,21 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
+    if origin < 0 && source[access.token.start] == '#' && !access.optional &&
+       annotation.start + 1 == annotation.end && spells(source, checker.type_members[annotation.start].token, "any") {
+        // An any receiver still requires a private name in lexical scope.
+        let name = source[access.token.start..access.token.end];
+        if nested_private_name(checker, source, name) { return; }
+        let parent = query_class_owner(checker, owner);
+        if parent >= 0 {
+            let last = parent + 1 + checker.declarations[parent].class_member_count;
+            if declares_private_name(source, checker.declarations[parent + 1..last], name) { return; }
+        }
+        seek_diagnostic(checker, source, access.token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, "any");
+        checker.failed = true;
+        return;
+    }
     if origin < 0 || origin >= checker.all_declarations.len { return; }
     if !checker.all_declarations[origin].class_declaration {
         if !static && checker.all_declarations[origin].interface_type {
@@ -27337,6 +27368,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                    name == "apply" || name == "bind" || name == "call" ||
                    name == "arguments" || name == "caller")) { return; }
     var static_match = false;
+    var shadowed = false;
     let members = checker.class_members[checker.class_members_range.start..checker.class_members_range.end];
     for candidate in members {
         if candidate.name != name && !escaped_member_match(candidate.name, name) { continue; }
@@ -27382,12 +27414,17 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                     if local < 0 || local >= checker.declarations.len { continue; }
                     let scope .= checker.declarations[local];
                     if scope.class_body_start < access.token.start && access.token.start < scope.class_body_end {
+                        if nested_private_name(checker, source, name) {
+                            shadowed = true;
+                            break;
+                        }
                         check_private_getter(checker, source, path, access, static,
                                              checker.declarations[local + 1..local + 1 + scope.class_member_count]);
                         return;
                     }
                 }
             }
+            if shadowed { break; }
             if this_receiver {
                 check_abstract_instance_property(checker, source, path, owner, access.token, member);
             }
@@ -27402,7 +27439,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         static_match = member.static_member;
     }
     if prototype || !checker.class_members_complete { return; }
-    if checker.has_class_indexes {
+    if checker.has_class_indexes && source[access.token.start] != '#' {
         let _, covered = class_index_type(checker, source, origin, static, TYPE_STRING, name);
         if covered {
             if checker.no_property_access_from_index_signature {
@@ -27447,7 +27484,12 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         type_name.push('>');
     }
     seek_diagnostic(checker, source, access.token.start);
-    if static_match {
+    if shadowed {
+        report_member_visibility(checker.diagnostics, path, checker.position, 18014, name, type_name, "");
+        checker.failed = true;
+        return;
+    }
+    if static_match && source[access.token.start] != '#' {
         report_instance_access_to_static(checker.diagnostics, path, checker.position, name, type_name,
                                          class_source[declaration.name.start..declaration.name.end]);
         checker.failed = true;

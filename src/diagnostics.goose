@@ -742,6 +742,14 @@ fn report_member_visibility(message: Diagnostics&, path: const u8[:], position: 
         message.text.append("' because it has a private identifier.\n");
         return;
     }
+    if code == 18014 {
+        message.text.append("TS18014: The property '");
+        message.text.append(name);
+        message.text.append("' cannot be accessed on type '");
+        message.text.append(class_name);
+        message.text.append("' within this class because it is shadowed by another private identifier with the same spelling.\n");
+        return;
+    }
     if code == 2445 || code == 2446 {
         message.text.append(if code == 2445 { "TS2445: Property '" } else { "TS2446: Property '" });
         message.text.append(name);
