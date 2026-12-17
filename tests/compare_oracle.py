@@ -5560,6 +5560,46 @@ class Scope {
                 'try {} catch ([value]: unknown) { value; }\n',
         },
     ),
+    "computed_class_indexes": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+declare let text: string, count: number;
+class Slots {
+    [text]: number;
+    [count] = count;
+    [+text]: typeof text;
+    [text + count] = 2;
+}
+class Mixed {
+    [text]: number;
+    [count]: boolean;
+    [count + 1] = "bad";
+}
+class Named {
+    [text] = 1;
+    label = "";
+    [+text] = "ok";
+}
+class Declared {
+    [key: string]: number;
+    [position: number]: number;
+    [+text] = "bad";
+}
+declare let either: string | number;
+class UnionKey {
+    [either]: number;
+    [+text] = false;
+}
+class NumericFields {
+    [key: string]: number;
+    [count] = "bad";
+}
+""",
+        },
+    ),
     "computed_key_boxed_types": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

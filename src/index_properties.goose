@@ -1,5 +1,48 @@
 import hash_table;
 
+// A simple computed class field with a broad key contributes an index type.
+// String indexes include named and numeric fields, while number indexes
+// include only numeric fields. Complex computed names are checked against
+// that union and do not contribute to it.
+fn inferred_class_index(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, key: u8,
+                        static: bool = false) -> u8 {
+    let expressions = checker.expressions;
+    var found = false;
+    var types = TYPE_NEVER;
+    for index in owner + 1..owner + 1 + checker.declarations[owner].class_member_count {
+        let field .= checker.declarations[index];
+        if field.static_member != static || field.static_block || spells(source, field.name, "constructor") ||
+           source[field.name.start] == '#' { continue; }
+        var numeric = numeric_index_property(source, field.name);
+        if field.computed_key >= 0 {
+            if !simple_class_key(source, expressions, field.computed_key) { continue; }
+            let name .= expressions[field.computed_key];
+            if name.kind == ExpressionKind.Leaf && name.token.kind != TokenKind.Identifier {
+                numeric = numeric_index_property(source, name.token);
+            } else {
+                let mask = check_expression(checker, source, path, checker.declarations, expressions,
+                                            owner, field.computed_key, false);
+                if mask == TYPE_UNKNOWN {
+                    if untyped_index_key(checker, source, expressions, owner, field.computed_key).start == 0 { continue; }
+                    if key != TYPE_NUMBER { continue; }
+                    numeric = true;
+                    found = true;
+                } else {
+                    numeric = mask == TYPE_NUMBER;
+                    let domain = if numeric { TYPE_NUMBER } else { TYPE_STRING };
+                    if domain == key && (name.kind == ExpressionKind.Property || mask == (TYPE_STRING | TYPE_NUMBER) ||
+                       wide_index_key(checker, source, expressions, owner, field.computed_key, mask)) { found = true; }
+                }
+            }
+        }
+        if key == TYPE_NUMBER && !numeric { continue; }
+        let value = checker.values[index].types;
+        if field.function_declaration || value == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+        types = union_types(types, value);
+    }
+    return if found { types } else { TYPE_UNKNOWN };
+}
+
 // Dynamic computed names contribute one index signature to the object.
 // Compare its widened value union at the binding, in target declaration order.
 fn check_computed_index_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -128,9 +171,16 @@ fn check_class_index_pair(checker: Checker&, source: const u8[:], path: const u8
     let item .= checker.type_members[signature];
     let keys = broad_index_keys(source, checker.type_members, signature + 1, item.base_end);
     if (keys & (TYPE_NUMBER | TYPE_STRING)) == 0 { return; }
-    let numeric, _, number_index = class_index_signature(checker, source, origin, item.static_index, TYPE_NUMBER, "", true);
+    var numeric, has_number, number_index = class_index_signature(checker, source, origin, item.static_index, TYPE_NUMBER, "", true);
+    var text, has_string, string_index = class_index_signature(checker, source, origin, item.static_index, TYPE_STRING, "", true);
+    let owner = origin - checker.declaration_base;
+    if !has_number && string_index == signature {
+        numeric = inferred_class_index(checker, source, path, owner, TYPE_NUMBER, item.static_index);
+    }
+    if !has_string && number_index == signature {
+        text = inferred_class_index(checker, source, path, owner, TYPE_STRING, item.static_index);
+    }
     if numeric == TYPE_UNKNOWN && number_index < 0 { return; }
-    let text, _, string_index = class_index_signature(checker, source, origin, item.static_index, TYPE_STRING, "", true);
     if (text == TYPE_UNKNOWN && string_index < 0) || number_index == string_index { return; }
     // Prefer the numeric declaration, unless it came from the base class.
     if number_index != signature {

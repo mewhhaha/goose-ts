@@ -24042,6 +24042,7 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
     let end = field.name.end;
     var numeric = numeric_index_property(source, field.name);
     var symbol = false;
+    var dynamic = false;
     if field.computed_key >= 0 {
         let computed .= expressions[field.computed_key];
         if computed.kind == ExpressionKind.Leaf && computed.token.kind != TokenKind.Identifier {
@@ -24049,16 +24050,28 @@ fn check_class_index_member(checker: Checker&, source: const u8[:], path: const 
         } else if computed.kind == ExpressionKind.Property && computed.left >= 0 &&
                   standard_static_receiver(checker, source, checker.declarations, expressions, index, computed.left, "Symbol") {
             symbol = true;
-        } else if computed.kind == ExpressionKind.Binary {
-            numeric = check_expression(checker, source, path, checker.declarations, expressions,
-                                       index, field.computed_key, false) == TYPE_NUMBER;
-        } else { return; }
+        } else {
+            dynamic = !simple_class_key(source, expressions, field.computed_key);
+            let types = check_expression(checker, source, path, checker.declarations, expressions,
+                                         index, field.computed_key, false);
+            let untyped = types == TYPE_UNKNOWN && computed.kind == ExpressionKind.Leaf &&
+                          untyped_index_key(checker, source, expressions, index, field.computed_key).start != 0;
+            if !untyped && types != TYPE_NUMBER && types != TYPE_STRING && computed.kind != ExpressionKind.Binary { return; }
+            numeric = types == TYPE_NUMBER || untyped;
+            dynamic = dynamic || untyped;
+        }
     }
-    let keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];
+    let keys: u8[3] = [if dynamic { TYPE_NUMBER } else { TYPE_STRING },
+                       if dynamic { TYPE_STRING } else { TYPE_NUMBER }, INDEX_SYMBOL_KEY];
     for key in keys {
         if (key == INDEX_SYMBOL_KEY) != symbol { continue; }
         if key == TYPE_NUMBER && !numeric { continue; }
-        let expected, found, signature = class_index_signature(checker, source, origin, field.static_member, key, "", true);
+        var expected, found, signature = class_index_signature(checker, source, origin, field.static_member, key, "", true);
+        if !found && dynamic && !field.static_member && inherited_at < 0 && origin >= checker.declaration_base &&
+           origin < checker.declaration_base + checker.declarations.len {
+            expected = inferred_class_index(checker, source, path, origin - checker.declaration_base, key);
+            found = expected != TYPE_UNKNOWN;
+        }
         if !found || (inherited_at >= 0 && signature != inherited_at) { continue; }
         let offset = if inherited_at >= 0 { checker.type_members[inherited_at].index_signature_start }
                      else { field.name.start };
@@ -63830,7 +63843,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if class_base >= 0 {
                 check_inherited_member_form(checker, source, input_path, current_class, index, class_base);
             }
-            if parent.class_index_start >= 0 || class_base >= 0 {
+            if parent.class_index_start >= 0 || class_base >= 0 ||
+               (declaration.computed_key >= 0 && !declaration.static_member &&
+                (!simple_class_key(source, expressions, declaration.computed_key) ||
+                 (expressions[declaration.computed_key].kind == ExpressionKind.Leaf &&
+                  expressions[declaration.computed_key].token.kind == TokenKind.Identifier))) {
                 check_class_index_member(checker, source, input_path, checker.declaration_base + current_class, index);
             }
             if declaration.abstract_start >= 0 || declaration.accessor != 0 {
