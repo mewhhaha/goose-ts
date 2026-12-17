@@ -2705,6 +2705,65 @@ CASES = {
         'interface TextTable { [n: string]: Named }\n'
         'class Missing implements TextTable { [n: number]: Named }\n'
     ),
+    "index_assignment_named": (
+        'declare let table: { [key: string]: string; name: string };\n'
+        'declare const wrong: { name: number; other: string };\n'
+        'declare const absent: { other: string };\n'
+        'declare const good: { name: string };\n'
+        'table = wrong;\n'
+        'table = absent;\n'
+        'table = good;\n'
+    ),
+    "index_assignment_classes": (
+        'class Table { [key: string]: string; name!: string }\n'
+        'class Plain { name!: string }\n'
+        'class Wrong { name!: number }\n'
+        'class Optional { name?: string }\n'
+        'class Child extends Table {}\n'
+        'declare let table: Table;\n'
+        'declare const maybe: Optional;\n'
+        'declare const plain: Plain, wrong: Wrong, child: Child;\n'
+        'table = plain;\n'
+        'table = wrong;\n'
+        'table = maybe;\n'
+        'table = child;\n'
+    ),
+    "index_assignment_implicit": (
+        'class Value { read() {} }\n'
+        'declare let table: { [key: string]: Value };\n'
+        'declare const source: { a: number };\n'
+        'table = source;\n'
+        'type Row = { name: string; cost: number };\n'
+        'declare const row: Row;\n'
+        'const prices: { [key: string]: string } = row;\n'
+    ),
+    "index_assignment_numeric": (
+        'const input = { label: "a", 0: new Date() };\n'
+        'const output: { [key: number]: string } = input;\n'
+        'declare const row: { label: number; 0: string };\n'
+        'const accepted: { [key: number]: string } = row;\n'
+        'type Quoted = { "1": number };\n'
+        'declare const quoted: Quoted;\n'
+        'const rejected: { [key: number]: string } = quoted;\n'
+    ),
+    "index_assignment_optional": (
+        'declare let names: { [key: string]: string };\n'
+        'declare let slots: { [key: number]: string };\n'
+        'declare const optional: { 1?: string };\n'
+        'declare const explicit: { value: string | undefined };\n'
+        'names = optional;\n'
+        'names = explicit;\n'
+        'slots = optional;\n'
+    ),
+    "index_assignment_interface": (
+        'interface Dictionary { [key: string]: string; name: string }\n'
+        'interface Plain { name: string }\n'
+        'type Row = { name: string };\n'
+        'declare let dict: Dictionary;\n'
+        'declare const plain: Plain, row: Row;\n'
+        'dict = plain;\n'
+        'dict = row;\n'
+    ),
     "index_signature_member_compatibility": 'type Text = string;\n'
                                             'export interface Invalid {\n'
                                             '    count?: number;\n'

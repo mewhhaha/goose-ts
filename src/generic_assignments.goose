@@ -451,7 +451,7 @@ fn all_branches_require_fields(checker: Checker&, source: const u8[:], owner: i6
 fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: const u8[:],
                                supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
-                               overload: bool = false, report: bool = true) -> bool {
+                               overload: bool = false, report: bool = true, indexed: bool = false) -> bool {
     let members = checker.type_members;
     // Inherited properties and index signatures need the complete member set.
     var at = supplied.fields.start;
@@ -471,6 +471,10 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
             item = entry.right;
         } else {
             let entry .= members[current];
+            if indexed && entry.kind == TypeSyntaxKind.IndexSignature && entry.end > current {
+                item = entry.end;
+                continue;
+            }
             if entry.kind != TypeSyntaxKind.ObjectProperty || entry.end <= current { return false; }
             item = entry.end;
             if entry.optional { continue; }
@@ -897,15 +901,25 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         if argument && (supplied.site < 0 || supplied.parameters.start < supplied.parameters.end) { return false; }
         if supplied.site < 0 && supplied.literal < 0 && !supplied.empty_literal { return false; }
     }
-    if check_missing_record_fields(checker, source, path, supplied, wanted, offset) { return true; }
+    // A local augmentation describes only the additional library members.
+    let indexed = !argument && (supplied.interface_index < 0 ||
+        !standard_type(checker.libraries, object_member_name(source, checker.declarations[supplied.interface_index].name)));
+    if check_missing_record_fields(checker, source, path, supplied, wanted, offset,
+                                   Span { start: 0, end: 0 }, false, false, true, indexed) { return true; }
     let members = checker.type_members;
     let expressions = checker.expressions;
+    var signature = -1;
     var item = if wanted.literal >= 0 { wanted.literal } else { wanted.fields.start };
     while item >= 0 && (wanted.literal >= 0 || item < wanted.fields.end) {
         let current = item;
         if wanted.literal >= 0 { item = expressions[current].right; }
         else {
             item = members[current].end;
+            if indexed && members[current].kind == TypeSyntaxKind.IndexSignature && item > current {
+                if signature >= 0 { return false; }
+                signature = current;
+                continue;
+            }
             if item <= current || members[current].kind != TypeSyntaxKind.ObjectProperty { return false; }
             if current + 1 < item && members[current + 1].kind == TypeSyntaxKind.Function &&
                check_record_method(checker, source, path, supplied, wanted, object_member_name(source, members[current].token),
@@ -946,7 +960,106 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         append_record_field_difference(checker.diagnostics, key, actual, expected, undefined_part);
         return true;
     }
-    return false;
+    return signature >= 0 && check_implicit_index(checker, source, path, owner, supplied, wanted, signature, offset);
+}
+
+fn append_missing_assignment_index(message: Diagnostics&, key: u8, supplied: const u8[:]) {
+    message.text.append("  Index signature for type '");
+    append_type(message, key);
+    message.text.append("' is missing in type '");
+    message.text.append(supplied);
+    message.text.append("'.\n");
+}
+
+// Object types can supply an implicit index when every applicable property
+// satisfies its value type. An interface needs a declared signature instead.
+fn check_implicit_index(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        supplied: AssignmentRecord, wanted: AssignmentRecord, index: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let field .= nodes[index];
+    if field.arguments != 1 || field.invalid_index_parameter || field.base_end + 1 != field.end ||
+       wanted.parameters.start < wanted.parameters.end || supplied.parameters.start < supplied.parameters.end ||
+       !signature_atom(checker, Span { start: field.base_end, end: field.end }) { return false; }
+    let key = broad_index_keys(source, nodes, index + 1, field.base_end);
+    if key != TYPE_NUMBER && key != TYPE_STRING { return false; }
+    let target = nodes[field.base_end].token;
+    let expected = primitive_type(source, target);
+    if key == TYPE_STRING && spells(source, target, "any") { return false; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_assignment_record(checker, source, wanted, left) { return false; }
+    var item = if supplied.literal >= 0 { supplied.literal } else { supplied.fields.start };
+    while item >= 0 && (supplied.literal >= 0 || item < supplied.fields.end) {
+        let current = item;
+        if supplied.literal >= 0 {
+            let entry .= checker.expressions[current];
+            if entry.left < 0 || entry.alternate >= 0 || spells(source, entry.token, "...") { return false; }
+            item = entry.right;
+        } else {
+            if nodes[current].kind != TypeSyntaxKind.ObjectProperty || nodes[current].end <= current { return false; }
+            item = nodes[current].end;
+            if supplied.interface_index >= 0 { continue; }
+        }
+        let token = if supplied.literal >= 0 { checker.expressions[current].token } else { nodes[current].token };
+        if key == TYPE_NUMBER && !numeric_index_property(source, token) { continue; }
+        var actual = assignment_field(checker, source, supplied, current);
+        if actual.array { return false; }
+        if actual.types == TYPE_NEVER { continue; }
+        if supplied.literal < 0 && expected != TYPE_UNKNOWN && checker.strict_null_checks {
+            actual.types = ambient_primitive_type(source, nodes, current + 1, nodes[current].end);
+            if actual.types == TYPE_UNKNOWN { return false; }
+            // Optional string keys may be absent. A numeric index must also
+            // accept undefined when reading an optional numeric property.
+            if nodes[current].optional && !checker.exact_optional_property_types {
+                if key == TYPE_NUMBER { actual.types |= TYPE_UNDEFINED; }
+                else if actual.types != TYPE_UNDEFINED { actual.types &= ~TYPE_UNDEFINED; }
+            }
+        }
+        var nested = -1;
+        var display = Diagnostics {};
+        if actual.types == TYPE_UNKNOWN {
+            if supplied.literal < 0 || (expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN) {
+                return false;
+            }
+            nested = checker.expressions[current].left;
+            let instance = standard_constructed_type(checker, source, owner, ungroup(checker.expressions, nested));
+            if instance.len == 0 { return false; }
+            display.text.append(instance);
+        } else {
+            if expected == TYPE_UNKNOWN {
+                let origin, array, _ = assignment_class(checker, source, Span { start: field.base_end, end: field.end });
+                if origin < 0 || array { return false; }
+                var missing = false;
+                for member in origin + 1..origin + 1 + checker.all_declarations[origin].class_member_count {
+                    let entry .= checker.all_declarations[member];
+                    let name = object_member_name(source, entry.name);
+                    if entry.static_member || entry.computed_key >= 0 || name == "constructor" ||
+                       scan_spells(source, entry.name.end, "?") || object_prototype_property(name) { continue; }
+                    if !contains_sorted_name(primitive_members(actual.types), name) { missing = true; break; }
+                }
+                if !missing { return false; }
+            } else if assignable(actual.types, expected, checker.strict_null_checks) { continue; }
+            append_assignment_field(display, actual);
+        }
+        var property = Diagnostics {};
+        if !append_index_property_name(source, token, property) ||
+           !append_assignment_record(checker, source, supplied, right, wanted.fields, nested, display.text) { return false; }
+        report_assignment_difference(checker, source, path, offset, right.text, left.text, false);
+        let message = checker.diagnostics;
+        message.text.append("  Property '");
+        message.text.append(property.text);
+        message.text.append("' is incompatible with index signature.\n    Type '");
+        message.text.append(display.text);
+        message.text.append("' is not assignable to type '");
+        append_token(source, target, message.text);
+        message.text.append("'.\n");
+        if expected != TYPE_UNKNOWN { append_union_mismatch(message, actual.types, expected, false, "", "    "); }
+        return true;
+    }
+    if supplied.interface_index < 0 || !append_assignment_record(checker, source, supplied, right) { return false; }
+    report_assignment_difference(checker, source, path, offset, right.text, left.text, false);
+    append_missing_assignment_index(checker.diagnostics, key, right.text);
+    return true;
 }
 
 fn append_record_field_difference(message: Diagnostics&, key: const u8[:], actual: AssignmentField,
@@ -3230,7 +3343,23 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
        many != array || (readonly && !frozen) || checker.all_declarations[instance].generic_count > 0 { return false; }
     if check_instance_assignment(checker, source, path, instance, target, offset, argument, array, readonly, frozen) { return true; }
     let empty = Span { start: 0, end: 0 };
-    return !array && check_class_method_assignment(checker, source, path, offset, instance, target, empty, empty, argument);
+    if array { return false; }
+    if check_class_method_assignment(checker, source, path, offset, instance, target, empty, empty, argument) { return true; }
+    let required = checker.all_declarations[target].class_index_start;
+    if required < 0 || instance == target || !checker.class_members_complete { return false; }
+    let field .= checker.type_members[required];
+    if field.static_index || field.argument_end >= 0 || field.invalid_index_parameter ||
+       field.arguments != 1 || field.base_end + 1 != field.end { return false; }
+    let key = broad_index_keys(source, checker.type_members, required + 1, field.base_end);
+    if key != TYPE_NUMBER && key != TYPE_STRING { return false; }
+    if key == TYPE_STRING && spells(source, checker.type_members[field.base_end].token, "any") { return false; }
+    let _, found, _ = class_index_signature(checker, source, instance, false, key, "", false);
+    if found { return false; }
+    let from = object_member_name(source, checker.all_declarations[instance].name);
+    let to = object_member_name(source, checker.all_declarations[target].name);
+    report_assignment_difference(checker, source, path, offset, from, to, argument);
+    append_missing_assignment_index(checker.diagnostics, key, from);
+    return true;
 }
 
 fn check_empty_instance(checker: Checker&, source: const u8[:], path: const u8[:], target: i64, offset: i64) -> bool {
@@ -3251,9 +3380,18 @@ fn check_instance_assignment(checker: Checker&, source: const u8[:], path: const
                              array: bool = false, readonly: bool = false, frozen: bool = false) -> bool {
     let comparison = compare_class_fields(checker, source, instance, target);
     let count = comparison.count;
-    if count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 { return false; }
     let from = checker.all_declarations[instance].name;
     let to = checker.all_declarations[target].name;
+    if count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 {
+        if array || comparison.optional_source < 0 { return false; }
+        let required = comparison.optional_source;
+        let field = AssignmentField { types: class_field_primitive(checker, source, required) };
+        report_assignment_difference(checker, source, path, offset, object_member_name(source, from),
+                                     object_member_name(source, to), argument);
+        append_record_field_difference(checker.diagnostics, object_member_name(source, checker.all_declarations[required].name),
+                                       field, field, true);
+        return true;
+    }
     seek_diagnostic(checker, source, offset);
     let message = checker.diagnostics;
     if array || count == 0 {
@@ -5494,6 +5632,11 @@ fn assignment_source_annotation(checker: Checker&, source: const u8[:], owner: i
         index = prior_variable_initializer(checker, source, nodes, owner, index, nodes[index].token.start, false);
         if index < 0 { return ""; }
     }
+    return standard_constructed_type(checker, source, owner, index);
+}
+
+fn standard_constructed_type(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> const u8[:] {
+    let nodes = checker.expressions;
     let call .= nodes[index];
     if call.kind != ExpressionKind.Call || !call.construct || call.type_arguments != 0 { return ""; }
     let callee = nodes[ungroup(nodes, call.left)].token;

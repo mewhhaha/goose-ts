@@ -24180,6 +24180,7 @@ struct ClassFieldComparison {
     count: i64 = 0,
     restriction: ClassRestriction = ClassRestriction {},
     incompatible: i64 = -1,
+    optional_source: i64 = -1,
     actual: u8 = TYPE_UNKNOWN,
     expected: u8 = TYPE_UNKNOWN,
 }
@@ -24226,6 +24227,12 @@ fn compare_instance_members(checker: Checker&, source: const u8[:], actual: i64,
                 found = true;
                 let expected = class_field_primitive(checker, source, index);
                 let supplied = class_field_primitive(checker, source, member.declaration);
+                if result.optional_source < 0 && supplied == expected &&
+                   (expected == TYPE_STRING || expected == TYPE_NUMBER || expected == TYPE_BOOLEAN) &&
+                   checker.strict_null_checks && !checker.exact_optional_property_types &&
+                   scan_spells(source, checker.all_declarations[member.declaration].name.end, "?") {
+                    result.optional_source = index;
+                }
                 if result.incompatible < 0 && expected != TYPE_UNKNOWN && supplied != TYPE_UNKNOWN &&
                    !assignable(supplied, expected, checker.strict_null_checks) {
                     result.incompatible = index;
