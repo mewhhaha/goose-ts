@@ -1700,6 +1700,7 @@ root struct Checker {
     class_predicate_name_mask: u64 = 0,
     has_abstract_classes: bool = false,
     has_annotated_predicates: bool = false,
+    has_literal_predicates: bool = false,
     has_record_predicates: bool = false,
     has_assertion_signatures: bool = false,
     module_assertion_flow: bool = false,
@@ -14793,12 +14794,12 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             argument = expressions[argument].right;
         }
         if argument >= 0 {
+            let declaration .= checker.declarations[binding];
+            let marker = if truthy && declaration.generic_count == 0 && declaration.type_start < declaration.type_end &&
+                            checker.type_members[declaration.type_start].kind == TypeSyntaxKind.Predicate {
+                declaration.type_start
+            } else { -1 };
             if predicate.predicate_types == TYPE_UNKNOWN {
-                let declaration .= checker.declarations[binding];
-                let marker = if truthy && declaration.generic_count == 0 && declaration.type_start < declaration.type_end &&
-                                checker.type_members[declaration.type_start].kind == TypeSyntaxKind.Predicate {
-                    declaration.type_start
-                } else { -1 };
                 if predicate.predicate_structural || marker >= 0 {
                     let nonnull = published != null && published.nonnull;
                     let mask = if nonnull { TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID) } else { TYPE_ALL };
@@ -14811,7 +14812,12 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 if (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
                     narrow_optional_chain(checker, source, function, expressions, expressions[argument].left);
                 }
-                narrow_reference(checker, source, function, expressions, expressions[argument].left, mask);
+                // The mask describes the primitive, but a literal predicate
+                // also constrains which values of that primitive are possible.
+                let literal = marker >= 0 && discriminant_literals(checker, source,
+                    contextual_type_span(checker, source, marker + 1, declaration.type_end));
+                narrow_reference(checker, source, function, expressions, expressions[argument].left, mask,
+                                 false, if literal { marker } else { -1 });
             }
         }
         return;
@@ -45501,6 +45507,9 @@ fn store_type_predicate(program: Program&, checker: Checker&, source: const u8[:
     }
     checker.values[index].predicate_argument = parameter;
     checker.values[index].predicate_types = predicate.types;
+    if discriminant_literals(checker, source, contextual_type_span(checker, source, start, end)) {
+        checker.has_literal_predicates = true;
+    }
     checker.values[index].predicate_structural = predicate.structural;
     checker.values[index].predicate_exact = predicate.exact;
     if predicate.types != TYPE_UNKNOWN || predicate.nonnull || predicate.assertion || predicate.excluded != TYPE_UNKNOWN ||
@@ -65711,7 +65720,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var flow_slots = bindings;
     // Even straight-line code needs flow slots to check nullable module
     // bindings. Resolve aliases after the file's type declarations are bound.
-    var prepare_slots = parsed.has_flow || checker.has_assertion_signatures || variable_groups.count > 0;
+    var prepare_slots = parsed.has_flow || checker.has_assertion_signatures || checker.has_literal_predicates ||
+                        variable_groups.count > 0;
     if !prepare_slots && checker.no_implicit_any {
         for &binding in checker.locals {
             if binding.type_start == binding.type_end && empty_array_initializer(expressions, binding.initializer) {
@@ -65867,6 +65877,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                            callable_variable(checker, source, declaration);
             let literals = boolean || types == TYPE_BOOLEAN || checker.values[index].annotation_unknown ||
                            enum_flow_binding(checker, source, index, declaration) ||
+                           (checker.has_literal_predicates && (types == TYPE_STRING || types == TYPE_NUMBER) &&
+                            declaration.type_start + 1 == declaration.type_end &&
+                            primitive_type(source, type_members[declaration.type_start].token) == types) ||
                            (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
                                                     declaration.type_start, declaration.type_end));
             let primitive_union = types != TYPE_UNKNOWN && (types & (types - 1)) != 0;

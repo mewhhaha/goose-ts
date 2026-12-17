@@ -93,6 +93,34 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "literal_guard_argument": (
+        'declare function isA(x: string): x is "a"; declare function take(x: "a"): void;\n'
+        'declare let v: string; if (isA(v)) take(v); else take(v);\n'
+    ),
+    "literal_guard_union": (
+        'declare function isKey(x: string): x is ("a" | "b"); declare function take(x: "b" | "a"): void;\n'
+        'declare let v: string; if (isKey(v)) take(v);\n'
+    ),
+    "literal_guard_subset": (
+        'declare function isKey(x: string): x is "b" | "a"; declare function take(x: "a"): void;\n'
+        'declare let v: string; if (isKey(v)) take(v);\n'
+    ),
+    "literal_guard_incompatible": (
+        'declare function isA(x: string): x is "a"; declare function take(x: "b"): void;\n'
+        'declare let v: string; if (isA(v)) take(v);\n'
+    ),
+    "literal_guard_write": (
+        'declare function isA(x: string): x is "a"; declare function take(x: "a"): void;\n'
+        'declare let v: string, w: string; if (isA(v)) { take(w); v = w; take(v); }\n'
+    ),
+    "literal_guard_number": (
+        "declare function isOne(x: number): x is 1; declare function take(x: 1): void;\n"
+        "declare let v: number; isOne(v) && take(v);\n"
+    ),
+    "literal_guard_boolean": (
+        "declare function yes(x: boolean): x is true; declare function take(x: true): void;\n"
+        "declare let v: boolean; if (yes(v)) take(v);\n"
+    ),
     "iterator_conflict_binding": 'declare const x: { k: "a" } & { k: "b" }; const [a] = x;\n',
     "iterator_conflict_loop": "declare const x: { k: true } & { k: false }; for (const a of x) {}\n",
     "iterator_conflict_constraint": (

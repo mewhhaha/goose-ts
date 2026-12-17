@@ -6616,6 +6616,13 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
        literal_type(source, expression.token) == TYPE_UNKNOWN && actual != TYPE_UNDEFINED && actual != TYPE_NULL {
         let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
         annotation = Span { start: first, end: last };
+        let predicate = predicate_flow_annotation(checker, source, checker.declarations[owner], checker.expressions, input);
+        let narrowed = contextual_type_span(checker, source, predicate.start, predicate.end);
+        if actual != TYPE_NEVER && !discriminant_literals(checker, source, annotation) &&
+           discriminant_literals(checker, source, narrowed) &&
+           (narrowed.start + 1 == narrowed.end || string_literal_union_annotation(source, nodes, narrowed.start, narrowed.end)) {
+            annotation = narrowed;
+        }
     }
     var supplied = Diagnostics {};
     var detail = Diagnostics {};
