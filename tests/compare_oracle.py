@@ -3551,6 +3551,32 @@ CASES = {
                            'const empty = function* () { yield; };\n'
                            'const asyncValues = async function* () { yield await 1; };\n',
     "generator_yield_error": 'function* values(): Generator<number, void, unknown> { yield missingValue; }\n',
+    "generator_yield_class_values":
+        'class Item { x = 1; }\n'
+        'class Good extends Item {}\n'
+        'class Bad { other = 1; }\n'
+        'function* values(items: Bad[]): IterableIterator<Item> {\n'
+        '    yield new Good();\n'
+        '    yield new Bad();\n'
+        '    yield {} as Bad;\n'
+        '    yield* [new Bad(), new Bad()];\n'
+        '    yield* items;\n'
+        '}\n'
+        'class Ready { then(resolve: (x: Item) => void) { resolve(new Item()); } }\n'
+        'class ReadyField { then = (resolve: (x: Item) => void) => resolve(new Item()); }\n'
+        'class Wrong { then(resolve: (x: Bad) => void) { resolve(new Bad()); } }\n'
+        'async function* more(): AsyncGenerator<Item> {\n'
+        '    const bad = new Bad();\n'
+        '    yield bad;\n'
+        '    yield new Ready();\n'
+        '    yield new ReadyField();\n'
+        '    yield* [new Wrong()];\n'
+        '}\n',
+    "generator_yield_return_annotations":
+        'type V = void;\n'
+        'function* empty(): void {}\n'
+        'async function* asyncValues(): V { yield 1; }\n'
+        'async function* wrong(): number { yield 1; }\n',
     "generator_iteration_operand_errors":
         'import * as remote from "./remote";\n'
         'import * as missing from "./missing";\n'

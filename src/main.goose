@@ -26037,6 +26037,102 @@ fn check_yield_result(checker: Checker&, source: const u8[:], path: const u8[:],
     checker.failed = true;
 }
 
+// Async generators yield the value passed to a thenable's fulfillment callback.
+fn awaited_yield_class(checker: Checker&, source: const u8[:], origin: i64) -> i64 {
+    var instance = origin;
+    var seen: i64[>..<] = [];
+    while instance >= checker.declaration_base && instance < checker.declaration_base + checker.declarations.len {
+        if !checker.all_declarations[instance].class_declaration { return -1; }
+        for earlier in seen { if earlier == instance { return -1; } }
+        collect_class_members(checker, instance);
+        var method = -1;
+        for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if member.static_member || member.name != "then" { continue; }
+            method = member.declaration;
+            break;
+        }
+        if method < 0 { return instance; }
+        if method < checker.declaration_base || method >= checker.declaration_base + checker.declarations.len { return -1; }
+        let declaration .= checker.all_declarations[method];
+        var resolve = Span { start: 0, end: 0 };
+        if declaration.function_declaration {
+            let index = runtime_parameters(source, checker.parameters, declaration);
+            if index >= declaration.parameter_end { return -1; }
+            let param .= checker.parameters[index];
+            resolve = Span { start: param.type_start, end: param.type_end };
+        } else if declaration.type_start < declaration.type_end {
+            let signature = callable_annotation(checker, source, declaration.type_start, declaration.type_end);
+            let index = signature.parameters.start;
+            if index >= signature.parameters.end { return instance; }
+            resolve = Span { start: index + 1, end: checker.type_members[index].end };
+        } else if declaration.initializer >= 0 {
+            let arrow .= checker.expressions[ungroup(checker.expressions, declaration.initializer)];
+            if arrow.kind != ExpressionKind.Arrow { return instance; }
+            let index = runtime_arrow_parameters(source, checker.expressions, arrow.right);
+            if index < 0 { return -1; }
+            let param .= checker.expressions[index];
+            resolve = Span { start: param.left, end: param.alternate };
+        } else { return instance; }
+        let callback = callable_annotation(checker, source, resolve.start, resolve.end);
+        let first = callback.parameters.start;
+        if first >= callback.parameters.end { return -1; }
+        let value = Span { start: first + 1, end: checker.type_members[first].end };
+        let awaited = awaited_return_annotation(checker, source, value);
+        let next, array, _ = assignment_class(checker, source, awaited);
+        if array { return -1; }
+        seen.push(instance);
+        instance = next;
+    }
+    return -1;
+}
+
+fn check_class_yield(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                     context: Span, operand: i64, actual: u8, offset: i64, delegated: bool, element: Span,
+                     asynchronous: bool) {
+    if operand < 0 { return; }
+    let target, array, _ = assignment_class(checker, source, context);
+    if target < 0 || array { return; }
+    let expressions = checker.expressions;
+    let literal = iteration_expression(expressions, operand);
+    var instance, nested, _ = assignment_class(checker, source, element);
+    if nested { return; }
+    if !delegated {
+        if literal.kind == ExpressionKind.Object && literal.left < 0 {
+            check_empty_instance(checker, source, path, target, offset);
+            return;
+        }
+        if actual != TYPE_UNKNOWN {
+            check_primitive_structure(checker, source, path, owner, context, operand, actual, offset, false);
+            return;
+        }
+        var annotation = Span { start: 0, end: 0 };
+        let origin, _ = class_instance_origin(checker, source, expressions, owner,
+                                              ungroup(expressions, operand), annotation, false, true);
+        instance = origin;
+    } else if literal.kind == ExpressionKind.Array {
+        // A delegate supplies one element type. Do not diagnose each array member
+        // independently or choose one constituent of a heterogeneous array.
+        var index = literal.left;
+        while index >= 0 {
+            let item .= expressions[index];
+            if item.left < 0 || spells(source, item.token, "...") { return; }
+            var annotation = Span { start: 0, end: 0 };
+            let origin, _ = class_instance_origin(checker, source, expressions, owner,
+                                                  ungroup(expressions, item.left), annotation, false, true);
+            if origin < 0 || (instance >= 0 && instance != origin) { return; }
+            instance = origin;
+            index = item.right;
+        }
+    } else if element.start == element.end {
+        instance = class_iterator_result(checker, source, expressions, owner, operand).instance;
+    }
+    if asynchronous { instance = awaited_yield_class(checker, source, instance); }
+    if instance >= checker.declaration_base && instance < checker.declaration_base + checker.declarations.len &&
+       checker.all_declarations[instance].generic_count == 0 {
+        check_instance_assignment(checker, source, path, instance, target, offset, false);
+    }
+}
+
 recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                     declarations: const Declaration[:], expressions: const Expression[:],
                                     owner: i64, expression: const Expression&, report: bool) -> u8 {
@@ -26091,12 +26187,18 @@ recursive fn check_yield_expression(checker: Checker&, source: const u8[:], path
         let expected = resolve_annotation(checker, source, declarations, checker.type_members,
                                           channels.yielded.start, channels.yielded.end);
         let actual = if checker.strict_null_checks { yielded } else { yielded & ~TYPE_NULLISH };
-        let offset = if operand < 0 { expression.token.start } else { expression_start(expressions, operand) };
+        var offset = if operand < 0 { expression.token.start } else { expression_start(expressions, operand) };
+        if operand >= 0 && expressions[operand].kind == ExpressionKind.TypeAssertion {
+            let next = scan(source, expression.token.end);
+            offset = if spells(source, next, "*") { scan(source, next.end).start } else { next.start };
+        }
         if expected == TYPE_UNKNOWN && !expression.delegated_yield && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) {
             check_annotated_assignment(checker, source, path, owner, channels.yielded.start, channels.yielded.end,
                                        operand, actual, offset);
         } else if expected == TYPE_UNKNOWN && channels.yielded.start < channels.yielded.end {
             let element, _ = iterated_element_annotation(checker, source, declarations, delegate, asynchronous);
+            check_class_yield(checker, source, path, owner, channels.yielded, operand, actual, offset,
+                              expression.delegated_yield, element, asynchronous);
             check_signature_assignment(checker, source, path, owner, channels.yielded,
                                        if expression.delegated_yield { -1 } else { operand }, actual, offset, false, element);
         } else if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
@@ -64109,7 +64211,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     }
                 }
             }
-            if declaration.async_function && members.len > 0 &&
+            if declaration.async_function && !declaration.generator && members.len > 0 &&
                !(promise_return_type(source, members) && members[0].end == declaration.type_end) &&
                checker.values[index].annotation != TYPE_UNKNOWN {
                 seek_diagnostic(checker, source, members[0].token.start);

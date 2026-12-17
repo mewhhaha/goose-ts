@@ -204,6 +204,10 @@ fn report_unrelated_assertion(message: Diagnostics&, path: const u8[:], position
 fn report_generator_annotation(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                expected: u8, asynchronous: bool) {
     append_diagnostic_position(message, path, position);
+    if expected == TYPE_VOID {
+        message.text.append("TS2505: A generator cannot have a 'void' type annotation.\n");
+        return;
+    }
     message.text.append(if asynchronous { "TS2322: Type 'AsyncGenerator<any, any, unknown>'" }
                         else { "TS2322: Type 'Generator<any, any, unknown>'" });
     message.text.append(" is not assignable to type '");
