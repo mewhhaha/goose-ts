@@ -2823,16 +2823,142 @@ fn check_iterator_instance_target(checker: Checker&, source: const u8[:], path: 
     }
 }
 
+fn single_instance_method(checker: Checker&, source: const u8[:], parent: i64, name: const u8[:]) -> i64 {
+    var found = -1;
+    for i in parent + 1..parent + 1 + checker.all_declarations[parent].class_member_count {
+        let member .= checker.all_declarations[i];
+        if member.static_member || !member.function_declaration || member.computed_key >= 0 ||
+           object_member_name(source, member.name) != name { continue; }
+        if found >= 0 { return -1; }
+        found = i;
+    }
+    return found;
+}
+
+fn method_annotation(checker: Checker&, source: const u8[:], generic: Span, arguments: Span, annotation: Span) -> Span {
+    let ordinal = type_parameter_index(source, checker.type_members, generic, annotation);
+    if ordinal < 0 || ordinal >= arguments.end - arguments.start { return annotation; }
+    return Span { start: arguments.start + ordinal, end: arguments.start + ordinal + 1 };
+}
+
+fn assignment_method(checker: Checker&, source: const u8[:], parent: i64, arguments: Span,
+                     index: i64, display: Diagnostics&, atoms: i64[>..]&) -> bool {
+    let class .= checker.all_declarations[parent];
+    let method .= checker.all_declarations[index];
+    if !method.function_declaration || method.static_member || method.accessor != 0 || method.computed_key >= 0 ||
+       method.generic_count > 0 || method.async_function || method.generator || method.rest_parameter ||
+       is_constructor(source, method) || method.parameter_start == method.parameter_end { return false; }
+    let visibility, _ = member_modifiers(source, method.statement_start, method.name.start);
+    if visibility == 1 { return false; }
+    let generic = Span { start: class.generic_start, end: class.generic_end };
+    display.text.push('(');
+    for i in method.parameter_start..method.parameter_end {
+        let parameter .= checker.parameters[i];
+        let annotation = method_annotation(checker, source, generic, arguments,
+                                           Span { start: parameter.type_start, end: parameter.type_end });
+        if parameter.binding >= 0 || spells(source, parameter.name, "this") || !signature_atom(checker, annotation) { return false; }
+        let kind = annotation_member_type(source, checker.type_members[annotation.start].token);
+        if kind != TYPE_NUMBER && kind != TYPE_STRING && kind != TYPE_BOOLEAN { return false; }
+        atoms.push(annotation.start);
+        if i > method.parameter_start { display.text.append(", "); }
+        append_token(source, parameter.name, display.text);
+        display.text.append(if parameter.optional || parameter.default_value >= 0 { "?: " } else { ": " });
+        if !append_signature_atom(checker, source, annotation, display) { return false; }
+        if parameter.optional && parameter.default_value < 0 && checker.strict_null_checks { display.text.append(" | undefined"); }
+    }
+    display.text.append(") => ");
+    if method.type_start < method.type_end {
+        let result = method_annotation(checker, source, generic, arguments,
+                                       Span { start: method.type_start, end: method.type_end });
+        return append_signature_atom(checker, source, result, display);
+    }
+    if method.body < 0 || checker.statements[method.body].child >= 0 { return false; }
+    display.text.append("void");
+    return true;
+}
+
+fn assignment_class_label(checker: Checker&, source: const u8[:], origin: i64, arguments: Span, label: Diagnostics&) -> bool {
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
+    let class .= checker.all_declarations[origin];
+    if !class.class_declaration || class.generic_count != arguments.end - arguments.start { return false; }
+    append_token(source, class.name, label.text);
+    for i in arguments.start..arguments.end {
+        label.text.append(if i == arguments.start { "<" } else { ", " });
+        if !append_signature_atom(checker, source, Span { start: i, end: i + 1 }, label) { return false; }
+    }
+    if arguments.start < arguments.end { label.text.push('>'); }
+    return true;
+}
+
+// A method may drop a parameter on one override and introduce an optional
+// parameter on the next. Compare the two assigned types even along a base chain.
+fn check_class_method_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                  supplied: Span, expected: Span, argument: bool) -> bool {
+    let instance, inputs = class_annotation_origin(checker, source, supplied.start, supplied.end);
+    let target, outputs = class_annotation_origin(checker, source, expected.start, expected.end);
+    if instance < 0 || target < 0 || (instance == target && inputs.start == inputs.end) { return false; }
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    if !assignment_class_label(checker, source, instance, inputs, from) ||
+       !assignment_class_label(checker, source, target, outputs, to) { return false; }
+    for i in target + 1..target + 1 + checker.all_declarations[target].class_member_count {
+        let required .= checker.all_declarations[i];
+        if !required.function_declaration || required.static_member || required.computed_key >= 0 { continue; }
+        let name = object_member_name(source, required.name);
+        let found = single_instance_method(checker, source, instance, name);
+        if found < 0 || single_instance_method(checker, source, target, name) != i { continue; }
+        let actual .= checker.all_declarations[found];
+        if actual.minimum_arguments > required.parameter_end - required.parameter_start { continue; }
+        var left = Diagnostics {};
+        var right = Diagnostics {};
+        var a: i64[>..] = [];
+        var b: i64[>..] = [];
+        if !assignment_method(checker, source, instance, inputs, found, left, a) ||
+           !assignment_method(checker, source, target, outputs, i, right, b) { continue; }
+        var explanation = Diagnostics {};
+        for n in 0..a.len {
+            if n >= b.len { break; }
+            let input .= checker.parameters[actual.parameter_start + n];
+            let output .= checker.parameters[required.parameter_start + n];
+            if !signature_atom_difference(checker, source, b[n], a[n], output.optional, input.optional,
+                                           true, explanation, true, input.name, output.name) { continue; }
+            report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
+            let detail = checker.diagnostics;
+            detail.text.append("  Types of property '");
+            detail.text.append(name);
+            detail.text.append("' are incompatible.\n    Type '");
+            detail.text.append(left.text);
+            detail.text.append("' is not assignable to type '");
+            detail.text.append(right.text);
+            detail.text.append("'.\n");
+            var start = true;
+            for byte in explanation.text {
+                if start { detail.text.append("    "); }
+                detail.text.push(byte);
+                start = byte == 10;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, offset: i64, argument: bool) -> bool {
     let target, array, frozen = assignment_class(checker, source, context);
-    if target < 0 { return false; }
+    if target < 0 && (context.start < 0 || context.start >= context.end ||
+                      checker.type_members[context.start].kind != TypeSyntaxKind.Generic) { return false; }
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     let node .= expressions[index];
     if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
     let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
-    var instance, many, readonly = assignment_class(checker, source, Span { start: start, end: end });
+    let supplied = Span { start: start, end: end };
+    if target < 0 {
+        return !node.construct && start >= 0 && start < end &&
+               check_class_method_assignment(checker, source, path, offset, supplied, context, argument);
+    }
+    var instance, many, readonly = assignment_class(checker, source, supplied);
     if node.construct || start == end {
         let origin = if initializer >= 0 { ungroup(expressions, initializer) } else { index };
         let call .= expressions[origin];
@@ -2849,7 +2975,9 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     }
     if instance < checker.declaration_base || instance >= checker.declaration_base + checker.declarations.len ||
        many != array || (readonly && !frozen) || checker.all_declarations[instance].generic_count > 0 { return false; }
-    return check_instance_assignment(checker, source, path, instance, target, offset, argument, array, readonly, frozen);
+    if check_instance_assignment(checker, source, path, instance, target, offset, argument, array, readonly, frozen) { return true; }
+    return !array && !node.construct && start >= 0 && start < end &&
+           check_class_method_assignment(checker, source, path, offset, supplied, context, argument);
 }
 
 fn check_empty_instance(checker: Checker&, source: const u8[:], path: const u8[:], target: i64, offset: i64) -> bool {

@@ -849,6 +849,31 @@ CASES = {
         "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
         "class BadLocal extends Local {}\n"
     ),
+    "class_method_assignment_optional": (
+        'class Base { run(value: number) {} }\n'
+        'class Mid extends Base { run() {} }\n'
+        'class Derived extends Mid { run(item?: string) {} }\n'
+        'declare let base: Base, derived: Derived; base = derived;\n'
+        'const valid: Mid = derived;\n'
+    ),
+    "class_method_assignment_second": (
+        'class Base { protected run(x: number, y: number) {} }\n'
+        'class Mid extends Base { protected run(x: number) {} }\n'
+        'class Derived extends Mid { run(x: number, y?: string) {} }\n'
+        'declare const derived: Derived; const base: Base = derived;\n'
+    ),
+    "class_method_assignment_generic": (
+        'class Base<T> { run(x: T, y: T) {} }\n'
+        'class Mid<T> extends Base<T> { run(x: T) {} }\n'
+        'class Derived<T> extends Mid<T> { run(x: T, y?: number) {} }\n'
+        'declare let base: Base<string>, derived: Derived<string>; base = derived;\n'
+        'declare const numeric: Derived<number>; const valid: Base<number> = numeric;\n'
+    ),
+    "class_method_assignment_result": (
+        'declare class Box<T> { update(value: T): T; }\n'
+        'declare class Item<U> { update(input?: U): U; }\n'
+        'declare let box: Box<number>, item: Item<string>; box = item;\n'
+    ),
     "inherited_accessor_method": (
         'class Base { get value() { return 1; } set value(v: number) {} }\n'
         'class Derived extends Base { value() { return 1; } }\n'
