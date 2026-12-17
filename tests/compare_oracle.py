@@ -2466,6 +2466,30 @@ CASES = {
                                     '        const wrongIndex: string = index;\n'
                                     '    });\n'
                                     '}\n',
+    "generic_method_context_collection":
+        'interface Box<T> { value: T }\n'
+        'interface Ops {\n'
+        '    map<T, U>(box: Box<T>, cb: (v: T) => U): Box<U>;\n'
+        '    map<T>(box: Box<T>, cb: (v: T) => any): Box<any>;\n'
+        '}\n'
+        'declare const ops: Ops, box: Box<number>;\n'
+        'ops.map(box, n => n.toFixed());\n'
+        'ops.map(box, n => n.toUpperCase());\n',
+    "generic_method_context_chain":
+        'class Box<T> { value!: T }\n'
+        'interface Ops { chain<T, U, V>(box: Box<T>, f: (x: T) => U, g: (y: U) => V): V }\n'
+        'declare const ops: Ops;\n'
+        'const box = new Box<string>();\n'
+        'ops.chain(box, s => { return 1 }, n => n.toFixed());\n'
+        'ops.chain(box, s => 2, n => n.toUpperCase());\n',
+    "generic_method_context_array":
+        'interface Ops {\n'
+        '    map<T, U>(a: T[], cb: (v: T) => U): U[];\n'
+        '    fold<T, U>(a?: Array<T>, cb?: (x: T) => U): U;\n'
+        '}\n'
+        'declare const ops: Ops;\n'
+        'ops.map([1], n => n.toFixed()); ops.map([1], n => n.toUpperCase());\n'
+        'ops.map(null, n => 1); ops.fold(null); ops.fold(); ops.map();\n',
     "tuple_argument_binding_lengths":
         'function f([x, [y]]) {}\n'
         'f([1, ["ok"]]); f([1, ["extra"], true]); f([1]); f([1, 2]);\n'
