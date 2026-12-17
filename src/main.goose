@@ -38539,7 +38539,7 @@ fn check_abstract_class_member(checker: Checker&, source: const u8[:], path: con
         }
     }
     let abstract = member.abstract_start >= 0;
-    let untyped_getter = member.ambient && member.accessor == 'g' && member.type_start == member.type_end;
+    let untyped_getter = member.ambient && member.body < 0 && member.accessor == 'g' && member.type_start == member.type_end;
     let accessor_pair = member.accessor != 0 && accessor_name(checker, source, member).len > 0;
     if !abstract && !accessor_pair { return; }
     let name = object_member_name(source, member.name);
@@ -39117,6 +39117,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         let has_expression = statement.expression >= 0;
         let recursive_return = !report && has_expression && !arrow &&
                                direct_recursive_return(checker, source, owner, statement.expression);
+        // Setter annotations and valued returns are grammar errors. A setter
+        // has no return contract, but its expression still needs checking.
+        let setter = !arrow && declarations[owner].accessor == 's';
         if report {
             actual = checker.return_types[index];
             if has_expression && !arrow && checker.this_class >= 0 && is_constructor(source, declarations[owner]) {
@@ -39125,14 +39128,15 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 check_primitive_instance(checker, source, path, statement.token.start, actual, parent,
                                          declarations[first..first + parent.class_member_count], true);
             }
-            let expected = if generator {
+            let expected = if setter { TYPE_UNKNOWN } else if generator {
                                resolve_annotation(checker, source, declarations, checker.type_members,
                                                   generator_return.start, generator_return.end)
                            } else if arrow { checker.arrow_scopes[checker.arrow_scopes.len - 1].expected }
                            else { checker.values[owner].annotation };
             let checked = if generator && !checker.strict_null_checks { actual & ~TYPE_NULLISH } else { actual };
             var result = Span { start: declarations[owner].type_start, end: declarations[owner].type_end };
-            if generator { result = generator_return; }
+            if setter { result.end = result.start; }
+            else if generator { result = generator_return; }
             else if arrow {
                 let function .= expressions[checker.arrow_scopes[checker.arrow_scopes.len - 1].expression];
                 result = Span { start: function.type_start, end: function.type_end };
@@ -39140,7 +39144,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             } else if declarations[owner].async_function {
                 result = awaited_return_annotation(checker, source, result);
             }
-            if !has_expression && checker.no_implicit_returns && !checker.strict_null_checks {
+            if !has_expression && !setter && checker.no_implicit_returns && !checker.strict_null_checks {
                 let required = if result.start < result.end {
                     requires_return_value(return_end_annotation(checker, source, result.start, result.end))
                 } else if arrow { checker.arrow_scopes[checker.arrow_scopes.len - 1].returns_value }
@@ -39179,7 +39183,7 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                     let expression .= expressions[checker.arrow_scopes[checker.arrow_scopes.len - 1].expression];
                     return_type = arrow_return_context(checker, source, statement.expression,
                         Span { start: expression.type_start, end: expression.type_end });
-                } else {
+                } else if !setter {
                     return_type = Span { start: declarations[owner].type_start, end: declarations[owner].type_end };
                 }
                 if async_function { return_type = awaited_return_annotation(checker, source, return_type); }
@@ -40099,7 +40103,9 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
     let state .= checker.values[owner];
     if state.resolved { return state.types; }
     let declaration .= declarations[owner];
-    if (declaration.ambient && !ambient_variable_initializer(source, declaration)) ||
+    // Even in an ambient context a supplied body contributes return flow.
+    if (declaration.ambient && !(declaration.function_declaration && declaration.body >= 0) &&
+        !ambient_variable_initializer(source, declaration)) ||
        (!declaration.function_declaration && declaration.initializer < 0) {
         checker.values[owner].types = state.annotation;
         checker.values[owner].resolved = true;
@@ -41661,21 +41667,22 @@ fn annotation_offset(syntax: const TypeSyntax&) -> i64 {
 }
 
 fn check_return_end(checker: Checker&, source: const u8[:], path: const u8[:], annotation_start: i64,
-                    start: i64, end: i64, types: u8, flow: ReturnFlow) {
-    if !flow.falls_through || start >= end { return; }
+                    start: i64, end: i64, types: u8, flow: ReturnFlow, getter_offset: i64 = -1) {
+    if !flow.falls_through || (start >= end && getter_offset < 0) { return; }
     let annotation = if types != TYPE_UNKNOWN { primitive_return_end(types) }
                      else { return_end_annotation(checker, source, start, end) };
     if annotation == ReturnEndType.Unresolved || annotation == ReturnEndType.Any ||
        annotation == ReturnEndType.Void || annotation == ReturnEndType.Undefined { return; }
     let missing_value = !flow.reachable_return;
+    let offset = if getter_offset >= 0 { getter_offset } else { annotation_offset(checker.type_members[annotation_start]) };
     if annotation != ReturnEndType.Never && !missing_value &&
        (!checker.strict_null_checks || annotation != ReturnEndType.Required) {
         if checker.no_implicit_returns {
-            grammar_error_at(checker, source, path, annotation_offset(checker.type_members[annotation_start]), 7030);
+            grammar_error_at(checker, source, path, offset, 7030);
         }
         return;
     }
-    seek_diagnostic(checker, source, annotation_offset(checker.type_members[annotation_start]));
+    seek_diagnostic(checker, source, offset);
     if annotation == ReturnEndType.Never {
         report_reachable_never_end(checker.diagnostics, path, checker.position);
     } else {
@@ -64678,7 +64685,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if setter_value >= declaration.parameter_end || parameters[setter_value].type_start == parameters[setter_value].type_end {
                     let getter = setter_getter(checker, source, current_class, declaration);
                     paired_setter = getter >= 0;
-                    if getter < 0 || (declarations[getter].ambient &&
+                    if getter < 0 || (declarations[getter].ambient && declarations[getter].body < 0 &&
                        declarations[getter].type_start == declarations[getter].type_end) {
                         seek_diagnostic(checker, source, declaration.name.start);
                         report_unannotated_setter(checker.diagnostics, input_path, checker.position,
@@ -64808,10 +64815,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             checker.failed = true;
         }
         if !declaration.function_declaration { check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end); }
-        if declaration.ambient && declaration.function_declaration && declaration.body >= 0 {
-            check_statement(checker, source, input_path, declarations, expressions, index, declaration.body, true);
-        }
-        if declaration.alias || (declaration.ambient && !ambient_initializer) { continue; }
+        if declaration.alias || (declaration.ambient && !ambient_initializer &&
+           !(declaration.function_declaration && declaration.body >= 0)) { continue; }
         if declaration.function_declaration {
             let flow = checker.values[index].flow;
             // Empty accessors are diagnosed during parsing. Nonempty bodies
@@ -64828,12 +64833,17 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 check_generator_annotation(checker, source, input_path, declarations, span, declaration.async_function);
                 let returned = generator_channels(checker, source, span).returned;
                 check_return_end(checker, source, input_path, span.start, returned.start, returned.end, TYPE_UNKNOWN, flow);
-            } else if flow.falls_through && members.len > 0 {
+            } else if flow.falls_through && declaration.accessor == 'g' && members.len == 0 && annotation != TYPE_UNKNOWN {
+                // The paired setter supplies a return type without a type
+                // node on the getter. Report the missing return at its name.
+                check_return_end(checker, source, input_path, declaration.type_start, declaration.type_start,
+                                 declaration.type_end, annotation, flow, declaration.name.start);
+            } else if flow.falls_through && members.len > 0 && declaration.accessor != 's' {
                 let promised = declaration.async_function && promise_return_type(source, members) &&
                                members[0].end == declaration.type_end;
                 let start = if promised { declaration.type_start + 1 } else { declaration.type_start };
                 check_return_end(checker, source, input_path, declaration.type_start, start, declaration.type_end, annotation, flow);
-            } else if checker.no_implicit_returns && flow.falls_through && flow.returns_value {
+            } else if checker.no_implicit_returns && declaration.accessor != 's' && flow.falls_through && flow.returns_value {
                 grammar_error_at(checker, source, input_path, declaration.name.start, 7030);
             }
             checker.first_super_call = -1;

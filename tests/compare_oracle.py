@@ -1461,6 +1461,16 @@ CASES = {
         'declare const sensor: Sensor;\n'
         'const wrong: string = sensor.value;\n'
         'const call: number = sensor.get();\n',
+    "accessor_flow_ambient_body":
+        'declare class Box { get x() { return 1; } set x(v) {} static get y() { return true; } }\n'
+        'declare class Signatures { get value(); set other(v); }\n',
+    "accessor_flow_setter_annotation":
+        'class Box { set value(v: number): number {} set other(v: number): string { return 1; } }\n',
+    "accessor_flow_paired_getter":
+        'class Box { get value() { if (Math.random()) return 1; } set value(v: number) {} }\n'
+        'class Optional { set value(v: number | undefined) {} get value() { if (Math.random()) return 1; } }\n',
+    "accessor_flow_ambient_method":
+        'declare class Box { size(): number {} label(): string { return 1; } }\n',
     "intersection_write_field_setter":
         'declare class Field { value: number; }\n'
         'declare class Box { get value(): string; set value(v: string | 42); }\n'
