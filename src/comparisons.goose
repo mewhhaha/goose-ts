@@ -116,8 +116,11 @@ fn comparison_excluded(checker: Checker&, source: const u8[:], flow: i64, litera
 fn comparison_annotation(checker: Checker&, source: const u8[:], owner: i64, input: i64, other: i64) -> Span {
     let value .= checker.expressions[ungroup(checker.expressions, input)];
     let literal .= checker.expressions[ungroup(checker.expressions, other)];
+    if value.kind == ExpressionKind.TypeAssertion {
+        return Span { start: value.type_start, end: value.type_end };
+    }
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier ||
-       literal.kind != ExpressionKind.Leaf || (literal_type(source, literal.token) & ~TYPE_NULLISH) == 0 {
+       (literal.kind != ExpressionKind.Leaf && literal.kind != ExpressionKind.TypeAssertion) {
         return Span { start: 0, end: 0 };
     }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
@@ -226,6 +229,13 @@ fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input:
     let index = ungroup(expressions, input);
     let value .= expressions[index];
     if value.kind == ExpressionKind.Template { return comparison_template(source, expressions, index, display); }
+    if annotation.start >= 0 && annotation.start + 1 == annotation.end {
+        let part .= checker.type_members[annotation.start];
+        if part.kind == TypeSyntaxKind.Name && !part.keyof && plain_discriminant_literal(source, part.token) &&
+           (part.token.kind == TokenKind.String || part.token.kind == TokenKind.Number) {
+            return comparison_token(source, part.token, display);
+        }
+    }
     if value.kind != ExpressionKind.Leaf { return false; }
     if literal_type(source, value.token) != TYPE_UNKNOWN { return comparison_token(source, value.token, display); }
     if value.token.kind != TokenKind.Identifier { return false; }
@@ -460,9 +470,62 @@ fn compare_enum_operands(checker: Checker&, source: const u8[:], path: const u8[
     return true;
 }
 
+// A string literal can overlap a structural type (for example one
+// requiring length). Only reject the union if both alternatives fail.
+fn disjoint_record_union(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span,
+                          literal: Diagnostics&, actual: u8, display: Diagnostics&) -> bool {
+    let start = annotation.start;
+    if actual == TYPE_UNKNOWN || start < 0 || start + 2 != annotation.end { return false; }
+    let members = checker.type_members;
+    let index = ungroup(checker.expressions, input);
+    if checker.expressions[index].kind != ExpressionKind.Leaf { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, index);
+    if slot >= 0 && flow_at(checker, slot, index).value >= 0 { return false; }
+    for at in start..annotation.end {
+        let node .= members[at];
+        if node.kind != TypeSyntaxKind.Name || node.keyof || node.intersection || node.end != at + 1 { return false; }
+    }
+    let text = if members[start].token.kind == TokenKind.String { start } else { start + 1 };
+    let record = if text == start { start + 1 } else { start };
+    if members[text].token.kind != TokenKind.String || members[record].token.kind != TokenKind.Identifier { return false; }
+    var pending: Span[>..<] = [];
+    var visited: i64[>..<] = [];
+    pending.push(Span { start: record, end: record + 1 });
+    var disjoint = false;
+    var weak = false;
+    while pending.len > 0 {
+        let shape = next_interface_base(checker, source, checker.declarations, pending, visited);
+        let first = interface_heritage_end(members, shape.start, shape.end);
+        if first >= shape.end { continue; }
+        let rejected, optional = incompatible_primitive_fields(checker, source, Span { start: first, end: shape.end }, actual);
+        if rejected != TYPE_UNKNOWN && (!optional || (pending.len == 0 && visited.len == 1)) {
+            disjoint = true;
+            weak = optional;
+            break;
+        }
+    }
+    if !disjoint { return false; }
+    if actual == TYPE_STRING || (weak && actual == TYPE_NUMBER && literal.text.len > 0) {
+        if literal.text.len == 0 || !comparison_token(source, members[text].token, display) ||
+           display.text == literal.text { return false; }
+    } else {
+        display.text.append("string");
+        literal.text.resize(0);
+        append_type(literal, actual);
+    }
+    display.text.append(" | ");
+    append_token(source, members[record].token, display.text);
+    return true;
+}
+
 fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          expression: const Expression&, left: u8, right: u8) {
-    let allowed = TYPE_NUMBER | TYPE_BOOLEAN | TYPE_STRING | TYPE_BIGINT;
+                          expression: const Expression&, lhs: u8, rhs: u8) {
+    let left = operand_types(lhs, checker.strict_null_checks);
+    let right = operand_types(rhs, checker.strict_null_checks);
+    let allowed = TYPE_NUMBER | TYPE_BOOLEAN | TYPE_STRING | TYPE_BIGINT | TYPE_VOID;
+    // undefined is assignable to void even though their primitive masks differ.
+    if ((left & TYPE_VOID) != 0 && (right & TYPE_UNDEFINED) != 0) ||
+       ((right & TYPE_VOID) != 0 && (left & TYPE_UNDEFINED) != 0) { return; }
     if checker.has_enum_bindings && left != TYPE_UNKNOWN && right != TYPE_UNKNOWN &&
        ((left | right) & ~allowed) == 0 && compare_enum_operands(checker, source, path, owner, expression, left, right) { return; }
     if (left & allowed) != 0 && (right & allowed) != 0 && (left & right) == 0 &&
@@ -479,15 +542,22 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
     var b = Diagnostics {};
     let left_known = comparison_literal(checker, source, owner, expression.left, a_type, a);
     let right_known = comparison_literal(checker, source, owner, expression.right, b_type, b);
-    if !left_known && !right_known { return; }
-    if mixed {
+    if !left_known && !right_known {
+        if left == TYPE_UNKNOWN && right != TYPE_STRING {
+            if !disjoint_record_union(checker, source, owner, expression.left, a_type, b, right, a) { return; }
+        } else if right == TYPE_UNKNOWN && left != TYPE_STRING {
+            if !disjoint_record_union(checker, source, owner, expression.right, b_type, a, left, b) { return; }
+        } else { return; }
+    } else if mixed {
         if !left_known && !disjoint_mixed_union(checker, source, owner, ungroup(checker.expressions, expression.left),
                                                 a_type, b.text, right, a) { return; }
         if !right_known && !disjoint_mixed_union(checker, source, owner, ungroup(checker.expressions, expression.right),
                                                  b_type, a.text, left, b) { return; }
     } else {
-        if !left_known && !disjoint_literal_union(checker, source, owner, expression.left, expression.right, a_type, a) { return; }
-        if !right_known && !disjoint_literal_union(checker, source, owner, expression.right, expression.left, b_type, b) { return; }
+        if !left_known && !disjoint_literal_union(checker, source, owner, expression.left, expression.right, a_type, a) &&
+           !disjoint_record_union(checker, source, owner, expression.left, a_type, b, right, a) { return; }
+        if !right_known && !disjoint_literal_union(checker, source, owner, expression.right, expression.left, b_type, b) &&
+           !disjoint_record_union(checker, source, owner, expression.right, b_type, a, left, b) { return; }
     }
     if a.text == b.text { return; }
     seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));

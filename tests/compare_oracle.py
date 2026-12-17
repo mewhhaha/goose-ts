@@ -3530,6 +3530,31 @@ CASES = {
                                     '    value |= globalThis.BigInt(4);\n'
                                     '    return value++;\n'
                                     '}\n',
+    "equality_overlap_void": (
+        'declare let v: void, x: number, y: number | undefined;\n'
+        'v === x; false != v; v == "x"; v !== y; v === undefined;\n'
+        'enum E { A, B } declare let e: E; e == v; v !== e;\n'
+    ),
+    "equality_overlap_literal": (
+        'declare let first: "a", second: "b", same: "a";\n'
+        'first === second; second != first; first == same;\n'
+        'declare let broad: string; first !== broad;\n'
+    ),
+    "equality_overlap_assertion": (
+        'declare let x: string;\n'
+        '"a" === (x as "b"); (x as "a") != "b"; "a" == (x as "a");\n'
+    ),
+    "equality_overlap_interface": (
+        'interface Entry { key: string }\n'
+        'declare let input: "key" | Entry, other: "value";\n'
+        'input == "value"; "value" !== input; input === other; input == "key";\n'
+    ),
+    "equality_overlap_inherited": (
+        'interface Base { key: string } interface Entry extends Base {}\n'
+        'interface Sized { length: number }\n'
+        'declare let v: Entry | "key", s: Sized | "key", t: void;\n'
+        'v === "other"; v === 1; t !== v; s === "other";\n'
+    ),
     "mixed_literal_overlap":
         'type Flag = "active" | 2 | true;\n'
         'function check(x: Flag, y: string | 1) {\n'
