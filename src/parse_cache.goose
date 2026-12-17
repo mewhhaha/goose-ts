@@ -56,7 +56,7 @@ fn read_parse_cache(path: const u8[:], compiler: u64, source: const u8[:], diale
                     parser: Parser&, declarations: Declaration[>..]&, syntax: FileSyntax&) -> bool {
     var image: u8[>..] = [];
     if !read_file(path, image) || image.len < 32 { return false; }
-    if image[..4] != "TSP1" || cache_word(image[4..12]) != compiler || image[12] != dialect { return false; }
+    if image[..4] != "TSP2" || cache_word(image[4..12]) != compiler || image[12] != dialect { return false; }
     let checksum_at = image.len - 8;
     if cache_word(image[16..24]) != source.len as u64 ||
        checksum_at - 24 < source.len || image[24..24 + source.len] != source { return false; }
@@ -114,7 +114,7 @@ fn read_parse_cache(path: const u8[:], compiler: u64, source: const u8[:], diale
 fn write_parse_cache(path: const u8[:], compiler: u64, source: const u8[:], dialect: u8,
                      parser: Parser&, declarations: const Declaration[:], syntax: FileSyntax) {
     var image: u8[>..] = [];
-    image.append("TSP1");
+    image.append("TSP2");
     append_cache_word(image, compiler);
     image.push(dialect);
     let flags: u8 = (if parser.has_flow { 1 } else { 0 }) |

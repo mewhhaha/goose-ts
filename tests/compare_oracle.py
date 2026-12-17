@@ -5997,6 +5997,38 @@ export const deliberate = Effect.gen(function* () {
                 '}\n',
         },
     ),
+    "dynamic_import_trailing_comma_commonjs": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2022","module":"CommonJS"},"files":["input.ts"]}',
+            "input.ts":
+                'declare let path: string;\n'
+                'declare let args: [string];\n'
+                'declare function ordinary(x: string): void;\n'
+                'import(path, /* comment */);\n'
+                'import(path, {});\n'
+                'import(path, {},);\n'
+                'import(path, {}, 1,);\n'
+                'import<string>(path,);\n'
+                'import(...args,);\n'
+                'ordinary(path,);\n',
+        },
+    ),
+    "dynamic_import_trailing_comma_esnext": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json":
+                '{"compilerOptions":{"target":"ES2022","module":"ESNext"},"files":["input.ts"]}',
+            "input.ts":
+                'declare let path: string;\n'
+                'import(path, /* comment */);\n'
+                'import(path, { with: { type: "json" } },);\n'
+                'import(path, {}, 1,);\n',
+        },
+    ),
     "dynamic_import_modules": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

@@ -18,10 +18,19 @@ fn check_import_syntax(checker: Checker&, source: const u8[:], path: const u8[:]
         let first .= expressions[call.right];
         start = if spells(source, first.token, "...") { first.token.start } else { expressions[first.right].token.start };
     }
-    if code == 0 { return; }
-    seek_diagnostic(checker, source, start);
-    report_grammar_issue(checker.diagnostics, path, checker.position, source, GrammarIssue { start: start, code: code });
-    checker.failed = true;
+    if code != 0 {
+        seek_diagnostic(checker, source, start);
+        report_grammar_issue(checker.diagnostics, path, checker.position, source, GrammarIssue { start: start, code: code });
+        checker.failed = true;
+    }
+    // A type-argument error takes precedence; otherwise the trailing comma
+    // can be diagnosed alongside an unsupported second argument or a spread.
+    let comma = call.call_trailing_comma;
+    if code != 1326 && !checker.import_options && comma >= 0 {
+        seek_diagnostic(checker, source, comma);
+        report_grammar_issue(checker.diagnostics, path, checker.position, source, GrammarIssue { start: comma, code: 1009 });
+        checker.failed = true;
+    }
 }
 
 fn append_import_union(source: const u8[:], expressions: const Expression[:], value: const Expression&,

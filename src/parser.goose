@@ -316,6 +316,7 @@ struct Expression {
     rest: bool = false,
     parameter_start: i64 = -1,
     spread_arguments: bool = false,
+    call_trailing_comma: i64 = -1,
     object_spread: bool = false,
     prefix_update: bool = false,
     multiline: bool = false,
@@ -2614,6 +2615,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             var tail = -1;
             var count = 0;
             var spread_arguments = false;
+            var comma_offset = -1;
             while !spells(source, parser.current, ")") {
                 let start = parser.current;
                 if spells(source, start, "return") || spells(source, start, "throw") {
@@ -2642,7 +2644,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                     continue;
                 }
                 if !spells(source, parser.current, ",") { break; }
-                advance(parser, source);
+                let comma = advance(parser, source);
+                if spells(source, parser.current, ")") { comma_offset = comma.start; }
             }
             if !spells(source, parser.current, ")") {
                 return syntax_error(parser, parser.current.start, if parser.current.kind == TokenKind.End ||
@@ -2656,6 +2659,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 kind: ExpressionKind.Call, token: if constructing { first } else { open }, left: left, right: head,
                 alternate: count, optional: optional, type_start: argument_start, type_end: argument_end,
                 type_arguments: type_arguments, construct: constructing, spread_arguments: spread_arguments,
+                call_trailing_comma: comma_offset,
             });
             constructing = false;
             continue;
