@@ -1775,6 +1775,20 @@ fn append_collection_assertion_difference(message: Diagnostics&, actual: u8, exp
 
 // Structural types have no primitive mask. Only reject nullish values when
 // the outer type is known, since an alias can itself include null or undefined.
+// A reference with the wrong argument count is an error type. Its outer
+// container, if any, still has a structure to check against the input.
+fn invalid_assignment_arity(checker: Checker&, source: const u8[:], span: Span) -> bool {
+    if span.start < 0 || span.start >= span.end { return false; }
+    let node .= checker.type_members[span.start];
+    if node.base_end != span.end || node.keyof { return false; }
+    if invalid_local_type_arity(checker, source, span.start, span.end) { return true; }
+    if node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Generic { return false; }
+    let name = source[node.token.start..node.token.end];
+    if !unshadowed_standard_type(checker, source, node.token) || global_binding(checker, name).has_type { return false; }
+    let minimum, maximum, _ = standard_type_arity(name);
+    return maximum >= 0 && (node.arguments < minimum || node.arguments > maximum);
+}
+
 fn structural_target(checker: Checker&, source: const u8[:], span: Span) -> bool {
     let syntax .= checker.type_members[span.start];
     if syntax.end != span.end || syntax.keyof || syntax.intersection { return false; }
@@ -1783,6 +1797,7 @@ fn structural_target(checker: Checker&, source: const u8[:], span: Span) -> bool
        syntax.kind == TypeSyntaxKind.Function || syntax.kind == TypeSyntaxKind.GenericFunction { return true; }
     if syntax.kind != TypeSyntaxKind.Name && syntax.kind != TypeSyntaxKind.Generic &&
        syntax.kind != TypeSyntaxKind.Qualified { return false; }
+    if invalid_assignment_arity(checker, source, span) { return false; }
     let name = source[syntax.token.start..syntax.token.end];
     if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, syntax.token.start) >= 0 ||
        contains(checker.imports, name) { return false; }
@@ -4166,6 +4181,7 @@ fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const
     let nullish = (actual & TYPE_NULLISH) != 0;
     if nullish && !checker.strict_null_checks { return false; }
     let nodes = checker.type_members;
+    if invalid_assignment_arity(checker, source, context) { return false; }
     let resolved = contextual_type_span(checker, source, context.start, context.end);
     if resolved.start < 0 || resolved.start >= resolved.end { return false; }
     let part = nonnull_union_constituent(checker, source, resolved);
@@ -4192,7 +4208,8 @@ fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const
         }
         let first, last = object_member_span(checker, source, checker.declarations, base.start, base.end, true);
         if first >= last {
-            if head.kind != TypeSyntaxKind.Name || !structural_target(checker, source, base) ||
+            if (head.kind != TypeSyntaxKind.Name && !(nullish && head.kind == TypeSyntaxKind.Generic)) ||
+               !structural_target(checker, source, base) ||
                (!nullish && !primitive_missing_class_field(checker, source, base, actual)) { return false; }
         } else if nodes[first].kind == TypeSyntaxKind.IndexSignature && nodes[first].end == last &&
                   nodes[first].base_end == first + 2 && nodes[first].base_end < last {
@@ -4214,7 +4231,9 @@ fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const
     let target = if alias || nullish { context } else { base };
     var expected = Diagnostics {};
     if alias {
-        append_token(source, nodes[context.start].token, expected.text);
+        if !append_assertion_target(checker, source, owner, context, expected) {
+            append_token(source, nodes[context.start].token, expected.text);
+        }
     } else if signature >= 0 && head.kind == TypeSyntaxKind.Object {
         let index .= nodes[signature];
         expected.text.append(if index.readonly_property { "{ readonly [" } else { "{ [" });
@@ -7001,7 +7020,8 @@ fn check_nullish_structure(checker: Checker&, source: const u8[:], path: const u
     let view = TypeView { syntax: span, owner: owner };
     if checker.type_members[span.start].kind == TypeSyntaxKind.GenericFunction {
         if !append_identity_type(checker, source, view, display) { return false; }
-    } else if !append_assignment_reference(checker, source, view, display) &&
+    } else if !append_assertion_target(checker, source, owner, span, display) &&
+              !append_assignment_reference(checker, source, view, display) &&
               !append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) { return false; }
     if optional { display.text.append(" | undefined"); }
     var supplied = Diagnostics {};

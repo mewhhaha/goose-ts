@@ -6863,6 +6863,24 @@ function outer<A>() {
         },
     ),
     **{
+        f"generic_assignment_arity_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "main.ts": "interface Item<T> {}\nclass Pair<T, U> {}\n"
+                           "interface Default<T = number> {}\ntype Alias<T> = { item: T };\n" + source,
+            },
+        )
+        for name, source in (
+            ("returns", "function f(): Item { return null; }\nfunction g(): Pair<number> { return null; }\n"),
+            ("assign", "const x: Alias = null;\nlet y: Item;\ny = null;\n"),
+            ("argument", "declare function use(x: Item): void;\nuse(null);\n"),
+            ("standard", "const a: Map<string> = null;\nconst b: Record<string> = null;\n"),
+            ("default", "const a: Default = null;\nconst b: Item<string> = null;\n"),
+        )
+    },
+    **{
         f"field_annotation_initialization_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
