@@ -5815,6 +5815,27 @@ STANDARD_LIBRARY_AVAILABILITY = (
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
     **{
+        f"duplicate_assignment_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "module": module,
+                }, "files": ["main.ts"]}),
+                "main.ts": "declare const a: number; interface B {}\n" + source,
+            },
+        )
+        for case, module, source in (
+            ("type", "commonjs", "export = a;\nexport = B;\n"),
+            ("comment", "commonjs", "export = a;\nexport = /* next */ a;\n"),
+            ("literal", "commonjs", "export = true;\nexport = null;\nexport = 1;\n"),
+            ("expression", "commonjs", "export = (a);\nexport = a + 1;\n"),
+            ("mixed", "commonjs", "export const x = 0;\nexport = a;\nexport = B;\nexport = 2;\n"),
+            ("esm", "es2015", "export = a;\nexport = a;\n"),
+            ("single", "commonjs", "export = a;\n"),
+        )
+    },
+    **{
         f"namespace_path_{case}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

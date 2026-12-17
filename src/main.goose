@@ -65241,6 +65241,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     checker.alias_states.resize(declarations.len, AliasState {});
     var has_module_assignment = false;
     var export_assignments = 0;
+    var first_export_assignment = -1;
     var other_exports = false;
     var qualified_imports: i64[>..] = [];
     var has_class_interfaces = false;
@@ -65269,6 +65270,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             continue;
         }
         if declaration.export_assignment {
+            if export_assignments == 0 { first_export_assignment = index; }
             export_assignments += 1;
             has_module_assignment = true;
             continue;
@@ -66401,13 +66403,18 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 report_module_assignment(checker.diagnostics, input_path, checker.position, false);
                 checker.failed = true;
             }
-            if other_exports {
+            if other_exports && index == first_export_assignment {
                 seek_diagnostic(checker, source, declaration.statement_start);
                 report_mixed_export_assignment(checker.diagnostics, input_path, checker.position);
                 checker.failed = true;
             }
             if export_assignments > 1 {
-                seek_diagnostic(checker, source, declaration.statement_start);
+                // Only a bare identifier is the declaration name of an export assignment.
+                let value .= expressions[declaration.initializer];
+                let bare = value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier &&
+                           !spells(source, value.token, "this") && !spells(source, value.token, "null") &&
+                           !spells(source, value.token, "true") && !spells(source, value.token, "false");
+                seek_diagnostic(checker, source, if bare { value.token.start } else { declaration.statement_start });
                 report_name_error(checker.diagnostics, input_path, checker.position, "export=", 2300);
                 checker.failed = true;
             }
