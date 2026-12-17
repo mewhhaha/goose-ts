@@ -43,11 +43,31 @@ fn numeric_enum_constant(value: f64) -> EnumConstant {
 fn read_enum_number(source: const u8[:], token: Token) -> EnumConstant {
     let radix = numeric_radix(source, token.start);
     if radix != 10 {
-        var value = 0.0;
+        // Round the complete integer once. Repeated floating-point additions
+        // can discard the low bits that distinguish a tie from rounding up.
+        var significand = 0;
+        var scale = 1.0;
+        var halfway = false;
+        var trailing = false;
         for byte in source[token.start + 2..token.end] {
-            if byte != '_' { value = value * (radix as f64) + (radix_digit(byte) as f64); }
+            if byte == '_' { continue; }
+            let digit = radix_digit(byte);
+            if digit >= radix { return EnumConstant {}; }
+            var mask = radix >> 1;
+            while mask > 0 {
+                let set = (digit & mask) != 0;
+                if significand < 4503599627370496 {
+                    significand = significand * 2 + (if set { 1 } else { 0 });
+                } else {
+                    if scale == 1.0 { halfway = set; }
+                    else if set { trailing = true; }
+                    scale *= 2.0;
+                }
+                mask >>= 1;
+            }
         }
-        return numeric_enum_constant(value);
+        if halfway && (trailing || (significand & 1) != 0) { significand += 1; }
+        return numeric_enum_constant((significand as f64) * scale);
     }
     var decimal: u8[>..] = [];
     for byte in source[token.start..token.end] {

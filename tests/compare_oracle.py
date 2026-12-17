@@ -4797,6 +4797,43 @@ STANDARD_LIBRARY_AVAILABILITY = (
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
     **{
+        f"index_literal_{case}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "strict": True, "target": "es2015",
+                }, "files": ["main.ts"]}),
+                "main.ts": source,
+            },
+        )
+        for case, source in {
+            "freshness": (
+                'const a = {}["missing"];\n'
+                'const b = { alpha: 1 }["alpa"];\n'
+                'let obj = {}; let key: any;\n'
+                'obj["missing"]; obj[key];\n'
+            ),
+            "radix": (
+                'var n = 0b11010;\n'
+                'var obj = { 0b11010: "s", n, alias: n, 0o17: true };\n'
+                'obj[26]; obj["26"]; obj[0x1a]; obj["15"]; obj["n"];\n'
+                'obj["0b11010"]; obj["0o17"];\n'
+            ),
+            "rounding": (
+                'const obj = { 0x20000000000001: 1, 0x40000000000003: 2 };\n'
+                'obj["9007199254740992"]; obj["18014398509481988"];\n'
+                'obj["18014398509481987"];\n'
+            ),
+            "names": (
+                'const obj = { "0x1a": true, 2_6: "ok", alpha: 1 };\n'
+                'obj["0x1a"]; obj["26"]; obj.toString(); obj["valueOf"];\n'
+                'obj[0x1b]; obj["missing"]; obj["alpa"];\n'
+                'let openMap: { [s: string]: number } = { 1: 1 }; openMap["missing"];\n'
+            ),
+        }.items()
+    },
+    **{
         f"circular_local_initializers_{mode}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

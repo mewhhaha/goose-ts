@@ -1,3 +1,4 @@
+import json;
 import os;
 import parser;
 import libraries;
@@ -813,9 +814,11 @@ fn report_missing_object_index(message: Diagnostics&, path: const u8[:], positio
                                quoted: bool, parameter: const u8[:]) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS7053: Element implicitly has an 'any' type because expression of type '");
-    if quoted { message.text.push('"'); }
-    message.text.append(key_type);
-    if quoted { message.text.push('"'); }
+    if quoted {
+        var literal: u8[>..] = [];
+        json::format_string(literal, key_type);
+        append_diagnostic_type(message, literal[..]);
+    } else { message.text.append(key_type); }
     message.text.append("' can't be used to index type '");
     message.text.append(receiver);
     message.text.append("'.\n");
