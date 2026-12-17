@@ -93,6 +93,35 @@ CASES = {
         "(1 + 2)`abc`; true`ok`;\n"
         "declare function tag(parts: TemplateStringsArray): string; tag`ok`;\n"
     ),
+    "base_identity_records": (
+        "interface A { f(): { x: number } } interface B { f(): { y: number } }\n"
+        "interface C extends A, B {}\n"
+        "interface D extends A, B { f(): { x: number; y: number } }\n"
+    ),
+    "base_identity_extra": (
+        "interface A { x: { a: string } } interface B { x: { a: string; b: number } }\n"
+        "interface C extends A, B {} interface D extends B, A {}\n"
+    ),
+    "base_identity_order": (
+        "interface A { f(): { a: string; b: number } } interface B { f(): { b: number; a: string } }\n"
+        "interface C extends A, B {}\n"
+    ),
+    "base_identity_namespace": (
+        "declare namespace N { export class A { f(): {x: number}; } export interface B { f(): {y: number} } }\n"
+        "interface D extends N.A, N.B {}\n"
+    ),
+    "base_identity_class": (
+        "declare class A { f(): number; } interface B { f(): string } interface C extends B, A {}\n"
+    ),
+    "base_identity_classes": (
+        "declare class A { f(): {x: number}; } declare class B { f(): {y: number}; } interface C extends A, B {}\n"
+    ),
+    "base_identity_parameters": (
+        "declare class A { f(x: number): number; } interface B { f(x: string): number } interface C extends A, B {}\n"
+    ),
+    "base_identity_rename": (
+        "declare class A { f(x: number): number; } interface B { f(y: number): number } interface C extends A, B {}\n"
+    ),
     "literal_guard_argument": (
         'declare function isA(x: string): x is "a"; declare function take(x: "a"): void;\n'
         'declare let v: string; if (isA(v)) take(v); else take(v);\n'

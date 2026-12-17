@@ -76,7 +76,19 @@ recursive fn distinct_interfaces(checker: Checker&, source: const u8[:], left: T
 }
 
 recursive fn distinct_fields(checker: Checker&, source: const u8[:], l: TypeView, r: TypeView,
-                             comparison: IdentityComparison&, depth: i64) -> bool {
+                             comparison: IdentityComparison&, depth: i64, closed: bool = false) -> bool {
+    // An object literal type lists all its properties. Interface declarations
+    // may supply additional members through merging and inheritance.
+    var unmatched = 0;
+    if closed {
+        var at = r.syntax.start;
+        while at < r.syntax.end {
+            let field .= checker.type_members[at];
+            if field.kind != TypeSyntaxKind.ObjectProperty { return false; }
+            unmatched += 1;
+            at = field.end;
+        }
+    }
     var i = l.syntax.start;
     while i < l.syntax.end {
         let x .= checker.type_members[i];
@@ -94,14 +106,15 @@ recursive fn distinct_fields(checker: Checker&, source: const u8[:], l: TypeView
             j = y.end;
         }
         if found >= 0 {
+            unmatched -= 1;
             let y .= checker.type_members[found];
             if x.optional != y.optional ||
                distinct_types(checker, source, type_view_slice(l, i + 1, x.end),
                               type_view_slice(r, found + 1, y.end), comparison, depth - 1) { return true; }
-        }
+        } else if closed { return true; }
         i = x.end;
     }
-    return false;
+    return closed && unmatched > 0;
 }
 
 recursive fn distinct_types(checker: Checker&, source: const u8[:], left: TypeView, right: TypeView,
@@ -123,7 +136,7 @@ recursive fn distinct_types(checker: Checker&, source: const u8[:], left: TypeVi
     }
     if x.kind == TypeSyntaxKind.Object && y.kind == TypeSyntaxKind.Object {
         return distinct_fields(checker, source, type_view_slice(a, a.syntax.start + 1, x.end),
-                                type_view_slice(b, b.syntax.start + 1, y.end), comparison, depth);
+                                type_view_slice(b, b.syntax.start + 1, y.end), comparison, depth, true);
     }
     if (x.kind != TypeSyntaxKind.Name && x.kind != TypeSyntaxKind.Generic) ||
        (y.kind != TypeSyntaxKind.Name && y.kind != TypeSyntaxKind.Generic) { return false; }

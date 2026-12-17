@@ -2194,6 +2194,51 @@ fn heritage_reference(checker: Checker&, owner: i64, reference: i64) -> TypeView
     return TypeView { syntax: Span { start: reference, end: checker.type_members[reference].end }, owner: owner };
 }
 
+// Class methods store their parameters on the declaration. Interface
+// methods store them in the function type of the property.
+fn distinct_inherited_method(checker: Checker&, source: const u8[:], method: InheritedProperty,
+                             other: InheritedProperty, right: TypeView, comparison: IdentityComparison&) -> bool {
+    if !method.class_field { return false; }
+    let a .= checker.declarations[method.index];
+    if !a.function_declaration || a.accessor != 0 || a.generic_count != 0 || a.type_start >= a.type_end ||
+       checker.values[method.index].first_overload >= 0 { return false; }
+    var params = Span { start: 0, end: 0 };
+    var returns = params;
+    if other.class_field {
+        let b .= checker.declarations[other.index];
+        if !b.function_declaration || b.accessor != 0 || b.generic_count != 0 || b.type_start >= b.type_end ||
+           checker.values[other.index].first_overload >= 0 { return false; }
+        params = Span { start: b.parameter_start, end: b.parameter_end };
+        returns = Span { start: b.type_start, end: b.type_end };
+    } else {
+        let signature = callable_annotation(checker, source, right.syntax.start, right.syntax.end);
+        if signature.generic_count != 0 || signature.returns.start >= signature.returns.end { return false; }
+        params = signature.parameters;
+        returns = signature.returns;
+    }
+    var j = params.start;
+    for i in a.parameter_start..a.parameter_end {
+        let x .= checker.parameters[i];
+        if x.rest || j >= params.end { return false; }
+        var parameter = right;
+        if other.class_field {
+            let y .= checker.parameters[j];
+            if y.rest { return false; }
+            parameter.syntax = Span { start: y.type_start, end: y.type_end };
+            j += 1;
+        } else {
+            let y .= checker.type_members[j];
+            if y.rest { return false; }
+            parameter.syntax = Span { start: j + 1, end: y.end };
+            j = y.end;
+        }
+        if distinct_types(checker, source, type_view_slice(method.view, x.type_start, x.type_end),
+                          parameter, comparison, 16) { return true; }
+    }
+    return j == params.end && distinct_types(checker, source, type_view_slice(method.view, a.type_start, a.type_end),
+                                              type_view_slice(right, returns.start, returns.end), comparison, 16);
+}
+
 fn inherited_view(checker: Checker&, source: const u8[:], property: InheritedProperty) -> TypeView, u8, bool {
     var view = property.view;
     if property.class_field {
@@ -2234,7 +2279,11 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
     if previous.branch >= 0 {
         let hidden = (visibility != 0 || access != 0) && (!previous.class_field || !property.class_field ||
                       previous.index != property.index);
-        if !hidden && optional == accepts_optional && !distinct_types(checker, source, left, right, comparison, 16) {
+        let method_difference = if previous.class_field {
+            distinct_inherited_method(checker, source, previous, property, right, comparison)
+        } else { distinct_inherited_method(checker, source, property, previous, left, comparison) };
+        if !hidden && optional == accepts_optional && !method_difference &&
+           !distinct_types(checker, source, left, right, comparison, 16) {
             let a = resolve_type_view(checker, source, left, comparison.bindings);
             let b = resolve_type_view(checker, source, right, comparison.bindings);
             from = ambient_primitive_type(source, checker.type_members, a.syntax.start, a.syntax.end);
