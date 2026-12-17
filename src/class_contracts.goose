@@ -1689,14 +1689,120 @@ fn check_builtin_function_contract(checker: Checker&, source: const u8[:], path:
     checker.failed = true;
 }
 
+// A method's own type parameters take precedence over substitutions from
+// the implements clause, including when both declarations use the same name.
+fn contract_atom(checker: Checker&, source: const u8[:], span: Span, method: Span,
+                 outer: Span, arguments: Span) -> i64, bool {
+    if !signature_atom(checker, span) { return -1, false; }
+    if type_parameter_index(source, checker.type_members, method, span) >= 0 { return span.start, true; }
+    let resolved = method_annotation(checker, source, outer, arguments, span);
+    let kind = primitive_type(source, checker.type_members[resolved.start].token);
+    if kind == TYPE_STRING || kind == TYPE_NUMBER || kind == TYPE_BOOLEAN || kind == TYPE_BIGINT {
+        return resolved.start, false;
+    }
+    if resolved.start != span.start { return resolved.start, true; }
+    return -1, false;
+}
+
+fn append_contract_method(checker: Checker&, source: const u8[:], generic: Span, parameter: Token,
+                          input: i64, result: i64, display: Diagnostics&) {
+    append_signature_generics(checker, source, generic, display);
+    display.text.push('(');
+    append_token(source, parameter, display.text);
+    display.text.append(": ");
+    append_token(source, checker.type_members[input].token, display.text);
+    display.text.append(") => ");
+    append_token(source, checker.type_members[result].token, display.text);
+}
+
+// Compare single-parameter signatures with primitive or unconstrained type
+// arguments. A generic implementation can specialize to the required input.
+fn check_generic_methods(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         target: i64, arguments: Span) {
+    let parent .= checker.declarations[target];
+    let class .= checker.declarations[owner];
+    let nodes = checker.type_members;
+    let outer = Span { start: parent.generic_start, end: parent.generic_end };
+    let generics = Span { start: class.generic_start, end: class.generic_end };
+    if parent.generic_count != 1 || !signature_atom(checker, arguments) { return; }
+    let arg = nodes[arguments.start].token;
+    let parameter = type_parameter_index(source, nodes, generics, arguments);
+    if parameter < 0 {
+        let kind = primitive_type(source, arg);
+        if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN && kind != TYPE_BIGINT { return; }
+    } else if generics.end - generics.start != class.generic_count { return; }
+    let shape = declaration_type_shape(nodes, parent);
+    let start = interface_heritage_end(nodes, shape.start, shape.end);
+    let origin = checker.declaration_base + owner;
+    for index in origin + 1..origin + 1 + class.class_member_count {
+        let method .= checker.all_declarations[index];
+        if !method.function_declaration || method.static_member || method.computed_key >= 0 ||
+           method.accessor != 0 || method.parameter_end != method.parameter_start + 1 ||
+           method.generic_count > 1 || (method.generic_count == 1 && method.generic_end != method.generic_start + 1) { continue; }
+        let name = object_member_name(source, method.name);
+        let first, last = own_property_annotation(checker, source, name, start, shape.end);
+        if first >= last || single_instance_method(checker, source, origin, name) != index { continue; }
+        let next, end = own_property_annotation(checker, source, name, last, shape.end);
+        if next < end { continue; }
+        let expected = callable_annotation(checker, source, first, last);
+        let required = expected.generics;
+        if expected.parameters.end != expected.parameters.start + 2 ||
+           required.end - required.start != expected.generic_count || expected.generic_count > 1 { continue; }
+        let wanted .= nodes[expected.parameters.start];
+        let actual .= checker.parameters[method.parameter_start];
+        if wanted.optional || wanted.rest || actual.optional || actual.rest || actual.binding >= 0 ||
+           actual.default_value >= 0 || spells(source, actual.name, "this") || spells(source, wanted.token, "this") { continue; }
+        let empty = Span { start: 0, end: 0 };
+        // A non-generic method inherits the class span for name lookup.
+        let provided = if method.generic_count == 0 { empty } else { Span { start: method.generic_start, end: method.generic_end } };
+        let input, flexible = contract_atom(checker, source, Span { start: actual.type_start, end: actual.type_end },
+                                            provided, empty, empty);
+        let result, inferred = contract_atom(checker, source, Span { start: method.type_start, end: method.type_end },
+                                             provided, empty, empty);
+        let formal, abstract_input = contract_atom(checker, source,
+            Span { start: expected.parameters.start + 1, end: expected.parameters.end }, required, outer, arguments);
+        let returned, abstract_result = contract_atom(checker, source, expected.returns, required, outer, arguments);
+        if input < 0 || result < 0 || formal < 0 || returned < 0 { continue; }
+        let parameter_type = source[nodes[formal].token.start..nodes[formal].token.end];
+        let result_type = source[nodes[returned].token.start..nodes[returned].token.end];
+        let incompatible = !flexible && (abstract_input || !spells(source, nodes[input].token, parameter_type));
+        if !incompatible && (inferred || (!abstract_result && spells(source, nodes[result].token, result_type))) { continue; }
+        var args = Diagnostics {};
+        args.text.push('<');
+        append_token(source, arg, args.text);
+        args.text.push('>');
+        begin_contract_error(checker, source, path, method.name, class.name, parent.name, owner, args.text);
+        let message = checker.diagnostics;
+        append_contract_method(checker, source, provided, actual.name, input, result, message);
+        message.text.append("' is not assignable to type '");
+        append_contract_method(checker, source, required, wanted.token, formal, returned, message);
+        message.text.append("'.\n  ");
+        if incompatible {
+            append_parameter_conflict(source, actual.name, wanted.token, message);
+            message.text.append("      ");
+        } else { message.text.append("  "); }
+        let from = if incompatible { formal } else { result };
+        let to = if incompatible { input } else { returned };
+        append_signature_mismatch(checker, source, Span { start: from, end: from + 1 },
+                                  Span { start: to, end: to + 1 }, false, false, message, false);
+        if !incompatible && abstract_result {
+            message.text.append("    ");
+            append_parameter_mismatch(message, source[nodes[result].token.start..nodes[result].token.end], result_type, "");
+        }
+    }
+}
+
 fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
     var entry = declaration.implements_start;
-    while (declaration.generic_count == 0 || declaration.class_index_start >= 0) && entry >= 0 && entry < declaration.type_end {
+    while entry >= 0 && entry < declaration.type_end {
         let next = checker.type_members[entry].end;
         let target = local_record_declaration(checker, source, Span { start: entry, end: next }, owner);
         if declaration.class_index_start >= 0 && target >= 0 && checker.declarations[target].interface_type {
             check_index_contract(checker, source, path, owner, target, Span { start: entry + 1, end: next });
+        }
+        if target >= 0 && checker.declarations[target].interface_type && checker.type_members[entry].kind == TypeSyntaxKind.Generic {
+            check_generic_methods(checker, source, path, owner, target, Span { start: entry + 1, end: next });
         }
         if declaration.generic_count > 0 { entry = next; continue; }
         if target >= 0 && checker.declarations[target].interface_type && checker.declarations[target].generic_count == 0 {
