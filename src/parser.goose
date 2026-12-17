@@ -2561,6 +2561,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if inner < 0 { return -1; }
         if spells(source, parser.current, ")") {
             advance(parser, source);
+        } else if spells(source, parser.current, "{") && parser.recovered.len > 0 &&
+                  parser.recovered[parser.recovered.len - 1].start == first.start {
+            // A group following a missing variable name can end at a block.
+            recover_syntax(parser, "TS1005: ')' expected.");
         } else if parser.expressions[inner].kind == ExpressionKind.Arrow && parser.expressions[inner].body >= 0 &&
                   (binary_precedence(source, parser.current) > 0 || spells(source, parser.current, "?") ||
                    spells(source, parser.current, "as") || spells(source, parser.current, "satisfies")) {
@@ -2781,6 +2785,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                     continue;
                 }
                 if statement_keyword(source, start) {
+                    if spells(source, start, "var") {
+                        // Resume at the declaration instead of consuming it as an argument.
+                        recover_syntax(parser, "TS1135: Argument expression expected.");
+                        return left;
+                    }
                     return syntax_error(parser, start.start, "TS1135: Argument expression expected.");
                 }
                 if spells(source, start, ";") || start.kind == TokenKind.End {
@@ -4617,6 +4626,17 @@ fn resource_declaration_kind(source: const u8[:], first: Token, for_initializer:
 
 fn variable_list_continues(parser: Parser&, source: const u8[:], for_initializer: bool = false) -> bool {
     let next = parser.current;
+    if !for_initializer && !next.line_break && spells(source, next, "`") {
+        recover_syntax(parser, "TS1005: ',' expected.");
+        if parse_template(parser, source, advance(parser, source)) < 0 && parser.error_start == source.len {
+            // The rest of the file belongs to the literal, including any
+            // braces that would otherwise appear to close the declaration.
+            scan_next(parser, source, source.len);
+            parser.recovered.push(ParseIssue { start: source.len, message: parser.error_message });
+            parser.error_start = -1;
+        }
+        return false;
+    }
     if !next.line_break && spells(source, next, "[") {
         recover_syntax(parser, "TS1005: ',' expected.");
         return true;
@@ -4814,7 +4834,9 @@ fn recover_unmatched_delimiter(parser: Parser&, source: const u8[:]) {
 }
 
 fn finish_statement(parser: Parser&, source: const u8[:]) -> bool {
+    let before = parser.current.start;
     recover_unmatched_delimiter(parser, source);
+    if parser.current.start > before && spells(source, parser.current, "`") { return true; }
     if spells(source, parser.current, ";") {
         advance(parser, source);
         return true;
@@ -4885,6 +4907,14 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
     var tail = -1;
     while !spells(source, parser.current, "}") {
         if parser.current.kind == TokenKind.End {
+            if parser.recovered.len > 0 {
+                let last = parser.recovered[parser.recovered.len - 1];
+                if last.start == source.len && last.message == "TS1160: Unterminated template literal." {
+                    parser.recovered.pop();
+                    recover_syntax(parser, "TS1005: '}' expected.");
+                    return syntax_error(parser, last.start, last.message);
+                }
+            }
             return syntax_error(parser, parser.current.start, "TS1005: '}' expected.");
         }
         if starts_misplaced_member(source, parser.current) {
@@ -4927,6 +4957,11 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         }
     }
     let token = parser.current;
+    if spells(source, token, "var") && scan_spells(source, token.end, "(") {
+        advance(parser, source);
+        recover_syntax(parser, "TS1134: Variable declaration expected.");
+        return parse_statement(parser, source);
+    }
     if statement_list {
         let operator = expression_operator(source, token);
         let assignment = assignment_operator(source, operator);
@@ -5905,6 +5940,53 @@ recursive fn parse_iteration_loop(parser: Parser&, source: const u8[:], token: T
     });
 }
 
+// A premature ')' is not a variable list terminator. The following brace
+// starts an object binding and the first semicolon ends the initializer.
+fn recover_for_declaration(parser: Parser&, source: const u8[:], token: Token) -> i64 {
+    recover_syntax(parser, "TS1005: ',' expected.");
+    advance(parser, source);
+    advance(parser, source);
+    if spells(source, parser.current, "}") {
+        let close = advance(parser, source);
+        if parser.current.kind == TokenKind.End && close.end < parser.current.start {
+            parser.recovered.push(ParseIssue { start: close.end, message: "TS1109: Expression expected." });
+            recover_syntax(parser, "TS1005: ')' expected.");
+            return syntax_error(parser, parser.current.start, "TS1005: ';' expected.");
+        }
+        recover_syntax(parser, "TS1005: ';' expected.");
+        return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+    }
+    while parser.current.kind == TokenKind.Identifier {
+        let key = advance(parser, source);
+        if reserved_binding_name(source, key) {
+            recover_syntax(parser, "TS1005: ':' expected.");
+            if parser.current.kind == TokenKind.Identifier { advance(parser, source); }
+        }
+        if spells(source, parser.current, "=") {
+            advance(parser, source);
+            if parse_expression(parser, source, 1) < 0 { return -1; }
+        }
+        if spells(source, parser.current, ",") { advance(parser, source); continue; }
+        recover_syntax(parser, "TS1005: ',' expected.");
+        if parser.current.kind != TokenKind.Identifier { break; }
+    }
+    if spells(source, parser.current, "(") && parse_sequence(parser, source) < 0 { return -1; }
+    if spells(source, parser.current, ";") {
+        advance(parser, source);
+        if spells(source, parser.current, "}") {
+            recover_syntax(parser, "TS1109: Expression expected.");
+        } else {
+            if parse_sequence(parser, source) < 0 { return -1; }
+            recover_syntax(parser, "TS1005: ')' expected.");
+            if spells(source, parser.current, ";") { advance(parser, source); }
+            if spells(source, parser.current, "}") { recover_syntax(parser, "TS1128: Declaration or statement expected."); }
+        }
+    } else { recover_syntax(parser, "TS1005: ';' expected."); }
+    if !spells(source, parser.current, "}") { return -1; }
+    advance(parser, source);
+    return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+}
+
 recursive fn parse_for(parser: Parser&, source: const u8[:]) -> i64 {
     let token = advance(parser, source);
     parser.has_flow = true;
@@ -5927,6 +6009,8 @@ recursive fn parse_for(parser: Parser&, source: const u8[:]) -> i64 {
             advance(parser, source);
             return parse_statement(parser, source);
         }
+        if parser.statements[initializer].kind == StatementKind.Local && spells(source, parser.current, ")") &&
+           scan_spells(source, parser.current.end, "{") { return recover_for_declaration(parser, source, token); }
     }
     let kind = variable_iteration_kind(source, parser.current);
     if initializer >= 0 && kind != StatementKind.For {
@@ -7736,7 +7820,8 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
        !declare_modifier && !spells(source, first, "function") && !starts_async &&
        !type_alias && !interface_declaration && !spells(source, first, "class") && !abstract_declaration && !quoted_module &&
        !spells(source, first, "const") && !spells(source, first, "enum") &&
-       (!spells(source, first, "let") || !let_declaration_follows(source, first)) && !spells(source, first, "var") &&
+       (!spells(source, first, "let") || !let_declaration_follows(source, first)) &&
+       (!spells(source, first, "var") || scan_spells(source, first.end, "(")) &&
        !decorated_pattern && resource_declaration_kind(source, first) == ResourceKind.None {
         if decorated_using {
             advance(parser, source);

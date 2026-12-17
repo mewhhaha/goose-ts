@@ -1427,6 +1427,11 @@ CASES = {
     "syntax_missing_rest_name": 'function f(...  ) {}\n',
     "syntax_missing_arrow_rest_name": 'const f = (...) => true;\n',
     "syntax_missing_shift_operand": '1 >>/**/= 2;\n',
+    "syntax_declaration_for_header": 'for (let x: T) { use(x); }\n',
+    "syntax_declaration_for_empty": 'for (var index = 0) {}\n',
+    "syntax_declaration_parens": 'var(first); label: var(--second);\n',
+    "syntax_declaration_call": 'function run() { f(value: var(--a-${n}-b)`, `name: var(--c-${x}-d)`; }\n',
+    "syntax_declaration_template": 'function run() { f(value: var(--a-${n}-b)`, `name: var size`; }\n',
     "syntax_operand_sequence": '(one, ); (, two); (three,,four); (,);\n',
     "syntax_operand_delimiters": 'var first = value + ; var second = +; let third = ;\n'
                                   'if (one + ) use(); const list = [two + , three + ];\n',
