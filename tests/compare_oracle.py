@@ -990,6 +990,20 @@ CASES = {
         "    return Derived;\n"
         "}\n"
     ),
+    "method_visibility_public": "class C { public f(): void; private f(x?: any) {} }\n",
+    "method_visibility_default": "class C { private f(): void; f() {} }\n",
+    "method_visibility_many": (
+        "class C { public f(): void; protected f(x: number): void; private f(x?: any) {} }\n"
+    ),
+    "method_visibility_static": (
+        "class C { private f(): void; f() {} public static f(): void; private static f() {} }\n"
+    ),
+    "method_visibility_generic": "class C<T> { private f(x: T): void; f(x: T) {} }\n",
+    "method_visibility_ambient": "declare class C { private f(): void; protected f(x: any): void; }\n",
+    "method_visibility_abstract": "abstract class C { abstract f(): void; protected abstract f(x: any): void; }\n",
+    "method_visibility_literal": "class C { public ['f'](): void; private f() {} }\n",
+    "method_visibility_matches": "class C { public f(): void; f() {} private static f(): void; private static f() {} }\n",
+    "method_visibility_accessors": "class C { public get f() { return 1; } private set f(x: number) {} }\n",
     "constructor_overload_visibility": (
         "export {};\n"
         "class PrivateImplementation {\n"

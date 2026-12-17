@@ -920,13 +920,44 @@ fn check_constructor_overload_visibility(checker: Checker&, source: const u8[:],
         if member.body >= 0 { implementation = index; }
     }
     if first < 0 || first == last || (implementation < 0 && !ambient) { return; }
-    let canonical .= members[if implementation >= 0 { implementation } else { first }];
+    check_overload_visibility(checker, source, path, members[first..last + 1], true);
+}
+
+fn check_method_overload_visibility(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
+    if checker.javascript { return; }
+    let declarations = checker.declarations;
+    var next = owner + 1;
+    let end = next + declarations[owner].class_member_count;
+    while next < end {
+        let first = next;
+        let method .= declarations[first];
+        next += 1;
+        if !method.function_declaration || method.body >= 0 || method.accessor != 0 || is_constructor(source, method) { continue; }
+        let name, bound = overload_property_name(checker, source, first);
+        if !bound { continue; }
+        while next < end {
+            let other .= declarations[next];
+            if !other.function_declaration || other.accessor != 0 || other.static_member != method.static_member ||
+               is_constructor(source, other) { break; }
+            let key, known = overload_property_name(checker, source, next);
+            if !known || key != name { break; }
+            next += 1;
+            if other.body >= 0 { break; }
+        }
+        if next > first + 1 { check_overload_visibility(checker, source, path, declarations[first..next], false); }
+    }
+}
+
+fn check_overload_visibility(checker: Checker&, source: const u8[:], path: const u8[:],
+                             group: const Declaration[:], constructor: bool) {
+    // Without an implementation the first overload sets the visibility.
+    let last = group.len - 1;
+    let canonical .= group[if group[last].body >= 0 { last } else { 0 }];
     let expected, _ = member_modifiers(source, canonical.statement_start, canonical.name.start);
-    for index in first..last + 1 {
-        let member .= members[index];
+    for &member in group {
         let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
         if visibility != expected {
-            seek_diagnostic(checker, source, member.statement_start);
+            seek_diagnostic(checker, source, if constructor { member.statement_start } else { member.name.start });
             append_diagnostic_position(checker.diagnostics, path, checker.position);
             checker.diagnostics.text.append("TS2385: Overload signatures must all be public, private or protected.\n");
             checker.failed = true;

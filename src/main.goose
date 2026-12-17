@@ -66591,6 +66591,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
             check_constructor_overload_visibility(checker, source, input_path, members, declaration.ambient);
+            check_method_overload_visibility(checker, source, input_path, index);
             check_abstract_overloads(checker, source, input_path, index);
             check_missing_abstract_members(checker, source, input_path, declaration, members, class_base,
                                            false, -1, checker.declaration_base + index);
