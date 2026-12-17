@@ -22954,6 +22954,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if report && overload >= 0 { check_overload_argument(checker, source, path, overload, index, argument.token, actual); }
+        if report && !rejected_argument && actual == TYPE_UNKNOWN && local_signature && signature_known &&
+           overload < 0 && generic_count == 0 && parameter_count > 0 && call.alternate >= minimum_arguments &&
+           (rest_parameter || call.alternate <= parameter_count) {
+            let rest = rest_parameter && index >= parameter_count - 1;
+            let spread = call.spread_arguments && spells(source, argument.token, "...");
+            if !call.spread_arguments || (spread && rest && call.alternate == 1) {
+                let slot = if rest { parameter_count - 1 } else { index };
+                rejected_argument = check_instance_argument(checker, source, path, owner,
+                                                            checker.parameters[parameter_start + slot], argument, spread);
+            }
+        }
         if report && !rejected_argument && !call.spread_arguments && signature_known &&
            (rest_parameter || call.alternate <= parameter_count) && call.alternate >= minimum_arguments {
             let offset = expression_start(expressions, argument.left);
@@ -23889,7 +23900,7 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
     var result = ClassFieldComparison {};
     if actual == target || actual < 0 || !checker.all_declarations[actual].class_declaration { return result; }
     collect_class_members(checker, actual);
-    if !checker.class_members_complete { return result; }
+    if !checker.class_members_complete && (static_side || !known_instance_keys(checker, source, actual)) { return result; }
     return compare_instance_members(checker, source, actual, target, checker.class_members_range, static_side, overrides);
 }
 

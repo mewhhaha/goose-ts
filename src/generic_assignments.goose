@@ -2369,6 +2369,103 @@ fn assignment_class(checker: Checker&, source: const u8[:], span: Span) -> i64, 
     return checker.declaration_base + local, array, frozen;
 }
 
+// Symbol.iterator cannot supply a missing string property. Other unresolved
+// keys or an unknown base still make a negative lookup inconclusive.
+fn known_instance_keys(checker: Checker&, source: const u8[:], instance: i64) -> bool {
+    if checker.class_members_complete { return true; }
+    let local = instance - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || checker.declarations[local].initializer >= 0 { return false; }
+    let iterator = class_own_iterator(checker, source, local, false);
+    if iterator < 0 { return false; }
+    for index in local + 1..local + 1 + checker.declarations[local].class_member_count {
+        if index != iterator && checker.declarations[index].computed_key >= 0 { return false; }
+    }
+    return true;
+}
+
+recursive fn append_binding_tuple(source: const u8[:], expressions: const Expression[:], pattern: i64,
+                                  display: Diagnostics&) -> bool {
+    if pattern < 0 || expressions[pattern].kind != ExpressionKind.Array { return false; }
+    var next = expressions[pattern].left;
+    // An empty pattern or a lone rest element accepts an iterable.
+    if next < 0 || spells(source, expressions[next].token, "...") { return false; }
+    display.text.push('[');
+    while next >= 0 {
+        let part .= expressions[next];
+        if part.left < 0 { return false; }
+        if expressions[part.left].kind == ExpressionKind.Leaf {
+            display.text.append(if spells(source, part.token, "...") { "...any[]" } else { "any" });
+        } else if !append_binding_tuple(source, expressions, part.left, display) { return false; }
+        next = part.right;
+        if next >= 0 { display.text.append(", "); }
+    }
+    display.text.push(']');
+    return true;
+}
+
+fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           formal: const Parameter&, argument: const Expression&, spread: bool) -> bool {
+    let nodes = checker.type_members;
+    var target = Span { start: formal.type_start, end: formal.type_end };
+    if formal.rest {
+        let list = inference_projection(checker, source, nodes, target.start, target.end);
+        if list.kind != InferenceShapeKind.Array && list.kind != InferenceShapeKind.ReadonlyArray { return false; }
+        target = Span { start: list.start, end: list.end };
+    }
+    let inferred = target.start == target.end;
+    if inferred && (formal.binding < 0 || formal.default_value >= 0) { return false; }
+    let tuple = !inferred && nodes[target.start].kind == TypeSyntaxKind.Tuple && nodes[target.start].base_end == target.end;
+    let array = inference_projection(checker, source, nodes, target.start, target.end);
+    let frozen = array.kind == InferenceShapeKind.ReadonlyArray;
+    let list = array.kind == InferenceShapeKind.Array || frozen;
+    if !formal.rest && !inferred && !tuple && !list { return false; }
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, argument.left);
+    var instance = -1;
+    if spread {
+        instance = class_iterator_result(checker, source, expressions, owner, input).instance;
+    } else {
+        var annotation = Span { start: 0, end: 0 };
+        let origin, _ = class_instance_origin(checker, source, expressions, owner, input, annotation);
+        instance = origin;
+    }
+    let local = instance - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len { return false; }
+    let declaration .= checker.declarations[local];
+    if !declaration.class_declaration || declaration.generic_count > 0 { return false; }
+    let offset = if spread { argument.token.start } else { expression_start(expressions, argument.left) };
+    if !list && !tuple && !inferred {
+        let required, _, _ = assignment_class(checker, source, target);
+        return required >= 0 && check_instance_assignment(checker, source, path, instance, required, offset, true);
+    }
+    if declaration.initializer >= 0 || augmented_array(checker) { return false; }
+    collect_class_members(checker, instance);
+    if !known_instance_keys(checker, source, instance) { return false; }
+    let range = checker.class_members_range;
+    var length = false;
+    for &member in checker.class_members[range.start..range.end] {
+        if member.static_member { continue; }
+        if member.name == "length" { length = true; }
+        else if contains_sorted_name(ARRAY_MEMBERS, member.name) { return false; }
+    }
+    let name = source[declaration.name.start..declaration.name.end];
+    var wanted = Diagnostics {};
+    if list {
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, wanted) { return false; }
+        let iterable = class_own_iterator(checker, source, local, false) >= 0;
+        seek_diagnostic(checker, source, offset);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        append_missing_array_properties(checker, checker.diagnostics, name, wanted.text, frozen, false, length, iterable);
+        checker.failed = true;
+    } else {
+        if inferred {
+            if !append_binding_tuple(source, expressions, formal.binding, wanted) { return false; }
+        } else if !append_tuple_diagnostic(checker, source, target, wanted) { return false; }
+        report_assignment_difference(checker, source, path, offset, name, wanted.text, true);
+    }
+    return true;
+}
+
 // A class instance has no primitive type mask. Keep its identity when
 // projecting an iterator into individual destinations and a final rest array.
 fn check_iterator_instance_target(checker: Checker&, source: const u8[:], path: const u8[:],

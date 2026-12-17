@@ -5560,6 +5560,61 @@ class Scope {
                 'try {} catch ([value]: unknown) { value; }\n',
         },
     ),
+    "argument_iterator_instances": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+class Item { id = 1; }
+class Sequence {
+    next() { return { value: new Item(), done: false as const }; }
+    [Symbol.iterator]() { return this; }
+}
+class Stream {
+    next() { return { value: new Sequence(), done: false }; }
+    [Symbol.iterator]() { return this; }
+}
+function pair([a, b]) {}
+function tail([a, ...b]) {}
+function whole([...items]) {}
+function list([a, b]: Item[]) {}
+function matrix([[a], b]: Item[][]) {}
+function rest(...[a, b]: Item[]) {}
+function pairs(...items: [Item, Item][]) {}
+const seq = new Sequence();
+pair(seq);
+tail(new Sequence());
+whole(new Sequence());
+list(new Sequence());
+matrix(new Stream());
+rest(new Sequence());
+rest(...new Sequence());
+pairs(...new Stream());
+pairs([new Item(), new Item()]);
+""",
+        },
+    ),
+    "argument_iterator_instances_typed": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+class Entry { key = "k"; }
+class Sized { length = 2; }
+class Entries extends Array<Entry> {}
+function array(values: readonly Entry[]) {}
+function tuple(values: [Entry, Entry]) {}
+function batch(...values: Entry[]) {}
+array(new Entries());
+array(new Sized());
+tuple(new Entry());
+batch(new Entry());
+batch(new Sized(), new Sized());
+""",
+        },
+    ),
     "assignment_iterator_instances": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
