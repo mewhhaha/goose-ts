@@ -437,6 +437,8 @@ struct ParseIssue {
     grammar_code: i64 = 0,
     octal: const u8[:] = "",
     constructor_target: const u8[:] = "",
+    suggested_keyword: const u8[:] = "",
+    keyword_suffix: const u8[:] = "",
     jsx_name: const u8[:] = "",
     jsx_unclosed: bool = false,
     escape: i64 = -1,
@@ -3535,7 +3537,7 @@ recursive fn parse_generic_type_arguments(parser: Parser&, source: const u8[:], 
         }
         return advance(parser, source).end;
     }
-    loop {
+    while parser.current.kind != TokenKind.End {
         let argument = parser.type_members.len;
         if !parse_type_argument(parser, source, TypeContext.Argument) { return -1; }
         parser.type_members[argument].argument_end = parser.type_members.len;
@@ -3543,6 +3545,9 @@ recursive fn parse_generic_type_arguments(parser: Parser&, source: const u8[:], 
         if !spells(source, parser.current, ",") { break; }
         advance(parser, source);
         if type_list_close(parser, source) { break; }
+    }
+    if parser.current.kind == TokenKind.End {
+        return syntax_error(parser, parser.current.start, "TS1005: '>' expected.");
     }
     if !type_list_close(parser, source) { return -1; }
     return advance(parser, source).end;
@@ -4994,6 +4999,37 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
     });
 }
 
+// A bare identifier immediately before another statement can be a misspelled
+// keyword, or a keyword joined to its operand without a space.
+fn recover_statement_keyword(parser: Parser&, source: const u8[:], token: Token) {
+    let name = source[token.start..token.end];
+    var best = (name.len * 2 / 5 + 1) * 10;
+    var suggestion: const u8[:] = "";
+    var prefix: const u8[:] = "";
+    for word in ["abstract", "async", "await", "break", "case", "catch", "class", "const", "continue",
+                 "debugger", "declare", "default", "do", "else", "enum", "export", "finally", "for",
+                 "function", "if", "import", "interface", "let", "module", "namespace", "return",
+                 "switch", "throw", "try", "type", "var", "while", "with", "yield"] {
+        let score = property_spelling_distance(name, word, best);
+        if score < best {
+            best = score;
+            suggestion = word;
+        }
+        if word.len > prefix.len && word.len < name.len && name[..word.len] == word { prefix = word; }
+    }
+    var suffix = name[..0];
+    if suggestion.len == 0 && prefix.len > 0 {
+        suggestion = prefix;
+        suffix = name[prefix.len..];
+    }
+    if suggestion.len == 0 || suggestion == name {
+        parser.recovered.push(ParseIssue { start: token.start, message: "TS1434: Unexpected keyword or identifier." });
+    } else {
+        parser.recovered.push(ParseIssue { start: token.start, message: "TS1435: Unknown keyword or identifier. Did you mean '",
+                                           suggested_keyword: suggestion, keyword_suffix: suffix });
+    }
+}
+
 recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool = false, class_body: bool = false,
                              namespace_block: bool = false, statement_list: bool = false) -> i64 {
     if !statement_list {
@@ -5578,10 +5614,10 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             parser.recovered.push(ParseIssue { start: token.start, message: "TS1434: Unexpected keyword or identifier." });
             recover_syntax(parser, "TS1128: Declaration or statement expected.");
             advance(parser, source);
-        } else if (parser.current.kind == TokenKind.Number || parser.current.kind == TokenKind.String) &&
-                  token.kind == TokenKind.Identifier &&
-                  token.end == parser.previous_end && !spells(source, token, "#") {
-            parser.recovered.push(ParseIssue { start: token.start, message: "TS1434: Unexpected keyword or identifier." });
+        } else if token.kind == TokenKind.Identifier && token.end == parser.previous_end && !spells(source, token, "#") &&
+                  (parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.Number ||
+                   parser.current.kind == TokenKind.String || spells(source, parser.current, "{")) {
+            recover_statement_keyword(parser, source, token);
         } else if spells(source, parser.current, "{") || parser.current.kind == TokenKind.Number ||
            ((parser.recovered.len > 0 || spells(source, token, "await")) && parser.current.kind == TokenKind.Identifier) {
             recover_syntax(parser, "TS1005: ';' expected.");
@@ -7473,9 +7509,16 @@ fn parse_qualified_reference(parser: Parser&, source: const u8[:]) -> bool {
     var previous_end = parser.current.start;
     loop {
         let part = advance(parser, source);
+        if part.kind == TokenKind.Number || part.kind == TokenKind.String {
+            parser.recovered.push(ParseIssue { start: part.start, message: "TS1003: Identifier expected." });
+            return true;
+        }
         if part.kind != TokenKind.Identifier {
             missing_identifier(parser, part, previous_end);
             return false;
+        }
+        if reserved_binding_name(source, part) {
+            parser.recovered.push(ParseIssue { start: part.start, message: "", grammar_code: 1359 });
         }
         let end = parser.type_members.len + 1;
         parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.QueryProperty, token: part, base_end: end, end: end });
@@ -7907,7 +7950,10 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         let name = scan(source, first.end);
         type_alias = name.kind == TokenKind.Identifier && !name.line_break;
     }
-    let interface_declaration = spells(source, first, "interface") && !scan(source, first.end).line_break;
+    let interface_declaration = if spells(source, first, "interface") {
+        let next = scan(source, first.end);
+        !next.line_break && (next.kind == TokenKind.Identifier || spells(source, next, "{"))
+    } else { false };
     var starts_async = false;
     if spells(source, first, "async") {
         let next = scan(source, first.end);
@@ -8059,6 +8105,10 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     }
     let unnamed_class = spells(source, keyword, "class") && (spells(source, parser.current, "{") ||
                         spells(source, parser.current, "<") || heritage_clause(source, parser.current));
+    if spells(source, keyword, "function") && spells(source, parser.current, "function") {
+        parser.recovered.push(ParseIssue { start: parser.current.start, message: "", grammar_code: 1359 });
+        keyword = advance(parser, source);
+    }
     let unnamed_function = spells(source, keyword, "function") && (spells(source, parser.current, "(") ||
                            spells(source, parser.current, "<") || parser.current.kind == TokenKind.End);
     if unnamed_function {
@@ -8104,8 +8154,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         if parser.list_exported {
             parser.recovered.push(ParseIssue { start: first.start, message: "TS1128: Declaration or statement expected." });
         }
-        syntax_error(parser, name.start, "TS1438: Interface must be given a name.");
-        return declaration, false;
+        parser.recovered.push(ParseIssue { start: name.start, message: "TS1438: Interface must be given a name." });
+        let valid = parse_property_types(parser, source, true);
+        return declaration, valid;
     }
     if name.kind == TokenKind.Invalid && name.end == name.start + 1 && source[name.start] == 92 {
         syntax_error(parser, name.start, "TS1127: Invalid character.");
@@ -8510,7 +8561,13 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         if parser.recovered.len > 0 && spells(source, parser.current, "[") { return declaration, true; }
     } else {
         if declaration.resource == ResourceKind.None && !spells(source, keyword, "const") && !spells(source, keyword, "let") &&
-           !spells(source, keyword, "var") { return declaration, false; }
+           !spells(source, keyword, "var") {
+            if !spells(source, first, "declare") || keyword.kind != TokenKind.Identifier ||
+               name.kind != TokenKind.Identifier || name.line_break { return declaration, false; }
+            recover_statement_keyword(parser, source, keyword);
+            scan_next(parser, source, keyword.end);
+            return declaration, true;
+        }
         declaration.local_start = parser.locals.len;
         let binding, valid = parse_variable_binding(parser, source, keyword, name, declaration.ambient, false, declaration.resource);
         declaration.local_end = parser.locals.len;

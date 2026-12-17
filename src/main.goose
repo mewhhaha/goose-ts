@@ -46057,7 +46057,14 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             }
             append_diagnostic_position(message, path, position);
             message.text.append(issue.message);
-            if issue.jsx_name.len > 0 {
+            if issue.suggested_keyword.len > 0 {
+                message.text.append(issue.suggested_keyword);
+                if issue.keyword_suffix.len > 0 {
+                    message.text.push(' ');
+                    message.text.append(issue.keyword_suffix);
+                }
+                message.text.append("'?");
+            } else if issue.jsx_name.len > 0 {
                 message.text.append(issue.jsx_name);
                 message.text.append(if issue.jsx_unclosed { "' has no corresponding closing tag." } else { "'." });
             } else if issue.constructor_target.len > 0 {
