@@ -23151,14 +23151,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     let signature_known = parameter_start >= 0 || annotation_parameter >= 0 || arrow_signature_known || map_signature ||
                           conversion_parameter != TYPE_UNKNOWN;
-    var array_method = ArrayMethodSignature {};
+    var builtin_method = BuiltinMethodSignature {};
     if !signature_known && !handled_callee && !call.construct && call.type_arguments == 0 &&
-       callee.kind == ExpressionKind.Property && (checker.libraries & LIB_ES5) != 0 {
-        if report && checker.strict_bind_call_apply && spells(source, callee.token, "apply") {
+       (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) && (checker.libraries & LIB_ES5) != 0 {
+        if report && callee.kind == ExpressionKind.Property && checker.strict_bind_call_apply && spells(source, callee.token, "apply") {
             check_apply_arguments(checker, source, path, owner, callee.left, call);
         }
-        array_method = array_method_signature(checker, source, path, owner, callee, call, report);
-        if array_method.result != TYPE_UNKNOWN { result = array_method.result; }
+        builtin_method = builtin_method_signature(checker, source, path, owner, callee_index, call, report);
+        if builtin_method.result != TYPE_UNKNOWN { result = builtin_method.result; }
     }
     if !signature_known && !handled_callee && !call.construct && call.type_arguments == 0 &&
        callee.kind == ExpressionKind.Property && (checker.libraries & LIB_ES5) != 0 &&
@@ -23954,8 +23954,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             check_iterator_operand(checker, source, path, expressions, owner, argument.left, actual, IterationKind.Spread);
         }
         if dynamic_import && report { check_import_input(checker, source, path, owner, argument, index, actual); }
-        let insertion = if index == 0 { array_method.first } else if index == 1 { array_method.second } else { array_method.rest };
-        if report && insertion != TYPE_UNKNOWN && !(array_method.overloaded && index == 1 && actual == TYPE_UNDEFINED) {
+        let insertion = if index == 0 { builtin_method.first } else if index == 1 { builtin_method.second } else { builtin_method.rest };
+        if report && insertion != TYPE_UNKNOWN && !(builtin_method.overloaded && index == 1 && actual == TYPE_UNDEFINED) {
             let spread = spells(source, argument.token, "...");
             let supplied = if spread { primitive_array_input(checker, source, owner, argument.left).types } else { actual };
             if supplied != TYPE_UNKNOWN && !assignable(supplied, insertion, checker.strict_null_checks) {
@@ -23965,7 +23965,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if insertion == TYPE_NEVER { append_argument_literal(checker, source, owner, argument.left, supplied, display); }
                     else { fallback = argument_literal_display(checker, source, owner, argument.left, supplied, insertion, display); }
                 }
-                if array_method.overloaded {
+                if builtin_method.overloaded {
                     begin_last_overload_error(checker, source, path, argument.token.start);
                     checker.diagnostics.text.append("Argument of type '");
                     append_type(checker.diagnostics, supplied);
@@ -23975,7 +23975,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     report_argument_type(checker.diagnostics, path, checker.position, supplied, insertion, display.text, false, fallback);
                 }
                 checker.failed = true;
-                array_method = ArrayMethodSignature {};
+                builtin_method = BuiltinMethodSignature {};
             }
         }
         if report && overload >= 0 { check_overload_argument(checker, source, path, overload, index, argument.token, actual); }

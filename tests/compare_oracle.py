@@ -2639,6 +2639,21 @@ CASES = {
         'rows.find(row => true)?.items.map(x => { const wrong: number = x; });\n'
         'rows.at(0)?.items.map(x => { const wrong: number = x; });\n'
         'rows.flatMap(row => row.items).map(x => { const wrong: number = x; });\n',
+    **{
+        f"string_position_{name}": source + "\n"
+        for name, source in (
+            ("index", "var x = ''; var d = x['charAt']('invalid');"),
+            ("method", "declare const x: string; x.charCodeAt('abc');"),
+            ("literal", "'abc'.charAt(true);"),
+            ("arity", "const x = ''; x.charAt(); x.charCodeAt(1, 2);"),
+            ("brackets", "const x = ''; x['charAt'](); x['charCodeAt'](1, 2);"),
+            ("optional", "declare const x: string; x?.charAt('a'); x.charAt?.('b');"),
+            ("valid", "const s: string = 'x'.charAt(0); const n: number = s['charCodeAt'](0);"),
+            ("custom", "const obj = { charAt(s: string) { return s; } }; obj.charAt('abc');"),
+            ("any", "declare let x: any; x.charAt('x'); x['charCodeAt']();"),
+            ("augmented", "interface String { charAt(s: string): string } 'a'.charAt('0');"),
+        )
+    },
     "common_union_string_property":
         'type Data = { tag: "a"; text: string } | { tag: "b"; text: string };\n'
         'function run(data: Data) {\n'

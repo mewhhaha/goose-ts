@@ -2750,20 +2750,19 @@ recursive fn primitive_array_input(checker: Checker&, source: const u8[:], owner
     return AssignmentArray { array: true, types: types };
 }
 
-struct ArrayMethodSignature {
+struct BuiltinMethodSignature {
     first: u8 = TYPE_UNKNOWN,
     second: u8 = TYPE_UNKNOWN,
     rest: u8 = TYPE_UNKNOWN,
     minimum: i32 = 0,
-    maximum: i32 = 0,
+    maximum: i32 = -1,
     result: u8 = TYPE_UNKNOWN,
     overloaded: bool = false,
 }
 
-fn array_method_signature(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          callee: const Expression&, call: const Expression&, report: bool) -> ArrayMethodSignature {
-    let empty = ArrayMethodSignature {};
-    let name = object_member_name(source, callee.token);
+fn array_method_signature(checker: Checker&, source: const u8[:], owner: i64,
+                          callee: const Expression&, call: const Expression&, name: const u8[:]) -> BuiltinMethodSignature {
+    let empty = BuiltinMethodSignature {};
     if !contains_sorted_name("at copyWithin fill includes indexOf join lastIndexOf pop push reverse shift slice splice toReversed toSpliced unshift with", name) ||
        augmented_array(checker) { return empty; }
     if ((name == "fill" || name == "copyWithin") && (checker.libraries & LIB_ES2015_CORE) == 0) ||
@@ -2784,42 +2783,62 @@ fn array_method_signature(checker: Checker&, source: const u8[:], path: const u8
     }
     var signature = empty;
     if name == "push" || name == "unshift" {
-        signature = ArrayMethodSignature { first: array.types, second: array.types, rest: array.types, maximum: -1, result: TYPE_NUMBER };
+        signature = BuiltinMethodSignature { first: array.types, second: array.types, rest: array.types, maximum: -1, result: TYPE_NUMBER };
     } else if name == "splice" || name == "toSpliced" {
-        signature = ArrayMethodSignature { first: TYPE_NUMBER, second: TYPE_NUMBER, rest: item, minimum: 1,
+        signature = BuiltinMethodSignature { first: TYPE_NUMBER, second: TYPE_NUMBER, rest: item, minimum: 1,
                                            maximum: -1, overloaded: call.alternate == 2 };
     } else if name == "fill" {
-        signature = ArrayMethodSignature { first: item, second: number, rest: number, minimum: 1, maximum: 3 };
+        signature = BuiltinMethodSignature { first: item, second: number, rest: number, minimum: 1, maximum: 3 };
     } else if name == "with" {
-        signature = ArrayMethodSignature { first: TYPE_NUMBER, second: item, minimum: 2, maximum: 2 };
+        signature = BuiltinMethodSignature { first: TYPE_NUMBER, second: item, minimum: 2, maximum: 2 };
     } else if name == "copyWithin" {
-        signature = ArrayMethodSignature { first: TYPE_NUMBER, second: TYPE_NUMBER, rest: number, minimum: 2, maximum: 3 };
+        signature = BuiltinMethodSignature { first: TYPE_NUMBER, second: TYPE_NUMBER, rest: number, minimum: 2, maximum: 3 };
     } else if name == "slice" {
-        signature = ArrayMethodSignature { first: number, second: number, maximum: 2 };
+        signature = BuiltinMethodSignature { first: number, second: number, maximum: 2 };
     } else if name == "at" || name == "pop" || name == "shift" {
         let count: i32 = if name == "at" { 1 } else { 0 };
-        signature = ArrayMethodSignature { first: TYPE_NUMBER, minimum: count, maximum: count,
+        signature = BuiltinMethodSignature { first: TYPE_NUMBER, minimum: count, maximum: count,
                                            result: if checker.strict_null_checks { union_types(item, optional) } else { item } };
     } else if name == "join" {
-        signature = ArrayMethodSignature { first: TYPE_STRING | optional, maximum: 1, result: TYPE_STRING };
+        signature = BuiltinMethodSignature { first: TYPE_STRING | optional, maximum: 1, result: TYPE_STRING };
     } else if name == "indexOf" || name == "lastIndexOf" || name == "includes" {
-        signature = ArrayMethodSignature { first: item, second: number, minimum: 1, maximum: 2,
+        signature = BuiltinMethodSignature { first: item, second: number, minimum: 1, maximum: 2,
                                            result: if name == "includes" { TYPE_BOOLEAN } else { TYPE_NUMBER } };
     }
-    if call.spread_arguments && signature.maximum >= 0 { return ArrayMethodSignature { result: signature.result }; }
+    return signature;
+}
+
+fn builtin_method_signature(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            index: i64, call: const Expression&, report: bool) -> BuiltinMethodSignature {
+    let callee .= checker.expressions[index];
+    let key = member_key(checker.expressions, index);
+    let name = object_member_name(source, key);
+    var signature = BuiltinMethodSignature {};
+    if name == "charAt" || name == "charCodeAt" {
+        if contains(checker.interface_heads, "String") || global_binding(checker, "String").has_type ||
+           !string_receiver(checker, source, checker.declarations, checker.expressions, owner, callee.left) {
+            return signature;
+        }
+        signature = BuiltinMethodSignature { first: TYPE_NUMBER, minimum: 1, maximum: 1,
+                                             result: if name == "charAt" { TYPE_STRING } else { TYPE_NUMBER } };
+    } else if callee.kind == ExpressionKind.Property {
+        signature = array_method_signature(checker, source, owner, callee, call, name);
+    }
+    if call.spread_arguments && signature.maximum >= 0 { return BuiltinMethodSignature { result: signature.result }; }
     if report && !call.spread_arguments && (call.alternate < signature.minimum ||
        (signature.maximum >= 0 && call.alternate > signature.maximum)) {
         let extra = call.alternate > signature.maximum && signature.maximum >= 0;
         var arg = call.right;
         if extra { for position in signature.maximum { arg = checker.expressions[arg].right; } }
-        seek_diagnostic(checker, source, if extra { checker.expressions[arg].token.start } else { callee.token.start });
+        let start = if callee.kind == ExpressionKind.Property { callee.token.start } else { expression_start(checker.expressions, index) };
+        seek_diagnostic(checker, source, if extra { checker.expressions[arg].token.start } else { start });
         if signature.maximum < 0 {
             report_minimum_argument_count(checker.diagnostics, path, checker.position, signature.minimum, call.alternate);
         } else {
             report_argument_count(checker.diagnostics, path, checker.position, signature.minimum, signature.maximum, call.alternate);
         }
         checker.failed = true;
-        return ArrayMethodSignature { result: signature.result };
+        return BuiltinMethodSignature { result: signature.result };
     }
     return signature;
 }
