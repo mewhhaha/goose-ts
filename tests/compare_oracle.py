@@ -990,6 +990,16 @@ CASES = {
         "    return Derived;\n"
         "}\n"
     ),
+    "method_optional_interface": "interface C { f?(): void; f(x: number): void; }\n",
+    "method_optional_generic": "let c: { f<T>(x: T): T; f?<T>(x: T): T; };\n",
+    "method_optional_alias": "type C = { f(): void; g(): void; f?(): void; };\n",
+    "method_optional_many": "interface C { f?(): void; f(n: number): void; f(s: string): void; }\n",
+    "method_optional_computed": "interface C { f?(): void; ['f'](): void; }\n",
+    "method_optional_ambient": "declare class C { f(): void; f?(x: number): void; }\n",
+    "method_optional_abstract": "abstract class C { abstract f?(): void; abstract f(x: number): void; }\n",
+    "method_optional_implementation": "class C { f?(): void; f?(x: number): void; f(x?: number) {} }\n",
+    "method_optional_property": "interface C { f?: () => void; f(): void; }\n",
+    "method_optional_matching": "interface C { f?(): void; f?(x: string): void; }\n",
     "method_visibility_public": "class C { public f(): void; private f(x?: any) {} }\n",
     "method_visibility_default": "class C { private f(): void; f() {} }\n",
     "method_visibility_many": (

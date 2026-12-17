@@ -920,7 +920,7 @@ fn check_constructor_overload_visibility(checker: Checker&, source: const u8[:],
         if member.body >= 0 { implementation = index; }
     }
     if first < 0 || first == last || (implementation < 0 && !ambient) { return; }
-    check_overload_visibility(checker, source, path, members[first..last + 1], true);
+    check_overload_modifiers(checker, source, path, members[first..last + 1], true);
 }
 
 fn check_method_overload_visibility(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
@@ -944,16 +944,17 @@ fn check_method_overload_visibility(checker: Checker&, source: const u8[:], path
             next += 1;
             if other.body >= 0 { break; }
         }
-        if next > first + 1 { check_overload_visibility(checker, source, path, declarations[first..next], false); }
+        if next > first + 1 { check_overload_modifiers(checker, source, path, declarations[first..next], false); }
     }
 }
 
-fn check_overload_visibility(checker: Checker&, source: const u8[:], path: const u8[:],
-                             group: const Declaration[:], constructor: bool) {
-    // Without an implementation the first overload sets the visibility.
+fn check_overload_modifiers(checker: Checker&, source: const u8[:], path: const u8[:],
+                            group: const Declaration[:], constructor: bool) {
+    // Without an implementation the first overload sets the modifiers.
     let last = group.len - 1;
     let canonical .= group[if group[last].body >= 0 { last } else { 0 }];
     let expected, _ = member_modifiers(source, canonical.statement_start, canonical.name.start);
+    let optional = !constructor && scan_spells(source, canonical.name.end, "?");
     for &member in group {
         let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
         if visibility != expected {
@@ -961,6 +962,9 @@ fn check_overload_visibility(checker: Checker&, source: const u8[:], path: const
             append_diagnostic_position(checker.diagnostics, path, checker.position);
             checker.diagnostics.text.append("TS2385: Overload signatures must all be public, private or protected.\n");
             checker.failed = true;
+        }
+        if !constructor && scan_spells(source, member.name.end, "?") != optional {
+            grammar_error_at(checker, source, path, member.name.start, 2386);
         }
     }
 }

@@ -3943,10 +3943,17 @@ fn check_duplicate_properties(parser: Parser&, source: const u8[:], first: i64) 
         let b = scan(source, token.end);
         let method_a = if spells(source, a, "?") { scan(source, a.end) } else { a };
         let method_b = if spells(source, b, "?") { scan(source, b.end) } else { b };
-        if other.object_accessor == 0 && field.object_accessor == 0 &&
-           (spells(source, method_a, "(") || spells(source, method_a, "<")) &&
-           (spells(source, method_b, "(") || spells(source, method_b, "<")) { continue; }
-        let modifiers = other.optional != field.optional || other.readonly_property != field.readonly_property;
+        let first_method = other.object_accessor == 0 && (spells(source, method_a, "(") || spells(source, method_a, "<"));
+        let next_method = field.object_accessor == 0 && (spells(source, method_b, "(") || spells(source, method_b, "<"));
+        if first_method && next_method {
+            if other.optional != field.optional {
+                parser.grammar.push(GrammarIssue { start: token.start, code: 2386 });
+            }
+            continue;
+        }
+        // A method and a property collide but do not share property modifiers.
+        let modifiers = !first_method && !next_method &&
+                        (other.optional != field.optional || other.readonly_property != field.readonly_property);
         if !binding.duplicate {
             parser.grammar.push(GrammarIssue { start: original_token.start, code: 2300, first_name: original_token.start });
             binding.duplicate = true;

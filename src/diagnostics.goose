@@ -476,6 +476,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1174 => { message.text.append("TS1174: Classes can only extend a single class.\n"); },
         1175 => { message.text.append("TS1175: 'implements' clause already seen.\n"); },
         1176 => { message.text.append("TS1176: Interface declaration cannot have 'implements' clause.\n"); },
+        2386 => { message.text.append("TS2386: Overload signatures must all be optional or required.\n"); },
         2499 => { message.text.append("TS2499: An interface can only extend an identifier/qualified-name with optional type arguments.\n"); },
         2500 => { message.text.append("TS2500: A class can only implement an identifier/qualified-name with optional type arguments.\n"); },
         2687 => {
