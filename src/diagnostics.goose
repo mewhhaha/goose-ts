@@ -468,6 +468,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             append_token(source, scan(source, issue.first_name), message.text);
             message.text.append("' list cannot be empty.\n");
         },
+        1113 => { message.text.append("TS1113: A 'default' clause cannot appear more than once in a 'switch' statement.\n"); },
         1117 => { message.text.append("TS1117: An object literal cannot have multiple properties with the same name.\n"); },
         1118 => { message.text.append("TS1118: An object literal cannot have multiple get/set accessors with the same name.\n"); },
         1119 => { message.text.append("TS1119: An object literal cannot have property and accessor with the same name.\n"); },

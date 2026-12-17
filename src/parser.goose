@@ -4521,7 +4521,28 @@ fn parse_heritage_types(parser: Parser&, source: const u8[:], separator: Token, 
             advance(parser, source);
             parser.current = token_after_parentheses(source, parser.current);
         }
-        let invalid = called || literal_type(source, initial) != TYPE_UNKNOWN || spells(source, initial, "this");
+        let grouped = spells(source, initial, "(");
+        if grouped {
+            // Only the expression's own suffixes are element accesses. Type
+            // arguments inside an instantiation may still contain array types.
+            var inner = member;
+            while inner < parser.type_members.len {
+                let part .= parser.type_members[inner];
+                var suffix = part.base_end;
+                while suffix > inner && suffix < part.end {
+                    let node .= parser.type_members[suffix];
+                    if node.kind == TypeSyntaxKind.ArraySuffix {
+                        parser.recovered.push(ParseIssue { start: scan(source, node.token.end).start,
+                            message: "TS1011: An element access expression should take an argument." });
+                    }
+                    if node.end <= suffix { break; }
+                    suffix = node.end;
+                }
+                if part.kind != TypeSyntaxKind.Group { break; }
+                inner += 1;
+            }
+        }
+        let invalid = grouped || called || literal_type(source, initial) != TYPE_UNKNOWN || spells(source, initial, "this");
         if invalid || optional {
             // A qualified optional access still resolves its namespace.
             if invalid { parser.type_members.resize(member, TypeSyntax { kind: TypeSyntaxKind.Name, token: separator }); }
@@ -5607,6 +5628,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         advance(parser, source);
         var first = -1;
         var last = -1;
+        var defaults = 0;
         while !spells(source, parser.current, "}") {
             if parser.current.kind == TokenKind.End {
                 recover_syntax(parser, "TS1005: '}' expected.");
@@ -5630,6 +5652,9 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
                     test = parse_sequence(parser, source);
                     if test < 0 { return -1; }
                 }
+            } else {
+                defaults += 1;
+                if defaults == 2 { parser.grammar.push(GrammarIssue { start: label.start, code: 1113 }); }
             }
             if spells(source, parser.current, ":") { advance(parser, source); }
             else { recover_syntax(parser, "TS1005: ':' expected."); }

@@ -63917,6 +63917,25 @@ fn check_class_override(program: Program&, checker: Checker&, source: const u8[:
 }
 
 // Ambient module names follow TypeScript's cross-platform path rules even on Unix.
+fn check_ambient_pattern(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
+    var name: u8[>..] = [];
+    if !append_escaped_export_name(object_member_name(source, token), name) { return; }
+    var wildcard = false;
+    for byte in name {
+        if byte != '*' { continue; }
+        if wildcard {
+            seek_diagnostic(checker, source, token.start);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS5061: Pattern '");
+            checker.diagnostics.text.append(name);
+            checker.diagnostics.text.append("' can have at most one '*' character.\n");
+            checker.failed = true;
+            return;
+        }
+        wildcard = true;
+    }
+}
+
 fn ambient_path_specifier(source: const u8[:], token: Token) -> bool {
     let raw = object_member_name(source, token);
     if path_specifier(raw) { return true; }
@@ -63932,7 +63951,9 @@ fn ambient_path_specifier(source: const u8[:], token: Token) -> bool {
 
 fn check_module_augmentation(program: Program&, resolver: PackageResolver&, checker: Checker&,
                              source: const u8[:], path: const u8[:], token: Token) {
-    let name = source[token.start + 1..token.end - 1];
+    let raw = source[token.start + 1..token.end - 1];
+    var decoded: u8[>..] = [];
+    let name = if append_escaped_export_name(raw, decoded) { decoded[..] } else { raw };
     if !path_specifier(name) {
         for module in program.ambient_modules {
             let span = module.pattern;
@@ -66488,8 +66509,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.ambient_module && declaration.ambient && declaration.namespace_owner < 0 &&
            !declaration.global_augmentation && parsed.check_diagnostics {
             if is_module { check_module_augmentation(program, resolver, checker, source, input_path, declaration.name); }
-            else if ambient_path_specifier(source, declaration.name) {
-                grammar_error_at(checker, source, input_path, declaration.name.start, 2436);
+            else {
+                if ambient_path_specifier(source, declaration.name) {
+                    grammar_error_at(checker, source, input_path, declaration.name.start, 2436);
+                }
+                check_ambient_pattern(checker, source, input_path, declaration.name);
             }
         }
         if declaration.overload_signature {
