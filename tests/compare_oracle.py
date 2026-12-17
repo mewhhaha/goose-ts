@@ -1092,6 +1092,46 @@ CASES = {
         'class Child extends Base { run(input?: string) {} }\n'
         'declare const child: Child; const base: Base = child;\n'
     ),
+    "guard_logic_alternatives": (
+        'function choose(x: string | number | boolean) {\n'
+        '    if (typeof x === "string" || typeof x === "number") { const a: string | number = x; }\n'
+        '    else { const b: boolean = x; }\n'
+        '}\n'
+    ),
+    "guard_logic_exclusions": (
+        'declare let x: string | number | boolean;\n'
+        'var a: boolean; var b: string | number;\n'
+        'if ("string" !== typeof x && "number" !== typeof x) { a = x; } else { b = x; }\n'
+    ),
+    "guard_logic_errors": (
+        'declare const x: string | number | boolean;\n'
+        'if (typeof x === "string" || typeof x === "number") { const bad: boolean = x; }\n'
+        'else { const bad: string = x; }\n'
+    ),
+    "guard_logic_distinct": (
+        'function different(x: string | number | boolean, y: number | boolean) {\n'
+        '    if (typeof x === "string" || typeof y === "number") { const bad: string | number = x; }\n'
+        '    else { const ok: number | boolean = x; }\n'
+        '}\n'
+    ),
+    "guard_logic_three": (
+        'function multiple(x: string | number | boolean | undefined) {\n'
+        '    if (typeof x === "string" || (typeof x === "number" || typeof x === "boolean")) {\n'
+        '        const ok: string | number | boolean = x;\n'
+        '    } else { const ok: undefined = x; }\n'
+        '}\n'
+    ),
+    "guard_logic_initialized": (
+        'let x: string | number | boolean = Math.random() ? 1 : "hi";\n'
+        'if (typeof x === "boolean" || typeof x === "string") { const ok: string = x; }\n'
+        'const bad: number = x;\n'
+        'x = true; const changed: boolean = x;\n'
+    ),
+    "guard_logic_complement": (
+        'declare let x: string | number | boolean;\n'
+        'if (typeof x !== "string") { const ok: number | boolean = x; }\n'
+        'const bad: number = x;\n'
+    ),
     "unassigned_union_guard": (
         'class Box { private tag!: string }\n'
         'var input: string | Box; var out: Box;\n'

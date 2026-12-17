@@ -876,7 +876,7 @@ struct FlowFact {
     class_origin: i32 = -1,
 }
 
-enum FlowValueKind { Assignment, Join, Narrow, Loop, MemberNarrow, MemberWrite }
+enum FlowValueKind { Assignment, ModuleInitializer, Join, Narrow, Loop, MemberNarrow, MemberWrite }
 
 struct FlowValue {
     kind: FlowValueKind,
@@ -13716,10 +13716,53 @@ fn narrow_enum_alternatives(checker: Checker&, source: const u8[:], function: co
     return false;
 }
 
+// A true disjunction or false conjunction can select any one of the
+// compared types, but only if every alternative tests the same binding.
+fn narrow_typeof_alternatives(checker: Checker&, source: const u8[:], function: const Declaration&,
+                             expressions: const Expression[:], expression: const Expression&, truthy: bool) -> bool {
+    let operator = if truthy { LogicalOperator.Or } else { LogicalOperator.And };
+    let base = checker.binary_chain.len;
+    checker.binary_chain.push(expression.right);
+    checker.binary_chain.push(expression.left);
+    var selected = -1;
+    var mask = TYPE_UNKNOWN;
+    while checker.binary_chain.len > base {
+        let test .= expressions[ungroup(expressions, checker.binary_chain.pop())];
+        if test.kind != ExpressionKind.Binary { break; }
+        if logical_operator(source, test.token) == operator {
+            checker.binary_chain.push(test.right);
+            checker.binary_chain.push(test.left);
+            continue;
+        }
+        if binary_precedence(source, test.token) != PRECEDENCE_EQUALITY ||
+           (source[test.token.start] == '=') != truthy { break; }
+        let left .= expressions[ungroup(expressions, test.left)];
+        let right .= expressions[ungroup(expressions, test.right)];
+        let operand = if left.kind == ExpressionKind.Unary { left } else { right };
+        let literal = if left.kind == ExpressionKind.Unary { right } else { left };
+        if operand.kind != ExpressionKind.Unary || !spells(source, operand.token, "typeof") ||
+           literal.kind != ExpressionKind.Leaf { break; }
+        let types = typeof_mask(source, literal.token);
+        if types == TYPE_UNKNOWN || types == TYPE_NULL { break; }
+        let reference = ungroup(expressions, operand.left);
+        let slot = flow_slot(checker, source, function, expressions, reference);
+        if slot < 0 || (selected >= 0 && slot != selected) { break; }
+        selected = slot;
+        mask |= types;
+        if checker.binary_chain.len == base {
+            narrow_reference(checker, source, function, expressions, reference, mask, false, -1, true);
+            return true;
+        }
+    }
+    checker.binary_chain.resize(base);
+    return false;
+}
+
 fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], function: const Declaration&,
                                     expressions: const Expression[:], expression: const Expression&, truthy: bool,
                                     aliased: bool = false) {
     if !aliased && checker.has_enum_bindings && narrow_enum_alternatives(checker, source, function, expressions, expression, truthy) { return; }
+    if !aliased && narrow_typeof_alternatives(checker, source, function, expressions, expression, truthy) { return; }
     let operator = if truthy { LogicalOperator.Or } else { LogicalOperator.And };
     let left .= expressions[ungroup(expressions, expression.left)];
     let right .= expressions[ungroup(expressions, expression.right)];
@@ -15404,7 +15447,9 @@ recursive fn flow_type(checker: Checker&, source: const u8[:], declarations: con
     let node .= checker.flow_values[index];
     if node.active || node.cache_epoch == checker.flow_epoch { return node.types; }
     var types = TYPE_UNKNOWN;
-    if node.kind == FlowValueKind.Assignment {
+    if node.kind == FlowValueKind.ModuleInitializer {
+        types = infer_value(checker, source, declarations, expressions, node.right);
+    } else if node.kind == FlowValueKind.Assignment {
         if slot < checker.locals.len {
             if checker.local_states[slot].annotation_unknown ||
                (checker.locals[slot].bare_variable && !checker.no_implicit_any) { return TYPE_UNKNOWN; }
@@ -32492,7 +32537,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
        (declarations[owner].function_declaration || checker.arrow_scopes.len > 0 ||
         (checker.module_assignment_flow && checker.saved_facts[index].slot == module_slot &&
          checker.saved_facts[index].fact.value >= 0 && (declarations[target].initializer >= 0 ||
-         (target < owner && checker.saved_facts[index].fact.assigned &&
+         (target < owner && (checker.saved_facts[index].fact.assigned || declarations[target].ambient || !checker.strict_null_checks) &&
           (checker.values[target].annotation != TYPE_UNKNOWN ||
            checker.flow_values[checker.saved_facts[index].fact.value].kind == FlowValueKind.Narrow))))) {
         let fact = flow_at(checker, module_slot, index);
@@ -65417,12 +65462,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                            enum_flow_binding(checker, source, index, declaration) ||
                            (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
                                                     declaration.type_start, declaration.type_end));
+            let primitive_union = types != TYPE_UNKNOWN && (types & (types - 1)) != 0;
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
-               (checker.values[index].guarded_receiver || callable || empty || uninitialized || nullable || literals ||
-                (types != TYPE_UNKNOWN && (types & (types - 1)) != 0)) &&
+               (checker.values[index].guarded_receiver || callable || empty || uninitialized || nullable || literals || primitive_union) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
                 checker.module_assignment_flow = checker.module_assignment_flow || callable || empty || uninitialized || nullable || literals ||
-                                                 (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
+                                                 primitive_union || (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.mutable_module_types.push(if boolean { TYPE_BOOLEAN } else { types });
                 flow_slots += 1;
@@ -65507,6 +65552,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     let slot = checker.values[first].module_flow_slot as i64;
                     if mutable_module_slot(checker, slot) {
                         write_flow(checker, slot, FlowFact { assigned: true });
+                    }
+                } else if declaration.initializer >= 0 {
+                    // A guard sees the initializer's inferred subset until the
+                    // first write. Deferred functions still start at the annotation.
+                    let slot = checker.values[index].module_flow_slot as i64;
+                    let types = checker.values[index].annotation;
+                    if mutable_module_slot(checker, slot) && types != TYPE_UNKNOWN && (types & (types - 1)) != 0 {
+                        let value = checker.flow_values.len;
+                        checker.flow_values.push(FlowValue { kind: FlowValueKind.ModuleInitializer, left: -1, right: index });
+                        write_flow(checker, slot, FlowFact { assigned: true, value: value });
                     }
                 }
             }
