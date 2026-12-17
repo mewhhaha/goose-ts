@@ -2466,6 +2466,26 @@ CASES = {
                                     '        const wrongIndex: string = index;\n'
                                     '    });\n'
                                     '}\n',
+    "tuple_argument_binding_lengths":
+        'function f([x, [y]]) {}\n'
+        'f([1, ["ok"]]); f([1, ["extra"], true]); f([1]); f([1, 2]);\n'
+        'function g([x, [[y]], ...rest]) {}\n'
+        'g([1, [[2]], 3]); g([1]); g([1, 2, 3]);\n',
+    "tuple_argument_annotation_lengths":
+        'function f([x, [[y]]]: [number, string[][]]) {}\n'
+        'f([1, [["ok"]]]); f([1, [["extra"]], true]); f([1]);\n'
+        'function g(pair: [number, boolean]) {}\n'
+        'g([1, true, false]); g([1]); g(["bad", false, 1]);\n',
+    "tuple_argument_default_array":
+        'function f(values = [null, undefined]) {}\n'
+        'f([1, 2]); f([undefined]); f();\n'
+        'function g(values = [1, "two"]) {}\n'
+        'g([1, true, "three"]); g(["ok"]);\n',
+    "tuple_argument_binding_defaults":
+        'function f([x, y] = [1, "two"]) {}\n'
+        'f(["wrong", 2]); f([1, "ok"]); f();\n'
+        'function g([[x], y, [[z, w]]] = [[undefined], undefined, [[undefined, undefined]]]) {}\n'
+        'g([["wrong"], 1, [[true, false]]]);\n',
     "destructured_parameter_annotation_aliases":
         'interface Inner { value: number; }\n'
         'type Outer = { nested: Inner };\n'

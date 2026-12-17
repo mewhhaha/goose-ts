@@ -2392,8 +2392,7 @@ recursive fn append_binding_tuple(source: const u8[:], expressions: const Expres
     display.text.push('[');
     while next >= 0 {
         let part .= expressions[next];
-        if part.left < 0 { return false; }
-        if expressions[part.left].kind == ExpressionKind.Leaf {
+        if part.left < 0 || expressions[part.left].kind == ExpressionKind.Leaf {
             display.text.append(if spells(source, part.token, "...") { "...any[]" } else { "any" });
         } else if !append_binding_tuple(source, expressions, part.left, display) { return false; }
         next = part.right;
@@ -2446,6 +2445,229 @@ fn check_map_tuple_argument(checker: Checker&, source: const u8[:], path: const 
     report_assignment_difference(checker, source, path, offset, actual.text, wanted.text, true);
     checker.diagnostics.text.append(detail.text);
     return true;
+}
+
+// A binding pattern gives nested arrays a tuple context. Other array
+// elements widen as usual, including arrays past the final fixed slot.
+recursive fn append_argument_array(checker: Checker&, source: const u8[:],
+                                   index: i64, display: Diagnostics&, depth: i64) -> bool {
+    if depth <= 0 { return false; }
+    let expressions = checker.expressions;
+    let array .= expressions[index];
+    var child = array.left;
+    if child < 0 || expressions[child].left < 0 ||
+       expressions[ungroup(expressions, expressions[child].left)].kind != ExpressionKind.Array {
+        return append_nested_array(checker, source, child, false, display);
+    }
+    let start = display.text.len;
+    while child >= 0 {
+        let item .= expressions[child];
+        if item.left < 0 || spells(source, item.token, "...") { return false; }
+        let value = ungroup(expressions, item.left);
+        let previous = display.text.len;
+        if expressions[value].kind != ExpressionKind.Array ||
+           !append_argument_array(checker, source, value, display, depth - 1) { return false; }
+        if previous > start {
+            if display.text[start..previous] != display.text[previous..] { return false; }
+            display.text.resize(previous);
+        }
+        child = item.right;
+    }
+    display.text.append("[]");
+    return true;
+}
+
+recursive fn check_tuple_argument_literal(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                          index: i64, target: Span, binding: i64, argument: bool,
+                                          display: Diagnostics&, annotated: const u8[:], depth: i64 = 12) -> bool, bool {
+    if depth <= 0 { return false, false; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let inferred = target.start >= target.end;
+    var length = 0;
+    var required = 0;
+    var rest = false;
+    var part = -1;
+    if inferred {
+        if binding < 0 || expressions[binding].kind != ExpressionKind.Array { return false, false; }
+        part = expressions[binding].left;
+        var field = part;
+        while field >= 0 {
+            if spells(source, expressions[field].token, "...") { rest = true; break; }
+            length += 1;
+            field = expressions[field].right;
+        }
+        required = length;
+    } else {
+        if nodes[target.start].kind != TypeSyntaxKind.Tuple || nodes[target.start].base_end != target.end { return false, false; }
+        let shape = tuple_shape(checker, source, target, -1, false);
+        if shape.syntax.start >= shape.syntax.end { return false, false; }
+        length = shape.fixed;
+        required = shape.required;
+        rest = shape.unbounded;
+        part = target.start + 1;
+    }
+    let array .= expressions[index];
+    let start = display.text.len;
+    if array.kind != ExpressionKind.Array {
+        if argument || array.kind != ExpressionKind.Leaf { return false, false; }
+        let types = literal_type(source, array.token);
+        if types == TYPE_UNKNOWN { return false, false; }
+        var wanted = Diagnostics {};
+        if !append_binding_tuple(source, expressions, binding, wanted) { return false, false; }
+        append_type(display, types);
+        report_assignment_difference(checker, source, path, array.token.start, display.text[start..], wanted.text, false);
+        return true, true;
+    }
+    var item = array.left;
+    var count = 0;
+    var incompatible = false;
+    display.text.push('[');
+    while item >= 0 {
+        let entry .= expressions[item];
+        if entry.left < 0 || spells(source, entry.token, "...") { return false, incompatible; }
+        if count > 0 { display.text.append(", "); }
+        let child = ungroup(expressions, entry.left);
+        let value .= expressions[child];
+        let nested = if inferred && part >= 0 { expressions[part].left } else { -1 };
+        if nested >= 0 && expressions[nested].kind == ExpressionKind.Array {
+            let complete, failed = check_tuple_argument_literal(checker, source, path, owner, child, target,
+                                                                  nested, false, display, "", depth - 1);
+            incompatible = incompatible || failed;
+            if !complete { return false, incompatible; }
+        } else if value.kind == ExpressionKind.Array {
+            if !inferred && count < length && nodes[part + 1].kind == TypeSyntaxKind.Tuple &&
+               nodes[part + 1].base_end == nodes[part].end {
+                if !append_nested_array(checker, source, value.left, true, display) { return false, incompatible; }
+            } else if !append_argument_array(checker, source, child, display, depth) { return false, incompatible; }
+        } else if value.kind == ExpressionKind.Object {
+            if !append_closed_index_object(checker, source, expressions, child, false, display, 6, owner) { return false, incompatible; }
+        } else {
+            let types = evolving_element(source, expressions, child);
+            if types == TYPE_ALL { return false, incompatible; }
+            if !inferred && count < length && ((types == TYPE_BOOLEAN && spells(source, nodes[part + 1].token, "boolean")) ||
+               literal_type(source, nodes[part + 1].token) == types) {
+                append_token(source, value.token, display.text);
+            } else { append_type(display, types); }
+        }
+        if inferred && part >= 0 { part = expressions[part].right; }
+        else if !inferred && part < target.end { part = nodes[part].end; }
+        count += 1;
+        item = entry.right;
+    }
+    display.text.push(']');
+    // Element errors take precedence over a length mismatch at the call site.
+    if incompatible || (count >= required && (rest || count <= length)) { return true, incompatible; }
+    var wanted = Diagnostics {};
+    if inferred && !append_binding_tuple(source, expressions, binding, wanted) { return false, false; }
+    report_assignment_difference(checker, source, path, array.token.start, display.text[start..],
+                                 if inferred { wanted.text[..] } else { annotated }, argument);
+    append_tuple_length_difference(checker.diagnostics, count, required, length);
+    return true, true;
+}
+
+fn default_tuple_length(checker: Checker&, source: const u8[:], path: const u8[:], binding: i64,
+                        initial: i64, input: i64, argument: bool) -> bool {
+    let expressions = checker.expressions;
+    var part = expressions[binding].left;
+    var value = expressions[initial].left;
+    var length = 0;
+    while value >= 0 {
+        if part >= 0 {
+            if spells(source, expressions[part].token, "...") { return false; }
+            part = expressions[part].right;
+        }
+        length += 1;
+        value = expressions[value].right;
+    }
+    if part >= 0 { return false; }
+    var item = expressions[input].left;
+    var count = 0;
+    while item >= 0 { count += 1; item = expressions[item].right; }
+    if count == length { return false; }
+    var supplied = Diagnostics {};
+    var target = Diagnostics {};
+    if !append_nested_array(checker, source, expressions[input].left, true, supplied) ||
+       !append_nested_array(checker, source, expressions[initial].left, true, target, true) { return false; }
+    report_assignment_difference(checker, source, path, expressions[input].token.start, supplied.text, target.text, argument);
+    append_tuple_length_difference(checker.diagnostics, count, length, length);
+    return true;
+}
+
+// An array default normally widens to a common element type. A destructuring
+// pattern instead supplies a tuple context to the corresponding initializer.
+recursive fn check_default_array_elements(checker: Checker&, source: const u8[:], path: const u8[:], declaration: i64,
+                                          binding: i64, initial: i64, input: i64, argument: bool, depth: i64 = 12) -> bool {
+    let expressions = checker.expressions;
+    if depth <= 0 || expressions[initial].kind != ExpressionKind.Array { return false; }
+    let tuple = binding >= 0 && expressions[binding].kind == ExpressionKind.Array && expressions[binding].left >= 0;
+    var part = if tuple { expressions[binding].left } else { -1 };
+    var value = expressions[initial].left;
+    var expected = if tuple { TYPE_UNKNOWN } else { primitive_array_input(checker, source, declaration, initial).types };
+    if !tuple && expected == TYPE_UNKNOWN { return false; }
+    var item = expressions[input].left;
+    var failed = false;
+    while item >= 0 {
+        let entry .= expressions[item];
+        if entry.left < 0 || spells(source, entry.token, "...") { break; }
+        let child = ungroup(expressions, entry.left);
+        if tuple {
+            if part >= 0 && spells(source, expressions[part].token, "...") { break; }
+            if value < 0 {
+                // Only the optional parameter itself has an undefined constituent.
+                if part >= 0 || !argument || !checker.strict_null_checks { break; }
+                expected = TYPE_UNDEFINED;
+            } else {
+                let element .= expressions[value];
+                if element.left < 0 || spells(source, element.token, "...") { break; }
+                let index = ungroup(expressions, element.left);
+                if expressions[index].kind == ExpressionKind.Array && expressions[child].kind == ExpressionKind.Array {
+                    let nested = if part >= 0 { expressions[part].left } else { -1 };
+                    if check_default_array_elements(checker, source, path, declaration, nested, index, child, false, depth - 1) {
+                        failed = true;
+                    }
+                }
+                expected = if undefined_guard(checker, source, checker.declarations[declaration], expressions, index) {
+                    TYPE_UNDEFINED
+                } else { evolving_element(source, expressions, index) };
+                if !checker.strict_null_checks && (expected & TYPE_NULLISH) != 0 { expected = TYPE_ALL; }
+                value = element.right;
+            }
+            if part >= 0 { part = expressions[part].right; }
+        }
+        let types = evolving_element(source, expressions, child);
+        if expected != TYPE_ALL && types != TYPE_ALL && !assignable(types, expected, checker.strict_null_checks) {
+            let token = expressions[child].token;
+            let label = if types == TYPE_BOOLEAN && expected == TYPE_UNDEFINED { source[token.start..token.end] } else { "" };
+            seek_diagnostic(checker, source, expression_start(expressions, entry.left));
+            report_type_mismatch(checker.diagnostics, path, checker.position, types, expected, false, label);
+            checker.failed = true;
+            failed = true;
+        }
+        item = entry.right;
+    }
+    return failed || (tuple && (item >= 0 || value >= 0) &&
+                      default_tuple_length(checker, source, path, binding, initial, input, argument));
+}
+
+fn check_array_argument_literal(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                declaration: i64, formal: const Parameter&, input: i64) -> bool {
+    let expressions = checker.expressions;
+    let target = Span { start: formal.type_start, end: formal.type_end };
+    if target.start < target.end || formal.default_value < 0 {
+        var wanted = Diagnostics {};
+        if target.start < target.end && (checker.type_members[target.start].kind != TypeSyntaxKind.Tuple ||
+           checker.type_members[target.start].base_end != target.end || !append_tuple_diagnostic(checker, source, target, wanted)) {
+            return false;
+        }
+        var display = Diagnostics {};
+        let _, failed = check_tuple_argument_literal(checker, source, path, owner, input, target, formal.binding,
+                                                      true, display, wanted.text);
+        return failed;
+    }
+    if declaration < 0 { return false; }
+    let initial = ungroup(expressions, formal.default_value);
+    return check_default_array_elements(checker, source, path, declaration, formal.binding, initial, input, true);
 }
 
 fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -3388,7 +3610,8 @@ fn report_no_shared_properties(checker: Checker&, source: const u8[:], path: con
 
 // A nested array in an array literal is contextually typed as a tuple.
 // In a tuple slot, the same expression can infer an ordinary array.
-fn append_nested_array(checker: Checker&, source: const u8[:], first: i64, tuple: bool, supplied: Diagnostics&) -> bool {
+fn append_nested_array(checker: Checker&, source: const u8[:], first: i64, tuple: bool, supplied: Diagnostics&,
+                       widened: bool = false) -> bool {
     if tuple { supplied.text.push('['); }
     var types = TYPE_UNKNOWN;
     var item = first;
@@ -3402,7 +3625,8 @@ fn append_nested_array(checker: Checker&, source: const u8[:], first: i64, tuple
         types |= kind;
         if tuple {
             if item != first { supplied.text.append(", "); }
-            if kind == TYPE_BOOLEAN { append_token(source, value.token, supplied.text); }
+            if kind == TYPE_BOOLEAN && !widened { append_token(source, value.token, supplied.text); }
+            else if widened && !checker.strict_null_checks && (kind & TYPE_NULLISH) != 0 { supplied.text.append("any"); }
             else { append_type(supplied, kind); }
         }
         item = member.right;

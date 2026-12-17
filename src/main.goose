@@ -21454,6 +21454,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var parameter_count = 0;
     var minimum_arguments = 0;
     var local_signature = false;
+    var signature_owner = -1;
     var explicit_function = -1;
     var local_generics = Span { start: 0, end: 0 };
     var returned_generic = -1;
@@ -21626,6 +21627,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     } else if function.function_declaration {
                         async_function = function.async_function;
                         generator = function.generator;
+                        signature_owner = target;
                         parameter_start = runtime_parameters(source, checker.parameters, function);
                         parameter_count = function.parameter_end - parameter_start;
                         minimum_arguments = max(0, function.minimum_arguments - (parameter_start - function.parameter_start));
@@ -21918,6 +21920,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let method .= declarations[target];
             if single_input && method.generic_count == 1 { projection = declaration_projection(checker, source, method); }
             if report { check_expression(checker, source, path, declarations, expressions, owner, call.left, true); }
+            signature_owner = target;
             parameter_start = runtime_parameters(source, checker.parameters, method);
             parameter_count = method.parameter_end - parameter_start;
             minimum_arguments = max(0, method.minimum_arguments - (parameter_start - method.parameter_start));
@@ -22931,6 +22934,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if untyped_candidate {
             checker.untyped_call_arguments.push(UntypedCallArgument { expression: argument_expression, callee: callee_index });
         }
+        let argument_start = checker.diagnostics.text.len;
         var actual = TYPE_UNKNOWN;
         var checked_stage = false;
         if receiver >= 0 {
@@ -23053,8 +23057,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let spread = call.spread_arguments && spells(source, argument.token, "...");
             if !call.spread_arguments || (spread && rest && call.alternate == 1) {
                 let slot = if rest { parameter_count - 1 } else { index };
-                rejected_argument = check_instance_argument(checker, source, path, owner,
-                                                            checker.parameters[parameter_start + slot], argument, spread, index - slot);
+                let formal .= checker.parameters[parameter_start + slot];
+                let input = ungroup(expressions, argument.left);
+                if !rest && !spread && expressions[input].kind == ExpressionKind.Array {
+                    if checker.diagnostics.text.len == argument_start {
+                        rejected_argument = check_array_argument_literal(checker, source, path, owner, signature_owner, formal, input);
+                    }
+                } else {
+                    rejected_argument = check_instance_argument(checker, source, path, owner, formal, argument, spread, index - slot);
+                }
             }
         }
         if report && !rejected_argument && !call.spread_arguments && signature_known &&
