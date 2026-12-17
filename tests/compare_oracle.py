@@ -11374,6 +11374,31 @@ numberError().pipe(recover({ denied: e => { const wrong: string = e.reason; retu
             ),
         },
     ),
+    "computed_symbol_callbacks": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+            "main.ts": """\
+const key = Symbol();
+interface Handlers {
+    [Symbol.iterator]: (s: string) => string;
+    [key](n: number): number;
+}
+const good: Handlers = { [Symbol.iterator]: s => s, [key]: n => n };
+const bad: Handlers = {
+    [Symbol.iterator]: s => s.toFixed(),
+    [key]: n => n.toUpperCase(),
+};
+const indexed: { [k: symbol]: (x: number) => number } = { [key]: x => x.toUpperCase() };
+interface Generic<T, U> { [Symbol.unscopables](x: T): U; }
+declare function apply<T, U>(value: T, config: Generic<T, U>): U;
+apply("", { [Symbol.unscopables]: s => s.length });
+apply("", { [Symbol.unscopables]: s => s.toFixed() });
+apply(1, { [Symbol.unscopables]: n => n.toUpperCase() });
+""",
+        },
+    ),
     "computed_constant_callback_keys": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

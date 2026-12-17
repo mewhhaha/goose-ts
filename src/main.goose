@@ -1007,6 +1007,8 @@ struct ContextualTypeArguments {
     constraint: Span = Span { start: 0, end: 0 },
     callback_argument: i64 = -1,
     callback_local: i64 = -1,
+    object_function: i64 = -1,
+    object_first_argument: i64 = -1,
     assignment_target: i64 = -1,
     assignment_value: i64 = -1,
     callable_source: i64 = -1,
@@ -21647,6 +21649,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                             contextual_types.callable_source = target;
                             contextual_types.explicit_arguments = Span { start: call.type_start, end: call.type_end };
                         }
+                        if report && generic_count > 0 && !call.construct && !call.spread_arguments && !rest_parameter &&
+                           call.alternate >= minimum_arguments && call.alternate <= parameter_count && !local_overload {
+                            contextual_types.object_function = target;
+                            contextual_types.object_first_argument = call.right;
+                            if call.type_arguments > 0 {
+                                contextual_types.explicit_arguments = Span { start: call.type_start, end: call.type_end };
+                            }
+                        }
                         result = checker.values[target].annotation;
                         declared_return = function.type_start < function.type_end;
                         if declared_return && !function.async_function && !function.generator &&
@@ -27974,6 +27984,92 @@ recursive fn check_widening_properties(checker: Checker&, source: const u8[:], p
     }
 }
 
+// A sibling argument can fix a naked type parameter of the function before
+// the object's callback is checked. Keep the function's bindings separate
+// from those of the generic interface that declares the callback.
+fn contextual_object_argument(checker: Checker&, source: const u8[:], owner: i64, object: Span,
+                              context: const ContextualTypeArguments&) -> DeclaredType {
+    let caller = DeclaredType { file: checker.file_id, syntax: object, owner: checker.declaration_base + owner };
+    if context.declared_object >= 0 { return checker.declared_types[context.declared_object]; }
+    if context.object_function < 0 { return caller; }
+    let origin = checker.declaration_base + context.object_function;
+    if context.explicit_arguments.start < context.explicit_arguments.end {
+        let bound = bind_declared_type(checker, caller, origin, context.explicit_arguments);
+        return declared_type_slice(bound, object.start, object.end);
+    }
+    let function .= checker.declarations[context.object_function];
+    let parameters = Span { start: function.generic_start, end: function.generic_end };
+    var view = DeclaredType { file: checker.file_id, syntax: object, owner: origin };
+    var index = runtime_parameters(source, checker.parameters, function);
+    var at = context.object_first_argument;
+    while at >= 0 && index < function.parameter_end {
+        let formal .= checker.parameters[index];
+        let span = Span { start: formal.type_start, end: formal.type_end };
+        let argument .= checker.expressions[at];
+        at = argument.right;
+        index += 1;
+        if type_parameter_index(source, checker.type_members, parameters, span) < 0 { continue; }
+        let input = ungroup(checker.expressions, argument.left);
+        let value .= checker.expressions[input];
+        if value.kind != ExpressionKind.Leaf { continue; }
+        let types = literal_type(source, value.token);
+        var actual = DeclaredType { file: checker.file_id, combined: types };
+        if types == TYPE_UNKNOWN {
+            let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+            if first >= last { continue; }
+            actual = declared_type_slice(caller, first, last);
+        }
+        checker.declared_type_bindings.push(DeclaredTypeBinding {
+            owner: origin, name: checker.type_members[span.start].token, argument: actual, previous: view.bindings,
+        });
+        view.bindings = checker.declared_type_bindings.len - 1;
+    }
+    return view;
+}
+
+// A symbol property can supply a contextual signature without sharing a
+// string name with the other members of the object.
+recursive fn contextual_symbol_member(checker: Checker&, input: DeclaredType, symbol: SymbolSource,
+                                      name: const u8[:], remaining: i64 = 12) -> DeclaredType {
+    if remaining <= 0 { return DeclaredType {}; }
+    let view = resolve_declared_type(checker, input);
+    if view.file < 0 || view.syntax.start >= view.syntax.end { return DeclaredType {}; }
+    let source = declared_type_source(checker, view.file);
+    let members = declared_type_members(checker, view.file);
+    let root .= members[view.syntax.start];
+    let interface = view.nominal && checker.all_declarations[view.owner].interface_type;
+    if !interface && (root.kind != TypeSyntaxKind.Object || root.base_end != view.syntax.end) { return DeclaredType {}; }
+    let first = if interface { interface_heritage_end(members, view.syntax.start, view.syntax.end) }
+                else { view.syntax.start + 1 };
+    var indexed = DeclaredType {};
+    var at = first;
+    while at < view.syntax.end {
+        let item .= members[at];
+        if item.kind == TypeSyntaxKind.ComputedProperty && unique_symbol_source(symbol) {
+            let key = type_property_token(source, item);
+            if symbol == SymbolSource.WellKnown && key.end > key.start + 1 && source[key.start] == '[' {
+                let property, well_known = property_binding_key(source, key);
+                if well_known && property == name { return declared_type_slice(view, at + 1, item.end); }
+            } else if symbol == SymbolSource.Unique && view.file == checker.file_id && spells(source, item.token, name) {
+                let _, kind = interface_symbol_key(checker, source, item);
+                if kind == symbol { return declared_type_slice(view, at + 1, item.end); }
+            }
+        } else if item.kind == TypeSyntaxKind.IndexSignature &&
+                  (broad_index_keys(source, members, at + 1, item.base_end) & INDEX_SYMBOL_KEY) != 0 {
+            indexed = declared_type_slice(view, item.base_end, item.end);
+        }
+        at = item.end;
+    }
+    at = view.syntax.start;
+    while interface && at < first {
+        let base = declared_type_slice(view, at, members[at].end);
+        let inherited = contextual_symbol_member(checker, base, symbol, name, remaining - 1);
+        if inherited.file >= 0 { return inherited; }
+        at = members[at].end;
+    }
+    return indexed;
+}
+
 recursive fn check_collection_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                          declarations: const Declaration[:], expressions: const Expression[:],
                                          owner: i64, expression: const Expression&, report: bool, context: Span,
@@ -28195,6 +28291,21 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         pick = property.pick;
                     } else if object_annotation.start < object_annotation.end {
                         callback_context, object_context = inherited_property_callback(checker, source, declarations, name, object_annotation);
+                    }
+                }
+            }
+            if report && expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Arrow &&
+               member.alternate >= 0 && !named && property_context.start == property_context.end &&
+               (object_annotation.start < object_annotation.end || contextual_types.declared_object >= 0) {
+                let key = ungroup(expressions, member.alternate);
+                let symbol = symbol_source(checker, source, owner, key);
+                if symbol != SymbolSource.None {
+                    let view = contextual_object_argument(checker, source, owner, object_annotation, contextual_types);
+                    let property = contextual_symbol_member(checker, view, symbol, object_member_name(source, expressions[key].token));
+                    if property.file == checker.file_id && property.bindings < 0 {
+                        property_context = property.syntax;
+                    } else if property.file >= 0 {
+                        callback_context = contextual_declared_callback(checker, property);
                     }
                 }
             }
