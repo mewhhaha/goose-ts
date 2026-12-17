@@ -7829,6 +7829,38 @@ function outer<A>() {
         },
     ),
     **{
+        f"direct_nullish_receiver_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "module": "ESNext", "strict": strict,
+                }, "files": ["main.ts"]}),
+                "main.ts": source + "\n",
+            },
+        )
+        for name, source, strict in (
+            ("arrow", "export var x = () => this.window;", False),
+            ("index", "export {}; this['x'];", False),
+            ("grouped", "export {}; (this).x;", False),
+            ("optional", "export {}; this?.x;", False),
+            ("asserted", "export {}; this!.x;", False),
+            ("strict_optional", "export {}; this?.x;", True),
+            ("strict_asserted", "export {}; this!.x;", True),
+            ("invoke", "export {}; this();", False),
+            ("strict_invoke", "export {}; (this)();", True),
+            ("optional_invoke", "export {}; this?.();", False),
+            ("strict_optional_invoke", "export {}; this?.();", True),
+            ("script", "const x = () => this.window;", False),
+            ("method", "export class C { x = 1; m() { return () => this.x; } }", True),
+            ("function", "export function f(this: string) { return this.length; }", False),
+            ("literals", "null.x; undefined.x; (null).x; (undefined).x;", False),
+            ("optional_literals", "null?.x; undefined?.x; null!.x; undefined!.x;", False),
+            ("widened", "const x = undefined; x.y;", False),
+            ("shadow", "function f(undefined: string) { return undefined.length; }", False),
+        )
+    },
+    **{
         f"resource_helper_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

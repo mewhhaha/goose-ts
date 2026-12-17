@@ -776,6 +776,10 @@ fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, recei
     if leaf.kind == ExpressionKind.Leaf && (spells(source, leaf.token, "null") || spells(source, leaf.token, "undefined")) {
         return TYPE_NEVER;
     }
+    if leaf.kind == ExpressionKind.Leaf && spells(source, leaf.token, "this") {
+        let types = check_this_expression(checker, source, "", checker.declarations, expressions, owner, leaf.token, false);
+        if types != TYPE_UNKNOWN && (types & ~TYPE_NULLISH) == 0 { return TYPE_NEVER; }
+    }
     if leaf.kind == ExpressionKind.Leaf && checker.arrow_scopes.len > 0 {
         let parameter = arrow_parameter(checker, source, expressions, owner, source[leaf.token.start..leaf.token.end]);
         if parameter >= 0 && expressions[parameter].kind == ExpressionKind.ArrowParameter &&

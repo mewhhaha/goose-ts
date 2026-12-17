@@ -22183,13 +22183,29 @@ fn immediate_call_context(checker: Checker&, source: const u8[:], path: const u8
     return Span { start: start, end: end };
 }
 
+fn receiver_leaf(expressions: const Expression[:], index: i64) -> Token {
+    var current = ungroup(expressions, index);
+    while expressions[current].kind == ExpressionKind.NonNullAssertion {
+        current = ungroup(expressions, expressions[current].left);
+    }
+    if expressions[current].kind == ExpressionKind.Leaf { return expressions[current].token; }
+    return Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+}
+
 fn check_primitive_invocation(checker: Checker&, source: const u8[:], path: const u8[:],
                               call: const Expression&, actual: u8, offset: i64, getter: bool = false) {
-    if getter && checker.strict_null_checks && !call.optional && actual != TYPE_UNKNOWN && (actual & ~TYPE_NULLISH) == 0 {
-        seek_diagnostic(checker, source, expression_start(checker.expressions, call.left));
-        report_nullish_invocation(checker.diagnostics, path, checker.position, actual);
-        checker.failed = true;
-        return;
+    if actual != TYPE_UNKNOWN && (actual & ~TYPE_NULLISH) == 0 {
+        let leaf = receiver_leaf(checker.expressions, call.left);
+        if (getter && checker.strict_null_checks && !call.optional) || (!call.construct && spells(source, leaf, "this")) {
+            seek_diagnostic(checker, source, expression_start(checker.expressions, call.left));
+            if call.optional && checker.strict_null_checks {
+                report_not_callable(checker.diagnostics, path, checker.position, TYPE_NEVER);
+            } else {
+                report_nullish_invocation(checker.diagnostics, path, checker.position, actual);
+            }
+            checker.failed = true;
+            return;
+        }
     }
     let target = if call.construct { actual & ~TYPE_NULLISH } else { actual };
     if target != TYPE_UNKNOWN {
@@ -33876,6 +33892,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             types = member_value_after_narrowing(checker, source, expressions, owner, operand, types, true);
         }
+        if !checker.strict_null_checks && (types == TYPE_NULL || types == TYPE_UNDEFINED) { return types; }
         let asserted = types & ~TYPE_NULLISH;
         return if types != TYPE_UNKNOWN && asserted == TYPE_UNKNOWN { TYPE_NEVER } else { asserted };
     }
@@ -33989,6 +34006,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                (left == TYPE_UNKNOWN || (left & TYPE_NULLISH) != 0) {
                 check_nullish_access(checker, source, path, declarations, expressions, owner, expression.left, root, left,
                                      receiver_annotation);
+            } else if !checker.strict_null_checks && (left == TYPE_NULL || left == TYPE_UNDEFINED) {
+                // Literal receivers and module-level this retain their nullish
+                // type even when an inferred variable would widen to any.
+                let leaf = receiver_leaf(expressions, root);
+                if spells(source, leaf, "this") || spells(source, leaf, "null") || spells(source, leaf, "undefined") {
+                    check_nullish_operand(checker, source, path, expressions, expression.left, left);
+                }
             }
             if expression.kind == ExpressionKind.Property && checker.strict_null_checks && left == TYPE_UNKNOWN &&
                (nullish_only_object(checker, source, owner, root) || (expression.optional && root_kind == ExpressionKind.Leaf &&
