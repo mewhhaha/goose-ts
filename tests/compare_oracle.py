@@ -1092,6 +1092,35 @@ CASES = {
         'class Child extends Base { run(input?: string) {} }\n'
         'declare const child: Child; const base: Base = child;\n'
     ),
+    "template_array_literal": (
+        'declare function tag(x: TemplateStringsArray, ...args: number[]): void;\n'
+        'tag({}); tag({ length: 2 }); tag([]); tag(["a"]);\n'
+        'tag`a${1}b`;\n'
+    ),
+    "template_array_overload": (
+        'function f(x: TemplateStringsArray): string;\n'
+        'function f(x: string[]): number;\n'
+        'function f(x: any): any {}\n'
+        'const numberResult: number = f([]);\n'
+    ),
+    "template_array_interpolations": (
+        'function f(s: TemplateStringsArray): number;\n'
+        'function f(s: TemplateStringsArray, a: number): number;\n'
+        'function f(s: TemplateStringsArray, a: number, b: number): number;\n'
+        'function f(s: TemplateStringsArray, a: number, b: string): number;\n'
+        'function f(...args: any[]) { return 1; }\n'
+        'f`ok${1}${"hi"}`; f`${true}`; f`${1}${true}`;\n'
+        'f`${1}${2}${3}`; f([], 1, 2); f([], 1, 2, 3);\n'
+    ),
+    "template_array_assignment": (
+        'let x: TemplateStringsArray = {}; x = { length: 1 };\n'
+        'declare const ok: TemplateStringsArray; x = ok;\n'
+    ),
+    "template_array_shadow": (
+        'export {}; class TemplateStringsArray {}\n'
+        'function tag(x: TemplateStringsArray) {} tag({});\n'
+        'const ok: TemplateStringsArray = {};\n'
+    ),
     "interface_constraint_inherited": (
         'interface A { a: string } interface B extends A { b: number }\n'
         'interface C extends B { c: number } interface D { b: number }\n'

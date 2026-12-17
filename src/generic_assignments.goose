@@ -1339,18 +1339,21 @@ fn array_member_count(libraries: i64, readonly: bool) -> i64 {
 
 fn append_missing_array_properties(checker: Checker&, message: Diagnostics&, actual: const u8[:],
                                     wanted: const u8[:], readonly: bool, nested: bool, length: bool = false,
-                                    iterable: bool = false) {
+                                    iterable: bool = false, missing_raw: bool = false) {
     message.text.append(if nested { "  Type '" } else { "TS2740: Type '" });
     message.text.append(actual);
     message.text.append("' is missing the following properties from type '");
     message.text.append(wanted);
-    if length {
+    if missing_raw {
+        message.text.append(if length { "': raw, concat, join, slice, and " } else { "': raw, length, concat, join, and " });
+    } else if length {
         message.text.append(if readonly { "': concat, join, slice, indexOf, and " } else { "': pop, push, concat, join, and " });
     } else {
         message.text.append(if readonly { "': length, concat, join, slice, and " } else { "': length, pop, push, concat, and " });
     }
     let shared = (if length { 1 } else { 0 }) + (if iterable && (checker.libraries & LIB_ITERABLE) != 0 { 1 } else { 0 });
-    format(message.text, array_member_count(checker.libraries, readonly) - 4 - shared);
+    let count = array_member_count(checker.libraries, readonly) + (if missing_raw { 1 } else { 0 });
+    format(message.text, count - 4 - shared);
     message.text.append(" more.\n");
 }
 
@@ -4883,11 +4886,98 @@ fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
+fn template_array_type(checker: Checker&, source: const u8[:], head: TypeSyntax) -> bool {
+    let name = "TemplateStringsArray";
+    if head.kind != TypeSyntaxKind.Name || head.keyof || !spells(source, head.token, name) ||
+       !standard_type(checker.libraries, name) || contains(checker.imports, name) ||
+       declared_type_parameter(checker, source, name) || local_class_type_scope(checker, name, head.token.start) >= 0 {
+        return false;
+    }
+    // An empty global class merges with the library interface. A module's
+    // declaration instead introduces a separate type.
+    let binding = get(checker.aliases, name);
+    if binding != null {
+        let local .= checker.declarations[binding];
+        if checker.is_module || !local.class_declaration || local.class_member_count > 0 ||
+           local.initializer >= 0 || local.namespace_owner >= 0 { return false; }
+    } else if global_binding(checker, name).has_type { return false; }
+    return true;
+}
+
+fn string_array_elements(expressions: const Expression[:], first: i64) -> bool {
+    var next = first;
+    while next >= 0 {
+        let member .= expressions[next];
+        if member.left < 0 { return false; }
+        let item .= expressions[ungroup(expressions, member.left)];
+        if item.kind != ExpressionKind.Leaf || item.token.kind != TokenKind.String { return false; }
+        next = member.right;
+    }
+    return true;
+}
+
+fn report_missing_template_raw(checker: Checker&, source: const u8[:], path: const u8[:],
+                               value: const Expression&, offset: i64, overload: bool) -> bool {
+    var supplied = Diagnostics {};
+    if !append_nested_array(checker, source, value.left, false, supplied) { return false; }
+    let missing: Span[1] = [Span { start: 0, end: 3 }];
+    if overload { begin_last_overload_error(checker, source, path, offset); }
+    else { seek_diagnostic(checker, source, offset); }
+    report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text,
+                                       "TemplateStringsArray", "raw", missing, 0, false, overload);
+    checker.failed = true;
+    return true;
+}
+
+fn check_template_array_literal(checker: Checker&, source: const u8[:], path: const u8[:], head: TypeSyntax,
+                                value: const Expression&, offset: i64) -> bool {
+    if !template_array_type(checker, source, head) { return false; }
+    let name = "TemplateStringsArray";
+    var supplied = Diagnostics {};
+    let expressions = checker.expressions;
+    if value.kind == ExpressionKind.Array {
+        return string_array_elements(expressions, value.left) &&
+               report_missing_template_raw(checker, source, path, value, offset, false);
+    } else {
+        var length = false;
+        var raw = false;
+        var item = value.left;
+        supplied.text.push('{');
+        while item >= 0 {
+            let member .= expressions[item];
+            if member.alternate >= 0 || member.left < 0 { return false; }
+            let key = object_member_name(source, member.token);
+            let child .= expressions[ungroup(expressions, member.left)];
+            if key == "length" && !length && child.kind == ExpressionKind.Leaf && child.token.kind == TokenKind.Number {
+                length = true;
+                supplied.text.append(" length: number;");
+            } else if key == "raw" && !raw && child.kind == ExpressionKind.Array {
+                raw = true;
+                supplied.text.append(" raw: ");
+                if !string_array_elements(expressions, child.left) ||
+                   !append_nested_array(checker, source, child.left, false, supplied) { return false; }
+                supplied.text.push(';');
+            } else { return false; }
+            item = member.right;
+        }
+        if value.left >= 0 { supplied.text.push(' '); }
+        supplied.text.push('}');
+        seek_diagnostic(checker, source, offset);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        append_missing_array_properties(checker, checker.diagnostics, supplied.text, name, true, false, length, false, !raw);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                           inferred_element: Span = Span { start: 0, end: 0 }) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
     let array .= checker.expressions[ungroup(checker.expressions, value)];
+    if context.start + 1 == context.end && inferred_element.start == inferred_element.end &&
+       (array.kind == ExpressionKind.Object || array.kind == ExpressionKind.Array) &&
+       check_template_array_literal(checker, source, path, checker.type_members[context.start], array, offset) { return true; }
     if array.kind == ExpressionKind.Array && only_iterator_spreads(checker, source, array.left) &&
        check_iterator_array(checker, source, path, owner, context, array.left, offset, argument) { return true; }
     if actual == TYPE_UNKNOWN && checker.type_members[context.start].kind == TypeSyntaxKind.Generic &&

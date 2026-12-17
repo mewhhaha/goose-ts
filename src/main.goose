@@ -1874,7 +1874,7 @@ root struct Checker {
     is_module: bool = false,
     top_level_await_options: bool = true,
     import_options: bool = false,
-    libraries: i64 = LIB_MODERN | LIB_DOM | LIB_SCRIPT_HOST,
+    libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
     no_implicit_any: bool = true,
     no_implicit_this: bool = true,
@@ -17788,6 +17788,7 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
 
 struct OverloadMismatch {
     offset: i64 = -1,
+    missing_raw: i64 = -1,
     class_origin: i64 = -1,
     constructor: bool = false,
     actual: u8 = TYPE_UNKNOWN,
@@ -18039,6 +18040,10 @@ recursive fn report_overload_mismatch(checker: Checker&, source: const u8[:], pa
 }
 
 fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], mismatch: OverloadMismatch) {
+    if mismatch.missing_raw >= 0 {
+        report_missing_template_raw(checker, source, path, checker.expressions[mismatch.missing_raw], mismatch.offset, true);
+        return;
+    }
     let fields = mismatch.record_fields;
     if fields.start < fields.end {
         if mismatch.argument >= 0 {
@@ -18264,6 +18269,12 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 let param .= checker.parameters[parameter];
                 let target = Span { start: param.type_start, end: param.type_end };
                 let item = ungroup(expressions, input);
+                if target.start + 1 == target.end && expressions[item].kind == ExpressionKind.Array &&
+                   template_array_type(checker, source, checker.type_members[target.start]) &&
+                   string_array_elements(expressions, expressions[item].left) {
+                    mismatch = OverloadMismatch { offset: expression_start(expressions, input), missing_raw: item };
+                    break;
+                }
                 if index + 1 < end && checker.has_class_binding && expected == TYPE_UNKNOWN && actual == TYPE_UNKNOWN &&
                    check_symbol_input(checker, source, "", owner, item, target, 0, true, false) { break; }
                 if index + 1 < end && expected == TYPE_UNKNOWN && actual == TYPE_UNKNOWN &&
@@ -20040,6 +20051,71 @@ fn matching_call_overload(checker: Checker&, source: const u8[:], expressions: c
     return -1, if checker.call_overloads[range.start].declared_function { last_compatible } else { -1 };
 }
 
+// Tagged calls receive the template's strings before the first substitution.
+// For overloads sharing that parameter, only the substitutions vary.
+fn check_template_overloads(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            expression: const Expression&, implementation: i64) {
+    if implementation < 0 || expression.type_arguments > 0 || expression.spread_arguments { return; }
+    let first = checker.values[implementation].first_overload;
+    if first < 0 { return; }
+    let function .= checker.declarations[implementation];
+    let last = if function.ambient { implementation + 1 } else { implementation };
+    if last <= first { return; }
+    for index in first..last {
+        let signature .= checker.declarations[index];
+        if !signature.function_declaration || signature.generic_count > 0 || signature.rest_parameter ||
+           signature.parameter_start >= signature.parameter_end ||
+           !spells(source, signature.name, source[function.name.start..function.name.end]) { return; }
+        let param .= checker.parameters[signature.parameter_start];
+        if param.type_start + 1 != param.type_end ||
+           !template_array_type(checker, source, checker.type_members[param.type_start]) { return; }
+    }
+    let expressions = checker.expressions;
+    var call = expression;
+    if call.kind == ExpressionKind.TaggedTemplate {
+        call.alternate = 1;
+        var chunk = call.right;
+        while expressions[chunk].left >= 0 {
+            call.alternate += 1;
+            chunk = expressions[chunk].right;
+        }
+        var candidates = 0;
+        var mismatch = OverloadMismatch {};
+        for index in first..last {
+            let signature .= checker.declarations[index];
+            if call.alternate < signature.minimum_arguments ||
+               call.alternate > signature.parameter_end - signature.parameter_start { continue; }
+            candidates += 1;
+            chunk = call.right;
+            var slot = signature.parameter_start + 1;
+            while expressions[chunk].left >= 0 {
+                let input = expressions[chunk].left;
+                let expected = checker.parameter_types[slot];
+                let actual = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
+                if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+                    mismatch = OverloadMismatch { offset: expression_start(expressions, input), expected: expected, actual: actual };
+                    break;
+                }
+                slot += 1;
+                chunk = expressions[chunk].right;
+            }
+            if expressions[chunk].left < 0 { return; }
+        }
+        if candidates > 1 {
+            write_overload_mismatch(checker, source, path, mismatch);
+            return;
+        }
+        if candidates == 1 {
+            seek_diagnostic(checker, source, mismatch.offset);
+            report_argument_type(checker.diagnostics, path, checker.position, mismatch.actual, mismatch.expected);
+            checker.failed = true;
+            return;
+        }
+    }
+    check_overload_arity(checker, source, path, expressions, call, expressions[call.left].token,
+                         Span { start: first, end: last }, true);
+}
+
 fn check_overload_arity(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
                         call: const Expression&, token: Token, range: Span, constructors: bool = false) {
     var lower = -1;
@@ -20073,8 +20149,10 @@ fn check_overload_arity(checker: Checker&, source: const u8[:], path: const u8[:
     var position = if constructors && call.construct { call.token.start } else { token.start };
     if !unbounded && call.alternate > maximum {
         var argument = call.right;
-        for index in maximum { argument = expressions[argument].right; }
-        position = expressions[argument].token.start;
+        let tagged = call.kind == ExpressionKind.TaggedTemplate;
+        let skip = if tagged { maximum - 1 } else { maximum };
+        for index in skip { argument = expressions[argument].right; }
+        position = if tagged { expression_start(expressions, expressions[argument].left) } else { expressions[argument].token.start };
     }
     seek_diagnostic(checker, source, position);
     if lower >= 0 && upper != 9223372036854775807 {
@@ -22068,6 +22146,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     let first = checker.values[callee_declaration].first_overload;
                     local_overload = first >= 0 && target > first;
                     let function .= declarations[target];
+                    if report && first >= 0 && !call.construct && target == callee_declaration && mismatch.offset < 0 {
+                        check_template_overloads(checker, source, path, owner, call, callee_declaration);
+                    }
                     if mismatch.offset < 0 && (function.function_declaration ||
                        (call.construct && function.class_declaration)) && function.generic_count > 0 {
                         local_generics = Span { start: function.generic_start, end: function.generic_end };
@@ -32812,6 +32893,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             check_type_names(checker, source, path, expression.type_start, expression.type_end);
             check_template_interpolations(checker, source, path, owner, expression);
+            let function = result_function_target(checker, source, expressions, owner, expression.left);
+            check_template_overloads(checker, source, path, owner, expression, function);
         } else {
             check_expression(checker, source, path, declarations, expressions, owner, expression.right, false);
         }
@@ -45803,7 +45886,7 @@ root struct Program {
     jsx_runtime: u8[>..] = [],
     top_level_await_options: bool = true,
     import_options: bool = false,
-    libraries: i64 = LIB_MODERN | LIB_DOM | LIB_SCRIPT_HOST,
+    libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
     no_lib: bool = false,
     strict_bind_call_apply: bool = true,
