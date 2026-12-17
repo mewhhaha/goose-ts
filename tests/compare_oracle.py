@@ -2271,6 +2271,36 @@ CASES = {
         'declare class Signatures { get value(); set other(v); }\n',
     "accessor_flow_setter_annotation":
         'class Box { set value(v: number): number {} set other(v: number): string { return 1; } }\n',
+    "scoped_instance_conflicting_method":
+        'interface I {}\n'
+        'class C { x(v: I) {} get x() { return undefined; } set x(v: I) {} }\n',
+    "scoped_instance_conflict_after_pair":
+        'interface I {}\n'
+        'class C { get x() { return undefined; } set x(v: I) {} x(v: I) {} }\n',
+    "scoped_instance_static":
+        'namespace N { class Pair<A, B> { constructor(a: A, b: B) {} static id = 1; }\n'
+        'let p = new Pair(1, "x"); p.id; p.missing; }\n',
+    "scoped_instance_alias":
+        'class Pair<T> { static id = 1; }\n'
+        'type Letters = Pair<string>; declare const p: Letters; p.id;\n',
+    "scoped_instance_merged":
+        'namespace M { declare class C { static fn(): void; } namespace C { export const n = 1; }\n'
+        'var c = new C(); c.fn(); c.n; }\n',
+    "scoped_instance_getter":
+        'namespace M { class C<S,T> { constructor(public a: S, public b: T) {}\n'
+        'get value() { return null; } set value(v: T) {} }\n'
+        'var c = new C(1, "s"); c.value(); }\n',
+    "scoped_instance_explicit":
+        'class C<T> { get value() { return 1; } set value(v: T) {} }\n'
+        'let c = new C<string>(); c.value();\n',
+    "scoped_instance_read":
+        'class C<T> { constructor(public x: T) {} get value() { return this.x; } set value(v: T) {} }\n'
+        'let c = new C("x"); c.value();\n',
+    "scoped_instance_explicit_getter":
+        'class C<T> { constructor(public x: T) {} get value(): number { return 1; } set value(v: T) {} }\n'
+        'let c = new C("x"); c.value();\n',
+    "scoped_instance_null_getter":
+        'namespace N { class C { get value() { return null; } } var c = new C(); c.value(); }\n',
     "accessor_flow_paired_getter":
         'class Box { get value() { if (Math.random()) return 1; } set value(v: number) {} }\n'
         'class Optional { set value(v: number | undefined) {} get value() { if (Math.random()) return 1; } }\n',

@@ -22077,6 +22077,12 @@ fn immediate_call_context(checker: Checker&, source: const u8[:], path: const u8
 
 fn check_primitive_invocation(checker: Checker&, source: const u8[:], path: const u8[:],
                               call: const Expression&, actual: u8, offset: i64, getter: bool = false) {
+    if getter && checker.strict_null_checks && !call.optional && actual != TYPE_UNKNOWN && (actual & ~TYPE_NULLISH) == 0 {
+        seek_diagnostic(checker, source, expression_start(checker.expressions, call.left));
+        report_nullish_invocation(checker.diagnostics, path, checker.position, actual);
+        checker.failed = true;
+        return;
+    }
     let target = if call.construct { actual & ~TYPE_NULLISH } else { actual };
     if target != TYPE_UNKNOWN {
         seek_diagnostic(checker, source, if call.construct { expression_start(checker.expressions, call.left) } else { offset });
@@ -25118,22 +25124,7 @@ fn class_instance_origin(checker: Checker&, source: const u8[:], expressions: co
     var start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions,
                                                         owner, receiver_index);
     if start == end && initializer < 0 && receiver.kind == ExpressionKind.Leaf {
-        var prior = prior_variable_initializer(checker, source, expressions, owner, receiver_index, receiver.token.start, false);
-        if owner >= 0 && checker.declarations[owner].namespace_owner >= 0 && local_reference(checker, receiver_index) < 0 {
-            let name = source[receiver.token.start..receiver.token.end];
-            let scoped = lexical_namespace_member(checker, source, name, false);
-            if scoped >= 0 && find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
-               arrow_parameter(checker, source, expressions, owner, name) < 0 {
-                let binding .= checker.declarations[scoped];
-                // Recover explicit type arguments from the scoped constructor.
-                // A same-named outer binding cannot supply these arguments.
-                prior = -1;
-                if !binding.binding_leaf && binding.initializer >= 0 && binding.name.start < receiver.token.start {
-                    let init = ungroup(expressions, binding.initializer);
-                    if expressions[init].type_arguments > 0 { prior = init; }
-                }
-            }
-        }
+        let prior = prior_variable_initializer(checker, source, expressions, owner, receiver_index, receiver.token.start, false);
         if prior >= 0 && expressions[prior].kind == ExpressionKind.Call && expressions[prior].construct &&
            (infer_field || expressions[prior].type_arguments > 0) {
             initializer = prior;
@@ -25244,7 +25235,8 @@ fn class_annotation_primitive(checker: Checker&, annotation: DeclaredType) -> u8
 
 // Reads use the getter, writes use the setter. Without an explicit setter
 // annotation, its parameter inherits the getter's type.
-fn class_accessor_type(checker: Checker&, view: DeclaredType, member: ClassPropertyName,
+fn class_accessor_type(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,
+                       view: DeclaredType, member: ClassPropertyName,
                        readonly: bool&, writing: bool, accessor: bool&) -> u8 {
     var getter = -1;
     var setter = -1;
@@ -25255,7 +25247,51 @@ fn class_accessor_type(checker: Checker&, view: DeclaredType, member: ClassPrope
         if part.accessor == 'g' { getter = other.declaration; }
         if part.accessor == 's' { setter = other.declaration; }
     }
+    if getter >= 0 && setter >= 0 && view.file == checker.file_id &&
+       checker.all_declarations[getter].type_start == checker.all_declarations[getter].type_end {
+        let part .= checker.all_declarations[setter];
+        if part.parameter_start < part.parameter_end {
+            let input .= checker.parameters[part.parameter_end - 1];
+            if input.type_start < input.type_end {
+                let annotation = declared_type_slice(view, input.type_start, input.type_end);
+                let types = class_annotation_primitive(checker, annotation);
+                if types != TYPE_UNKNOWN { return types; }
+                let class .= checker.all_declarations[member.declaring_class];
+                let generics = Span { start: class.generic_start, end: class.generic_end };
+                let ordinal = type_parameter_index(source, checker.type_members, generics, annotation.syntax);
+                if ordinal >= 0 && view.bindings < 0 {
+                    return inferred_accessor_argument(checker, source, owner, receiver, member.declaring_class, generics, ordinal);
+                }
+            }
+        }
+    }
     return accessor_pair_type(checker, view, getter, setter, readonly, writing, accessor);
+}
+
+fn inferred_accessor_argument(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,
+                              origin: i64, generics: Span, ordinal: i64) -> u8 {
+    let nodes = checker.expressions;
+    let index = if nodes[receiver].kind == ExpressionKind.Leaf {
+        prior_variable_initializer(checker, source, nodes, owner, receiver, nodes[receiver].token.start, false)
+    } else { receiver };
+    if index < 0 { return TYPE_UNKNOWN; }
+    let call .= nodes[index];
+    if call.kind != ExpressionKind.Call || !call.construct || call.spread_arguments || call.type_arguments > 0 { return TYPE_UNKNOWN; }
+    let ctor, known = class_constructor_signature(checker, source, origin - checker.declaration_base);
+    if !known || ctor.rest || call.alternate > ctor.parameters.end - ctor.parameters.start { return TYPE_UNKNOWN; }
+    var argument = call.right;
+    var result = TYPE_UNKNOWN;
+    for i in call.alternate {
+        let formal .= checker.parameters[ctor.parameters.start + i];
+        let span = Span { start: formal.type_start, end: formal.type_end };
+        if type_parameter_index(source, checker.type_members, generics, span) == ordinal {
+            let field = literal_assignment_field(checker, source, nodes[argument].left);
+            if field.array || result != TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+            result = field.types;
+        }
+        argument = nodes[argument].right;
+    }
+    return result;
 }
 
 fn accessor_pair_type(checker: Checker&, view: DeclaredType, getter: i64, setter: i64,
@@ -25314,7 +25350,8 @@ fn class_member_type(checker: Checker&, source: const u8[:], expressions: const 
     if name.len > 0 {
         if object_prototype_property(name) { return TYPE_UNKNOWN; }
         collect_class_members(checker, origin);
-        for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+        for index in checker.class_members_range.start..checker.class_members_range.end {
+            let member = checker.class_members[index];
             if member.static_member != static || member.name != name { continue; }
             if writing && member.readonly {
                 readonly = static || origin != member.declaring_class || !spells(source, token, "this") ||
@@ -25329,7 +25366,7 @@ fn class_member_type(checker: Checker&, source: const u8[:], expressions: const 
                     let caller = DeclaredType { file: checker.file_id, owner: checker.declaration_base + owner };
                     view = bind_declared_type(checker, caller, origin, arguments);
                 }
-                if accessor { return class_accessor_type(checker, view, member, readonly, writing, accessor); }
+                if accessor { return class_accessor_type(checker, source, owner, root, view, member, readonly, writing, accessor); }
                 let field = declared_class_member(checker, view, name, -1);
                 let types = class_annotation_primitive(checker, field.annotation);
                 if types != TYPE_UNKNOWN && field.optional && checker.strict_null_checks { return types | TYPE_UNDEFINED; }
@@ -28087,8 +28124,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         return;
     }
     if static_match && source[access.token.start] != '#' {
-        report_instance_access_to_static(checker.diagnostics, path, checker.position, name, type_name,
-                                         class_source[declaration.name.start..declaration.name.end]);
+        report_instance_access_to_static(checker.diagnostics, path, checker.position, name, type_name, type_name);
         checker.failed = true;
         return;
     }
@@ -28510,9 +28546,12 @@ fn prior_variable_initializer(checker: Checker&, source: const u8[:], expression
             initializer = declaration.initializer;
         }
     } else {
+        let scoped = if checker.declarations[owner].namespace_owner >= 0 { lexical_namespace_member(checker, source, name, false) }
+                     else { -1 };
         let symbol = get(checker.symbols, name);
-        if symbol != null {
-            let declaration .= checker.declarations[symbol];
+        let binding = if scoped >= 0 { scoped } else if symbol != null { symbol } else { -1 };
+        if binding >= 0 {
+            let declaration .= checker.declarations[binding];
             let keyword = source[declaration.keyword.start..declaration.keyword.end];
             if !declaration.binding_leaf && ((keyword == "const" && (!inferred_const || declaration.type_start == declaration.type_end)) ||
                (!inferred_const && (keyword == "var" || keyword == "let"))) {
@@ -39834,14 +39873,28 @@ fn check_object_setter(checker: Checker&, source: const u8[:], path: const u8[:]
     }
 }
 
-fn setter_getter(checker: Checker&, source: const u8[:], parent: i64, setter: const Declaration&) -> i64 {
+fn paired_accessor(checker: Checker&, source: const u8[:], parent: i64, member: const Declaration&) -> i64 {
     if parent < 0 { return -1; }
-    let name = accessor_name(checker, source, setter);
+    let name = accessor_name(checker, source, member);
     if name.len == 0 { return -1; }
+    // The first getter and setter can share a symbol. A preceding
+    // conflicting declaration prevents later accessors from joining it.
+    var getter = -1;
+    var setter = -1;
     for index in parent + 1..parent + 1 + checker.declarations[parent].class_member_count {
         let other .= checker.declarations[index];
-        if other.accessor == 'g' && other.static_member == setter.static_member &&
-           accessor_name(checker, source, other) == name { return index; }
+        if other.static_block || other.static_member != member.static_member ||
+           accessor_name(checker, source, other) != name { continue; }
+        if other.accessor == 'g' {
+            if getter < 0 { getter = index; }
+        } else if other.accessor == 's' {
+            if setter < 0 { setter = index; }
+        } else { return -1; }
+        if getter >= 0 && setter >= 0 {
+            if checker.declarations[getter].name.start == member.name.start { return setter; }
+            if checker.declarations[setter].name.start == member.name.start { return getter; }
+            return -1;
+        }
     }
     return -1;
 }
@@ -40465,6 +40518,12 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 if function.async_function { result = awaited_return_annotation(checker, source, result); }
             } else if declarations[owner].async_function {
                 result = awaited_return_annotation(checker, source, result);
+            } else if declarations[owner].accessor == 'g' && result.start == result.end && checker.this_class >= 0 {
+                let pair = paired_accessor(checker, source, checker.this_class, declarations[owner]);
+                if pair >= 0 && declarations[pair].parameter_start < declarations[pair].parameter_end {
+                    let input .= checker.parameters[declarations[pair].parameter_end - 1];
+                    result = Span { start: input.type_start, end: input.type_end };
+                }
             }
             if !has_expression && !setter && checker.no_implicit_returns && !checker.strict_null_checks {
                 let required = if result.start < result.end {
@@ -65623,7 +65682,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if member.accessor == 's' && member.parameter_start < member.parameter_end {
             let slot = member.parameter_end - 1;
             let parameter .= parameters[slot];
-            let getter = setter_getter(checker, source, accessor_parent, member);
+            let getter = paired_accessor(checker, source, accessor_parent, member);
             if parameter.type_start == parameter.type_end && parameter.default_value < 0 {
                 if getter >= 0 {
                     let read = infer_value(checker, source, declarations, expressions, getter);
@@ -66419,7 +66478,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if check_signature && declaration.accessor == 's' {
                 setter_value = setter_parameter(source, parameters, declaration);
                 if setter_value >= declaration.parameter_end || parameters[setter_value].type_start == parameters[setter_value].type_end {
-                    let getter = setter_getter(checker, source, current_class, declaration);
+                    let getter = paired_accessor(checker, source, current_class, declaration);
                     paired_setter = getter >= 0;
                     if getter < 0 || (declarations[getter].ambient && declarations[getter].body < 0 &&
                        declarations[getter].type_start == declarations[getter].type_end) {

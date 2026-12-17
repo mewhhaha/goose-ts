@@ -142,7 +142,7 @@ fn check_class_annotation_cycle(checker: Checker&, source: const u8[:], path: co
         var annotation = Span { start: field.type_start, end: field.type_end };
         if field.accessor == 's' {
             let slot = setter_parameter(source, checker.parameters, field);
-            if slot >= field.parameter_end || setter_getter(checker, source, parent, field) >= 0 { return false; }
+            if slot >= field.parameter_end || paired_accessor(checker, source, parent, field) >= 0 { return false; }
             let parameter .= checker.parameters[slot];
             annotation = Span { start: parameter.type_start, end: parameter.type_end };
         }
