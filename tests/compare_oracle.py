@@ -6863,6 +6863,25 @@ function outer<A>() {
         },
     ),
     **{
+        f"private_method_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "main.ts": source,
+            },
+        )
+        for name, source in (
+            ("instance", "class C { #m() {} f(c: C, a: any) { this.#m = () => {}; c.#m = () => {}; a.#m++; } }\n"),
+            ("static", "class C { static #m() {} f(c: typeof C) { C.#m = () => {}; c.#m = () => {}; } }\n"),
+            ("pattern", "class C { #m() {} f() { ({ x: this.#m } = { x: () => {} }); } }\n"),
+            ("receiver", "class C { #m() {} f(u: unknown, n: never) { u.#m = () => {}; n.#m = () => {}; } }\n"),
+            ("expression", "const C = class { #m() {} f() { this.#m = console.log('x'); } };\n"),
+            ("signature", "class C { #m(n: string): number { return 1; } f() { this.#m = 5; } }\n"),
+            ("field", "class C { #m = () => {}; f() { this.#m = () => {}; this.#m(); } }\n"),
+        )
+    },
+    **{
         f"global_object_lookup_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

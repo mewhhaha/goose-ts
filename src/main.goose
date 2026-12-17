@@ -27559,13 +27559,80 @@ fn check_private_getter(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
-fn declares_private_name(source: const u8[:], members: const Declaration[:], name: const u8[:]) -> bool {
-    for &member in members {
+fn private_name_index(source: const u8[:], members: const Declaration[:], name: const u8[:]) -> i64 {
+    for &member, index in members {
         if member.computed_key >= 0 || member.static_block || member.name.kind != TokenKind.Identifier { continue; }
         let key = source[member.name.start..member.name.end];
-        if key == name || escaped_member_match(key, name) { return true; }
+        if key == name || escaped_member_match(key, name) { return index; }
     }
-    return false;
+    return -1;
+}
+
+fn declares_private_name(source: const u8[:], members: const Declaration[:], name: const u8[:]) -> bool {
+    return private_name_index(source, members, name) >= 0;
+}
+
+// Private method writability follows lexical scope, even when the receiver
+// is any or has its own access error. A nested class may shadow the name.
+fn check_private_method_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              access: const Expression&, value: i64, right: u8, operator: u8, update: bool) {
+    let name = source[access.token.start..access.token.end];
+    let classes = checker.local_class_scopes;
+    for depth in classes.len + 1 {
+        let local = depth < classes.len;
+        let parent = if local { classes[classes.len - depth - 1] } else { query_class_owner(checker, owner) };
+        if parent < 0 { return; }
+        let members = if local { local_class_members(checker, parent) }
+                      else { checker.declarations[parent + 1..parent + 1 + checker.declarations[parent].class_member_count] };
+        let index = private_name_index(source, members, name);
+        if index < 0 { continue; }
+        let method .= members[index];
+        if !method.function_declaration || method.accessor != 0 { return; }
+        let expressions = checker.expressions;
+        let receiver .= expressions[ungroup(expressions, access.left)];
+        let own_receiver = if local {
+            checker.local_receiver.class == parent && local_class_this(checker, source) &&
+            checker.local_classes[checker.local_receiver.member].static_member == method.static_member
+        } else {
+            class_this_owner(checker, source, expressions, owner) == parent &&
+            checker.declarations[owner].static_member == method.static_member
+        };
+        if own_receiver && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this") {
+            if update {
+                seek_diagnostic(checker, source, receiver.token.start);
+                report_arithmetic_operand(checker.diagnostics, path, checker.position, 2356);
+            } else if value >= 0 && (operator == '=' || operator == '+') {
+                var types = right;
+                let rhs .= expressions[ungroup(expressions, value)];
+                if types == TYPE_UNKNOWN && rhs.kind == ExpressionKind.Call && !rhs.construct {
+                    let callee .= expressions[ungroup(expressions, rhs.left)];
+                    if callee.kind == ExpressionKind.Property && dom_required_method(DomLibraryType.Console, object_member_name(source, callee.token)) &&
+                       dom_expression_type(checker, source, expressions, owner, callee.left, 8) == DomLibraryType.Console {
+                        types = TYPE_VOID;
+                    }
+                }
+                var signature = Diagnostics {};
+                if types != TYPE_UNKNOWN && types != TYPE_NEVER && (checker.strict_null_checks || (types & ~TYPE_NULLISH) != 0) &&
+                   append_local_function_signature(checker, source, method, false, signature) {
+                    var input = Diagnostics {};
+                    append_type(input, types);
+                    seek_diagnostic(checker, source, receiver.token.start);
+                    if operator == '=' {
+                        report_named_type_mismatch(checker.diagnostics, path, checker.position, input.text, signature.text);
+                    } else if types != TYPE_STRING {
+                        report_incompatible_operator(checker.diagnostics, path, checker.position, "+=", signature.text, input.text);
+                    }
+                }
+            }
+        }
+        seek_diagnostic(checker, source, access.token.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2803: Cannot assign to private method '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("'. Private methods are not writable.\n");
+        checker.failed = true;
+        return;
+    }
 }
 
 fn nested_private_name(checker: Checker&, source: const u8[:], name: const u8[:]) -> bool {
@@ -36921,6 +36988,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         checker.write_target = previous;
         checker.accessor_write_target = accessor;
         checker.accessor_write_operator = prior_operator;
+    }
+    if target_expression.kind == ExpressionKind.Property && source[token.start] == '#' {
+        check_private_method_write(checker, source, path, owner, target_expression,
+                                   if projected { -1 } else { statement.expression }, right, operator, update);
     }
     if check_left && left_nullish != 0 {
         check_arithmetic_operand(checker, source, path, expressions, statement.child, left,
