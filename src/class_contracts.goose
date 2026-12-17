@@ -1413,6 +1413,122 @@ fn override_accepts(checker: Checker&, actual: OverrideType, target: OverrideTyp
 
 // Substitute the direct base's type parameters before comparing the field.
 // The derived class's own parameters stay free and are checked via their bounds.
+fn callback_field_input(checker: Checker&, source: const u8[:], field: const Declaration&,
+                        display: Diagnostics&, object: Diagnostics&) -> Span, i64 {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.type_members;
+    if field.type_start >= field.type_end || nodes[field.type_start].kind != TypeSyntaxKind.Function { return empty, -1; }
+    let signature, creates, _ = assignment_signature(checker, source, Span { start: field.type_start, end: field.type_end });
+    let index = signature.parameters.start;
+    if creates || signature.generic_count > 0 || index >= signature.parameters.end ||
+       nodes[index].token.kind != TokenKind.Identifier || !signature_atom(checker, signature.returns) { return empty, -1; }
+    var input, next = required_object_parameter(checker, source, index, false);
+    if next != signature.parameters.end || input.start >= input.end { return empty, -1; }
+    let head .= nodes[input.start];
+    if head.kind == TypeSyntaxKind.Query && input.start + 1 == input.end && !head.keyof {
+        let name = source[head.token.start..head.token.end];
+        let local = get(checker.symbols, name);
+        if local == null || lexical_value_in_type(checker, source, head.token, name) { return empty, -1; }
+        let value .= checker.declarations[local];
+        if value.function_declaration || value.class_declaration { return empty, -1; }
+        input = Span { start: value.type_start, end: value.type_end };
+    }
+    if input.start >= input.end || nodes[input.start].kind != TypeSyntaxKind.Object ||
+       nodes[input.start].base_end != input.end || nodes[input.start].keyof { return empty, -1; }
+    let fields = Span { start: input.start + 1, end: input.end };
+    var at = fields.start;
+    while at < fields.end {
+        let member .= nodes[at];
+        if member.kind != TypeSyntaxKind.ObjectProperty || member.token.kind != TokenKind.Identifier ||
+           member.end != at + 2 || primitive_type(source, nodes[at + 1].token) == TYPE_UNKNOWN { return empty, -1; }
+        at = member.end;
+    }
+    if !append_jsx_object_annotation(checker, source, checker.declarations, fields, object, 4) { return empty, -1; }
+    display.text.push('(');
+    append_token(source, nodes[index].token, display.text);
+    display.text.append(": ");
+    display.text.append(object.text);
+    display.text.append(") => ");
+    append_signature_atom(checker, source, signature.returns, display);
+    return fields, index;
+}
+
+fn callback_field_difference(checker: Checker&, source: const u8[:], from: Span, to: Span,
+                             actual: const u8[:], required: const u8[:], detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var conflict = -1;
+    var supplied = -1;
+    var at = to.start;
+    while at < to.end {
+        let member .= nodes[at];
+        let token = member.token;
+        let start, end = own_property_annotation(checker, source, object_member_name(source, token), from.start, from.end);
+        if start == end {
+            if !member.optional && !object_prototype_property(object_member_name(source, token)) {
+                if count < missing.len { missing[count] = Span { start: token.start, end: token.end }; }
+                count += 1;
+            }
+        } else if conflict < 0 && !member.optional && !nodes[start - 1].optional &&
+                  !assignable(primitive_type(source, nodes[start].token), primitive_type(source, nodes[at + 1].token),
+                              checker.strict_null_checks) {
+            conflict = at;
+            supplied = start;
+        }
+        at = member.end;
+    }
+    if count > 0 {
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(detail, "", checker.position, actual, required, source, missing[..shown], count - shown, false, true);
+        return true;
+    }
+    if conflict < 0 { return false; }
+    detail.text.append("Type '");
+    detail.text.append(actual);
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(required);
+    detail.text.append("'.\n        Types of property '");
+    append_token(source, nodes[conflict].token, detail.text);
+    detail.text.append("' are incompatible.\n          Type '");
+    append_token(source, nodes[supplied].token, detail.text);
+    detail.text.append("' is not assignable to type '");
+    append_token(source, nodes[conflict + 1].token, detail.text);
+    detail.text.append("'.\n");
+    return true;
+}
+
+fn check_callback_field_override(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 base: i64, field: const Declaration&, original: const Declaration&) -> bool {
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    var derived_input = Diagnostics {};
+    var base_input = Diagnostics {};
+    let target, input = callback_field_input(checker, source, field, left, derived_input);
+    if input < 0 { return false; }
+    let actual, expected = callback_field_input(checker, source, original, right, base_input);
+    if expected < 0 { return false; }
+    // Callers can pass any object accepted by the base field. A method
+    // declaration is bivariant, but a function-valued field follows strictFunctionTypes.
+    var detail = Diagnostics {};
+    if !callback_field_difference(checker, source, actual, target, base_input.text, derived_input.text, detail) { return false; }
+    if !checker.strict_function_types {
+        var reverse = Diagnostics {};
+        if !callback_field_difference(checker, source, target, actual, derived_input.text, base_input.text, reverse) { return false; }
+    }
+    begin_contract_error(checker, source, path, field.name, checker.declarations[owner].name,
+                         checker.all_declarations[base].name, owner);
+    let message = checker.diagnostics;
+    message.text.append(left.text);
+    message.text.append("' is not assignable to type '");
+    message.text.append(right.text);
+    message.text.append("'.\n  ");
+    append_parameter_conflict(source, checker.type_members[input].token, checker.type_members[expected].token, message);
+    message.text.append("      ");
+    message.text.append(detail.text);
+    return true;
+}
+
 fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
                         index: i64, prior: i64) -> bool {
     let field .= checker.declarations[index];
@@ -1422,6 +1538,7 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
     if field.function_declaration || original.function_declaration || field.static_member ||
        prior <= base || prior > base + parent.class_member_count || source[field.name.start] == '#' ||
        scan_spells(source, field.name.end, "?") || scan_spells(source, original.name.end, "?") { return false; }
+    if parent.generic_count == 0 && check_callback_field_override(checker, source, path, owner, base, field, original) { return true; }
     var required = Span { start: original.type_start, end: original.type_end };
     var arguments = Diagnostics {};
     if parent.generic_count > 0 {

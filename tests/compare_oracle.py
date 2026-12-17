@@ -849,6 +849,18 @@ CASES = {
         "class Local { private constructor() {} make() { class Allowed extends Local {} } }\n"
         "class BadLocal extends Local {}\n"
     ),
+    "override_callback_query": (
+        'declare const basic: { x: string };\n'
+        'declare const specific: { x: string; y: number };\n'
+        'declare class Base { protected cb: (input: typeof basic) => void; }\n'
+        'declare class Child extends Base { cb: (arg: typeof specific) => void; }\n'
+        'declare class Valid extends Child { cb: (arg: typeof basic) => void; }\n'
+    ),
+    "override_callback_object": (
+        'declare class Base { cb: (a: { x: number }) => number; }\n'
+        'declare class Bad extends Base { cb: (b: { x: number; y: string; z: boolean }) => number; }\n'
+        'declare class Optional extends Base { cb: (b: { x: number; y?: string }) => number; }\n'
+    ),
     "override_method_arity": (
         'class Base { run() { return 1; } }\n'
         'class Extra extends Base { run(input: string) { return 2; } }\n'
