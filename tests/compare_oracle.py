@@ -6863,6 +6863,24 @@ function outer<A>() {
         },
     ),
     **{
+        f"field_annotation_initialization_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "main.ts": "interface Item<T> {}\ninterface Default<T = string> {}\n"
+                           "declare const value: number;\nclass Box<T> {\n" + fields + "\n}\n",
+            },
+        )
+        for name, fields in (
+            ("arity", "a: Item;\nb: Box;\nc: Item<string, number>;\nd: Default;"),
+            ("builtins", "a: Array;\nb: Promise;\nc: Record<string>;\nd: Map<string>;"),
+            ("unions", "a: Item | string;\nb: string & Item;\nc: Item<number> | string;"),
+            ("query", "a: typeof missing;\nb: typeof undefined;\nc: typeof value;"),
+            ("containers", "a: Item[];\nb: { nested: Item };\nc: () => Item;\nd: Item<Item>;"),
+        )
+    },
+    **{
         f"inherited_class_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

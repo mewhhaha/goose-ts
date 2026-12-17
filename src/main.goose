@@ -38938,6 +38938,44 @@ fn first_field_declaration(checker: Checker&, source: const u8[:], path: const u
     return members[first];
 }
 
+// Error types absorb undefined in a union or intersection. Only inspect the
+// outer types here: an array of an invalid type still needs initialization.
+fn field_accepts_undefined(checker: Checker&, source: const u8[:], annotation: Span) -> bool {
+    if annotation_absorbs_nullish(checker, source, annotation) ||
+       (annotation_nullish_type(checker, source, annotation.start, annotation.end) & TYPE_UNDEFINED) != 0 { return true; }
+    var index = annotation.start;
+    while index < annotation.end {
+        let first = index;
+        let syntax .= checker.type_members[first];
+        index = syntax.end;
+        if index <= first || index > annotation.end { break; }
+        if syntax.base_end != index || syntax.keyof { continue; }
+        let token = syntax.token;
+        let name = source[token.start..token.end];
+        if syntax.kind == TypeSyntaxKind.Query && first + 1 == index && name != "this" {
+            if name != "undefined" && !lexical_value_in_type(checker, source, token, name) &&
+               !contains(checker.symbols, name) && !contains(checker.imports, name) &&
+               !global_binding(checker, name).has_value && !standard_value(checker.libraries, name) &&
+               lexical_namespace_member(checker, source, name, false) < 0 { return true; }
+            let types = resolve_type_query(checker, source, checker.declarations, checker.type_members, syntax, index);
+            if !syntax.intersection && (types & TYPE_UNDEFINED) != 0 { return true; }
+            continue;
+        }
+        if syntax.kind != TypeSyntaxKind.Name && syntax.kind != TypeSyntaxKind.Generic { continue; }
+        if token.kind != TokenKind.Identifier || keyword_type(source, token) { continue; }
+        if invalid_local_type_arity(checker, source, first, index) { return true; }
+        let _, local = local_type_declaration(checker, name, token.start);
+        if local >= 0 || local_type_alias(checker, name, token.start) >= 0 ||
+           declared_type_parameter(checker, source, name) || contains(checker.aliases, name) ||
+           contains(checker.imports, name) || global_binding(checker, name).has_type ||
+           lexical_namespace_member(checker, source, name, true) >= 0 { continue; }
+        if !standard_type(checker.libraries, name) { return true; }
+        let minimum, maximum, _ = standard_type_arity(name);
+        if maximum >= 0 && (syntax.arguments < minimum || syntax.arguments > maximum) { return true; }
+    }
+    return false;
+}
+
 fn check_field_initialization(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               expressions: const Expression[:], field: const Declaration&, members: const Declaration[:]) {
     let origin .= first_field_declaration(checker, source, path, owner, field, members);
@@ -38999,21 +39037,7 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
     let suffix = scan(source, origin.name.end);
     if spells(source, suffix, "?") { return; }
     let annotation = contextual_type_span(checker, source, origin.type_start, origin.type_end);
-    // An unresolved type is an error type and accepts undefined. A container
-    // whose element type is unresolved still requires initialization.
-    if annotation.end == annotation.start + 1 {
-        let syntax .= checker.type_members[annotation.start];
-        if syntax.kind == TypeSyntaxKind.Name && syntax.token.kind == TokenKind.Identifier && !keyword_type(source, syntax.token) {
-            let label = source[syntax.token.start..syntax.token.end];
-            let _, local = local_type_declaration(checker, label, syntax.token.start);
-            if local < 0 && local_type_alias(checker, label, syntax.token.start) < 0 &&
-               !declared_type_parameter(checker, source, label) && !contains(checker.aliases, label) &&
-               !contains(checker.imports, label) && !global_binding(checker, label).has_type &&
-               !standard_type(checker.libraries, label) && lexical_namespace_member(checker, source, label, true) < 0 { return; }
-        }
-    }
-    if annotation_absorbs_nullish(checker, source, annotation) ||
-       (annotation_nullish_type(checker, source, annotation.start, annotation.end) & TYPE_UNDEFINED) != 0 { return; }
+    if field_accepts_undefined(checker, source, annotation) { return; }
     for &member in members {
         if member.body >= 0 && decorated_constructor(source, member) {
             let flow = constructor_field_flow(source, checker.statements, expressions, member.body, lookup, computed);
