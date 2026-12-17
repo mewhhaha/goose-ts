@@ -22159,14 +22159,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let single = single_object_call_signature(checker, source, Span { start: begin, end: end });
             if single.start < single.end && checker.type_members[single.start].kind == TypeSyntaxKind.Function {
                 signature = single;
-            } else if call.type_arguments > 0 && callee.kind == ExpressionKind.Leaf && !checker.javascript {
-                // A sole generic object call signature supplies arity even when
-                // the callable's generic parameter and result types are unresolved.
-                let callable = callable_annotation(checker, source, single.start, single.end);
-                if callable.generic_count > 0 {
-                    local_generics = callable.generics;
-                    generic_count = callable.generic_count;
-                }
+            } else if single.start < single.end && callee.kind == ExpressionKind.Leaf && !checker.javascript {
+                // Use the ordinary generic call path so type parameters are
+                // separated from value parameters before contextual typing.
+                first = single.start;
+                last = single.end;
             }
         }
         if report && checker.strict_null_checks && !call.optional && callee.kind == ExpressionKind.Leaf &&

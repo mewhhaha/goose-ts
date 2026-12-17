@@ -1238,6 +1238,29 @@ CASES = {
         'declare const unknown: unknown;\n'
         'unknown<string>();\n'
     ),
+    "single_generic_call_arguments": (
+        'interface Action { <T>(value: T, label: string): void; readonly name: string; }\n'
+        'declare const act: Action;\n'
+        'act(1, "ok"); act(1); act(1, 2); act(1, "ok", true);\n'
+        'act<number>(1, "ok"); act<number, number>(1, "ok");\n'
+    ),
+    "single_generic_call_result": (
+        'declare const make: { <T>(x: number): string };\n'
+        'const ok: string = make(1); const bad: number = make(1); make<string>("x");\n'
+    ),
+    "single_generic_call_callback": (
+        'interface Run { <T>(cb: (x: number) => void): void; }\n'
+        'declare const run: Run; run(n => { const bad: string = n; });\n'
+        'run(n => { const good: number = n; });\n'
+    ),
+    "single_generic_call_override": (
+        'type Tags = { a: { click: (event: string) => void } };\n'
+        'type Props<T extends keyof Tags, O> = Omit<Tags[T], keyof O> & O;\n'
+        'type Options<T extends keyof Tags> = Props<T, { click?: (index: number) => void }>;\n'
+        'interface Component { <T extends keyof Tags = "a">(options: Options<T>): null; }\n'
+        'declare const render: Component;\n'
+        'render({ click: i => { const good: number = i; const bad: string = i; } });\n'
+    ),
     "nongeneric_call_signature_on_generic_interface": (
         'interface Invoke<T> { label: string; (value: T): T; }\n'
         'declare var invoke: Invoke<number>;\n'
