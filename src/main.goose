@@ -7890,6 +7890,25 @@ fn standard_static_receiver(checker: Checker&, source: const u8[:], declarations
     return unshadowed_standard_value(checker, source, declarations[owner], expressions, owner, index, name);
 }
 
+fn date_call_arity(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                   owner: i64, index: i64, construct: bool) -> CallableArity {
+    let callee .= expressions[index];
+    let direct = callee.kind == ExpressionKind.Leaf;
+    if !direct && (construct || callee.kind != ExpressionKind.Property) { return CallableArity {}; }
+    let receiver = if direct { index } else { callee.left };
+    if !standard_static_receiver(checker, source, checker.declarations, expressions, owner, receiver, "Date") {
+        return CallableArity {};
+    }
+    if direct && construct { return CallableArity { minimum: 0, maximum: 7 }; }
+    if direct || spells(source, callee.token, "now") { return CallableArity { minimum: 0, maximum: 0 }; }
+    if spells(source, callee.token, "parse") { return CallableArity { minimum: 1, maximum: 1 }; }
+    if spells(source, callee.token, "UTC") {
+        // ES2017 made the month optional in Date.UTC.
+        return CallableArity { minimum: if (checker.libraries & LIB_DATE_2017) != 0 { 1 } else { 2 }, maximum: 7 };
+    }
+    return CallableArity {};
+}
+
 fn primitive_conversion_signature(name: const u8[:]) -> u8, u8 {
     if name == "BigInt" { return TYPE_STRING | TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN, TYPE_BIGINT; }
     if name == "encodeURIComponent" { return TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN, TYPE_STRING; }
@@ -23146,7 +23165,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     let typed_constructor = report && call.construct && !signature_known && !handled_callee &&
                             call.type_arguments == 0 && !call.spread_arguments &&
                             typed_array_constructor(checker, source, expressions, owner, callee_index) != TYPE_UNKNOWN;
-    let arity_known = signature_known || recovered_arity || typed_constructor;
+    let date = if report && !signature_known && !handled_callee && (checker.libraries & LIB_ES5) != 0 {
+        date_call_arity(checker, source, expressions, owner, callee_index, call.construct)
+    } else { CallableArity {} };
+    let date_arity = date.minimum >= 0 && call.type_arguments == 0;
+    let arity_known = signature_known || recovered_arity || typed_constructor || date_arity;
+    if date_arity {
+        minimum_arguments = date.minimum as i64;
+        parameter_count = date.maximum as i64;
+    }
     if typed_constructor {
         // ES2017 added the empty constructor to the numeric typed arrays.
         minimum_arguments = if (checker.libraries & LIB_TYPED_ARRAYS_2017) != 0 ||
@@ -23244,7 +23271,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     let fixed_callable = !call.construct && !rest_parameter && minimum_arguments == parameter_count &&
                          (arrow_signature_known || annotation_parameter >= 0);
     if report && call.spread_arguments && arity_known && !invalid_arrow_types && !local_overload &&
-       (local_signature || fixed_callable) {
+       (local_signature || fixed_callable || date_arity) {
         check_spread_arguments(checker, source, path, owner, call, if call.construct { call.token.start } else { token.start },
                                if local_signature { parameter_start } else { -1 }, minimum_arguments, parameter_count,
                                rest_parameter, local_generics, expanded);
@@ -23360,7 +23387,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 checker.type_members[signature.start].kind == TypeSyntaxKind.Function;
         }
         if ((signature_known || call_only_type_arity) && generic_count == 0) ||
-           nongeneric_interface_call || (builtin_map && call.type_arguments != 2) {
+           nongeneric_interface_call || date.minimum >= 0 || (builtin_map && call.type_arguments != 2) {
             report_type_argument_count(checker.diagnostics, path, position, call.type_arguments, builtin_map);
             checker.failed = true;
         }

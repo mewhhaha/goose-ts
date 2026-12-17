@@ -8755,6 +8755,31 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"date_arity_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2018", "lib": libs, "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": source,
+            },
+        )
+        for name, libs, source in (
+            ("es5", ["ES5"], "Date.UTC(2017); Date.UTC(2017, 0);\n"),
+            ("es2017", ["ES2017"], "Date.UTC(); Date.UTC(2017);\n"),
+            ("fragment", ["ES5", "ES2017.Date"], "Date.UTC(2017); Date.UTC(1,2,3,4,5,6,7,8);\n"),
+            ("spread", ["ES5", "ES2017.TypedArrays"], "Date.UTC(...[2017]); Date.UTC(...[2017, 0]);\n"),
+            ("tuple", ["ES5"], "declare const parts: [number]; Date.UTC(...parts);\n"),
+            ("construct", ["ES5"], "new Date(); new Date(1,2,3,4,5,6,7,8); Date(1);\n"),
+            ("static", ["ES5"], "Date.now(1); Date.parse(); Date.parse('x');\n"),
+            ("type_args", ["ES5"], "Date.UTC<number>(); new Date<number, string>(); Date<number>();\n"),
+            ("unknown_type", ["ES5"], "new Date<A>\n"),
+            ("shadow", ["ES5"], "function f(Date: { UTC(): number }) { Date.UTC(); }\n"),
+        )
+    },
+    **{
         f"es5_iteration_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

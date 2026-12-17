@@ -61,6 +61,7 @@ let LIB_WELL_KNOWN_SYMBOLS: i64 = 1 << 56;
 let LIB_REGEXP_UNICODE_SETS: i64 = 1 << 57;
 let LIB_TEMPORAL_DATE: i64 = 1 << 58;
 let LIB_SCRIPT_HOST: i64 = 1 << 59;
+let LIB_DATE_2017: i64 = 1 << 60;
 let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
 let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
@@ -69,7 +70,7 @@ let LIB_ES2015: i64 = LIB_ES5 | LIB_COLLECTIONS | LIB_PROMISE | LIB_ITERABLE |
                       LIB_REFLECT | LIB_PROXY | LIB_SYMBOL | LIB_WELL_KNOWN_SYMBOLS | LIB_ES2015_CORE;
 let LIB_ES2016: i64 = LIB_ES2015 | LIB_INTL_2016 | LIB_ARRAY_INCLUDES;
 let LIB_ES2017: i64 = LIB_ES2016 | LIB_OBJECT_ENUMERATION | LIB_INTL_2017 | LIB_SHARED_MEMORY |
-                      LIB_STRING_PAD | LIB_TYPED_ARRAYS_2017;
+                      LIB_STRING_PAD | LIB_TYPED_ARRAYS_2017 | LIB_DATE_2017;
 let LIB_ES2018: i64 = LIB_ES2017 | LIB_INTL_2018 | LIB_REGEXP_GROUPS | LIB_ASYNC_ITERABLE;
 let LIB_ES2019: i64 = LIB_ES2018 | LIB_ARRAY_FLAT | LIB_INTL_2019 | LIB_STRING_TRIM;
 let LIB_ES2020: i64 = LIB_ES2019 | LIB_BIGINT | LIB_PROMISE_SETTLED | LIB_INTL_2020 | LIB_STRING_MATCH_ALL | LIB_SYMBOL_MATCH_ALL;
@@ -135,6 +136,7 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2020.bigint" { return LIB_BIGINT | LIB_INTL_2020 | LIB_INTL_2018; }
     if name == "es2020.promise" { return LIB_PROMISE_SETTLED; }
     if name == "es2017.object" { return LIB_OBJECT_ENUMERATION; }
+    if name == "es2017.date" { return LIB_DATE_2017; }
     if name == "es2017.typedarrays" { return LIB_TYPED_ARRAYS_2017; }
     if name == "es2017.sharedmemory" || name == "es2020.sharedmemory" { return LIB_SHARED_MEMORY; }
     if name == "es2024.sharedmemory" || name == "esnext.sharedmemory" { return LIB_SHARED_MEMORY | LIB_GROWABLE_BUFFER; }
