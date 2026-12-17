@@ -174,6 +174,32 @@ fn augmented_array(checker: Checker&, kind: InferenceShapeKind = InferenceShapeK
            (kind != InferenceShapeKind.Array && (contains(checker.aliases, "ReadonlyArray") || global_binding(checker, "ReadonlyArray").has_type));
 }
 
+fn array_method_type_arity(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,
+                           name: const u8[:]) -> CallableArity {
+    let empty = CallableArity {};
+    if (checker.libraries & LIB_ES5) == 0 || name == "length" || !contains_sorted_name(ARRAY_MEMBERS, name) { return empty; }
+    let library, _ = array_member_library(name);
+    if library != 0 && (checker.libraries & library) == 0 { return empty; }
+    if contains_sorted_name("copyWithin fill find findIndex", name) && (checker.libraries & LIB_ES2015_CORE) == 0 { return empty; }
+    if contains_sorted_name("entries keys values", name) && (checker.libraries & LIB_ITERABLE) == 0 { return empty; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, receiver);
+    var kind = InferenceShapeKind.Array;
+    if expressions[index].kind != ExpressionKind.Array {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if first < last {
+            kind = array_annotation_shape(checker, source, checker.declarations, first, last).kind;
+            if kind == InferenceShapeKind.Unknown { return empty; }
+        } else if !primitive_array_input(checker, source, owner, index).array { return empty; }
+    }
+    if augmented_array(checker, kind) || (kind == InferenceShapeKind.ReadonlyArray && mutable_array_method(name)) { return empty; }
+    if name == "flat" || name == "flatMap" { return CallableArity { minimum: 1, maximum: 2 }; }
+    if contains_sorted_name("every filter find findLast map reduce reduceRight", name) {
+        return CallableArity { minimum: 1, maximum: 1 };
+    }
+    return CallableArity { minimum: 0, maximum: 0 };
+}
+
 // A script can merge members into the library array interfaces. Bind the
 // element of T[] just as we would the explicit argument in Array<T>.
 fn augmented_array_member(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,

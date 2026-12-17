@@ -21685,14 +21685,14 @@ fn direct_bound_interface_shape(checker: Checker&, source: const u8[:], expressi
     return shape;
 }
 
-fn direct_interface_method_arity(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                                 owner: i64, callee: const Expression&) -> CallableArity {
+fn direct_method_type_arity(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            owner: i64, callee: const Expression&) -> CallableArity {
     let empty = CallableArity {};
-    let shape = direct_bound_interface_shape(checker, source, expressions, owner, callee.left);
-    if shape.start >= shape.end { return empty; }
     let key = method_access_key(expressions, callee);
     if key.kind == TokenKind.End { return empty; }
     let member = object_member_name(source, key);
+    let shape = direct_bound_interface_shape(checker, source, expressions, owner, callee.left);
+    if shape.start >= shape.end { return array_method_type_arity(checker, source, owner, callee.left, member); }
     var signature = CallableAnnotation {};
     var found = false;
     var at = shape.start;
@@ -21706,13 +21706,7 @@ fn direct_interface_method_arity(checker: Checker&, source: const u8[:], express
         at = field.end;
     }
     if !found || signature.returns.start >= signature.returns.end { return empty; }
-    var minimum = 0;
-    at = signature.generics.start;
-    while at < signature.generics.end {
-        let parameter .= checker.type_members[at];
-        if parameter.base_end == parameter.end { minimum += 1; }
-        at = parameter.end;
-    }
+    let minimum = required_type_arguments(checker.type_members, signature.generics);
     return CallableArity { minimum: minimum as i32, maximum: signature.generic_count as i32 };
 }
 
@@ -23453,7 +23447,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         if !signature_known && !generic_signature && !handled_callee && !call.construct && !checker.javascript &&
            (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
-            let arity = direct_interface_method_arity(checker, source, expressions, owner, callee);
+            let arity = direct_method_type_arity(checker, source, expressions, owner, callee);
             if arity.minimum >= 0 && (call.type_arguments < arity.minimum || call.type_arguments > arity.maximum) {
                 report_generic_call_argument_count(checker.diagnostics, path, position, arity.minimum, arity.maximum,
                                                    call.type_arguments);

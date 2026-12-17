@@ -4515,6 +4515,21 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"array_type_count_{name}": source + "\n"
+        for name, source in (
+            ("literal", "class C { f() { [1, 2].map<any, any>(x => this); } }"),
+            ("inferred", "const ns = [1]; ns.map<number, number>(x => x);"),
+            ("tuple", "declare const ns: [number, number]; ns.map<number, number>(x => x);"),
+            ("readonly", "declare const ns: readonly number[]; ns.filter<number, number>(x => x);"),
+            ("parameter", "function f(ns: number[]) { ns.map<number, number>(x => x); }"),
+            ("nongeneric", "[1, 2].forEach<number>(x => x);"),
+            ("flat_map", "[1].flatMap<number, number, number>(x => x);"),
+            ("valid", "[1].map<string>(x => 'a');"),
+            ("custom", "declare const x: { map<T, U>(n: T): U }; x.map<number, string>(1);"),
+            ("augmented", "interface Array<T> { map<A, B>(n: A): B } [1].map<number, string>(1);"),
+        )
+    },
+    **{
         f"overload_type_count_{name}": signatures + "\n" + call + "\n"
         for name, signatures, call in (
             ("gap", "declare function f<A>(): void; declare function f<A,B,C>(): void;", "f<number,number>();"),
