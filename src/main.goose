@@ -8076,10 +8076,15 @@ fn global_this_property(checker: Checker&, source: const u8[:], name: const u8[:
     let global = global_binding(checker, name);
     if global.global_property { return global.value_type, 0; }
     if name == "undefined" { return TYPE_UNDEFINED, 0; }
+    if object_prototype_property(name) { return TYPE_UNKNOWN, 0; }
+    // lib.dom declares a lexical const name, separate from Window.name.
+    if name == "name" && (checker.libraries & LIB_DOM) != 0 { return TYPE_UNKNOWN, 2339; }
     if standard_value(checker.libraries, name) {
         return if name == "NaN" || name == "Infinity" { TYPE_NUMBER } else { TYPE_UNKNOWN }, 0;
     }
     if !checker.is_module {
+        let space = get(checker.namespace_declarations, name);
+        if space != null && instantiated_namespace(checker, source, space) { return TYPE_UNKNOWN, 0; }
         let symbol = get(checker.symbols, name);
         if symbol != null {
             let declaration = checker.declarations[symbol];
@@ -8093,6 +8098,33 @@ fn global_this_property(checker: Checker&, source: const u8[:], name: const u8[:
         }
     }
     return TYPE_UNKNOWN, if global.has_value { 2339 } else { 7017 };
+}
+
+fn global_this_query(checker: Checker&, source: const u8[:], index: i64) -> bool {
+    let item .= checker.type_members[index];
+    return item.kind == TypeSyntaxKind.Query && item.base_end == index + 1 && !item.keyof &&
+           spells(source, item.token, "globalThis") && standard_value(checker.libraries, "globalThis") &&
+           !contains(checker.symbols, "globalThis") && !contains(checker.imports, "globalThis") &&
+           !global_binding(checker, "globalThis").has_value && !lexical_value_in_type(checker, source, item.token, "globalThis");
+}
+
+fn check_global_type_index(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
+    let nodes = checker.type_members;
+    let head .= nodes[index];
+    let suffix = head.base_end;
+    if head.keyof || suffix <= index || suffix + 2 > head.end || nodes[suffix].kind != TypeSyntaxKind.IndexSuffix ||
+       nodes[suffix].end != suffix + 2 || nodes[suffix + 1].token.kind != TokenKind.String { return; }
+    var query = index;
+    while query < suffix && nodes[query].kind == TypeSyntaxKind.Group { query += 1; }
+    if query + 1 != suffix || !global_this_query(checker, source, query) { return; }
+    let key = nodes[suffix + 1].token;
+    var name: u8[>..] = [];
+    if !append_index_key(source, key, name) || object_prototype_property(name) { return; }
+    let _, code = global_this_property(checker, source, name);
+    if code == 0 { return; }
+    seek_diagnostic(checker, source, key.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, "typeof globalThis");
+    checker.failed = true;
 }
 
 fn check_global_this_property(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -8111,6 +8143,22 @@ fn check_global_this_property(checker: Checker&, source: const u8[:], path: cons
     return types;
 }
 
+fn global_literal_index(checker: Checker&, source: const u8[:], path: const u8[:],
+                        expressions: const Expression[:], access: i64, token: Token, report: bool) -> u8 {
+    var canonical: u8[>..<] = [];
+    let number = if token.kind == TokenKind.Number { tuple_index_position(source, token) } else { -1 };
+    if number >= 0 { format(canonical, number); }
+    let name = if canonical.len > 0 { canonical[..] } else { object_member_name(source, token) };
+    let types, code = global_this_property(checker, source, name);
+    if report && code != 0 && (code == 2339 || checker.no_implicit_any) {
+        seek_diagnostic(checker, source, expression_start(expressions, access));
+        if code == 2339 { report_missing_property(checker.diagnostics, path, checker.position, name, "typeof globalThis"); }
+        else { report_missing_global_index(checker.diagnostics, path, checker.position, name, name, token.kind != TokenKind.Number, ""); }
+        checker.failed = true;
+    }
+    return types;
+}
+
 recursive fn check_global_this_index(checker: Checker&, source: const u8[:], path: const u8[:],
                                     declarations: const Declaration[:], expressions: const Expression[:],
                                     owner: i64, access: i64, report: bool) -> u8 {
@@ -8123,18 +8171,7 @@ recursive fn check_global_this_index(checker: Checker&, source: const u8[:], pat
                          (key.kind == ExpressionKind.Template && key.left < 0 && key.right < 0);
     let numeric_literal = key.kind == ExpressionKind.Leaf && token.kind == TokenKind.Number;
     if string_literal || numeric_literal {
-        var canonical: u8[>..<] = [];
-        let number = if numeric_literal { tuple_index_position(source, token) } else { -1 };
-        if number >= 0 { format(canonical, number); }
-        let name = if canonical.len > 0 { canonical[..] } else { object_member_name(source, token) };
-        let types, code = global_this_property(checker, source, name);
-        if report && code != 0 && checker.no_implicit_any {
-            seek_diagnostic(checker, source, expression_start(expressions, access));
-            report_missing_global_index(checker.diagnostics, path, checker.position,
-                                        name, name, string_literal, "");
-            checker.failed = true;
-        }
-        return types;
+        return global_literal_index(checker, source, path, expressions, access, token, report);
     }
     if !report { return TYPE_UNKNOWN; }
     let annotation_name = if start + 1 == end && checker.type_members[start].kind == TypeSyntaxKind.Name {
@@ -33393,6 +33430,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 receiver_annotation = Span { start: start, end: end };
                 let literal = index.kind == ExpressionKind.Leaf &&
                               (index.token.kind == TokenKind.String || index.token.kind == TokenKind.Number);
+                if report && literal {
+                    check_global_receiver(checker, source, path, receiver_annotation, index.token, access, true);
+                }
                 let name = if literal { object_member_name(source, index.token) } else { "" };
                 let types, record, indexed = record_property(checker, source, declarations,
                                                              start, end, key, literal, name);
@@ -33558,6 +33598,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let start = receiver_annotation.start;
             let end = receiver_annotation.end;
             let name = source[token.start..token.end];
+            if report { check_global_receiver(checker, source, path, receiver_annotation, token, index, false); }
             if report && start < end && mutable_array_method(name) && standard_readonly_array(checker, source, receiver_annotation) &&
                !array_narrowed_by_guard(checker, source, expressions, owner, expression.left) {
                 var display = Diagnostics {};
@@ -34830,6 +34871,36 @@ fn report_collection_write(checker: Checker&, source: const u8[:], path: const u
         }
         seek_diagnostic(checker, source, expression_start(expressions, target));
         report_readonly_index_signature(checker.diagnostics, path, checker.position, scratch.text, "", TYPE_UNKNOWN, TYPE_UNKNOWN);
+    }
+    checker.failed = true;
+}
+
+fn check_global_receiver(checker: Checker&, source: const u8[:], path: const u8[:], annotation: Span,
+                         key: Token, access: i64, indexed: bool) {
+    if annotation.start < 0 || annotation.start >= annotation.end { return; }
+    let nodes = checker.type_members;
+    let first = annotation.start;
+    let name = object_member_name(source, key);
+    if annotation.end == first + 1 && global_this_query(checker, source, first) {
+        if indexed { global_literal_index(checker, source, path, checker.expressions, access, key, true); }
+        else { check_global_this_property(checker, source, path, key, true); }
+        return;
+    }
+    if annotation.end != first + 2 || !nodes[first + 1].intersection || nodes[first].end != first + 1 ||
+       (checker.libraries & LIB_DOM) == 0 { return; }
+    let window_first = nodes[first].kind == TypeSyntaxKind.Name;
+    let window .= nodes[if window_first { first } else { first + 1 }];
+    if window.kind != TypeSyntaxKind.Name || !spells(source, window.token, "Window") || window.keyof ||
+       !global_this_query(checker, source, if window_first { first + 1 } else { first }) ||
+       !unshadowed_standard_type(checker, source, window.token) || global_binding(checker, "Window").has_type ||
+       name == "name" || object_prototype_property(name) || (indexed && numeric_index_property(source, key)) { return; }
+    let _, code = global_this_property(checker, source, name);
+    if code == 0 || (indexed && !checker.no_implicit_any) { return; }
+    seek_diagnostic(checker, source, key.start);
+    if indexed { report_non_numeric_index(checker.diagnostics, path, checker.position); }
+    else {
+        report_missing_property(checker.diagnostics, path, checker.position, name,
+                                if window_first { "Window & typeof globalThis" } else { "typeof globalThis & Window" });
     }
     checker.failed = true;
 }
@@ -43477,6 +43548,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             checker.diagnostics.text.append("TS8020: JSDoc types can only be used inside documentation comments.\n");
             checker.failed = true;
             continue;
+        }
+        if (syntax.kind == TypeSyntaxKind.Query || syntax.kind == TypeSyntaxKind.Group) && syntax.base_end < syntax.end {
+            check_global_type_index(checker, source, path, start + index);
         }
         if (syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Qualified) && syntax.base_end < syntax.end {
             check_primitive_type_index(checker, source, path, start + index);

@@ -6863,6 +6863,35 @@ function outer<A>() {
         },
     ),
     **{
+        f"global_object_lookup_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "strict": strict, "target": "ES2015", "lib": libs, "skipLibCheck": True,
+                }}),
+                "main.ts": source,
+            },
+        )
+        for name, strict, libs, source in (
+            ("capture", False, ["ES2015", "DOM"], "const f = () => { this.name = 'x'; this.age = 1; };\n"),
+            ("dom", True, ["ES2015", "DOM"], "globalThis.name;\nglobalThis['name'];\nwindow.name;\n"),
+            ("no_dom", False, ["ES2015"], "globalThis.name;\nthis['name'];\n"),
+            ("lexical", True, ["ES2015"], "const local = 1;\nvar present = 1;\n"
+                                         "globalThis['local'];\nglobalThis['present'];\n"),
+            ("types", True, ["ES2015"], "declare module 'pkg' { export var n: number; }\n"
+                                       "type X = (typeof globalThis)['\"pkg\"'];\ntype Y = typeof globalThis['missing'];\n"),
+            ("namespace", True, ["ES2015"], "namespace N { export var value = 1; }\n"
+                                           "namespace T { export type Item = number; }\n"
+                                           "globalThis.N;\ntype X = (typeof globalThis)['N'];\n"
+                                           "type Y = (typeof globalThis)['T'];\n"),
+            ("window", True, ["ES2015", "DOM"], "declare const w: Window & typeof globalThis;\n"
+                                                "w.name;\nw['name'];\nw.missing;\nw['missing'];\n"),
+            ("alias", True, ["ES2015"], "declare const g: typeof globalThis;\n"
+                                       "g.hasOwnProperty('x');\ng[0x1];\nglobalThis.toString();\n"),
+        )
+    },
+    **{
         f"constructor_field_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
