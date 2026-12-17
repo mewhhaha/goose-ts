@@ -46302,6 +46302,8 @@ struct AmbientModule {
     has_default: bool,
     default_type: u8,
     assigned_export: i64 = -1,
+    first_assignment: i64 = -1,
+    multiple_assignments: bool = false,
     export_head: i64 = -1,
     star_head: i64 = -1,
     star_tail: i64 = -1,
@@ -48884,6 +48886,13 @@ fn publish_ambient_modules(program: Program&) {
         var at = ambient.body.start;
         while at < ambient.body.end {
             let item = members[at];
+            // Record unresolved assignments too. The exported value alone
+            // cannot identify all declarations of the export symbol.
+            if item.kind == TypeSyntaxKind.AmbientExportAssignment {
+                let part .= program.ambient_modules[index];
+                if part.first_assignment < 0 { part.first_assignment = file.members.start + at; }
+                else { part.multiple_assignments = true; }
+            }
             if item.kind == TypeSyntaxKind.AmbientStarExport {
                 add_ambient_star_export(program, module, ambient_import_dependency(program, file, at), item.arguments == 1);
             }
@@ -62087,6 +62096,64 @@ fn ambient_body_has_exported_declaration(members: const TypeSyntax[:], body: Spa
     return false;
 }
 
+fn ambient_value_export(program: Program&, head: i64) -> bool {
+    var at = head;
+    while at >= 0 {
+        let range = program.ambient_export_ranges[at];
+        for &entry in program.published_exports[range.exports.start..range.exports.end] {
+            let member = resolve_forwarded_alias(program, entry.member);
+            if member.has_value || member.type_only_value { return true; }
+        }
+        at = range.next;
+    }
+    return false;
+}
+
+fn check_ambient_assignment(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
+                            parsed: ParsedFile, declaration: const Declaration&, at: i64, exported: bool) {
+    let item .= checker.type_members[at];
+    var mixed = exported;
+    if !parsed.is_module && declaration.namespace_owner < 0 {
+        let name = object_member_name(source, declaration.name);
+        let current = parsed.members.start + at;
+        let offset = if item.base_end + 1 == item.end { checker.type_members[item.base_end].token.start }
+                     else { item.argument_end };
+        var first = -1;
+        var local = -1;
+        var duplicate = false;
+        var previous_file = -1;
+        for &module in program.ambient_modules {
+            if program.sources[module.pattern.start..module.pattern.end] != name { continue; }
+            mixed = mixed || ambient_value_export(program, module.export_head);
+            if module.first_assignment < 0 { continue; }
+            let file = program.parsed[module.file];
+            if file.members.start == parsed.members.start {
+                duplicate = duplicate || local >= 0 || module.multiple_assignments;
+                if local < 0 { local = module.first_assignment; }
+            }
+            if previous_file == module.file { continue; }
+            previous_file = module.file;
+            // Each file binds its own export symbol. When files merge, the
+            // incoming symbol's first assignment names both conflicting sites.
+            if first < 0 { first = module.first_assignment; }
+            else if first == current || module.first_assignment == current {
+                let incoming .= program.members[module.first_assignment];
+                let root = program.members[file.members.start + incoming.base_end].token;
+                let text = program.sources[file.source.start..file.source.end];
+                let label = if incoming.base_end + 1 == incoming.end { text[root.start..root.end] } else { "export=" };
+                export_error(checker, source, path, offset, label, 2300);
+            }
+        }
+        if duplicate { export_error(checker, source, path, offset, "export=", 2300); }
+        mixed = mixed && first == current;
+    }
+    if mixed {
+        seek_diagnostic(checker, source, item.argument_end);
+        report_mixed_export_assignment(checker.diagnostics, path, checker.position);
+        checker.failed = true;
+    }
+}
+
 fn check_ambient_qualification(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
                               parsed: ParsedFile, module: Token, at: i64, introduced: Token[>..]&,
                               aliases: ScopedLocal[>..]&) {
@@ -66150,10 +66217,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     checker.failed = true;
                 }
                 if item.kind == TypeSyntaxKind.AmbientQualifiedImport || item.kind == TypeSyntaxKind.AmbientExportAssignment {
-                    if item.kind == TypeSyntaxKind.AmbientExportAssignment && exported_declaration {
-                        seek_diagnostic(checker, source, item.argument_end);
-                        report_mixed_export_assignment(checker.diagnostics, input_path, checker.position);
-                        checker.failed = true;
+                    if item.kind == TypeSyntaxKind.AmbientExportAssignment {
+                        check_ambient_assignment(program, checker, source, input_path, parsed, declaration, at, exported_declaration);
                     }
                     check_ambient_qualification(program, checker, source, input_path, parsed, declaration.name, at, introduced, aliases);
                 } else if item.kind == TypeSyntaxKind.AmbientStarExport {

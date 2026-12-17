@@ -17508,6 +17508,33 @@ function read(flag: boolean): number {
         },
     ),
     **{
+        f"ambient_assignment_conflicts_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2015"},"files":["lib.ts","more.ts"]}',
+                "lib.ts": 'declare module "m" { var a: number; var b: string; ' + body + ' }\n',
+                "more.ts": other + '\n',
+            },
+        )
+        for name, body, other in (
+            ("pair", "export = a; export = b;", ""),
+            ("repeated", "export = a; export = a; export = a;", ""),
+            ("unknown", "export = missing; export = b;", ""),
+            ("qualified", "namespace N { const x: number } export = N.x; export = a;", ""),
+            ("mixed", "export = a; export = b; export var c: number;", ""),
+            ("named", "export = a; export { b };", ""),
+            ("empty", "export {}; export = a;", ""),
+            ("alias", "namespace X { interface I {} } export import T = X.I; export = X;", ""),
+            ("type", "interface I {} export type { I }; export = a;", ""),
+            ("merged", "export = a;", 'declare module "m" { var c: number; export = c; }'),
+            ("overlap", "export = a;", 'declare module "m" { var y: number; export = y; export = y; }'),
+            ("order", "export = a;", 'declare module "m" { var d: number; export = d; export = d; }'),
+            ("implicit", "export = a;", 'declare module "m" { function read(): number; }'),
+            ("independent", "export = a;", 'declare module "n" { var a: number; export = a; }'),
+        )
+    },
+    **{
         f"ambient_namespace_lookup_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
