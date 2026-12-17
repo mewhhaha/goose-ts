@@ -35,6 +35,15 @@ DUPLICATE_TYPE_LIBRARY_FIXTURE = {
                'const globalToken: GlobalToken = "wrong";\n',
 }
 CASES = {
+    "computed_index_assignment": (
+        "interface Flags { [key: string]: boolean; [key: number]: boolean }\n"
+        "interface Counts { [key: number]: number }\n"
+        "const words: Flags = { ['a' + 'b']: 'x', ['c' + 'd']: 3 };\n"
+        "const numbers: Flags = { [+'first']: 1, [+'second']: 'y' };\n"
+        "const count: Counts = { [+'missing']: 'x' };\n"
+        "const valid: Flags = { ['a' + 'b']: false };\n"
+        "const fixed: Flags = { ['known']: 3 };\n"
+    ),
     "bare_async_for_of_target": (
         "var async: any, obj: { async: any } = { async: 0 };\n"
         "for (async of [1]) {}\n"

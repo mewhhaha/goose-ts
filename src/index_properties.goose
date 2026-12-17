@@ -1,5 +1,74 @@
 import hash_table;
 
+// Dynamic computed names contribute one index signature to the object.
+// Compare its widened value union at the binding, in target declaration order.
+fn check_computed_index_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   object: const Expression&, context: Span, key: u8) -> bool {
+    if owner < 0 || object.kind != ExpressionKind.Object || object.object_spread ||
+       (key != TYPE_STRING && key != TYPE_NUMBER) || context.end != context.start + 1 { return false; }
+    let binding .= checker.declarations[owner];
+    let expressions = checker.expressions;
+    if binding.initializer < 0 || expressions[ungroup(expressions, binding.initializer)].token.start != object.token.start ||
+       binding.type_start != context.start || binding.type_end != context.end ||
+       binding.name.kind != TokenKind.Identifier { return false; }
+    let target = annotated_record(checker, source, owner, context.start, context.end);
+    if target.interface_index < 0 || target.parameters.start != target.parameters.end { return false; }
+    var actual = TYPE_UNKNOWN;
+    var next = object.left;
+    while next >= 0 {
+        let field .= expressions[next];
+        if field.left < 0 || field.alternate < 0 { return false; }
+        let computed .= expressions[ungroup(expressions, field.alternate)];
+        if computed.kind != ExpressionKind.Unary && computed.kind != ExpressionKind.Binary { return false; }
+        let item .= expressions[ungroup(expressions, field.left)];
+        if item.kind != ExpressionKind.Leaf { return false; }
+        let value = literal_type(source, item.token);
+        if value == TYPE_UNKNOWN || value == TYPE_NULL ||
+           check_computed_key(checker, source, path, checker.declarations, expressions, owner,
+                              field.token, field.alternate, false) != key { return false; }
+        actual |= value;
+        next = field.right;
+    }
+    let members = checker.type_members;
+    var at = target.fields.start;
+    var expected = TYPE_UNKNOWN;
+    var index_key = TYPE_UNKNOWN;
+    while at < target.fields.end {
+        let field .= members[at];
+        if field.kind != TypeSyntaxKind.IndexSignature || field.arguments != 1 || field.invalid_index_parameter ||
+           field.base_end != at + 2 || field.end != field.base_end + 1 { return false; }
+        let index = broad_index_keys(source, members, at + 1, field.base_end);
+        let value = primitive_type(source, members[field.base_end].token);
+        if value == TYPE_UNKNOWN || (index != TYPE_STRING && index != TYPE_NUMBER) { return false; }
+        if expected == TYPE_UNKNOWN && (index == key || index == TYPE_STRING) &&
+           !assignable(actual, value, checker.strict_null_checks) {
+            index_key = index;
+            expected = value;
+        }
+        at = field.end;
+    }
+    if expected == TYPE_UNKNOWN { return false; }
+    var display = Diagnostics {};
+    display.text.append("{ [x: ");
+    append_type(display, key);
+    display.text.append("]: ");
+    append_type(display, actual);
+    display.text.append("; }");
+    let name = members[context.start].token;
+    report_assignment_difference(checker, source, path, binding.name.start, display.text, source[name.start..name.end], false);
+    let message = checker.diagnostics;
+    message.text.append("  '");
+    append_type(message, key);
+    if index_key != key { message.text.append("' and '"); append_type(message, index_key); }
+    message.text.append("' index signatures are incompatible.\n    Type '");
+    append_type(message, actual);
+    message.text.append("' is not assignable to type '");
+    append_type(message, expected);
+    message.text.append("'.\n");
+    append_union_mismatch(message, actual, expected, false, "", "    ");
+    return true;
+}
+
 fn class_index_difference(checker: Checker&, source: const u8[:], origin: i64, base: i64) -> const u8[:], u8, u8 {
     if checker.all_declarations[origin].class_index_start >= 0 {
         let keys: u8[3] = [TYPE_STRING, TYPE_NUMBER, INDEX_SYMBOL_KEY];

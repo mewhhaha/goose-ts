@@ -27774,6 +27774,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     var unbounded = false;
     var excess = -1;
     var incompatible = false;
+    var index_mismatch = false;
     var position = 0;
     var next = expression.left;
     while next >= 0 {
@@ -28060,10 +28061,16 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     incompatible = true;
                 } else if expected != TYPE_UNKNOWN {
                     if !assignable(actual, accepted, checker.strict_null_checks) {
+                        if !incompatible && member.alternate >= 0 {
+                            index_mismatch = check_computed_index_assignment(checker, source, path, owner, expression,
+                                                                             object_annotation, computed_type);
+                        }
                         incompatible = true;
-                        seek_diagnostic(checker, source, member.token.start);
-                        report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
-                        checker.failed = true;
+                        if !index_mismatch {
+                            seek_diagnostic(checker, source, member.token.start);
+                            report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+                            checker.failed = true;
+                        }
                     }
                 } else if actual != TYPE_UNKNOWN && !(optional && actual == TYPE_UNDEFINED) &&
                           part.token.start >= declarations[owner].statement_start && part.token.start < member.token.start &&
