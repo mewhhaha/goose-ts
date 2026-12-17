@@ -908,6 +908,17 @@ CASES = {
         'const g: Handler = v => 1;\n'
         'const h: (x: number) => string = (v: number) => 1;\n'
     ),
+    "arrow_fallthrough_switch": (
+        'type Label = (n: number) => string;\n'
+        'const f: Label = x => { switch (x) { case 1: return "a"; case 2: return "b"; } };\n'
+        'const g: Label = x => { switch (x) { case 1: return "a"; default: return "b"; } };\n'
+    ),
+    "arrow_fallthrough_single": (
+        'type Label = (n: number) => string;\n'
+        'const f: Label = x => { if (x === 1) return "a"; };\n'
+        'const g: Label = x => { if (x === 1) return "a"; else return; };\n'
+        'const h: Label = x => { if (x === 1) return "a"; else return undefined; };\n'
+    ),
     "signature_array_inference": (
         'declare let id: { <T>(x: T): T }; declare let empty: { <S>(): S[] };\n'
         'id = empty;\n'

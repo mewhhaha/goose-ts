@@ -849,10 +849,11 @@ fn callback_arity_mismatch(checker: Checker&, source: const u8[:], arrow: const 
 }
 
 recursive fn callback_return_literals(checker: Checker&, source: const u8[:], index: i64, literals: Token[>..<]&) -> bool {
-    if !checker.controls[index].reachable_return { return true; }
     let node .= checker.statements[index];
+    // Switch clauses track fallthrough. Their child statements track reachable returns.
+    if node.kind != StatementKind.Case && !checker.controls[index].reachable_return { return true; }
     if node.kind == StatementKind.Return {
-        if node.expression < 0 { return false; }
+        if node.expression < 0 { return true; }
         let value .= checker.expressions[ungroup(checker.expressions, node.expression)];
         if value.kind != ExpressionKind.Leaf ||
            (!plain_discriminant_literal(source, value.token) && !spells(source, value.token, "undefined")) { return false; }
@@ -877,12 +878,21 @@ recursive fn callback_return_literals(checker: Checker&, source: const u8[:], in
 fn callback_literal_union(checker: Checker&, source: const u8[:], body: i64, actual: u8, display: Diagnostics&,
                           returned_type: FunctionResultDisplay? = null) -> bool {
     var literals: Token[>..<] = [];
-    if !callback_return_literals(checker, source, body, literals) || literals.len < 2 { return false; }
+    if !callback_return_literals(checker, source, body, literals) || literals.len == 0 ||
+       (literals.len == 1 && (actual & TYPE_UNDEFINED) == 0) { return false; }
     var types = TYPE_UNKNOWN;
     var count = 0;
     let members: u8[5] = [TYPE_STRING, TYPE_NUMBER, TYPE_BOOLEAN, TYPE_NULL, TYPE_UNDEFINED];
     for member in members {
         if (actual & member) == 0 { continue; }
+        // A bare return or fallthrough contributes undefined without a literal token.
+        if member == TYPE_UNDEFINED {
+            if count > 0 { display.text.append(" | "); }
+            display.text.append("undefined");
+            types |= member;
+            count += 1;
+            continue;
+        }
         var group: Token[>..<] = [];
         for token in literals {
             if annotation_member_type(source, token) == member { group.push(token); }
@@ -904,8 +914,7 @@ fn callback_literal_union(checker: Checker&, source: const u8[:], body: i64, act
             let token = group[i];
             if i > 0 && object_member_name(source, token) == object_member_name(source, group[i - 1]) { continue; }
             if count > 0 { display.text.append(" | "); }
-            if member == TYPE_UNDEFINED { display.text.append("undefined"); }
-            else if !append_assignment_literal(source, token, display) { return false; }
+            if !append_assignment_literal(source, token, display) { return false; }
             count += 1;
         }
     }
