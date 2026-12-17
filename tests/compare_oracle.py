@@ -3989,6 +3989,64 @@ STANDARD_LIBRARY_AVAILABILITY = (
 
 PROJECT_CASES = {
     **DIAGNOSTIC_PROJECTS,
+    "nested_ambient_module_scopes": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"module":"commonjs","target":"es2015"},"files":["main.ts"]}',
+            "main.ts": (
+                'declare module "dep" { export interface Item {} }\n'
+                'declare module "outer" {\n'
+                '  namespace N {\n'
+                '    import A = require("unreferenced");\n'
+                '    namespace Child {\n'
+                '      import A = require("dep");\n'
+                '      export const ok: A.Item; export const missing: A.Missing;\n'
+                '      export const bad: A;\n'
+                '    }\n'
+                '  }\n'
+                '  module "inner" { module "deeper" {} }\n'
+                '}\n'
+            ),
+        },
+    ),
+    "nested_ambient_module_aliases": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"module":"commonjs","target":"es2015"},"files":["main.ts"]}',
+            "main.ts": (
+                'namespace Lib { export class Item {} }\n'
+                'namespace Alias { export class Other {} }\n'
+                'declare module "outer" {\n'
+                '  import Alias = Lib;\n'
+                '  export const item: Alias.Item; export const value: typeof Alias;\n'
+                '  export const bad: Alias; export const missing: Alias.Unknown;\n'
+                '}\n'
+                'declare let original: Alias.Other;\n'
+            ),
+        },
+    ),
+    "nested_ambient_module_imports": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"module":"commonjs","target":"es2015","strict":false},"files":["main.ts"]}',
+            "main.ts": (
+                'declare module "outer" {\n'
+                '  namespace N {\n'
+                '    export declare module "nested" {}\n'
+                '    module "inner" {}\n'
+                '    import unused = require("unresolved");\n'
+                '    import used = require("missing");\n'
+                '    export const item: typeof used;\n'
+                '    export const entry: used.Entry;\n'
+                '  }\n'
+                '  namespace Other { import unused = require("./relative"); }\n'
+                '}\n'
+            ),
+        },
+    ),
     "inferred_class_method_calls_loose": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

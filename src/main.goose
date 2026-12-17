@@ -1054,6 +1054,7 @@ struct ImportTypeBinding {
     missing_module: bool = false,
     bare_type_start: i64 = -1,
     dependency: i64 = -1,
+    namespace_members: Span = Span { start: -1, end: -1 },
 }
 
 struct CallbackParameter {
@@ -41498,8 +41499,21 @@ fn ambient_import_used(checker: Checker&, source: const u8[:], start: i64, end: 
     let name = source[local.start..local.end];
     let members = checker.type_members;
     var shadowed_until = start;
+    var namespace_shadow = start;
     for index in start..end {
         let part .= members[index];
+        if part.kind == TypeSyntaxKind.AmbientNamespace && index >= namespace_shadow {
+            var at = part.base_end;
+            while at < part.end {
+                let child .= members[at];
+                if child.kind == TypeSyntaxKind.AmbientImportEquals && spells(source, child.token, name) {
+                    namespace_shadow = part.end;
+                    break;
+                }
+                at = child.end;
+            }
+        }
+        if index < namespace_shadow && part.kind != TypeSyntaxKind.Name && part.kind != TypeSyntaxKind.Generic { continue; }
         if (part.kind == TypeSyntaxKind.AmbientAlias || part.kind == TypeSyntaxKind.AmbientInterface) &&
            type_parameter_in(members, source, name, index + 1, part.base_end) {
             shadowed_until = part.end;
@@ -41517,6 +41531,41 @@ fn ambient_import_used(checker: Checker&, source: const u8[:], start: i64, end: 
            spells(source, part.token, name) { return true; }
     }
     return false;
+}
+
+fn check_nested_import_type(checker: Checker&, source: const u8[:], path: const u8[:], scopes: const InferredTypeScope[:],
+                            index: i64, root: Token, member: i64 = -1) -> bool {
+    let name = source[root.start..root.end];
+    var target = -1;
+    for scope in scopes {
+        if index < scope.start || index >= scope.end || !spells(source, scope.token, name) { continue; }
+        target = scope.parameter + 1;
+        // A namespace alone cannot satisfy a bare type reference. Keep
+        // looking for a type binding, including an unresolved outer alias.
+        if member < 0 {
+            let link = get(checker.import_types, checker.type_members[target].token.start);
+            if link == null || link.namespace_members.start < 0 { return true; }
+        }
+    }
+    if target < 0 { return false; }
+    let specifier = checker.type_members[target].token;
+    if member < 0 {
+        seek_diagnostic(checker, source, root.start);
+        report_namespace_as_type(checker.diagnostics, path, checker.position, name);
+        checker.failed = true;
+    } else {
+        let link = get(checker.import_types, specifier.start);
+        if link == null || link.namespace_members.start < 0 { return true; }
+        let key = checker.type_members[member].token;
+        let text = source[key.start..key.end];
+        if bound_namespace_index(checker, link.namespace_members, text) < 0 {
+            seek_diagnostic(checker, source, key.start);
+            report_missing_namespace_member(checker.diagnostics, path, checker.position,
+                                            source[specifier.start..specifier.end], text);
+            checker.failed = true;
+        }
+    }
+    return true;
 }
 
 fn resolve_namespace_import(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -41553,6 +41602,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
     let members = checker.type_members[start..end];
     var mapped_keys: MappedKeyScope[>..<] = [];
     var inferred: InferredTypeScope[>..<] = [];
+    var namespace_imports: InferredTypeScope[>..<] = [];
     for index in members.len {
         while mapped_keys.len > 0 && mapped_keys[mapped_keys.len - 1].end <= index { mapped_keys.pop(); }
         let syntax .= members[index];
@@ -41694,6 +41744,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 if child.kind == TypeSyntaxKind.AmbientAlias || child.kind == TypeSyntaxKind.AmbientInterface ||
                    child.kind == TypeSyntaxKind.AmbientClass || child.kind == TypeSyntaxKind.AmbientEnum {
                     inferred.push(InferredTypeScope { token: child.token, start: index + 1, end: syntax.end - start });
+                } else if child.kind == TypeSyntaxKind.AmbientImportEquals && syntax.token.kind == TokenKind.Identifier {
+                    namespace_imports.push(InferredTypeScope { token: child.token, start: index + 1,
+                                                             end: syntax.end - start, parameter: at });
                 }
                 at = child.end;
             }
@@ -41795,7 +41848,19 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         }
         if syntax.kind == TypeSyntaxKind.ImportSpecifier {
             let token = syntax.token;
-            if ambient_module && index > 0 && ambient_path_specifier(source, token) {
+            // Illegal external aliases still bind inside the namespace. As in
+            // ordinary namespaces, resolution is needed only for a used alias.
+            var nested = false;
+            var referenced = false;
+            for binding in namespace_imports {
+                if binding.parameter != start + index - 1 { continue; }
+                grammar_error_at(checker, source, path, token.start, 1147);
+                nested = true;
+                referenced = ambient_import_used(checker, source, start + binding.start, start + binding.end, binding.token);
+                break;
+            }
+            if nested && !referenced { continue; }
+            if !nested && ambient_module && index > 0 && ambient_path_specifier(source, token) {
                 let item .= members[index - 1];
                 let assignment = item.kind == TypeSyntaxKind.AmbientImportEquals;
                 if assignment || item.kind == TypeSyntaxKind.AmbientModuleImport ||
@@ -41826,6 +41891,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         }
         if syntax.kind == TypeSyntaxKind.Qualified {
             let root = syntax.token;
+            if namespace_imports.len > 0 && start + index + 1 < syntax.base_end &&
+               check_nested_import_type(checker, source, path, namespace_imports, index, root, start + index + 1) { continue; }
             let enumerated = enum_qualified_type(checker, source, checker.type_members, root, start + index + 1, syntax.base_end);
             if enumerated.origin >= 0 {
                 if !enumerated.found {
@@ -41923,6 +41990,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         if syntax.kind == TypeSyntaxKind.Query {
             let token = syntax.token;
             let name = source[token.start..token.end];
+            if inferred_type_in(source, name, index, namespace_imports) { continue; }
             if signature_query_parameter(source, checker.type_members, start, start + index, name) { continue; }
             if checker.has_enum_bindings && index + 1 < members.len && members[index + 1].kind == TypeSyntaxKind.QueryProperty &&
                !lexical_value_in_type(checker, source, token, name) {
@@ -42007,6 +42075,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         if syntax.kind != TypeSyntaxKind.Name && syntax.kind != TypeSyntaxKind.Generic { continue; }
         let token = syntax.token;
         if annotation_member_type(source, token) != TYPE_UNKNOWN { continue; }
+        if namespace_imports.len > 0 && check_nested_import_type(checker, source, path, namespace_imports, index, token) { continue; }
         let name = source[token.start..token.end];
         if name == "this" {
             if !member_this_type(checker, source, start, start + index) {
@@ -59085,10 +59154,13 @@ fn bind_imports(program: Program&, checker: Checker&, source: const u8[:],
 }
 
 fn local_import_namespace(checker: Checker&, source: const u8[:], declaration: const Declaration&) -> i64 {
-    let first = declaration.type_start;
+    return import_namespace_path(checker, source, declaration.type_start, declaration.type_end);
+}
+
+fn import_namespace_path(checker: Checker&, source: const u8[:], first: i64, end: i64) -> i64 {
     let root = checker.type_members[first].token;
     var parent = lexical_namespace_member(checker, source, source[root.start..root.end], false, true);
-    for step in first + 1..declaration.type_end {
+    for step in first + 1..end {
         if parent < 0 { return -1; }
         let token = checker.type_members[step].token;
         parent = scoped_namespace_member(checker, source, parent, source[token.start..token.end], false, true, true);
@@ -59569,7 +59641,8 @@ fn ambient_body_has_exported_declaration(members: const TypeSyntax[:], body: Spa
 }
 
 fn check_ambient_qualification(program: Program&, checker: Checker&, source: const u8[:], path: const u8[:],
-                              parsed: ParsedFile, module: Token, at: i64, introduced: Token[>..]&) {
+                              parsed: ParsedFile, module: Token, at: i64, introduced: Token[>..]&,
+                              aliases: ScopedLocal[>..]&) {
     let item = checker.type_members[at];
     let assignment = item.kind == TypeSyntaxKind.AmbientExportAssignment;
     let root = checker.type_members[item.base_end].token;
@@ -59595,6 +59668,18 @@ fn check_ambient_qualification(program: Program&, checker: Checker&, source: con
     var missing = -1;
     var member = ModuleExport {};
     if qualified == null {
+        // An import-equals alias may refer to a lexical namespace outside
+        // this ambient module. Keep its identity for qualified type lookup.
+        if !assignment {
+            let target = import_namespace_path(checker, source, item.base_end, item.end);
+            if target >= 0 {
+                let name = source[item.token.start..item.token.end];
+                let previous = get(checker.namespace_declarations, name);
+                aliases.push(ScopedLocal { index: at, previous: if previous == null { -1 } else { previous } });
+                insert(checker.namespace_declarations, name, target);
+                return;
+            }
+        }
         if parsed.is_module { return; }
         if root_name == "globalThis" && item.base_end + 1 < item.end {
             if assignment {
@@ -59604,7 +59689,7 @@ fn check_ambient_qualification(program: Program&, checker: Checker&, source: con
             missing = item.base_end + 1;
         } else {
             seek_diagnostic(checker, source, root.start);
-            if !assignment && item.base_end + 1 < item.end {
+            if !assignment {
                 unresolved_namespace(checker, source, path, root_name);
             } else { report_unknown_name(checker.diagnostics, path, checker.position, root_name); }
             checker.failed = true;
@@ -61273,7 +61358,10 @@ fn bind_inline_import_types(program: Program&, checker: Checker&, source: const 
             insert(checker.import_types, specifier.start, ImportTypeBinding { missing_module: true });
         } else if syntax.kind == TypeSyntaxKind.AmbientImportEquals || syntax.kind == TypeSyntaxKind.AmbientModuleImport ||
                   syntax.kind == TypeSyntaxKind.AmbientStarExport || syntax.kind == TypeSyntaxKind.AmbientNamedReexport {
-            insert(checker.import_types, specifier.start, ImportTypeBinding { dependency: reference.dependency });
+            let exports = if syntax.kind == TypeSyntaxKind.AmbientImportEquals && module_assignment(program, reference.dependency) < 0 {
+                bind_namespace_members(program, checker, reference.dependency)
+            } else { Span { start: -1, end: -1 } };
+            insert(checker.import_types, specifier.start, ImportTypeBinding { dependency: reference.dependency, namespace_members: exports });
         } else if syntax.kind == TypeSyntaxKind.ImportType && syntax.base_end == reference.syntax + 2 {
             insert(checker.import_types, specifier.start, ImportTypeBinding { bare_type_start: syntax.token.start });
         } else if syntax.base_end > reference.syntax + 2 {
@@ -63447,6 +63535,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         }
         if declaration.ambient_module_body {
             var introduced: Token[>..] = [];
+            var aliases: ScopedLocal[>..] = [];
             let exported_declaration = ambient_body_has_exported_declaration(checker.type_members,
                 Span { start: declaration.type_start, end: declaration.type_end });
             var at = declaration.type_start;
@@ -63464,7 +63553,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                         report_mixed_export_assignment(checker.diagnostics, input_path, checker.position);
                         checker.failed = true;
                     }
-                    check_ambient_qualification(program, checker, source, input_path, parsed, declaration.name, at, introduced);
+                    check_ambient_qualification(program, checker, source, input_path, parsed, declaration.name, at, introduced, aliases);
                 } else if item.kind == TypeSyntaxKind.AmbientStarExport {
                     let specifier = checker.type_members[at + 1].token;
                     let link = get(checker.import_types, specifier.start);
@@ -63515,6 +63604,13 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             check_type_names(checker, source, input_path, declaration.type_start, declaration.type_end, !is_module);
             for token in introduced { remove(checker.imports, source[token.start..token.end]); }
+            while aliases.len > 0 {
+                let alias = aliases.pop();
+                let token = checker.type_members[alias.index].token;
+                let name = source[token.start..token.end];
+                if alias.previous < 0 { remove(checker.namespace_declarations, name); }
+                else { insert(checker.namespace_declarations, name, alias.previous); }
+            }
             continue;
         }
         if checker.no_implicit_any && (checker.values[index].circular ||

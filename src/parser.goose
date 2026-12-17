@@ -4406,12 +4406,23 @@ recursive fn parse_ambient_module_namespace(parser: Parser&, source: const u8[:]
                 }
             }
             let member = parser.type_members.len;
+            let declared = spells(source, parser.current, "declare");
+            let head = if declared { scan(source, parser.current.end) } else { parser.current };
+            let external = spells(source, head, "module") && scan(source, head.end).kind == TokenKind.String;
+            if external && exported { parser.grammar.push(GrammarIssue { start: statement, code: 2668 }); }
+            if declared {
+                let modifier = advance(parser, source);
+                parser.grammar.push(GrammarIssue { start: modifier.start, code: 1038 });
+            }
             if spells(source, parser.current, "import") {
                 if !parse_ambient_import(parser, source, exported, true, statement) { return false; }
                 continue;
             } else if spells(source, parser.current, "namespace") || spells(source, parser.current, "module") {
                 advance(parser, source);
-                if !parse_ambient_module_namespace(parser, source) { return false; }
+                if external {
+                    parser.grammar.push(GrammarIssue { start: parser.current.start, code: 2435 });
+                }
+                if !parse_ambient_module_namespace(parser, source, false, external) { return false; }
             } else if ambient_enum_follows(source, parser.current) {
                 if !parse_ambient_enum(parser, source) { return false; }
             } else if spells(source, parser.current, "const") || spells(source, parser.current, "let") ||
