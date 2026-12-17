@@ -13184,6 +13184,31 @@ apply(1, { [Symbol.unscopables]: n => n.toUpperCase() });
             ),
         },
     ),
+    **{
+        f"union_call_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"es2015"}}',
+                "main.ts": (
+                    'interface A { (a: number): string }\n'
+                    'interface B { (b: number): number }\n'
+                    'interface Obj { foo: string }\n'
+                    + source
+                ),
+            },
+        )
+        for name, source in (
+            ("returns", "const fn: A | B = v => v;\n"),
+            ("object", "const fn: Obj | A = v => v.toUpperCase();\n"),
+            ("body", "const fn: B | Obj | A = v => { const bad: string = v; return ''; };\n"),
+            ("arrow", "const fn: A | ((x: number) => number) = v => v.toString();\n"),
+            ("mismatch", "const fn: A | ((s: string) => string) = v => v.toString();\n"),
+            ("optional", "const fn: A | { (s?: number): string } = v => v.toString();\n"),
+            ("overloads", "const fn: A | { (b: number): number; (s: string): string } = v => v.toString();\n"),
+            ("arity", "const fn: A | ((a: number, b: string) => void) = v => v.toString();\n"),
+        )
+    },
     "contextual_object_returns_and_record_unions": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

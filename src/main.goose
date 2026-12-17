@@ -2661,6 +2661,40 @@ fn contextual_signature(checker: Checker&, source: const u8[:], start: i64, end:
     return if first >= 0 { first_contextual_parameter(checker, source, first) } else { -1 };
 }
 
+fn contextual_object_call(checker: Checker&, source: const u8[:], span: Span) -> CallableAnnotation {
+    if span.start >= span.end { return CallableAnnotation {}; }
+    let first .= checker.type_members[span.start];
+    if first.end != span.end || (first.kind != TypeSyntaxKind.Name && first.kind != TypeSyntaxKind.Object) {
+        return CallableAnnotation {};
+    }
+    let start, end = object_member_span(checker, source, checker.declarations, span.start, span.end);
+    let signature = single_object_call_signature(checker, source, Span { start: start, end: end });
+    return callable_annotation(checker, source, signature.start, signature.end);
+}
+
+// A union can supply common parameter types even when the return types differ.
+fn matching_contextual_parameters(checker: Checker&, source: const u8[:], left: Span, right: Span) -> bool {
+    var i = left.start;
+    var j = right.start;
+    while i < left.end && j < right.end {
+        let a = checker.type_members[i];
+        let b = checker.type_members[j];
+        if a.optional != b.optional || a.rest != b.rest || spells(source, a.token, "this") != spells(source, b.token, "this") {
+            return false;
+        }
+        let x = contextual_type_span(checker, source, i + 1, a.end);
+        let y = contextual_type_span(checker, source, j + 1, b.end);
+        if x.end != x.start + 1 || y.end != y.start + 1 { return false; }
+        let l .= checker.type_members[x.start];
+        let r .= checker.type_members[y.start];
+        if l.kind != TypeSyntaxKind.Name || r.kind != TypeSyntaxKind.Name || l.keyof || r.keyof ||
+           l.token.kind != r.token.kind || !spells(source, l.token, source[r.token.start..r.token.end]) { return false; }
+        i = a.end;
+        j = b.end;
+    }
+    return i == left.end && j == right.end;
+}
+
 fn contextual_signature_start(checker: Checker&, source: const u8[:], start: i64, end: i64) -> i64 {
     let span = contextual_callable_span(checker, source, start, end);
     if span.start < span.end { return span.start + 1; }
@@ -2673,30 +2707,34 @@ fn contextual_signature_start(checker: Checker&, source: const u8[:], start: i64
         return parameter;
     }
     if first.end >= union.end {
-        if first.kind == TypeSyntaxKind.Name || first.kind == TypeSyntaxKind.Object {
-            let fields_start, fields_end = object_member_span(checker, source, checker.declarations, union.start, union.end);
-            let signature = single_object_call_signature(checker, source, Span { start: fields_start, end: fields_end });
-            let callable = callable_annotation(checker, source, signature.start, signature.end);
-            if callable.returns.start < callable.returns.end { return callable.parameters.start; }
-        }
-        return -1;
+        let callable = contextual_object_call(checker, source, union);
+        return if callable.returns.start < callable.returns.end { callable.parameters.start } else { -1 };
     }
-    var selected = -1;
-    var selected_member = -1;
+    var selected = Span { start: -1, end: -1 };
     var index = union.start;
     while index < union.end {
         let member .= checker.type_members[index];
         let end = member.end;
         if end <= index || end > union.end || member.intersection { return -1; }
-        let callable = contextual_callable_span(checker, source, index, end);
-        if callable.start < callable.end {
-            if selected >= 0 { return -1; }
-            selected = callable.start + 1;
-            selected_member = index;
+        let direct = contextual_callable_span(checker, source, index, end);
+        let part = contextual_type_span(checker, source, index, end);
+        if part.start >= part.end { return -1; }
+        let callable = if direct.start < direct.end { callable_annotation(checker, source, direct.start, direct.end) }
+                       else { contextual_object_call(checker, source, part) };
+        if callable.returns.start >= callable.returns.end {
+            let imported .= imported_named_type(checker, source, part, true);
+            if !noncallable_union_member(checker, source, part, imported) { return -1; }
+        } else {
+            if callable.generic_count != 0 { return -1; }
+            let parameters = callable.parameters;
+            if selected.start == selected.end { selected = parameters; }
+            else if parameters.start < parameters.end && !matching_contextual_parameters(checker, source, selected, parameters) {
+                return -1;
+            }
         }
         index = end;
     }
-    return if selected >= 0 && other_union_members_noncallable(checker, source, union, selected_member) { selected } else { -1 };
+    return selected.start;
 }
 
 fn construct_signature_at(checker: Checker&, source: const u8[:], index: i64) -> ConstructSignature {
