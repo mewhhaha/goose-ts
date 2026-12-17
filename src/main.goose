@@ -64953,6 +64953,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             var signature = declaration.class_index_start;
             while signature >= 0 {
                 let item = checker.type_members[signature];
+                if item.override_index && class_without_base {
+                    let class_name = if declaration.anonymous { "default" } else { source[declaration.name.start..declaration.name.end] };
+                    seek_diagnostic(checker, source, item.index_signature_start);
+                    report_override_without_base(checker.diagnostics, input_path, checker.position, class_name);
+                    checker.failed = true;
+                }
                 check_class_index_pair(checker, source, input_path, checker.declaration_base + index, signature);
                 if class_base >= 0 {
                     check_inherited_index_members(checker, source, input_path, checker.declaration_base + index, signature);

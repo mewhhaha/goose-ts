@@ -1550,6 +1550,20 @@ CASES = {
     "grammar_ambient_initializer": 'declare class C { foo(a = 1): void; }\n',
     "grammar_module_modifiers": 'public interface I {}\nprotected class D {}\nstatic const x = 1;\n',
     "grammar_class_modifiers": 'class C { export run() {} declare constructor() {} static public f() {} }\n',
+    "grammar_index_modifiers_export": (
+        'class C { export readonly [key: string]: string; export run() {} }\n'
+        'class D { static readonly [key: number]: string; export: number; }\n'
+    ),
+    "grammar_index_modifiers_order": (
+        'class C { public export [k: string]: number; }\n'
+        'class D { export private [k: number]: number; }\n'
+        'abstract class E { abstract readonly [k: string]: string; }\n'
+        'class F { declare [k: string]: boolean; }\n'
+    ),
+    "grammar_index_modifiers_override": (
+        'class C { static override [k: number]: number; }\n'
+        'class D extends C { override [k: string]: string; }\n'
+    ),
     "grammar_modifier_as_key": 'class C { export = 2; static() {} declare() {} }\n',
     "grammar_keyword_field": 'class C { var\n public = 1; }\n',
     "implicit_any_private_ambient_signatures": (

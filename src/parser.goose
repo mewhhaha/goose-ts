@@ -225,6 +225,7 @@ struct TypeSyntax {
     // A paired accessor's argument_end points to its counterpart's value type.
     object_accessor: u8 = 0,
     static_index: bool = false,
+    override_index: bool = false,
     abstract_constructor: bool = false,
     assertion_predicate: bool = false,
     index_signature_start: i64 = -1,
@@ -7111,7 +7112,8 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         var const_member = false;
         var async_start = -1;
         var accessibility = -1;
-        var first_accessibility = -1;
+        var invalid_index_modifier = -1;
+        var export_start = -1;
         var method_modifier = -1;
         var constructor_modifier = -1;
         var order = GrammarIssue { start: -1, code: 0 };
@@ -7128,10 +7130,14 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             if static_member && spells(source, name, "static") {
                 parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
             }
-            if spells(source, name, "export") { parser.grammar.push(GrammarIssue { start: name.start, code: 1031 }); }
+            // Only static and readonly are legal on a class index signature.
+            // Wait until we can distinguish it from a computed class member.
+            if invalid_index_modifier < 0 && !spells(source, name, "static") && !spells(source, name, "readonly") {
+                invalid_index_modifier = name.start;
+            }
+            if spells(source, name, "export") && export_start < 0 { export_start = name.start; }
             if order.code == 0 && name.start > statement_start { order = modifier_order_issue(source, statement_start, name); }
             if spells(source, name, "public") || spells(source, name, "protected") || spells(source, name, "private") {
-                if first_accessibility < 0 { first_accessibility = name.start; }
                 accessibility = name.start;
             }
             if spells(source, name, "readonly") || spells(source, name, "accessor") {
@@ -7185,7 +7191,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             }
             return true;
         }
-        if const_member { parser.grammar.push(GrammarIssue { start: name.start, code: 1248 }); }
+        if !spells(source, name, "[") || !index_parameters_follow(source, parser.current) {
+            if export_start >= 0 { parser.grammar.push(GrammarIssue { start: export_start, code: 1031 }); }
+            if const_member { parser.grammar.push(GrammarIssue { start: name.start, code: 1248 }); }
+        }
         if auto_accessor { parser.has_decorator_syntax = true; }
         let generator = spells(source, name, "*");
         let generator_start = name.start;
@@ -7224,13 +7233,13 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
             let parameter = parser.current;
             if index_parameters_follow(source, parameter) {
                 if decorators >= 0 || auto_accessor { return false; }
-                if first_accessibility >= 0 {
-                    parser.grammar.push(GrammarIssue { start: first_accessibility, code: 1071 });
+                if invalid_index_modifier >= 0 {
+                    parser.grammar.push(GrammarIssue { start: invalid_index_modifier, code: 1071 });
                 }
                 let index = parser.type_members.len;
                 parser.type_members.push(TypeSyntax {
                     kind: TypeSyntaxKind.IndexSignature, token: parameter,
-                    readonly_property: readonly_member, static_index: static_member,
+                    readonly_property: readonly_member, static_index: static_member, override_index: override_member,
                     index_signature_start: statement_start, argument_end: declaration.class_index_start,
                 });
                 if !parse_index_parameters(parser, source, index, statement_start) { return false; }
