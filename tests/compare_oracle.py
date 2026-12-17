@@ -7274,6 +7274,22 @@ function outer<A>() {
             ("nested", "class C { #x = 0; f() { class D { f(u: unknown) { u.#x; u.#z; } } } }\n"),
             ("narrowed", "function f(x: unknown) { if (typeof x === 'string') x.#y; }\n"),
             ("optional", "declare const a: any; a?.#x;\n"),
+            ("factory_instance", "const C = class { #x = 0; #f() {} static make() { return new C(); } };\n"
+                                 "C.make().#x; C.make().#f();\n"),
+            ("factory_constructor", "const C = class D { static #x = 0; static #f() {} static make() { return D; } };\n"
+                                    "C.make().#x; C.make().#f();\n"),
+            ("factory_this", "class C { static #x = 1; static get() { return this; } }\n"
+                             "C.get().#x;\n"),
+            ("factory_new_this", "class C { #x = 1; static get() { return new this(); } }\n"
+                                 "C.get().#x;\n"),
+            ("factory_inside", "const C = class D { #x = 1; static make() { return new D(); }\n"
+                               "static read() { return D.make().#x; } };\n"),
+            ("factory_missing", "const C = class D { static make() { return D; } };\n"
+                                "C.make().#missing;\n"),
+            ("factory_interface", "class C { #x = 1; read(x: I) { return x.#x; } }\n"
+                                  "interface I extends C {} function f(x: I) { x.#x = 0; }\n"),
+            ("factory_inherited", "class C { #x = 1; } interface I extends C {} interface J extends I {}\n"
+                                  "function f(x: J) { return x.#x; }\n"),
         )
     },
     **{

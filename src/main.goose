@@ -27749,7 +27749,9 @@ recursive fn check_interface_visibility(checker: Checker&, source: const u8[:], 
             collect_class_members(checker, target);
             for member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
                 if member.static_member || member.name != name { continue; }
-                if member.visibility != 0 {
+                let class .= checker.declarations[base];
+                let inside = class.class_body_start < token.start && token.start < class.class_body_end;
+                if member.visibility != 0 || (source[token.start] == '#' && !inside) {
                     check_member_visibility(checker, source, path, token, owner, target, member, false);
                 }
                 return true;
@@ -27970,11 +27972,67 @@ fn check_dynamic_private_name(checker: Checker&, source: const u8[:], path: cons
     checker.failed = true;
 }
 
+// A static factory with a single self return exposes either the constructor
+// or its instance. Class expressions keep their private names in local_classes.
+fn check_factory_private_name(checker: Checker&, source: const u8[:], path: const u8[:],
+                              expressions: const Expression[:], owner: i64, call: const Expression&, token: Token) -> bool {
+    if call.construct || call.optional { return false; }
+    let callee .= expressions[ungroup(expressions, call.left)];
+    if callee.kind != ExpressionKind.Property || callee.optional { return false; }
+    let binding = module_value_reference(checker, source, expressions, owner, callee.left);
+    if binding < 0 { return false; }
+    let value .= checker.declarations[binding];
+    var index = binding;
+    if !value.class_declaration {
+        if !spells(source, value.keyword, "const") || value.initializer < 0 || value.type_start < value.type_end { return false; }
+        let init .= expressions[ungroup(expressions, value.initializer)];
+        if init.kind != ExpressionKind.Class { return false; }
+        index = init.alternate;
+    }
+    let classes = if value.class_declaration { checker.declarations } else { checker.local_classes };
+    let class .= classes[index];
+    if class.generic_count > 0 || (class.class_body_start < token.start && token.start < class.class_body_end) { return false; }
+    let members = classes[index + 1..index + 1 + class.class_member_count];
+    let method = private_name_index(source, members, source[callee.token.start..callee.token.end]);
+    if method < 0 { return false; }
+    let factory .= members[method];
+    if !factory.static_member || !factory.function_declaration || factory.body < 0 || factory.accessor != 0 ||
+       factory.async_function || factory.generator || factory.type_start < factory.type_end ||
+       factory.parameter_start != factory.parameter_end { return false; }
+    let returned = sole_block_return(checker, factory.body);
+    if returned < 0 { return false; }
+    let result .= expressions[ungroup(expressions, returned)];
+    let instance = result.kind == ExpressionKind.Call && result.construct;
+    let target = if instance { ungroup(expressions, result.left) } else { ungroup(expressions, returned) };
+    let reference .= expressions[target];
+    let class_name = if class.anonymous { value.name } else { class.name };
+    let label = source[class_name.start..class_name.end];
+    if reference.kind != ExpressionKind.Leaf || (!spells(source, reference.token, "this") &&
+       !spells(source, reference.token, label) && !spells(source, reference.token, source[value.name.start..value.name.end])) {
+        return false;
+    }
+    let name = source[token.start..token.end];
+    let member = private_name_index(source, members, name);
+    seek_diagnostic(checker, source, token.start);
+    if member >= 0 && members[member].static_member != instance {
+        report_member_visibility(checker.diagnostics, path, checker.position, 18013, name, label, "");
+    } else {
+        var display = Diagnostics {};
+        if !instance { display.text.append("typeof "); }
+        display.text.append(label);
+        report_missing_property(checker.diagnostics, path, checker.position, name, display.text);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
-    if !checker.has_class_binding && checker.local_receiver.class < 0 { return; }
     let receiver_index = ungroup(expressions, access.left);
     let receiver .= expressions[receiver_index];
+    if source[access.token.start] == '#' && receiver.kind == ExpressionKind.Call &&
+       check_factory_private_name(checker, source, path, expressions, owner, receiver, access.token) { return; }
+    if !checker.has_class_binding && checker.local_receiver.class < 0 { return; }
     var origin = -1;
     var static = true;
     var arguments = Span { start: 0, end: 0 };
