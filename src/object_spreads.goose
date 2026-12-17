@@ -214,8 +214,52 @@ struct LiteralBinding {
     reported: bool = false,
 }
 
+// Only keys whose value differs from their spelling need temporary storage.
+fn append_literal_name(checker: Checker&, source: const u8[:], owner: i64,
+                       member: const Expression&, bytes: u8[>..]&) -> bool {
+    var token = member.token;
+    var negative = false;
+    if member.alternate >= 0 {
+        let expressions = checker.expressions;
+        let key, _, _ = const_literal_source(checker, source, expressions, owner, member.alternate);
+        let value .= expressions[key];
+        if value.kind == ExpressionKind.Property || value.kind == ExpressionKind.Element {
+            let item = enum_member_reference(checker, source, expressions, owner, key);
+            if !item.found || !item.value.known { return false; }
+            if item.value.types == TYPE_STRING {
+                bytes.append(checker.enum_text[item.value.text.start..item.value.text.end]);
+            } else if item.value.types == TYPE_NUMBER {
+                emit_enum_number(item.value.number, bytes);
+            } else { return false; }
+            return true;
+        }
+        if value.kind == ExpressionKind.Unary && (spells(source, value.token, "-") || spells(source, value.token, "+")) {
+            let operand .= expressions[ungroup(expressions, value.left)];
+            if operand.kind != ExpressionKind.Leaf || operand.token.kind != TokenKind.Number { return false; }
+            negative = spells(source, value.token, "-");
+            token = operand.token;
+        } else if (value.kind == ExpressionKind.Leaf && value.token.kind != TokenKind.Identifier) ||
+                  (value.kind == ExpressionKind.Template && value.right < 0) {
+            token = value.token;
+        } else { return false; }
+    }
+    if token.kind == TokenKind.Number {
+        let number = read_enum_number(source, token);
+        if !number.known { return false; }
+        if negative { bytes.push('-'); }
+        emit_enum_number(number.number, bytes);
+        return true;
+    }
+    let name = object_member_name(source, token);
+    for byte in name {
+        if byte == '\\' { return append_escaped_export_name(name, bytes); }
+    }
+    return false;
+}
+
 fn literal_binding_key(checker: Checker&, source: const u8[:], owner: i64,
-                       member: const Expression&) -> const u8[:], bool, bool {
+                       member: const Expression&, bytes: const u8[:], span: const Span&?) -> const u8[:], bool, bool {
+    if span != null { return bytes[span.start..span.end], false, true; }
     let expressions = checker.expressions;
     let token = object_literal_member_key(expressions, member);
     if token.kind != TokenKind.End { return object_member_name(source, token), false, true; }
@@ -284,6 +328,19 @@ fn duplicate_literal_name(checker: Checker&, source: const u8[:], path: const u8
 fn check_literal_names(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, first: i64) {
     let expressions = checker.expressions;
     if first < 0 || expressions[first].right < 0 { return; }
+    // Finish growing the buffer before borrowing its slices as table keys.
+    var normalized = HashTable<i64, Span> {};
+    var bytes: u8[>..] = [];
+    var cursor = first;
+    while cursor >= 0 {
+        let member .= expressions[cursor];
+        let start = bytes.len;
+        if member.left >= 0 && !spells(source, member.token, "...") &&
+           append_literal_name(checker, source, owner, member, bytes) {
+            insert(normalized, cursor, Span { start: start, end: bytes.len });
+        }
+        cursor = member.right;
+    }
     var names = HashTable<const u8[:], LiteralBinding> {};
     var symbols = HashTable<const u8[:], LiteralBinding> {};
     var next = first;
@@ -292,7 +349,7 @@ fn check_literal_names(checker: Checker&, source: const u8[:], path: const u8[:]
         let member .= expressions[index];
         next = member.right;
         if member.left < 0 || spells(source, member.token, "...") { continue; }
-        let name, symbol, bound = literal_binding_key(checker, source, owner, member);
+        let name, symbol, bound = literal_binding_key(checker, source, owner, member, bytes, get(normalized, index));
         if !bound { continue; }
         let group: LiteralBinding& = if symbol { get_or_insert(symbols, name, LiteralBinding { first: index }) }
                                      else { get_or_insert(names, name, LiteralBinding { first: index }) };

@@ -9505,6 +9505,25 @@ custom.map(value => value);
         },
     ),
     **{
+        f"literal_property_name_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"}}',
+                "index.ts": source,
+            },
+        )
+        for name, source in (
+            ("escaped", 'const o = { a: 1, \\u0061: 2, "\\x61": 3 };\n'),
+            ("computed", 'const key = "\\u{61}"; const o = { a: 1, [key]: 2, ["\\x61"]: 3 };\n'),
+            ("number", 'const o = { 10: 1, 0xa: 2, [1_0]: 3, "1": 4, 1e0: 5 };\n'),
+            ("signed", 'const o = { 0: 1, [-0]: 2, "-0": 3, [- 0x1]: 4, "-1": 5 };\n'),
+            ("string_enum", 'enum E { A = "a", B = "a" } const o = { [E.A]: 1, [E.B]: 2, a: 3 };\n'),
+            ("numeric_enum", 'enum E { A, B = 1 + 1 } const o = { [E.A]: 1, 0: 2, [E["B"]]: 3, 2: 4 };\n'),
+            ("dynamic", 'enum E { A = Math.random() } let k = "a"; const o = { [E.A]: 1, [E.A]: 2, a: 3, [k]: 4 };\n'),
+        )
+    },
+    **{
         f"strict_signature_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
