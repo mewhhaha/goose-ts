@@ -5619,6 +5619,45 @@ independent((x: number) => x);
 """,
         },
     ),
+    "argument_map_entries": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+function rows(...[[k, v], second]: [string, number][]) {}
+function pairs(...args: [number, boolean][]) {}
+function names(...args: ([string])[]) {}
+rows(new Map([["name", 1]]));
+rows(...new Map([["name", 1]]));
+rows(...new Map([["name", false]]));
+rows(...new Map<boolean, number>());
+rows(...new Map());
+rows(new Map());
+pairs(...new Map<number, boolean>());
+pairs(...new Map<number, string>());
+names(...new Map<string, number>());
+""",
+        },
+    ),
+    "argument_map_bindings": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"strict":false,"target":"ES2015"},"files":["main.ts"]}',
+            "main.ts": """\
+function pair([a, b]) {}
+function first([a, ...tail]) {}
+function collect([...entries]) {}
+function rows(...[[a, b], [c, d]]) {}
+pair(new Map<string, number>());
+first(new Map([[1, true]]));
+collect(new Map([[1, true]]));
+rows(new Map(), new Map());
+rows(new Map());
+""",
+        },
+    ),
     "argument_iterator_instances": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

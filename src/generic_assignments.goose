@@ -2403,24 +2403,86 @@ recursive fn append_binding_tuple(source: const u8[:], expressions: const Expres
     return true;
 }
 
+// A Map argument supplies the collection itself. A spread supplies one
+// [key, value] tuple per entry, checked against the rest element type.
+fn check_map_tuple_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            call: const Expression&, spread: bool, target: Span, binding: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    if call.kind != ExpressionKind.Call || !call.construct || call.spread_arguments ||
+       !standard_static_receiver(checker, source, checker.declarations, expressions, owner, call.left, "Map") { return false; }
+    let empty = call.type_arguments == 0 && call.alternate == 0;
+    var key = TYPE_UNKNOWN;
+    var value = TYPE_UNKNOWN;
+    if call.type_arguments == 2 {
+        let args = collection_arguments(checker, CollectionKind.Map, call.type_start, call.type_end);
+        key = map_primitive_type(checker, source, args.key);
+        value = map_primitive_type(checker, source, args.value);
+    } else if call.type_arguments == 0 && call.alternate == 1 && expressions[call.right].left >= 0 {
+        key, value = map_entry_types(checker, source, owner, expressions[call.right].left);
+    }
+    if !empty && (key == TYPE_UNKNOWN || value == TYPE_UNKNOWN) { return false; }
+    var wanted = Diagnostics {};
+    if target.start == target.end {
+        if spread || !append_binding_tuple(source, expressions, binding, wanted) { return false; }
+    } else if !append_tuple_diagnostic(checker, source, target, wanted) { return false; }
+    var actual = Diagnostics {};
+    var detail = Diagnostics {};
+    if spread {
+        let tuple = tuple_shape(checker, source, target, -1, false);
+        if tuple.syntax.start == tuple.syntax.end { return false; }
+        let entry: u8[2] = [key, value];
+        let pair = AssignmentTuple { required: 2, fixed: 2 };
+        if !tuple_assignment_difference(checker, source, pair, tuple, detail, entry) { return false; }
+        actual.text.push('[');
+        if empty { actual.text.append("any, any"); }
+        else {
+            append_type(actual, key);
+            actual.text.append(", ");
+            append_type(actual, value);
+        }
+        actual.text.push(']');
+    } else if empty { actual.text.append("Map<any, any>"); }
+    else { append_collection_type(actual, "Map", true, key, value); }
+    report_assignment_difference(checker, source, path, offset, actual.text, wanted.text, true);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                           formal: const Parameter&, argument: const Expression&, spread: bool) -> bool {
+                           formal: const Parameter&, argument: const Expression&, spread: bool, position: i64) -> bool {
     let nodes = checker.type_members;
+    let expressions = checker.expressions;
     var target = Span { start: formal.type_start, end: formal.type_end };
-    if formal.rest {
+    var binding = formal.binding;
+    if formal.rest && target.start == target.end {
+        if spread || binding < 0 || expressions[binding].kind != ExpressionKind.Array { return false; }
+        var item = expressions[binding].left;
+        for i in position {
+            if item < 0 { return false; }
+            item = expressions[item].right;
+        }
+        if item < 0 || spells(source, expressions[item].token, "...") { return false; }
+        binding = expressions[item].left;
+    } else if formal.rest {
         let list = inference_projection(checker, source, nodes, target.start, target.end);
         if list.kind != InferenceShapeKind.Array && list.kind != InferenceShapeKind.ReadonlyArray { return false; }
         target = Span { start: list.start, end: list.end };
+        while target.start < target.end && nodes[target.start].kind == TypeSyntaxKind.Group &&
+              nodes[target.start].base_end == target.end { target.start += 1; }
     }
     let inferred = target.start == target.end;
-    if inferred && (formal.binding < 0 || formal.default_value >= 0) { return false; }
+    if inferred && (binding < 0 || formal.default_value >= 0) { return false; }
     let tuple = !inferred && nodes[target.start].kind == TypeSyntaxKind.Tuple && nodes[target.start].base_end == target.end;
     let array = inference_projection(checker, source, nodes, target.start, target.end);
     let frozen = array.kind == InferenceShapeKind.ReadonlyArray;
     let list = array.kind == InferenceShapeKind.Array || frozen;
     if !formal.rest && !inferred && !tuple && !list { return false; }
-    let expressions = checker.expressions;
     let input = ungroup(expressions, argument.left);
+    let offset = if spread { argument.token.start } else { expression_start(expressions, argument.left) };
+    if (tuple || inferred) &&
+       check_map_tuple_argument(checker, source, path, owner, expressions[input], spread, target, binding, offset) {
+        return true;
+    }
     var instance = -1;
     if spread {
         instance = class_iterator_result(checker, source, expressions, owner, input).instance;
@@ -2433,7 +2495,6 @@ fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u
     if local < 0 || local >= checker.declarations.len { return false; }
     let declaration .= checker.declarations[local];
     if !declaration.class_declaration || declaration.generic_count > 0 { return false; }
-    let offset = if spread { argument.token.start } else { expression_start(expressions, argument.left) };
     if !list && !tuple && !inferred {
         let required, _, _ = assignment_class(checker, source, target);
         return required >= 0 && check_instance_assignment(checker, source, path, instance, required, offset, true);
@@ -2459,7 +2520,7 @@ fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u
         checker.failed = true;
     } else {
         if inferred {
-            if !append_binding_tuple(source, expressions, formal.binding, wanted) { return false; }
+            if !append_binding_tuple(source, expressions, binding, wanted) { return false; }
         } else if !append_tuple_diagnostic(checker, source, target, wanted) { return false; }
         report_assignment_difference(checker, source, path, offset, name, wanted.text, true);
     }
@@ -3792,7 +3853,12 @@ fn assignment_tuple(checker: Checker&, source: const u8[:], annotation: Span, ar
     if node.kind != TypeSyntaxKind.Tuple || node.base_end != span.end || node.end != span.end || node.keyof {
         return AssignmentTuple {};
     }
-    var shape = AssignmentTuple { syntax: span, alias: alias, frozen: span.start != outer.start || spells(source, node.token, "readonly") };
+    return tuple_shape(checker, source, span, alias, span.start != outer.start || spells(source, node.token, "readonly"));
+}
+
+fn tuple_shape(checker: Checker&, source: const u8[:], span: Span, alias: i64, frozen: bool) -> AssignmentTuple {
+    let members = checker.type_members;
+    var shape = AssignmentTuple { syntax: span, alias: alias, frozen: frozen };
     var at = span.start + 1;
     while at < span.end {
         let part .= members[at];
@@ -3830,7 +3896,7 @@ fn append_assignment_tuple(checker: Checker&, source: const u8[:], shape: Assign
 }
 
 fn tuple_assignment_difference(checker: Checker&, source: const u8[:], from: AssignmentTuple, to: AssignmentTuple,
-                               detail: Diagnostics&) -> bool {
+                               detail: Diagnostics&, inferred: const u8[:] = "") -> bool {
     let bounded = !to.unbounded;
     if !from.unbounded && from.fixed < to.required {
         append_tuple_length_difference(detail, from.fixed, to.required, to.fixed);
@@ -3875,7 +3941,10 @@ fn tuple_assignment_difference(checker: Checker&, source: const u8[:], from: Ass
         var first_literal = -1;
         var end = pos;
         while end < from.fixed {
-            if from.literal >= 0 {
+            if inferred.len > 0 {
+                if inferred[end] == TYPE_UNKNOWN { return false; }
+                supplied = union_types(supplied, inferred[end]);
+            } else if from.literal >= 0 {
                 let token = const_tuple_literal(source, checker.expressions, left);
                 supplied = union_types(supplied, literal_type(source, token));
                 if first_literal < 0 { first_literal = left; }
