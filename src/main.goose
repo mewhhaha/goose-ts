@@ -31107,6 +31107,89 @@ recursive fn widening_any_depth(checker: Checker&, source: const u8[:], owner: i
     return depth + 1;
 }
 
+// An assignment expression returns its RHS. A tuple target contextualizes
+// the array literal, so each position widens independently on return.
+fn check_widening_array_return(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64) {
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    if arrow.async_function || arrow.hoisted_function || arrow.type_accessor || owner < 0 { return; }
+    let result = forwarded_arrow_result(checker, expressions, arrow);
+    if result < 0 { return; }
+    var value = ungroup(expressions, result);
+    let returned .= expressions[value];
+    var syntax = Span { start: 0, end: 0 };
+    if returned.kind == ExpressionKind.Assignment && spells(source, returned.token, "=") {
+        let target = ungroup(expressions, returned.left);
+        if expressions[target].kind != ExpressionKind.Leaf { return; }
+        let span = literal_reference_annotation(checker, source, owner, target);
+        if span.start >= span.end { return; }
+        let array = assignment_array_type(checker, source, span.start, span.end);
+        let shape = assignment_tuple(checker, source, span, array);
+        if shape.syntax.start >= shape.syntax.end { return; }
+        if checker.type_members[shape.syntax.start].kind == TypeSyntaxKind.Tuple { syntax = shape.syntax; }
+        value = ungroup(expressions, returned.right);
+    }
+    let literal .= expressions[value];
+    if literal.kind != ExpressionKind.Array { return; }
+    let tuple = syntax.start < syntax.end;
+    var position = 0;
+    var display = Diagnostics {};
+    if tuple { display.text.push('['); }
+    var widened = !tuple && literal.left < 0;
+    var at = literal.left;
+    while at >= 0 {
+        let entry .= expressions[at];
+        if entry.left < 0 || spells(source, entry.token, "...") { return; }
+        let item = ungroup(expressions, entry.left);
+        let element .= expressions[item];
+        if element.kind == ExpressionKind.Leaf && spells(source, element.token, "undefined") &&
+           arrow_parameter(checker, source, expressions, owner, "undefined") >= 0 { return; }
+        if tuple && at != literal.left { display.text.append(", "); }
+        if widening_any_depth(checker, source, owner, item, 1) == 0 {
+            widened = true;
+            if tuple { display.text.append("any"); }
+        } else {
+            if !tuple || element.kind != ExpressionKind.Leaf { return; }
+            let kind = literal_type(source, element.token);
+            if kind == TYPE_UNKNOWN { return; }
+            let slot = indexed_element_annotation(checker, source, syntax.start, syntax.end, position);
+            if signature_atom(checker, slot) && (literal_type(source, checker.type_members[slot.start].token) == kind ||
+               (kind == TYPE_BOOLEAN && spells(source, checker.type_members[slot.start].token, "boolean"))) {
+                if !append_assignment_literal(source, element.token, display) { return; }
+            } else { append_type(display, kind); }
+        }
+        position += 1;
+        at = entry.right;
+    }
+    if !widened { return; }
+    display.text.append(if tuple { "]" } else { "any[]" });
+    var name = if arrow.alternate >= 0 { object_member_name(source, expressions[arrow.alternate].token) } else { "" };
+    if arrow.generator_method {
+        // Method diagnostics preserve the spelling of quoted and computed names.
+        var token = arrow.token;
+        if spells(source, token, "[") {
+            var depth = 1;
+            while depth > 0 {
+                token = scan(source, token.end);
+                if token.kind == TokenKind.End { return; }
+                if spells(source, token, "[") { depth += 1; }
+                if spells(source, token, "]") { depth -= 1; }
+            }
+        }
+        name = source[arrow.token.start..token.end];
+    }
+    var offset = return_expression_location(checker, source, owner, index);
+    // For an anonymous function initializer the diagnostic points at its
+    // binding. Object members are emitted immediately after their value.
+    if name.len == 0 && spells(source, arrow.token, "function") && index + 1 < expressions.len {
+        let parent .= expressions[index + 1];
+        if parent.kind == ExpressionKind.ObjectMember && parent.left == index { offset = parent.token.start; }
+    }
+    seek_diagnostic(checker, source, offset);
+    report_implicit_any_return(checker.diagnostics, path, checker.position, name, display.text);
+    checker.failed = true;
+}
+
 recursive fn check_widening_properties(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                        index: i64, remaining: i64 = 32) {
     if index < 0 || !checker.no_implicit_any || checker.strict_null_checks || remaining == 0 { return; }
@@ -35636,6 +35719,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
             }
+        }
+        if checker.no_implicit_any && !checker.strict_null_checks && context.start == context.end &&
+           callback_context.start < 0 && !declared_context && array_context.parameters == 0 {
+            check_widening_array_return(checker, source, path, owner, index);
         }
         if report && array_context.map_insert_result != TYPE_UNKNOWN {
             check_map_insert_callback(checker, source, path, index, array_context, return_types);

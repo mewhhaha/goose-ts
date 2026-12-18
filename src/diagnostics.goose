@@ -2243,11 +2243,16 @@ fn report_abstract_accessor_pair(message: Diagnostics&, path: const u8[:], posit
 }
 
 fn report_implicit_any_return(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                     name: const u8[:]) {
+                               name: const u8[:], result: const u8[:] = "any") {
     append_diagnostic_position(message, path, position);
-    message.text.append("TS7010: '");
-    message.text.append(name);
-    message.text.append("', which lacks return-type annotation, implicitly has an 'any' return type.\n");
+    if name.len > 0 {
+        message.text.append("TS7010: '");
+        message.text.append(name);
+        message.text.push('\'');
+    } else { message.text.append("TS7011: Function expression"); }
+    message.text.append(", which lacks return-type annotation, implicitly has an '");
+    message.text.append(result);
+    message.text.append("' return type.\n");
 }
 
 fn report_implicit_any_member(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

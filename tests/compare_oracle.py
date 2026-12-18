@@ -10246,6 +10246,51 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"widening_return_array_method_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False, "noImplicitAny": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"const obj = {{ {key}() {{ return [null]; }} }};\n",
+            },
+        )
+        for name, key in (
+            ("plain", "getList"), ("quoted", '"items"'), ("computed", '["a" + "b"]'),
+            ("initializer", "items: function "), ("named_initializer", "items: function getItems"),
+        )
+    },
+    **{
+        f"widening_return_array_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False, "noImplicitAny": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"var {binding} = {fn} {{ let x: {target}; return {value}; }};\n",
+            },
+        )
+        for name, binding, fn, target, value in (
+            ("named", "f", "function bar()", "[string]", "x = [undefined]"),
+            ("anonymous", "f", "function ()", "[string]", "x = [null]"),
+            ("arrow", "f", "() =>", "[string]", "x = [undefined]"),
+            ("pair", "f", "function bar()", "[string, number]", "x = [undefined, 1]"),
+            ("both", "f", "function bar()", "[string, number]", "x = [null, undefined]"),
+            ("void", "f", "function bar()", "[string]", "x = [void 0]"),
+            ("array", "f", "function bar()", "string[]", "x = [undefined]"),
+            ("direct", "f", "function bar()", "string[]", "[null]"),
+            ("empty", "f", "function bar()", "string[]", "[]"),
+            ("concrete", "f", "function bar()", "[string]", 'x = ["a"]'),
+            ("explicit", "f", "function bar(): [string]", "[string]", "x = [undefined]"),
+            ("context", "f: () => [string]", "function bar()", "[string]", "x = [undefined]"),
+            ("shadow", "f", "function bar(undefined: string)", "[string]", "x = [undefined]"),
+        )
+    },
+    **{
         f"switch_object_case_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
