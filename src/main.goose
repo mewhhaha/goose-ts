@@ -3205,7 +3205,7 @@ fn generic_callable_target(checker: Checker&, source: const u8[:], annotation: S
 // Resolve the call before inspecting the interface's properties: a recursive
 // field can instantiate the same interface with completely different arguments.
 fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotation: Span,
-                                construct: bool = false) -> Span, Span, Span, Span {
+                                construct: bool = false, method: const u8[:] = "") -> Span, Span, Span, Span {
     let empty = Span { start: 0, end: 0 };
     let target = generic_callable_target(checker, source, annotation);
     if target < 0 { return empty, empty, empty, empty; }
@@ -3219,9 +3219,14 @@ fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotati
     var fields = declaration_type_shape(nodes, declaration);
     var generics = Span { start: declaration.generic_start, end: declaration.generic_end };
     var array_element = empty;
+    var use_base = !construct && fields.start < fields.end && nodes[fields.start].kind == TypeSyntaxKind.Generic;
+    if use_base && method.len > 0 {
+        let first, last = own_property_annotation(checker, source, method, fields.start, fields.end);
+        if first < last { use_base = false; }
+    }
     // Follow a single base only when the derived interface adds no overloads.
     // Keep both spans for Base<T[]> so diagnostics can print the actual element.
-    if !construct && fields.start < fields.end && nodes[fields.start].kind == TypeSyntaxKind.Generic {
+    if use_base {
         let base = Span { start: fields.start, end: nodes[fields.start].end };
         var index = base.end;
         while index < fields.end {
@@ -3259,7 +3264,20 @@ fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotati
            checker.type_members[fields.start].base_end != fields.end { return empty, empty, empty, empty; }
         fields.start += 1;
     }
-    let signature = single_object_call_signature(checker, source, fields, construct);
+    var signature = empty;
+    if method.len == 0 {
+        signature = single_object_call_signature(checker, source, fields, construct);
+    } else {
+        var at = fields.start;
+        while at < fields.end {
+            let member .= nodes[at];
+            if member.kind == TypeSyntaxKind.ObjectProperty && object_member_name(source, member.token) == method {
+                if signature.start < signature.end || member.optional { return empty, empty, empty, empty; }
+                signature = Span { start: at + 1, end: member.end };
+            }
+            at = member.end;
+        }
+    }
     if signature.start >= signature.end || checker.type_members[signature.start].kind != TypeSyntaxKind.Function {
         return empty, empty, empty, empty;
     }
@@ -3279,6 +3297,25 @@ fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotati
         parameter = item.end;
     }
     return signature, generics, argument, array_element;
+}
+
+// A method inherited from I<number> keeps the base's type argument.
+// In a conflicting heritage list the first base supplies the call signature.
+fn generic_method_receiver(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> Span {
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, receiver);
+    let empty = Span { start: 0, end: 0 };
+    if first >= last { return empty; }
+    let span = contextual_type_span(checker, source, first, last);
+    if span.start >= span.end { return empty; }
+    let nodes = checker.type_members;
+    if nodes[span.start].kind == TypeSyntaxKind.Generic { return span; }
+    if !signature_atom(checker, span) { return empty; }
+    let target = type_view_declaration(checker, source, TypeView { syntax: span, owner: owner });
+    if target < 0 || !checker.declarations[target].interface_type || checker.declarations[target].generic_count != 0 ||
+       contains(checker.augmentation_heads, checker.declaration_base + target) { return empty; }
+    let fields = declaration_type_shape(nodes, checker.declarations[target]);
+    if fields.start >= fields.end || nodes[fields.start].kind != TypeSyntaxKind.Generic { return empty; }
+    return Span { start: fields.start, end: nodes[fields.start].end };
 }
 
 fn specialized_interface_call_span(checker: Checker&, source: const u8[:], annotation: Span,
@@ -24554,6 +24591,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            call.type_arguments == 0 && !call.spread_arguments && !checker.javascript {
             signature, interface_generics, interface_argument, interface_element =
                 local_generic_interface_call(checker, source, Span { start: first, end: last });
+        } else if first == last && !handled_callee && callee.kind == ExpressionKind.Property &&
+                  call.type_arguments == 0 && !call.spread_arguments && !checker.javascript && literal_method < 0 {
+            let receiver = generic_method_receiver(checker, source, owner, callee.left);
+            if receiver.start < receiver.end {
+                signature, interface_generics, interface_argument, interface_element =
+                    local_generic_interface_call(checker, source, receiver, false, object_member_name(source, callee.token));
+            }
         }
         if constructor.marker < 0 && signature.start >= signature.end && first < last {
             let begin, end = object_member_span(checker, source, declarations, first, last);

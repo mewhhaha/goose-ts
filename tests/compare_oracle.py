@@ -10246,6 +10246,44 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"generic_base_method_override_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "interface I<T>{foo(x:number):T;} interface D<T> extends I<T>{"
+                           + method + "} declare const x:D<number>;" + call,
+            },
+        )
+        for name, method, call in [
+            ("wider", "foo(x:string|number):T;", 'x.foo("");'),
+            ("wider_invalid", "foo(x:string|number):T;", "x.foo(true);"),
+            ("overloaded", "foo(x:number):T; foo(x:string):T;", 'x.foo("");'),
+            ("any", "foo(x:any):T;", "x.foo(true);"),
+            ("unrelated", "extra:number;", 'x.foo("");'),
+        ]
+    },
+    **{
+        f"generic_base_method_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["main.ts"]}',
+                "main.ts": "interface I<T>{foo(x:number):T;} interface A extends " + bases
+                           + "{} declare var x:A;" + call,
+            },
+        )
+        for name, bases, call in [
+            ("conflicting", "I<number>,I<string>", 'x.foo("");'),
+            ("conflicting_valid", "I<number>,I<string>", "x.foo(1);"),
+            ("single", "I<number>", 'x.foo("");'),
+            ("single_valid", "I<number>", "x.foo(1);"),
+            ("few", "I<string>", "x.foo();"),
+            ("extra", "I<number>", "x.foo(1,2);"),
+            ("repeated", "I<number>,I<number>", 'x.foo("");'),
+        ]
+    },
+    **{
         f"standard_object_call_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
