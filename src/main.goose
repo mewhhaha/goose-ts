@@ -68145,14 +68145,23 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let spread = test.kind == ExpressionKind.ObjectMember && spells(source, test.token, "...");
                 let presence = test.kind == ExpressionKind.Binary && spells(source, test.token, "in");
                 let instance = test.kind == ExpressionKind.Binary && spells(source, test.token, "instanceof");
+                // String mappings need the literal learned by a guard even
+                // when the module binding's primitive mask stays string.
+                var string_test = -1;
+                if test.kind == ExpressionKind.Binary && binary_precedence(source, test.token) == PRECEDENCE_EQUALITY {
+                    let lhs .= expressions[ungroup(expressions, test.left)];
+                    let rhs .= expressions[ungroup(expressions, test.right)];
+                    if lhs.kind == ExpressionKind.Leaf && lhs.token.kind == TokenKind.String { string_test = test.right; }
+                    else if rhs.kind == ExpressionKind.Leaf && rhs.token.kind == TokenKind.String { string_test = test.left; }
+                }
                 var constructor = false;
                 if checker.has_class_binding && (test.kind == ExpressionKind.Property || test.kind == ExpressionKind.Element) {
                     let key = member_key(expressions, test_index);
                     constructor = key.kind != TokenKind.End && object_member_name(source, key) == "constructor";
                 }
-                if !spread && !presence && !instance && !constructor &&
+                if string_test < 0 && !spread && !presence && !instance && !constructor &&
                    (test.kind != ExpressionKind.Unary || !spells(source, test.token, "typeof")) { continue; }
-                let operand = if presence { test.right } else { test.left };
+                let operand = if string_test >= 0 { string_test } else if presence { test.right } else { test.left };
                 if operand < 0 { continue; }
                 let input = ungroup(expressions, operand);
                 let value .= expressions[input];
@@ -68161,7 +68170,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
-                if constructor {
+                if string_test >= 0 {
+                    if !signature_atom(checker, annotation) || !spells(source, type_members[annotation.start].token, "string") { continue; }
+                } else if constructor {
                     if declaration.initializer >= 0 { continue; }
                     let member, _ = class_primitive_pair(checker, source, annotation);
                     if member < 0 { continue; }

@@ -7776,10 +7776,113 @@ fn conditional_literal_target(checker: Checker&, source: const u8[:], span: Span
     return Span { start: result, end: result + 1 };
 }
 
+// A number placeholder accepts noncanonical numeric strings, including
+// exponents and radix prefixes, but not separators or the empty string.
+fn numeric_template_text(text: const u8[:]) -> bool {
+    if text.len == 0 { return false; }
+    var first = 0;
+    var end = text.len;
+    while first < end && text[first] == ' ' { first += 1; }
+    while end > first && text[end - 1] == ' ' { end -= 1; }
+    if first == end { return true; }
+    let digits = text[first..end];
+    for byte in digits { if byte == '_' { return false; } }
+    let radix = numeric_radix(digits, 0);
+    if radix != 10 {
+        if digits.len <= 2 || radix_end(digits, 0, radix) != digits.len { return false; }
+        let number = read_enum_number(digits, Token { start: 0, end: digits.len, kind: TokenKind.Number, line_break: false });
+        return number.known && number.number - number.number == 0.0;
+    }
+    let start = if digits[0] == '+' || digits[0] == '-' { 1 } else { 0 };
+    if start == digits.len || (!decimal_digit(digits[start]) &&
+       (digits[start] != '.' || !decimal_digit(byte_at(digits, start + 1)))) { return false; }
+    for byte in digits {
+        if !decimal_digit(byte) && byte != '.' && byte != 'e' && byte != 'E' && byte != '+' && byte != '-' { return false; }
+    }
+    let number, valid = parse_flt(digits[start..]);
+    return valid && number - number == 0.0;
+}
+
+fn check_string_mapping_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  target: Span, value: i64, actual: u8, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    var at = target.start;
+    var initial = 0;
+    var rest = 0;
+    // The outermost transformation of each character determines its case.
+    while at < target.end && nodes[at].kind == TypeSyntaxKind.Generic {
+        let node .= nodes[at];
+        if node.end != target.end || node.base_end != target.end || node.keyof || node.intersection ||
+           node.arguments != 1 { return false; }
+        let name = source[node.token.start..node.token.end];
+        let upper = name == "Uppercase" || name == "Capitalize";
+        if !upper && name != "Lowercase" && name != "Uncapitalize" { return false; }
+        if !unshadowed_standard_type(checker, source, node.token) { return false; }
+        let mode = if upper { 1 } else { -1 };
+        if initial == 0 { initial = mode; }
+        if rest == 0 && (name == "Uppercase" || name == "Lowercase") { rest = mode; }
+        at += 1;
+    }
+    if at == target.start || at >= target.end { return false; }
+    let base .= nodes[at];
+    let numeric = base.kind == TypeSyntaxKind.Template && at + 2 == target.end;
+    if numeric {
+        let close = scan(source, nodes[at + 1].token.end);
+        if template_delimiter(source, base.token.end) != base.token.end || source[base.token.end] != '$' ||
+           !spells(source, nodes[at + 1].token, "number") || !spells(source, close, "}") ||
+           byte_at(source, close.end) != '`' { return false; }
+    } else if !signature_atom(checker, Span { start: at, end: target.end }) || !spells(source, base.token, "string") {
+        return false;
+    }
+    let input = ungroup(checker.expressions, value);
+    let node .= checker.expressions[input];
+    var annotation = Span { start: 0, end: 0 };
+    if actual == TYPE_STRING && node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+        annotation = Span { start: first, end: last };
+    }
+    var supplied = Diagnostics {};
+    if node.kind == ExpressionKind.Object {
+        let record = AssignmentRecord { literal: node.left, empty_literal: node.left < 0 };
+        if !append_assignment_record(checker, source, record, supplied) { return false; }
+    } else if actual == TYPE_STRING {
+        var literal = Diagnostics {};
+        if comparison_literal(checker, source, owner, input, annotation, literal) {
+            if literal.text.len < 2 || literal.text[0] != '"' { return false; }
+            let text = literal.text[1..literal.text.len - 1];
+            var matches = true;
+            for byte, index in text {
+                if byte >= 128 || byte == '\\' || byte < 32 { return false; }
+                let mode = if index == 0 { initial } else { rest };
+                if (mode == 1 && byte >= 'a' && byte <= 'z') ||
+                   (mode == -1 && byte >= 'A' && byte <= 'Z') { matches = false; }
+            }
+            if matches && (!numeric || numeric_template_text(text)) { return false; }
+        } else if !signature_atom(checker, annotation) || !spells(source, nodes[annotation.start].token, "string") { return false; }
+        supplied.text.append("string");
+    } else {
+        if actual == TYPE_UNKNOWN || (actual & (actual - 1)) != 0 ||
+           (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+        append_type(supplied, actual);
+    }
+    var wanted = Diagnostics {};
+    for i in target.start..at {
+        append_token(source, nodes[i].token, wanted.text);
+        wanted.text.push('<');
+    }
+    wanted.text.append(if numeric { "`${number}`" } else { "string" });
+    for i in target.start..at { wanted.text.push('>'); }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    return true;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
     let nodes = checker.type_members;
+    if !argument && !optional && nodes[target.start].kind == TypeSyntaxKind.Generic {
+        return check_string_mapping_assignment(checker, source, path, owner, target, value, actual, offset);
+    }
     if actual == TYPE_UNKNOWN && target.start + 1 == target.end &&
        check_object_methods(checker, source, path, owner, target, value, offset, argument) { return true; }
     if actual == TYPE_UNKNOWN && target.start + 1 == target.end && nodes[target.start].kind == TypeSyntaxKind.Name &&

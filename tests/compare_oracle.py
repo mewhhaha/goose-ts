@@ -10246,6 +10246,37 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"intrinsic_string_target_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": source + "\n",
+            },
+        )
+        for name, source in (
+            ("number", "const s: Uppercase<string> = 42;"),
+            ("object", "const s: Uppercase<string> = {foo: 'bar'};"),
+            ("lower", "const s: Lowercase<string> = 'abcD';"),
+            ("initial", "const s: Capitalize<string> = 'aBC';"),
+            ("rest", "const s: Uncapitalize<string> = 'aBC';"),
+            ("broad", "declare const key: string; const s: Uppercase<string> = key;"),
+            ("guard", "declare let x: string; if (x === 'A') { const s: Uppercase<string> = x; }"),
+            ("reverse", "declare const x: string; if ('A' === x) { const s: Uppercase<string> = x; }"),
+            ("bad_guard", "declare const x: string; if (x === 'a') { const s: Uppercase<string> = x; }"),
+            ("const", "const key = 'a'; const s: Uppercase<string> = key;"),
+            ("any", "declare const key: any; const s: Uppercase<string> = key;"),
+            ("compose", "declare let s: Uppercase<Lowercase<string>>; s = 'A'; s = 'a';"),
+            ("first_only", "const s: Capitalize<Lowercase<string>> = 'AB';"),
+            ("numeric", "declare let s: Uppercase<Lowercase<`${number}`>>; s = '1'; s = 'a'; s = 'A';"),
+            ("exponent", "declare let s: Uppercase<`${number}`>; s = '1E2'; s = '0XFF'; s = '';"),
+            ("local", "export {}; type Uppercase<T> = number; const n: Uppercase<string> = 1;"),
+        )
+    },
+    **{
         f"enum_initializer_scope_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
