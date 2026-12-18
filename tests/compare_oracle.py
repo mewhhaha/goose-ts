@@ -10246,6 +10246,35 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"accessor_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true,"lib":["esnext","dom"]},"files":["main.ts"]}',
+                "main.ts": "export {};" + prefix + "interface E{" + accessors + "}declare const e:E;" + write,
+            },
+        )
+        for name, prefix, accessors, write in [
+            ("self", "", "get p():CSSStyleDeclaration;set p(v:string);", "e.p=e.p;"),
+            ("reverse", "", "set p(v:string);get p():CSSStyleDeclaration;", "e.p=e.p;"),
+            ("dom", "declare const d:HTMLElement;", "get p():HTMLElement;set p(v:number);", "e.p=d;"),
+            ("date", "", "get p():Date;set p(v:string);", "e.p=e.p;"),
+            ("object", "", "get p():object;set p(v:string);", "e.p=e.p;"),
+            ("read", "", "get p():HTMLElement;set p(v:string);", "const x:string=e.p;"),
+            ("valid", "", "get p():CSSStyleDeclaration;set p(v:string);", 'e.p="";'),
+            ("shadow", "type CSSStyleDeclaration=string;", "get p():CSSStyleDeclaration;set p(v:string);", "e.p=e.p;"),
+            ("alias", "", "get p():RequestMode;set p(v:string);", "e.p=e.p;"),
+            ("legacy", "", "get p():SVGPoint;set p(v:string);", "e.p=e.p;"),
+            ("filter", "", "get p():NodeFilter;set p(v:string);", "e.p=e.p;"),
+            ("local_filter", "interface NodeFilter{x:number}", "get p():NodeFilter;set p(v:string);",
+             'declare const v:NodeFilter;let y="";y=v;'),
+            ("narrowed", "declare const d:HTMLElement;", "get p():HTMLElement;set p(v:string);", 'if(typeof d==="string"){e.p=d;}'),
+            ("guard", "", "get p():HTMLElement;set p(v:string);", 'if(typeof e.p==="string"){e.p=e.p;}'),
+            ("union", "", "get p():HTMLElement;set p(v:string|HTMLElement);", "e.p=e.p;"),
+            ("readonly", "", "get p():HTMLElement;", "e.p=e.p;"),
+        ]
+    },
+    **{
         f"delegated_symbol_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

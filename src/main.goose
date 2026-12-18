@@ -69806,6 +69806,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                        expressions[ungroup(expressions, declaration.initializer)].kind != ExpressionKind.Array { continue; }
                 } else if !object_or_null_annotation(checker, source, annotation) &&
                           !object_operand_annotation(checker, source, symbol, annotation, false) &&
+                          dom_assignment_name(checker, source, annotation).len == 0 &&
                           standard_signature_input(checker, source, -1, -1, annotation).len == 0 { continue; }
                 checker.values[symbol].guarded_receiver = true;
                 receiver_flow = true;

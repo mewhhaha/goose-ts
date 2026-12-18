@@ -8262,6 +8262,22 @@ fn append_library_instance(checker: Checker&, source: const u8[:], owner: i64, i
     return true;
 }
 
+fn dom_assignment_name(checker: Checker&, source: const u8[:], annotation: Span) -> const u8[:] {
+    if (checker.libraries & LIB_DOM) == 0 || annotation.start + 1 != annotation.end { return ""; }
+    let item .= checker.type_members[annotation.start];
+    if item.kind != TypeSyntaxKind.Name || item.keyof || item.end != annotation.end { return ""; }
+    let name = source[item.token.start..item.token.end];
+    // Requiring the value binding excludes string aliases such as RequestMode.
+    if !dom_contains_name(name, true) || !dom_contains_name(name, false) ||
+       !unshadowed_standard_type(checker, source, item.token) { return ""; }
+    // Legacy aliases in lib.dom.d.ts are displayed as the underlying interface.
+    if name == "SVGMatrix" || name == "WebKitCSSMatrix" { return "DOMMatrix"; }
+    if name == "SVGPoint" { return "DOMPoint"; }
+    if name == "SVGRect" { return "DOMRect"; }
+    if name == "webkitURL" { return "URL"; }
+    return name;
+}
+
 fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              value: i64, offset: i64, target: Span, inferred: u8, argument: bool, optional: bool = false) -> bool {
     var types = inferred;
@@ -8285,6 +8301,14 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     var standard = assignment_source_annotation(checker, source, owner, input, annotation);
     let expression .= checker.expressions[input];
     var named = source[..0];
+    if standard.len == 0 && owner >= 0 &&
+       (types == TYPE_STRING || types == TYPE_BOOLEAN || types == TYPE_NUMBER || types == TYPE_BIGINT) &&
+       (expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Property) {
+        standard = dom_assignment_name(checker, source, annotation);
+        if standard.len > 0 && narrowed_member_mask(checker, source, checker.expressions, owner, input, TYPE_ALL, true) == types {
+            return false;
+        }
+    }
     if standard.len == 0 && !argument && target.start == target.end &&
        (types == TYPE_STRING || types == TYPE_BOOLEAN || types == TYPE_NUMBER) &&
        expression.kind == ExpressionKind.Leaf && signature_atom(checker, annotation) {
@@ -8332,6 +8356,11 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     else if !append_assignment_literal(source, checker.type_members[target.start].token, expected) { return false; }
     report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
     append_wrapper_mismatch(checker.diagnostics, standard, expected.text, "  ");
+    if standard == "NodeFilter" {
+        checker.diagnostics.text.append("  Type '(node: Node) => number' is not assignable to type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+    }
     return true;
 }
 
@@ -9478,7 +9507,16 @@ fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const 
         return check_constructor_literal_write(checker, source, path, owner, target, value, actual, offset);
     }
     let field .= checker.type_members[first - 1];
-    if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 || field.end != last { return false; }
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.end != last { return false; }
+    if field.object_accessor != 0 {
+        if actual != TYPE_UNKNOWN || expected_type == TYPE_UNKNOWN { return false; }
+        // The property annotation describes reads. For a paired getter use
+        // the setter's parameter, even when the value reads the same property.
+        let input = if field.object_accessor == 'g' { field.argument_end } else { first };
+        if input <= 0 { return false; }
+        let setter = Span { start: input, end: checker.type_members[input - 1].end };
+        return check_nonprimitive_source(checker, source, path, owner, value, offset, setter, TYPE_UNKNOWN, false);
+    }
     let context = Span { start: first, end: last };
     if actual == TYPE_UNKNOWN && expressions[ungroup(expressions, value)].kind == ExpressionKind.Arrow &&
        checker.type_members[first].kind == TypeSyntaxKind.Name &&
