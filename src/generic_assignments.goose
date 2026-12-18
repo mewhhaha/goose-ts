@@ -582,7 +582,8 @@ fn augmented_wrapper(checker: Checker&, source: const u8[:], index: i64) -> cons
 fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: const u8[:],
                                supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
-                               overload: bool = false, report: bool = true, indexed: bool = false) -> bool {
+                               overload: bool = false, report: bool = true, indexed: bool = false,
+                               array: InferenceShapeKind = InferenceShapeKind.Unknown) -> bool {
     let members = checker.type_members;
     // An index signature constrains property values without guaranteeing a
     // named property. Call and construct signatures likewise add no fields.
@@ -688,9 +689,18 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
        !append_assignment_record(checker, source, wanted, left) { return false; }
     if !report { return true; }
     distinguish_record_names(checker, source, path, supplied, wanted, right, left);
-    let nested = union.start < union.end || supplied.object_keyword;
+    let nested = union.start < union.end || supplied.object_keyword || array != InferenceShapeKind.Unknown;
     let shown = if count > 5 { 4 } else { count };
-    if supplied.object_keyword {
+    if array != InferenceShapeKind.Unknown {
+        var actual = Diagnostics {};
+        var expected = Diagnostics {};
+        actual.text.append(right.text);
+        actual.text.append("[]");
+        if array == InferenceShapeKind.ReadonlyArray { expected.text.append("readonly "); }
+        expected.text.append(left.text);
+        expected.text.append("[]");
+        report_assignment_difference(checker, source, path, offset, actual.text, expected.text, argument);
+    } else if supplied.object_keyword {
         report_assignment_difference(checker, source, path, offset, "object", left.text, argument);
     } else if nested {
         if !report_union_assignment(checker, source, path, offset, right.text, union, argument) { return false; }
@@ -6773,6 +6783,71 @@ fn check_unassigned_union(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
+fn array_element_record(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> AssignmentRecord {
+    if span.start + 1 != span.end { return AssignmentRecord {}; }
+    let node .= checker.type_members[span.start];
+    if node.kind != TypeSyntaxKind.Name || node.keyof || node.base_end != span.end { return AssignmentRecord {}; }
+    let name = source[node.token.start..node.token.end];
+    if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, node.token.start) >= 0 {
+        return AssignmentRecord {};
+    }
+    let index = local_record_declaration(checker, source, span, owner);
+    if index < 0 { return AssignmentRecord {}; }
+    let shape .= checker.declarations[index];
+    if !shape.interface_type || shape.generic_count != 0 { return AssignmentRecord {}; }
+    return AssignmentRecord { fields: Span { start: shape.type_start, end: shape.type_end },
+                              site: span.start, interface_index: index };
+}
+
+// Without a mapper Array.from preserves the input element type. Keep its
+// annotation so a missing property can be reported below the array mismatch.
+fn check_array_from_records(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           context: Span, call: const Expression&, offset: i64, argument: bool) -> bool {
+    if call.construct || call.optional || call.spread_arguments || call.type_arguments != 0 ||
+       call.alternate != 1 || (checker.libraries & LIB_ITERABLE) == 0 { return false; }
+    let expressions = checker.expressions;
+    let callee .= expressions[ungroup(expressions, call.left)];
+    if callee.kind != ExpressionKind.Property || callee.optional || !spells(source, callee.token, "from") ||
+       !standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Array") { return false; }
+    let target = inference_projection(checker, source, checker.type_members, context.start, context.end);
+    if target.kind != InferenceShapeKind.Array && target.kind != InferenceShapeKind.ReadonlyArray { return false; }
+    let wanted = array_element_record(checker, source, owner, Span { start: target.start, end: target.end });
+    if wanted.site < 0 { return false; }
+    let input = ungroup(expressions, expressions[call.right].left);
+    let value .= expressions[input];
+    var element = Span { start: 0, end: 0 };
+    if value.kind == ExpressionKind.Call && !value.construct && !value.optional &&
+       value.alternate == 0 && value.type_arguments == 0 {
+        let method .= expressions[ungroup(expressions, value.left)];
+        if method.kind == ExpressionKind.Property && !method.optional && spells(source, method.token, "values") {
+            element = array_callback_element_annotation(checker, source, checker.declarations, expressions, owner, method.left);
+        }
+    }
+    if element.start == element.end {
+        let annotation = iteration_source_annotation(checker, source, checker.declarations, expressions, owner, input);
+        if annotation.start < annotation.end {
+            let head .= checker.type_members[annotation.start];
+            if head.kind == TypeSyntaxKind.Generic && head.arguments == 1 && !head.keyof &&
+               head.base_end == annotation.end && spells(source, head.token, "ArrayLike") &&
+               unshadowed_standard_type(checker, source, head.token) {
+                element = Span { start: annotation.start + 1, end: annotation.end };
+            } else {
+                let iterated, _ = iterated_element_annotation(checker, source, checker.declarations, annotation, false);
+                element = iterated;
+            }
+        }
+    }
+    if element.start == element.end {
+        let collection = collection_iteration(checker, source, checker.declarations, expressions, owner, input);
+        if collection.second.start < collection.second.end { return false; }
+        element = collection.first;
+    }
+    let given = array_element_record(checker, source, owner, element);
+    if given.site < 0 || given.interface_index == wanted.interface_index { return false; }
+    return check_missing_record_fields(checker, source, path, given, wanted, offset,
+                                       Span { start: 0, end: 0 }, argument, false, true, false, target.kind);
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                           inferred_element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -6800,6 +6875,8 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
             return check_primitive_structure(checker, source, path, owner, context, value, actual, offset, argument);
         }
         let literal .= checker.expressions[ungroup(checker.expressions, value)];
+        if literal.kind == ExpressionKind.Call && inferred_element.start == inferred_element.end &&
+           check_array_from_records(checker, source, path, owner, context, literal, offset, argument) { return true; }
         if literal.kind == ExpressionKind.Array &&
            check_widened_array_length(checker, source, path, context, literal.left, offset, argument) { return true; }
         if literal.kind == ExpressionKind.Array {

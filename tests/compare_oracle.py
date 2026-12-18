@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"array_from_record_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","lib":["ES2015"]},"files":["main.ts"]}',
+                "main.ts": "interface A{a:string}interface B{b:string}interface C{a:string;b:number;c:string}"
+                           "declare const a:A[],like:ArrayLike<A>,s:Set<A>;" + test,
+            },
+        )
+        for name, test in [
+            ("array", "const r:B[]=Array.from(a);"),
+            ("values", "const r:B[]=Array.from(a.values());"),
+            ("array_like", "const r:B[]=Array.from(like);"),
+            ("set", "const r:Array<B>=Array.from(s);"),
+            ("readonly", "const r:readonly B[]=Array.from(a);"),
+            ("readonly_generic", "const r:ReadonlyArray<B>=Array.from(like);"),
+            ("multiple", "const r:C[]=Array.from(a);"),
+            ("compatible", "const r:A[]=Array.from(like);"),
+            ("mapper", "const r:B[]=Array.from(a,v=>({b:v.a}));"),
+            ("shadow", "function f(Array:{from(a:A[]):B[]}){const r:B[]=Array.from(a);}"),
+        ]
+    },
+    **{
         f"generic_member_class_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
