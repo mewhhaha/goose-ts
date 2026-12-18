@@ -10246,6 +10246,31 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"identity_callback_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type F=(arg:string)=>void;declare function outer(cb?:F):void;"
+                           "declare function f<" + generic + ">(cb:T):" + result + ";" + test,
+            },
+        )
+        for name, generic, result, test in [
+            ("optional", "T extends Function", "T", "outer(f(x=>x.toUpperCase()));"),
+            ("union", "T extends Function", "T", "const r:F|5=f(x=>x.toFixed());"),
+            ("alias", "T extends Function", "T", "const r:F=f(x=>x);"),
+            ("plain", "T", "T", "outer(f(x=>x.toFixed()));"),
+            ("explicit", "T", "T", "outer(f((x:string)=>x));"),
+            ("pair", "T", "T", "const r:(s:string,n:number)=>void=f((s,n)=>s.slice(n));"),
+            ("undefined", "T", "T", "const r:F|undefined=f(x=>x);"),
+            ("ambiguous", "T", "T", "const r:F|((x:number)=>void)=f(x=>x);"),
+            ("any", "T", "T", "const r:any=f(x=>x);"),
+            ("unknown", "T extends Function", "T", "const r:unknown=f(x=>x);"),
+            ("unrelated", "T extends Function", "F", "const r:F=f(x=>x);"),
+            ("absent", "T extends Function", "T", "const r=f(x=>x);"),
+        ]
+    },
+    **{
         f"fixed_callback_part_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

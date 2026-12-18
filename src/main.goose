@@ -20373,6 +20373,46 @@ fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, 
     return Span { start: index + 1, end: parameter.base_end };
 }
 
+// A wrapper taking and returning the same T can infer a callback from
+// the result context. Preserve more specific constraints on the input.
+fn identity_callback_context(checker: Checker&, source: const u8[:], owner: i64, generic: Span,
+                             parameter: Span, bound: Span, expected: Span, arrow: const Expression&) -> Span {
+    if owner < 0 || expected.start >= expected.end { return bound; }
+    let declaration .= checker.declarations[owner];
+    if declaration.generic_count != 1 || declaration.async_function || declaration.generator ||
+       declaration.rest_parameter || declaration.overload_signature { return bound; }
+    let nodes = checker.type_members;
+    let returned = Span { start: declaration.type_start, end: declaration.type_end };
+    if type_parameter_index(source, nodes, generic, parameter) != 0 ||
+       type_parameter_index(source, nodes, generic, returned) != 0 { return bound; }
+    if bound.start < bound.end {
+        let constraint .= nodes[bound.start];
+        if bound.start + 1 != bound.end || constraint.kind != TypeSyntaxKind.Name || constraint.keyof ||
+           !spells(source, constraint.token, "Function") || !unshadowed_standard_type(checker, source, constraint.token) {
+            return bound;
+        }
+    }
+    // A non-void result or explicit parameter needs a separate assignment
+    // check at the outer call.
+    let start = contextual_signature_start(checker, source, expected.start, expected.end);
+    if start <= 0 || nodes[start - 1].kind != TypeSyntaxKind.Function || arrow.generic_start < arrow.generic_end { return bound; }
+    let signature = callable_annotation(checker, source, start - 1, nodes[start - 1].end);
+    if signature.returns.start + 1 != signature.returns.end || !spells(source, nodes[signature.returns.start].token, "void") {
+        return bound;
+    }
+    var formal = first_contextual_parameter(checker, source, start);
+    var index = runtime_arrow_parameters(source, checker.expressions, arrow.right);
+    if index < 0 { return bound; }
+    while index >= 0 {
+        let input .= checker.expressions[index];
+        if input.left != input.alternate || input.rest || formal < 0 || formal >= signature.parameters.end ||
+           nodes[formal].rest { return bound; }
+        formal = nodes[formal].end;
+        index = input.right;
+    }
+    return expected;
+}
+
 // With T still uninferred, the fixed signature in T & F or T | F
 // supplies the callback parameters. A concrete result context can also
 // supply T, so leave that case to the ordinary inference path.
@@ -25834,10 +25874,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         parameter = Span { start: formal.left, end: formal.alternate };
                     }
                     var bound = call_parameter_bound(checker, source, arrow_generic, call, parameter);
-                    if bound.start == bound.end && kind == ExpressionKind.Arrow && local_signature && local_generic &&
+                    if kind == ExpressionKind.Arrow && local_signature && local_generic &&
                        !local_overload && !call.construct && call.type_arguments == 0 && call.alternate == 1 &&
                        imported_context.start < 0 && forwarded_annotation.start == forwarded_annotation.end {
-                        bound = fixed_callback_part(checker, source, arrow_generic, parameter, expected_result);
+                        if parameter_count == 1 && overload < 0 && input_types.callback_argument >= 0 {
+                            bound = identity_callback_context(checker, source, signature_owner, arrow_generic,
+                                                              parameter, bound, expected_result, expressions[input_types.callback_argument]);
+                        }
+                        if bound.start == bound.end {
+                            bound = fixed_callback_part(checker, source, arrow_generic, parameter, expected_result);
+                        }
                     }
                     let indexed = if bound.start == bound.end && local_signature && local_generic && !local_overload &&
                                      !call.construct && (kind == ExpressionKind.Arrow || kind == ExpressionKind.Object) {
