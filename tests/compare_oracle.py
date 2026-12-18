@@ -4515,6 +4515,25 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"generic_variadic_argument_{name}": (
+            f"declare function f<T>({params}): void;\nf{call};\n"
+        )
+        for name, params, call in [
+            ("mixed", "...items:T[]", '(1, "")'),
+            ("array", "...items:Array<T>", '("a", 1)'),
+            ("fixed", "x:T,...ys:T[]", '(1, 2, "a")'),
+            ("explicit", "...items:T[]", '<number>(1, "")'),
+            ("optional", "x?:T,y?:T", '<any[]>(1, "")'),
+            ("rest_arrays", "...items:T[]", '<string[]>("a", "b")'),
+            ("valid", "...items:T[]", '(1, 2)'),
+            ("valid_any", "...items:T[]", '<any>(1, "")'),
+            ("valid_object", "...items:T[]", '<Object>(1, "")'),
+            ("valid_union", "...items:T[]", '<string|number>(1, "")'),
+            ("valid_arrays", "x?:T,y?:T", '<number[]>([1], [2])'),
+            ("undefined", "x?:T,y?:T", '<number[]>(undefined, [2])'),
+        ]
+    },
+    **{
         f"literal_callback_parameter_{name}": (
             f"declare function f(callback:(arg:{expected})=>number):void;\nf((x:{actual})=>1);\n"
         )

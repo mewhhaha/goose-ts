@@ -23662,6 +23662,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         (imported_parameter_start >= 0 && imported_declared_function_result(checker, imported_origin))) {
         return if generator || (async_function && !awaited) { TYPE_UNKNOWN } else { result };
     }
+    // In (...items: T[]) each trailing argument contributes a candidate for T.
+    var generic_rest = Span { start: 0, end: 0 };
+    if rest_parameter && parameter_count > 0 && local_signature && local_generic && !arrow_signature_known &&
+       !call.construct && !call.spread_arguments && overload < 0 {
+        let formal .= checker.parameters[parameter_start + parameter_count - 1];
+        let element = array_element_annotation(checker, source, formal.type_start, formal.type_end);
+        if type_parameter_index(source, checker.type_members, arrow_generic, element) >= 0 { generic_rest = element; }
+    }
     let inference_start = checker.inference_arguments.len;
     var rejected_argument = false;
     var next = call.right;
@@ -24346,10 +24354,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             } else { actual };
         }
         if (report || returned_generic >= 0) && signature_known && generic_count > 0 && !call.construct &&
-           call.type_arguments == 0 && call.alternate >= 2 && !rest_parameter && !call.spread_arguments &&
-           call.alternate >= minimum_arguments && call.alternate <= parameter_count &&
+           call.type_arguments == 0 && call.alternate >= 2 && !call.spread_arguments &&
+           call.alternate >= minimum_arguments && (generic_rest.start < generic_rest.end ||
+                                                   (!rest_parameter && call.alternate <= parameter_count)) &&
            ((local_generic && local_signature) || (arrow_signature_known && arrow_parameter_index >= 0)) {
-            let annotation = if arrow_signature_known {
+            let annotation = if rest_parameter && index >= parameter_count - 1 { generic_rest }
+            else if arrow_signature_known {
                 let formal .= expressions[arrow_parameter_index];
                 Span { start: formal.left, end: formal.alternate }
             } else {
@@ -24440,8 +24450,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                 }
             }
-            if !rest_argument && (local_generic || arrow_signature_known) && generic_count > 0 {
-                var annotation = context;
+            var array_bound = Span { start: 0, end: 0 };
+            if (!rest_argument || generic_rest.start < generic_rest.end) &&
+               (local_generic || arrow_signature_known) && generic_count > 0 {
+                var annotation = if rest_argument { generic_rest } else { context };
                 if arrow_signature_known && arrow_parameter_index >= 0 {
                     let parameter .= expressions[arrow_parameter_index];
                     annotation = Span { start: parameter.left, end: parameter.alternate };
@@ -24453,7 +24465,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     spells(source, checker.type_members[bound.start].token, "object")))) {
                     context = bound;
                     expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
-                    if local_signature { allows_undefined = checker.parameters[slot].optional; }
+                    if local_signature && !rest_argument { allows_undefined = checker.parameters[slot].optional; }
+                } else if call.type_arguments > 0 && bound.start < bound.end && actual != TYPE_UNKNOWN &&
+                          array_element_annotation(checker, source, bound.start, bound.end).end > 0 {
+                    array_bound = bound;
+                    if local_signature && !rest_argument {
+                        allows_undefined = checker.parameters[slot].optional || checker.parameters[slot].default_value >= 0;
+                    } else if arrow_signature_known && arrow_parameter_index >= 0 {
+                        let formal .= expressions[arrow_parameter_index];
+                        allows_undefined = formal.optional || formal.default_value >= 0;
+                    }
                 }
             }
             if !rest_argument && expected != TYPE_UNKNOWN && local_signature && checker.parameters[slot].default_value >= 0 {
@@ -24485,6 +24506,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     rejected_argument = true;
                     checker.failed = true;
                 }
+            } else if array_bound.start < array_bound.end && !(allows_undefined && actual == TYPE_UNDEFINED) {
+                rejected_argument = check_primitive_structure(checker, source, path, owner, array_bound,
+                                      argument.left, actual, argument.token.start, true, false, allows_undefined);
             } else if expected == TYPE_UNKNOWN && !rest_argument && actual != TYPE_UNDEFINED {
                 rejected_argument = check_object_requirement(checker, source, path, context.start, context.end, actual, argument.token.start, true);
             } else if expected == TYPE_UNKNOWN && actual == TYPE_UNDEFINED && !rest_argument &&
