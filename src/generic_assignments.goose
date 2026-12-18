@@ -3664,25 +3664,29 @@ fn inherited_assignment_class(checker: Checker&, source: const u8[:], origin: i6
     return -1;
 }
 
-// Compare the interface's own fields separately from the members it shares
-// with a base class. The assignment diagnostic names the original two types.
+// The interface's own fields precede inherited ones in a missing-property
+// diagnostic, and a redeclaration replaces the corresponding base member.
 fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                             instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:]) -> bool {
     let members = checker.type_members;
     let shape = declaration_type_shape(members, checker.all_declarations[contract]);
     let first = interface_heritage_end(members, shape.start, shape.end);
-    var shared = -1;
+    var parent = -1;
+    var inherited = Span { start: 0, end: 0 };
     if first > shape.start {
         if first != shape.start + 1 || members[shape.start].kind != TypeSyntaxKind.Name || first == shape.end { return false; }
         let base, _ = class_annotation_origin(checker, source, shape.start, first);
         if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len ||
-           !checker.all_declarations[base].class_declaration { return false; }
-        let heritage = get(checker.class_heritage, instance);
-        if instance != base && (heritage == null || heritage.base != base) { return false; }
-        shared = base;
+           !checker.all_declarations[base].class_declaration || checker.all_declarations[base].generic_count != 0 { return false; }
+        parent = base;
+        if to_class {
+            collect_class_members(checker, base);
+            if !checker.class_members_complete { return false; }
+            inherited = checker.class_members_range;
+        }
     }
     var result = ClassFieldComparison {};
-    collect_class_members(checker, instance);
+    collect_class_members(checker, instance, inherited.end > 0);
     if !checker.class_members_complete { return false; }
     let keys = checker.class_members[checker.class_members_range.start..checker.class_members_range.end];
     var next = first;
@@ -3712,12 +3716,11 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
             let present, _ = own_property_annotation(checker, source, key.name, first, shape.end);
             if present > 0 { continue; }
             var found = false;
-            for &other, prior in keys {
-                if !other.static_member && other.name == key.name &&
-                   (prior < index || (shared >= 0 && other.declaring_class != instance) || shared == instance) {
-                    found = true;
-                    break;
-                }
+            for &other in keys[..index] {
+                if !other.static_member && other.name == key.name { found = true; break; }
+            }
+            for &other in checker.class_members[inherited.start..inherited.end] {
+                if !other.static_member && other.name == key.name { found = true; break; }
             }
             if found { continue; }
             let origin = key.declaring_class;
@@ -3741,6 +3744,14 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
             if result.count < result.missing.len { result.missing[result.count] = Span { start: token.start, end: token.end }; }
             result.count += 1;
         }
+    } else if parent >= 0 {
+        let overrides = ContractOverrides { owner: contract - checker.declaration_base, fields: Span { start: first, end: shape.end } };
+        let comparison = compare_class_fields(checker, source, instance, parent, false, overrides);
+        for i in comparison.count {
+            if result.count + i >= result.missing.len { break; }
+            result.missing[result.count + i] = comparison.missing[i];
+        }
+        result.count += comparison.count;
     }
     if result.count == 0 { return false; }
     let shown = if result.count > 5 { 4 } else { result.count };

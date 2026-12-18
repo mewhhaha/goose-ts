@@ -4515,6 +4515,21 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"interface_class_base_missing_{name}": (
+            f"class C{{{base}}}interface I extends C{{{field}}}\n"
+            f"class D{{{member}}}\ndeclare let d:D;declare let i:I;\ni=d;\nd=i;\n"
+        )
+        for name, base, field, member in [
+            ("private", "private state=1;", "select():void;", "select(){}"),
+            ("both", "private state=1;", "select():void;", ""),
+            ("two_way", "private state=1;", "other():void;", "select(){}"),
+            ("public", "state=1;", "select():void;", "select(){}"),
+            ("matching", "state=1;", "select():void;", "state=1;select(){}"),
+            ("redeclared", "state=1;", "state:number;select():void;", ""),
+            ("optional", "state?:number;", "select():void;", "select(){}"),
+        ]
+    },
+    **{
         f"interface_instance_missing_{name}": (
             f"class C{{{member}}}interface I{{{field}}}\n"
             "declare var c:C;declare var i:I;\nc=i;\ni=c;\ni=new C();\n"
