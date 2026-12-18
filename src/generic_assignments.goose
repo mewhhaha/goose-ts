@@ -8979,17 +8979,69 @@ fn class_primitive_source(checker: Checker&, source: const u8[:], owner: i64,
     return origin, static;
 }
 
+// A field or getter declared as Box<T> on Container<T> is read as
+// Box<number> on a Container<number>. Use the receiver's argument only
+// when the member actually refers to the enclosing type parameter.
+fn generic_member_class(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> IteratorClass {
+    let expressions = checker.expressions;
+    let access .= expressions[input];
+    if !checker.has_class_binding || access.optional ||
+       (access.kind != ExpressionKind.Property && access.kind != ExpressionKind.Element) { return IteratorClass {}; }
+    let key = member_key(expressions, input);
+    if key.kind == TokenKind.End { return IteratorClass {}; }
+    let name = object_member_name(source, key);
+    let shape = class_receiver_shape(checker, source, expressions, owner, access.left, true);
+    if shape.static || shape.origin < checker.declaration_base ||
+       shape.origin >= checker.declaration_base + checker.declarations.len { return IteratorClass {}; }
+    let parent .= checker.all_declarations[shape.origin];
+    if parent.generic_count != 1 || !signature_atom(checker, shape.arguments) { return IteratorClass {}; }
+    let first = shape.origin + 1;
+    for &member in checker.all_declarations[first..first + parent.class_member_count] {
+        if member.static_member || member.computed_key >= 0 || member.accessor == 's' ||
+           object_member_name(source, member.name) != name { continue; }
+        if (member.function_declaration && member.accessor != 'g') || scan_spells(source, member.name.end, "?") ||
+           member.type_start + 2 != member.type_end || checker.type_members[member.type_start].kind != TypeSyntaxKind.Generic {
+            return IteratorClass {};
+        }
+        let origin, argument = class_annotation_origin(checker, source, member.type_start, member.type_end);
+        if origin < 0 || !checker.all_declarations[origin].class_declaration || !signature_atom(checker, argument) { return IteratorClass {}; }
+        let generic = Span { start: parent.generic_start, end: parent.generic_end };
+        let actual = if type_parameter_index(source, checker.type_members, generic, argument) == 0 { shape.arguments } else { argument };
+        if primitive_type(source, checker.type_members[actual.start].token) == TYPE_UNKNOWN { return IteratorClass {}; }
+        return IteratorClass { origin: origin, arguments: actual };
+    }
+    return IteratorClass {};
+}
+
 fn check_class_primitive_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                value: i64, primitive: u8, offset: i64, argument: bool = false) -> bool {
     let origin, static = class_primitive_source(checker, source, owner, value, primitive);
+    var member = IteratorClass {};
     if origin < 0 {
         if value < 0 || owner < 0 || (primitive != TYPE_STRING && primitive != TYPE_NUMBER &&
            primitive != TYPE_BOOLEAN && primitive != TYPE_BIGINT) { return false; }
-        if !standard_object_input(checker, source, owner, ungroup(checker.expressions, value)) { return false; }
+        let input = ungroup(checker.expressions, value);
+        if !standard_object_input(checker, source, owner, input) {
+            member = generic_member_class(checker, source, owner, input);
+            if member.origin < 0 { return false; }
+            let narrowed = narrowed_member_mask(checker, source, checker.expressions, owner, input, TYPE_ALL, true);
+            if narrowed == TYPE_STRING || narrowed == TYPE_NUMBER || narrowed == TYPE_BOOLEAN || narrowed == TYPE_BIGINT {
+                if narrowed == primitive { return false; }
+                seek_diagnostic(checker, source, offset);
+                if argument { report_argument_type(checker.diagnostics, path, checker.position, narrowed, primitive); }
+                else { report_type_mismatch(checker.diagnostics, path, checker.position, narrowed, primitive); }
+                checker.failed = true;
+                return true;
+            }
+        }
     }
     var display = Diagnostics {};
-    if static { display.text.append("typeof "); }
-    display.text.append(if origin < 0 { "Object" } else { class_display_name(checker, origin) });
+    if member.origin >= 0 {
+        if !assignment_class_label(checker, source, member.origin, member.arguments, display) { return false; }
+    } else {
+        if static { display.text.append("typeof "); }
+        display.text.append(if origin < 0 { "Object" } else { class_display_name(checker, origin) });
+    }
     seek_diagnostic(checker, source, offset);
     if argument {
         report_argument_type(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, primitive, display.text);

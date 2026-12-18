@@ -10245,6 +10245,28 @@ batch(new Sized(), new Sized());
             ("esnext", {"lib": ["ESNext"]}),
         )
     },
+    **{
+        f"generic_member_class_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "class A<T>{}class C<T>{data!:A<T>;" + member + "}const c=new C<number>();" + test,
+            },
+        )
+        for name, member, test in [
+            ("getter", "get x():A<T>{return this.data}", "const r:string=c.x;"),
+            ("field", "x!:A<T>", "const r:number=c.x;"),
+            ("literal_key", "x!:A<T>", 'const r:boolean=c["x"];'),
+            ("constructed", "x!:A<T>", "const r:string=new C<boolean>().x;"),
+            ("fixed", "get x():A<string>{throw 0}", "const r:string=c.x;"),
+            ("compatible", "x!:A<T>", "const r:A<number>=c.x;"),
+            ("object", "x!:A<T>", "const r:object=c.x;"),
+            ("primitive", "get x():T{throw 0}", "const r:number=c.x;"),
+            ("guard", "x!:A<T>", 'if(typeof c.x==="string"){const r:string=c.x;}'),
+            ("asserted", "x!:A<T>", "const r:string=c.x as any;"),
+        ]
+    },
     "mapped_input_constraint_nested_record": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
