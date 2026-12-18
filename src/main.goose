@@ -46853,18 +46853,21 @@ recursive fn inference_projection(checker: Checker&, source: const u8[:], member
 }
 
 recursive fn primitive_inference_shape(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                                       members: const TypeSyntax[:], start: i64, end: i64) -> InferenceShape {
+                                       members: const TypeSyntax[:], start: i64, end: i64, shallow: bool = false) -> InferenceShape {
     if start >= end { return InferenceShape {}; }
     let syntax = members[start];
     if syntax.end == end && syntax.base_end == end && !syntax.keyof {
         let parameter = generic_alias_parameter(checker, source, syntax, start);
         if parameter >= 0 { return checker.generic_alias_arguments[parameter].shape; }
         if syntax.kind == TypeSyntaxKind.Group {
-            return primitive_inference_shape(checker, source, declarations, members, start + 1, end);
+            return primitive_inference_shape(checker, source, declarations, members, start + 1, end, shallow);
         }
     }
     let projection = inference_projection(checker, source, members, start, end);
     if projection.kind == InferenceShapeKind.Unknown { return InferenceShape {}; }
+    if shallow && !needs_inference_projection(members, projection.start, projection.end) {
+        return InferenceShape { kind: projection.kind };
+    }
     var item = members[projection.start];
     let types = if item.end > projection.end {
         item.end = projection.end;
@@ -46873,6 +46876,18 @@ recursive fn primitive_inference_shape(checker: Checker&, source: const u8[:], d
         resolve_annotation(checker, source, declarations, members, projection.start, projection.end)
     };
     return InferenceShape { kind: projection.kind, types: types };
+}
+
+// Only structural inference consumes an array element or function return
+// type. Looking through a container just to pass it to an alias would
+// turn a legal recursive reference into an eager alias cycle. Keep the
+// projection for nested instantiations and aliases that can forward it.
+fn needs_inference_projection(members: const TypeSyntax[:], start: i64, end: i64) -> bool {
+    for index in start..end {
+        let kind = members[index].kind;
+        if kind == TypeSyntaxKind.Infer || kind == TypeSyntaxKind.Generic { return true; }
+    }
+    return false;
 }
 
 recursive fn instantiate_primitive_alias(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -46907,7 +46922,8 @@ recursive fn instantiate_primitive_alias(checker: Checker&, source: const u8[:],
                     checker.generic_alias_binding = previous;
                     types = resolve_annotation(checker, source, declarations, members, next, stop);
                     if types == TYPE_UNKNOWN && syntax.base_end == parameter + 1 {
-                        shape = primitive_inference_shape(checker, source, declarations, members, next, stop);
+                        let shallow = start == 0 && !needs_inference_projection(members, declaration.generic_start, declaration.type_end);
+                        shape = primitive_inference_shape(checker, source, declarations, members, next, stop, shallow);
                     }
                     next = stop;
                 }
@@ -49907,6 +49923,8 @@ recursive fn emit_statement(source: const u8[:], body: BodySyntax, index: i64, i
         var next = statement.child;
         while next >= 0 {
             if erased_statement(body, body.statements[next]) {
+                // Single-line blocks retain a separator for each erased statement.
+                if !multiline { output.push(' '); }
                 next = body.statements[next].next;
                 continue;
             }

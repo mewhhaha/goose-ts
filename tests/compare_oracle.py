@@ -6518,6 +6518,31 @@ CASES = {
                         "type Self = Self | number;\n"
                         "type Broken = Missing | Broken;\n"
                         "const example: Entry = 1;\n",
+    **{
+        f"recursive_alias_array_{name}": "type Box<T> = T;\n" + source + "\n"
+        for name, source in (
+            ("suffix", "type A = Box<A[]>;"),
+            ("readonly", "type A = Box<readonly (A | number)[]>;"),
+            ("named", "type A = Box<Array<A>>;"),
+            ("indirect", "type A = Box<B[]>; type B = A;"),
+            ("forward", "type B = A; type A = Box<B[]>;"),
+            ("callback", "type A = Box<() => A>;"),
+            ("local", "function f() {\n    type A = Box<A[]>;\n    return 1;\n}"),
+            ("local_inline", "function f() { type A = Box<A[]>; }"),
+            ("local_multiple", "function f() { type A = Box<A[]>; type B = A; }"),
+            ("local_return", "function f() { type A = Box<A[]>; return 1; }"),
+            ("local_empty", "function f() {}"),
+            ("namespace", "namespace N { export type A = Box<A[]>; }"),
+            ("conditional", "type Action<K, T> = T extends void ? {kind: K} : {kind: K, value: T};\n"
+                            "type A = Action<'one', number> | Action<'many', A[]>;"),
+            ("direct", "type A = Box<A>;"),
+            ("mixed", "type A = Box<A[]> | Box<A>;"),
+            ("independent", "type A = Box<A[]>; type B = Box<B>;"),
+            ("missing", "type A = Box<Missing[]>;"),
+            ("infer", "type Item<T> = T extends readonly (infer U)[] ? U : boolean;\n"
+                      "type Wrap<T> = Item<T[]>; const x: Wrap<number> = 'bad';"),
+        )
+    },
     "circular_alias_resolution_order": "type Alpha = Beta | Gamma;\n"
                                        "type Beta = Alpha;\n"
                                        "type Gamma = Beta;\n",
