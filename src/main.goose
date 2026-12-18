@@ -47360,11 +47360,13 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                     let key = members[index + 1].token;
                     let _, missing = query_this_field(checker, source, key, owner);
                     if missing >= 0 {
-                        var display: u8[>..] = [];
-                        if declaration.static_member { display.append("typeof "); }
-                        append_token(source, checker.declarations[missing].name, display);
+                        var display = Diagnostics {};
+                        if declaration.static_member {
+                            display.text.append("typeof ");
+                            append_token(source, checker.declarations[missing].name, display.text);
+                        } else { append_declared_generic_name(checker, source, checker.declarations[missing], display); }
                         seek_diagnostic(checker, source, key.start);
-                        report_missing_property(checker.diagnostics, path, checker.position, object_member_name(source, key), display);
+                        report_missing_property(checker.diagnostics, path, checker.position, object_member_name(source, key), display.text);
                         checker.failed = true;
                     }
                 } else if declaration.function_declaration || checker.arrow_scopes.len > 0 {

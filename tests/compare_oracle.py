@@ -10246,6 +10246,33 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"generic_diagnostic_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in (
+            ("instance", "class C<T,U=number> { x!:typeof this.z; }"),
+            ("static", "class C<T> { static x:typeof this.z; }"),
+            ("method", "class C<T extends string> { m():typeof this.z {throw 1} }"),
+            ("existing", "class C<T> { z=1; x!:typeof this.z; }"),
+            ("default", "type X<T=string> = {v:T}; const a:X={extra:1};"),
+            ("interface", "interface X<T=number> {v:T} const a:X={extra:1};"),
+            ("explicit", "type X<T=number> = {v:T}; const a:X<string>={extra:1};"),
+            ("dependent", "type X<T=string,U=T> = {v:T}; const a:X={extra:1};"),
+            ("partial", "type X<T,U=T> = {v:T}; const a:X<boolean>={extra:1};"),
+            ("circular", "type X<T extends string=T> = {v:T}; const a:X={extra:1};"),
+            ("forward", "type X<T=U,U=number> = {v:T}; const a:X={extra:1};"),
+            ("empty", "type X<T extends object={}> = {v:T}; const a:X={extra:1};"),
+        )
+    },
+    **{
         f"nullish_structure_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

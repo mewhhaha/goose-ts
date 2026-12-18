@@ -353,7 +353,9 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
     }
     var display = Diagnostics {};
     if class_fields.start < class_fields.end { append_token(source, node.token, display.text); }
-    else if !append_assignment_record(checker, source, target, display) { return; }
+    else if !(target.parameters.start < target.parameters.end &&
+              append_assertion_target(checker, source, owner, context, display)) &&
+            !append_assignment_record(checker, source, target, display) { return; }
     seek_diagnostic(checker, source, token.start);
     report_excess_property(checker.diagnostics, path, checker.position, source[token.start..token.end], display.text, closest);
     checker.failed = true;
@@ -2646,6 +2648,19 @@ fn append_assertion_target(checker: Checker&, source: const u8[:], owner: i64, s
         let value = bindings[bound.bindings.start + ordinal].value;
         let argument = if ordinal < node.arguments { value } else { resolve_type_view(checker, source, value, bindings) };
         display.text.append(if ordinal == 0 { "<" } else { ", " });
+        // Earlier parameters have already been substituted. A parameter still
+        // referenced in a default is a self or forward reference (TS2744).
+        let parameters = Span { start: declaration.generic_start, end: declaration.generic_end };
+        if argument.syntax.start >= parameters.start && argument.syntax.end <= parameters.end &&
+           type_parameter_index(source, checker.type_members, parameters, argument.syntax) >= 0 {
+            display.text.append("any");
+            continue;
+        }
+        if argument.syntax.start + 1 == argument.syntax.end &&
+           checker.type_members[argument.syntax.start].kind == TypeSyntaxKind.Object {
+            display.text.append("{}");
+            continue;
+        }
         if !append_assignment_reference(checker, source, argument, display) {
             display.text.resize(saved);
             return false;
