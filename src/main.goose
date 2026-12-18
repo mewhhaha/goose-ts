@@ -1036,6 +1036,12 @@ struct ContextualTypeArguments {
 
 let EMPTY_CONTEXTUAL_TYPE_ARGUMENTS = ContextualTypeArguments {};
 
+struct ObjectGetter {
+    body: i64 = -1,
+    offset: i64 = -1,
+    result: Span = Span { start: 0, end: 0 },
+}
+
 struct ArrowScope {
     owner: i64,
     flow_start: i64 = -1,
@@ -1957,6 +1963,7 @@ root struct Checker {
     const_literal: i64 = -1,
     const_receiver: i64 = -1,
     const_method: i64 = -1,
+    object_getter: ObjectGetter = ObjectGetter {},
     union_site: UnionAssignmentSite = UnionAssignmentSite {},
     generic_start: i64 = 0,
     generic_end: i64 = 0,
@@ -2958,6 +2965,29 @@ fn append_numeric_or_literal(source: const u8[:], input: Token, negate: bool, di
     }
     if negative { display.text.push('-'); }
     append_assignment_literal(source, token, display);
+}
+
+// A contextual return error belongs to each incompatible conditional arm.
+// Keep the ordinary return diagnostic if the arm types cannot be resolved.
+recursive fn report_return_branches(checker: Checker&, source: const u8[:], path: const u8[:],
+                                    owner: i64, input: i64, expected: u8, context: Span) -> bool {
+    let expressions = checker.expressions;
+    let value .= expressions[ungroup(expressions, input)];
+    if value.kind != ExpressionKind.Conditional { return false; }
+    var reported = false;
+    for arm in [value.right, value.alternate] {
+        if arm < 0 { continue; }
+        if report_return_branches(checker, source, path, owner, arm, expected, context) {
+            reported = true;
+            continue;
+        }
+        let actual = check_expression(checker, source, path, checker.declarations, expressions, owner, arm, false, context);
+        if actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { continue; }
+        seek_diagnostic(checker, source, expression_start(expressions, arm));
+        report_expression_mismatch(checker, source, path, owner, arm, actual, expected);
+        reported = true;
+    }
+    return reported;
 }
 
 fn report_expression_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -32286,6 +32316,13 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             let frozen = checker.const_literal;
             let receiver = checker.const_receiver;
             let method = checker.const_method;
+            let getter = checker.object_getter;
+            if report && expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.ObjectMethod && simple {
+                let accessor .= checker.local_classes[value.alternate];
+                if accessor.accessor == 'g' && !accessor.ambient && accessor.type_start == accessor.type_end {
+                    checker.object_getter = paired_object_getter(checker, source, expression.left, accessor);
+                }
+            }
             if frozen >= 0 && expressions[frozen].left == expression.left {
                 let child = ungroup(expressions, member.left);
                 let item .= expressions[child];
@@ -32331,6 +32368,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             checker.const_literal = frozen;
             checker.const_receiver = receiver;
             checker.const_method = method;
+            checker.object_getter = getter;
             if report {
                 if spread && expression.kind == ExpressionKind.Array {
                     check_iterator_operand(checker, source, path, expressions, owner, member.left, actual, IterationKind.Spread);
@@ -36337,7 +36375,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                        types[0].end == expression.type_end;
         let start = if promised { expression.type_start + 1 } else { expression.type_start };
         let annotation = Span { start: expression.type_start, end: expression.type_end };
+        let paired = checker.object_getter.body == index;
         let result = if expression.generator { generator_channels(checker, source, annotation).returned }
+                     else if paired { checker.object_getter.result }
                      else { Span { start: start, end: expression.type_end } };
         let expected = if expression.body < 0 && !expression.async_function && !expression.generator &&
                           expression.type_start == expression.type_end { array_context.mapped_element }
@@ -36533,7 +36573,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             return_types = inferred_arrow_return(flow);
             if checker.no_implicit_returns {
                 checker.arrow_scopes[checker.arrow_scopes.len - 1].returns_value = flow.returns_value;
-                if expression.type_start == expression.type_end && flow.falls_through && flow.returns_value {
+                if !paired && expression.type_start == expression.type_end && flow.falls_through && flow.returns_value {
                     let offset = return_expression_location(checker, source, owner, index);
                     grammar_error_at(checker, source, path, offset, 7030);
                 }
@@ -36543,7 +36583,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                checker.type_members[location - 1].argument_end > 0 {
                 location = checker.type_members[location - 1].argument_end - 1;
             }
-            check_return_end(checker, source, path, location, result.start, result.end, expected, flow);
+            check_return_end(checker, source, path, location, result.start, result.end, expected, flow,
+                             if paired { checker.object_getter.offset } else { -1 });
             check_statement(checker, source, path, declarations, expressions, owner, expression.body, report);
         } else {
             save_expression_flow(checker, source, declarations[owner], expressions, expression.left);
@@ -43488,6 +43529,30 @@ fn setter_parameter(source: const u8[:], parameters: const Parameter[:], setter:
     return first;
 }
 
+// Only an unannotated getter borrows its setter's parameter type. Keep the
+// body identity so nested functions use their own return contracts.
+fn paired_object_getter(checker: Checker&, source: const u8[:], first: i64, getter: const Declaration&) -> ObjectGetter {
+    let name = object_member_name(source, getter.name);
+    var at = first;
+    while at >= 0 {
+        let field .= checker.expressions[at];
+        at = field.right;
+        if field.alternate >= 0 || field.left < 0 || object_member_name(source, field.token) != name { continue; }
+        let value .= checker.expressions[field.left];
+        if value.kind != ExpressionKind.ObjectMethod { continue; }
+        let setter .= checker.local_classes[value.alternate];
+        if setter.accessor != 's' || setter.ambient { continue; }
+        let slot = setter_parameter(source, checker.parameters, setter);
+        if slot + 1 != setter.parameter_end { continue; }
+        let parameter .= checker.parameters[slot];
+        if parameter.type_start < parameter.type_end {
+            return ObjectGetter { body: getter.method_body, offset: getter.name.start,
+                                  result: Span { start: parameter.type_start, end: parameter.type_end } };
+        }
+    }
+    return ObjectGetter {};
+}
+
 fn check_object_setter(checker: Checker&, source: const u8[:], path: const u8[:], first: i64,
                        setter: const Declaration&) {
     let slot = setter_parameter(source, checker.parameters, setter);
@@ -44184,8 +44249,10 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             if setter { result.end = result.start; }
             else if generator { result = generator_return; }
             else if arrow {
-                let function .= expressions[checker.arrow_scopes[checker.arrow_scopes.len - 1].expression];
-                result = Span { start: function.type_start, end: function.type_end };
+                let body = checker.arrow_scopes[checker.arrow_scopes.len - 1].expression;
+                let function .= expressions[body];
+                result = if body == checker.object_getter.body { checker.object_getter.result }
+                         else { Span { start: function.type_start, end: function.type_end } };
                 if function.async_function { result = awaited_return_annotation(checker, source, result); }
             } else if declarations[owner].async_function {
                 result = awaited_return_annotation(checker, source, result);
@@ -44212,8 +44279,11 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 result.start, result.end, returned_assignment_input(checker, source, owner, statement.expression, async_return),
                 checked, statement.token.start));
             if !annotation_error && expected != TYPE_UNKNOWN && checked != TYPE_UNKNOWN && !assignable(checked, expected, checker.strict_null_checks) {
-                seek_diagnostic(checker, source, statement.token.start);
-                report_expression_mismatch(checker, source, path, owner, statement.expression, checked, expected);
+                if !has_expression || async_return || generator ||
+                   !report_return_branches(checker, source, path, owner, statement.expression, expected, result) {
+                    seek_diagnostic(checker, source, statement.token.start);
+                    report_expression_mismatch(checker, source, path, owner, statement.expression, checked, expected);
+                }
                 checker.failed = true;
             }
         }

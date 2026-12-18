@@ -10246,6 +10246,33 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"paired_object_getter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "declare const a:boolean;const obj={" + members + "};",
+            },
+        )
+        for name, members in [
+            ("mismatch", "get x(){return 4;},set x(v:string){}"),
+            ("reverse", "set x(v:number){},get x(){return true;}"),
+            ("quoted", 'get x(){return 4;},set "x"(v:string){}'),
+            ("union", "get x(){return a;},set x(v:string|number){}"),
+            ("conditional", "get x(){return a?1:2;},set x(v:string){}"),
+            ("conditional_mixed", 'get x(){return a?1:"s";},set x(v:string){}'),
+            ("conditional_explicit", 'get x():number{return a?1:"s";}'),
+            ("literal", "get x(){return 4;},set x(v:1){}"),
+            ("branches", 'get x(){if(a)return 4;return "s";},set x(v:string){}'),
+            ("empty", "get x(){},set x(v:string){}"),
+            ("partial", 'get x(){if(a)return "s";},set x(v:string){}'),
+            ("explicit", "get x():number{return 4;},set x(v:string){}"),
+            ("nested", 'get x(){function h(){return 4;}return "s";},set x(v:string){}'),
+            ("unrelated", "get x(){return 4;},set y(v:string){}"),
+            ("throw", "get x(){throw new Error();},set x(v:string){}"),
+        ]
+    },
+    **{
         f"class_primitive_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
