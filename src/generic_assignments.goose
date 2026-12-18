@@ -4486,8 +4486,104 @@ fn check_constructor_as_instance(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+// Optional parameter properties include undefined in their value type even
+// when exactOptionalPropertyTypes distinguishes missing fields from undefined.
+fn optional_instance_field(checker: Checker&, source: const u8[:], origin: i64, key: const u8[:]) -> Span, bool {
+    let absent = Span { start: -1, end: -1 };
+    let first = origin - checker.declaration_base + 1;
+    for index in first..first + checker.all_declarations[origin].class_member_count {
+        let field .= checker.declarations[index];
+        if field.static_member || field.static_block { continue; }
+        if is_constructor(source, field) {
+            for &parameter in checker.parameters[field.parameter_start..field.parameter_end] {
+                if !parameter.property || !parameter.optional || !spells(source, parameter.name, key) { continue; }
+                let visibility, _ = member_modifiers(source, parameter.property_start, parameter.name.start);
+                if visibility != 0 { return absent, false; }
+                return Span { start: parameter.type_start, end: parameter.type_end }, true;
+            }
+        } else if !field.function_declaration && field.computed_key < 0 && object_member_name(source, field.name) == key &&
+                  scan_spells(source, field.name.end, "?") && field.initializer < 0 {
+            let visibility, _ = member_modifiers(source, field.statement_start, field.name.start);
+            if visibility != 0 { return absent, false; }
+            return Span { start: field.type_start, end: field.type_end }, false;
+        }
+    }
+    return absent, false;
+}
+
+fn check_optional_instance_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 context: Span, value: i64, offset: i64, argument: bool) -> bool {
+    let call .= checker.expressions[ungroup(checker.expressions, value)];
+    let nodes = checker.type_members;
+    if !call.construct || context.start + 1 >= context.end || nodes[context.start].end != context.end { return false; }
+    let field .= nodes[context.start + 1];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.end != context.end || field.object_accessor != 0 ||
+       field.token.kind != TokenKind.Identifier { return false; }
+    let origin = class_value_origin(checker, source, checker.expressions, owner, call.left);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
+    let class .= checker.all_declarations[origin];
+    if !class.class_declaration || class.anonymous || class.generic_count > 0 { return false; }
+    let key = object_member_name(source, field.token);
+    let span, parameter = optional_instance_field(checker, source, origin, key);
+    if span.start < 0 { return false; }
+    let target = Span { start: context.start + 2, end: field.end };
+    var actual = TYPE_UNKNOWN;
+    var expected = TYPE_UNKNOWN;
+    for part in [span, target] {
+        if part.start == part.end || nodes[part.start].kind == TypeSyntaxKind.ImplicitAny ||
+           (signature_atom(checker, part) && spells(source, nodes[part.start].token, "any")) { continue; }
+        for i in part.start..part.end {
+            let node .= nodes[i];
+            let kind = primitive_type(source, node.token);
+            if node.kind != TypeSyntaxKind.Name || node.end != i + 1 || node.keyof || node.intersection ||
+               (kind != TYPE_NUMBER && kind != TYPE_STRING && kind != TYPE_BOOLEAN && kind != TYPE_UNDEFINED) { return false; }
+            if part == span { actual |= kind; } else { expected |= kind; }
+        }
+    }
+    if checker.strict_null_checks {
+        if actual != TYPE_UNKNOWN && (parameter || !checker.exact_optional_property_types) { actual |= TYPE_UNDEFINED; }
+        if expected != TYPE_UNKNOWN && field.optional && !checker.exact_optional_property_types { expected |= TYPE_UNDEFINED; }
+    } else {
+        if expected != TYPE_UNDEFINED { expected &= ~TYPE_UNDEFINED; }
+        if actual != TYPE_UNDEFINED { actual &= ~TYPE_UNDEFINED; }
+    }
+    let difference = actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks);
+    if field.optional && !difference { return false; }
+    let from = object_member_name(source, class.name);
+    var to = Diagnostics {};
+    to.text.append("{ ");
+    if field.readonly_property { to.text.append("readonly "); }
+    to.text.append(key);
+    if field.optional { to.text.push('?'); }
+    to.text.append(": ");
+    append_assignment_field(to, AssignmentField { types: expected });
+    to.text.append("; }");
+    report_assignment_difference(checker, source, path, offset, from, to.text, argument,
+                                 field.optional && checker.exact_optional_property_types && (expected & TYPE_UNDEFINED) == 0);
+    if difference {
+        let display = if (actual & (actual - 1)) != 0 { expected } else { argument_target(actual, expected) };
+        append_record_field_difference(checker.diagnostics, key, AssignmentField { types: actual },
+                                       AssignmentField { types: display }, false);
+        append_union_mismatch(checker.diagnostics, actual, expected, false, "", "    ");
+    } else {
+        let message = checker.diagnostics;
+        message.text.append("  Property '");
+        message.text.append(key);
+        message.text.append("' is optional in type '");
+        message.text.append(from);
+        message.text.append("' but required in type '");
+        message.text.append(to.text);
+        message.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, offset: i64, argument: bool, inferred: i64 = -1) -> bool {
+    if inferred < 0 && context.start >= 0 && context.start < context.end &&
+       checker.type_members[context.start].kind == TypeSyntaxKind.Object {
+        return check_optional_instance_field(checker, source, path, owner, context, value, offset, argument);
+    }
     let declared, array, frozen = assignment_class(checker, source, context);
     let target = if inferred >= 0 { inferred } else { declared };
     if target < 0 && (context.start < 0 || context.start >= context.end ||

@@ -10246,6 +10246,38 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"optional_instance_field_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True,
+                                        "exactOptionalPropertyTypes": exact},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"class C {{ {field} }} var v: {{ {target} }} = new C();\n",
+            },
+        )
+        for name, field, target, strict, exact in (
+            ("implicit", "constructor(public x?) {}", "x", False, False),
+            ("any", "constructor(public x?: any) {}", "x: number", True, False),
+            ("readonly", "constructor(readonly x?: number) {}", "x: number", False, False),
+            ("strict", "constructor(public x?: number) {}", "x: number", True, False),
+            ("optional", "constructor(public x?: number) {}", "x?: number", True, False),
+            ("exact", "constructor(public x?: number) {}", "x?: number", True, True),
+            ("default", "constructor(public x = 1) {}", "x: number", True, False),
+            ("explicit", "x?: number;", "x: number | undefined", True, False),
+            ("property", "x?: number;", "x: number", True, False),
+            ("exact_property", "x?: number;", "x: number", True, True),
+            ("union", "x?: number | string;", "x: number | undefined", True, False),
+            ("exact_union", "x?: number | string;", "x: number | undefined", True, True),
+            ("different_optional", "x?: number;", "x?: string", True, False),
+            ("different_exact", "x?: number;", "x?: string", True, True),
+            ("compatible", "x?: number;", "x?: number", True, True),
+            ("different", "x?: number;", "x: string", False, False),
+        )
+    },
+    **{
         f"frozen_property_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
