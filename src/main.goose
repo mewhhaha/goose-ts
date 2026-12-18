@@ -32141,6 +32141,12 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 }
                 check_callable_result(checker, source, path, expressions, owner, member.left,
                                       property_context, member.token.start, contextual_types);
+                if expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Arrow &&
+                   simple && !expression.object_spread && property_context.start < property_context.end &&
+                   !contextual_types.overload_context && !contextual_types.local_overload &&
+                   (context.start < assertion.start || context.start >= assertion.end) {
+                    check_callback_property(checker, source, path, owner, expression.left, name, member.left, property_context);
+                }
                 if spread && expression.kind == ExpressionKind.Object &&
                    invalid_object_spread(checker, source, owner, ungroup(expressions, member.left), actual) {
                     seek_diagnostic(checker, source, member.token.start);

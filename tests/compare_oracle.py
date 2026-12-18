@@ -10246,6 +10246,26 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"callback_property_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": "interface Item {fn:(s:string)=>void}\n"
+                           "declare function take(item:Item):void;\n" + statement,
+            },
+        )
+        for name, statement in [
+            ("argument", "take({fn:(n:number)=>{}});"),
+            ("initializer", "const item:Item={fn:(n:number)=>{}};"),
+            ("last_invalid", "take({fn:(s:string)=>{},fn:(n:number)=>{}});"),
+            ("both_invalid", "take({fn:(n:number)=>{},fn:(b:boolean)=>{}});"),
+            ("last_valid", "take({fn:(n:number)=>{},fn:(s:string)=>{}});"),
+            ("inferred", "take({fn:s=>{}});"),
+            ("wider", "take({fn:(x:any)=>{}});"),
+        ]
+    },
+    **{
         f"nested_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

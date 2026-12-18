@@ -1379,6 +1379,38 @@ fn callback_literal_union(checker: Checker&, source: const u8[:], body: i64, act
     return types == actual && count > 1;
 }
 
+// A duplicate key has one effective value, but each declaration of the key
+// is a diagnostic site when that value has incompatible parameters.
+fn check_callback_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           first: i64, name: const u8[:], index: i64, target: Span) {
+    let expressions = checker.expressions;
+    let arrow .= expressions[index];
+    if arrow.right < 0 || arrow.async_function || arrow.generator || arrow.generic_start != arrow.generic_end { return; }
+    let expected = callable_annotation(checker, source, target.start, target.end);
+    if expected.generic_count != 0 || !signature_atom(checker, expected.returns) ||
+       !spells(source, checker.type_members[expected.returns.start].token, "void") ||
+       callback_arity_mismatch(checker, source, arrow, expected) ||
+       !incompatible_callback_parameters(checker, source, arrow, target) ||
+       object_literal_property(source, expressions, first, name) != index { return; }
+    var at = first;
+    while at >= 0 {
+        let member .= expressions[at];
+        if member.left >= 0 && member.alternate < 0 && object_member_name(source, member.token) == name {
+            // Prefer a more specific error on a conflicting earlier initializer.
+            let value .= expressions[member.left];
+            var selected = index;
+            if member.left != index && value.kind == ExpressionKind.Arrow &&
+               incompatible_callback_parameters(checker, source, value, target) {
+                selected = member.left;
+            }
+            let context = ContextualTypeArguments { assignment_target: at, assignment_value: selected };
+            check_contextual_arrow(checker, source, path, owner, selected, target, expected, context, false,
+                                   checker.arrow_return_types[selected].types);
+        }
+        at = member.right;
+    }
+}
+
 // A concise callback with inferred parameters reports a bad result on the
 // expression. Explicitly typed callbacks compare signatures at the assignment.
 fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
