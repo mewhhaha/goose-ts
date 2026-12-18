@@ -10246,6 +10246,32 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"conditional_return_{form}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ESNext","strict":true},"files":["main.ts"]}',
+                "main.ts": "declare function z():any;" + (
+                    f"function f(v:boolean):{target}{{return {value}}}" if form == "block"
+                    else f"const f=(v:boolean):{target}=>{value};"
+                ),
+            },
+        )
+        for form in ("block", "arrow")
+        for name, target, value in [
+            ("literal", "3", "v?(1):2"),
+            ("one", "3", "v?3:2"),
+            ("any", "string", "v?z():1"),
+            ("reverse", "string", "v?1:z()"),
+            ("string", '"a"', 'v?"b":"c"'),
+            ("boolean", "true", "v?false:true"),
+            ("both", "string", "v?1:true"),
+            ("nested", "string", "v?(v?z():true):1"),
+            ("valid", "string", 'v?z():"hi"'),
+            ("asserted", "string", "(v?z():1) as string"),
+        ]
+    },
+    **{
         f"async_return_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

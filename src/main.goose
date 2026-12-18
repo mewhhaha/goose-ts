@@ -2967,6 +2967,23 @@ fn append_numeric_or_literal(source: const u8[:], input: Token, negate: bool, di
     append_assignment_literal(source, token, display);
 }
 
+// A joined type can lose a literal or collapse to any. Check the individual
+// branches against an explicit primitive return type in those cases too.
+fn check_return_branches(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         input: i64, actual: u8, expected: u8, context: Span) -> bool {
+    if expected == TYPE_UNKNOWN || checker.expressions[ungroup(checker.expressions, input)].kind != ExpressionKind.Conditional {
+        return false;
+    }
+    if actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) {
+        if context.start + 1 != context.end { return false; }
+        let target .= checker.type_members[context.start];
+        if target.kind != TypeSyntaxKind.Name || target.keyof ||
+           (literal_type(source, target.token) == TYPE_UNKNOWN &&
+            (actual != TYPE_UNKNOWN || primitive_type(source, target.token) == TYPE_UNKNOWN)) { return false; }
+    }
+    return report_return_branches(checker, source, path, owner, input, expected, context);
+}
+
 // A contextual return error belongs to each incompatible conditional arm.
 // Keep the ordinary return diagnostic if the arm types cannot be resolved.
 recursive fn report_return_branches(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -2982,8 +2999,14 @@ recursive fn report_return_branches(checker: Checker&, source: const u8[:], path
             continue;
         }
         let actual = check_expression(checker, source, path, checker.declarations, expressions, owner, arm, false, context);
+        let offset = expression_start(expressions, ungroup(expressions, arm));
+        if context.start + 1 == context.end && literal_type(source, checker.type_members[context.start].token) != TYPE_UNKNOWN &&
+           check_literal_target(checker, source, path, owner, context, arm, actual, offset) {
+            reported = true;
+            continue;
+        }
         if actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { continue; }
-        seek_diagnostic(checker, source, expression_start(expressions, arm));
+        seek_diagnostic(checker, source, offset);
         report_expression_mismatch(checker, source, path, owner, arm, actual, expected);
         reported = true;
     }
@@ -36644,7 +36667,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             let annotation_error = report && result.start < result.end &&
                 check_annotated_assignment(checker, source, path, owner, result.start, result.end,
                     returned_assignment_input(checker, source, owner, returned, expression.async_function), actual, offset);
-            if !annotation_error && actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+            if !annotation_error && report && !expression.async_function &&
+               check_return_branches(checker, source, path, owner, returned, actual, expected, result) {
+                checker.failed = true;
+            } else if !annotation_error && actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, offset);
                 report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;
@@ -44310,12 +44336,12 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 check_annotated_assignment(checker, source, path, owner,
                 result.start, result.end, returned_assignment_input(checker, source, owner, statement.expression, async_return),
                 checked, statement.token.start));
-            if !annotation_error && expected != TYPE_UNKNOWN && checked != TYPE_UNKNOWN && !assignable(checked, expected, checker.strict_null_checks) {
-                if !has_expression || async_return || generator ||
-                   !report_return_branches(checker, source, path, owner, statement.expression, expected, result) {
-                    seek_diagnostic(checker, source, statement.token.start);
-                    report_expression_mismatch(checker, source, path, owner, statement.expression, checked, expected);
-                }
+            if !annotation_error && has_expression && !async_return && !generator &&
+               check_return_branches(checker, source, path, owner, statement.expression, checked, expected, result) {
+                checker.failed = true;
+            } else if !annotation_error && expected != TYPE_UNKNOWN && checked != TYPE_UNKNOWN && !assignable(checked, expected, checker.strict_null_checks) {
+                seek_diagnostic(checker, source, statement.token.start);
+                report_expression_mismatch(checker, source, path, owner, statement.expression, checked, expected);
                 checker.failed = true;
             }
         }
