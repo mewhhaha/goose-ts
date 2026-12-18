@@ -149,13 +149,15 @@ fn append_assignment_field(display: Diagnostics&, field: AssignmentField) {
     if field.array { display.text.append("[]"); }
 }
 
-fn append_index_target(checker: Checker&, source: const u8[:], field: const TypeSyntax&, key: u8, display: Diagnostics&) -> bool {
+fn append_index_target(checker: Checker&, source: const u8[:], field: const TypeSyntax&, key: u8, display: Diagnostics&,
+                       inferred_unknown: bool = false) -> bool {
     display.text.append(if field.readonly_property { "{ readonly [" } else { "{ [" });
     append_token(source, field.token, display.text);
     display.text.append(": ");
     append_type(display, key);
     display.text.append("]: ");
-    if !append_signature_atom(checker, source, Span { start: field.base_end, end: field.end }, display) { return false; }
+    if inferred_unknown { display.text.append("unknown"); }
+    else if !append_signature_atom(checker, source, Span { start: field.base_end, end: field.end }, display) { return false; }
     display.text.append("; }");
     return true;
 }
@@ -6101,6 +6103,72 @@ fn append_collection_source(checker: Checker&, source: const u8[:], input: i64, 
         return true;
     }
     return false;
+}
+
+// Arrays supply a numeric index, but no string index from which to infer T.
+// An unconstrained T therefore falls back to unknown. A default of any
+// permits the assignment, so check the constraint and default first.
+fn check_array_index_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              context: Span, generics: Span, input: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[context.start];
+    if head.base_end != context.end || head.end != context.end || head.keyof { return false; }
+    if head.kind == TypeSyntaxKind.Object && context.start + 4 == context.end {
+        let field .= nodes[context.start + 1];
+        if field.kind != TypeSyntaxKind.IndexSignature || field.arguments != 1 || field.invalid_index_parameter ||
+           field.end != context.end || field.base_end + 1 != field.end ||
+           broad_index_keys(source, nodes, context.start + 2, field.base_end) != TYPE_STRING { return false; }
+        let value = Span { start: field.base_end, end: field.end };
+        if !spells(source, nodes[value.start].token, "unknown") {
+            if type_parameter_index(source, nodes, generics, value) != 0 { return false; }
+            let parameter .= nodes[generics.start];
+            for part in generics.start + 1..parameter.end {
+                if !spells(source, nodes[part].token, "unknown") { return false; }
+            }
+        }
+    } else if context.start + 3 != context.end || !builtin_record(checker, source, head) ||
+              !spells(source, nodes[context.start + 1].token, "string") ||
+              !spells(source, nodes[context.start + 2].token, "unknown") { return false; }
+
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, input);
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if start < end { return false; }
+        let initial = if initializer >= 0 { initializer } else {
+            prior_variable_initializer(checker, source, expressions, owner, index, expressions[index].token.start, false)
+        };
+        if initial < 0 { return false; }
+        index = ungroup(expressions, initial);
+        if expressions[index].left < 0 { return false; }
+    }
+    if expressions[index].kind != ExpressionKind.Array || augmented_array(checker) { return false; }
+    var target = Diagnostics {};
+    if head.kind == TypeSyntaxKind.Object {
+        if !append_index_target(checker, source, nodes[context.start + 1], TYPE_STRING, target, true) { return false; }
+    } else { target.text.append("Record<string, unknown>"); }
+    var given = Diagnostics {};
+    if !append_collection_source(checker, source, index, given) {
+        // A homogeneous array of object literals widens each field once.
+        var item = expressions[index].left;
+        while item >= 0 {
+            let entry .= expressions[item];
+            if entry.left < 0 || spells(source, entry.token, "...") { return false; }
+            let element = ungroup(expressions, entry.left);
+            let size = given.text.len;
+            if expressions[element].kind != ExpressionKind.Object ||
+               !append_collection_source(checker, source, element, given) { return false; }
+            if size > 0 {
+                if given.text[..size] != given.text[size..] { return false; }
+                given.text.resize(size);
+            }
+            item = entry.right;
+        }
+        given.text.append("[]");
+    }
+    report_assignment_difference(checker, source, path, offset, given.text, target.text, true);
+    append_missing_assignment_index(checker.diagnostics, TYPE_STRING, given.text);
+    return true;
 }
 
 fn report_assignment_difference(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,

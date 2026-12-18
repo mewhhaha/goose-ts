@@ -4515,6 +4515,25 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"array_string_index_argument_{name}": (
+            f"declare function f{generic}(x:{target}):void;\nvar a={value};\nf({arg});\n"
+        )
+        for name, generic, target, value, arg in [
+            ("objects", "<T extends unknown = unknown>", "{[x:string]:T}",
+             "[{name:'a',age:1},{name:'b',age:2}]", "a"),
+            ("inferred", "<T>", "{[key:string]:T}", "[1,2]", "a"),
+            ("direct", "<T>", "{[key:string]:T}", "0", "[{age:1}]"),
+            ("empty", "<T>", "{[key:string]:T}", "0", "[]"),
+            ("unknown", "", "{[s:string]:unknown}", "['s']", "a"),
+            ("record", "", "Record<string,unknown>", "[true]", "a"),
+            ("record_direct", "", "Record<string,unknown>", "0", "[1]"),
+            ("any", "", "{[s:string]:any}", "[1]", "a"),
+            ("default_any", "<T=any>", "{[s:string]:T}", "[1]", "a"),
+            ("numeric", "", "{[n:number]:unknown}", "[1]", "a"),
+            ("object", "<T>", "{[s:string]:T}", "{age:1}", "a"),
+        ]
+    },
+    **{
         f"inferred_constraint_argument_{name}": (
             f"declare function f<U extends {target}>(o:U):void;\n"
             f"function user<{param}>(t:T){{{stmt}}}\n"

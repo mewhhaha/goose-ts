@@ -24713,6 +24713,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     let mismatch = check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true,
                                                          contextual_types.inferred_element);
                     if mismatch && actual != TYPE_UNKNOWN { rejected_argument = true; }
+                    if !mismatch && !rejected_argument && actual == TYPE_UNKNOWN && local_signature &&
+                       call.alternate == 1 && call.type_arguments == 0 && !rest_parameter && !call.construct &&
+                       (generic_count == 0 || (local_generic && generic_count == 1 && !invalid_arrow_constraint)) {
+                        rejected_argument = check_array_index_argument(checker, source, path, owner, context,
+                                                                       local_generics, argument.left, offset);
+                    }
                     let overloaded = actual == TYPE_UNKNOWN && local_generic && generic_count == 1 &&
                         call.type_arguments == 0 && call.alternate == 1 &&
                         check_overloaded_callback_count(checker, source, path, owner, context, local_generics, argument.left, offset);
