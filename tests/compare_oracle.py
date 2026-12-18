@@ -12799,6 +12799,28 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"parameter_constraint_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class Base { p!: string }\n" + code + "\n",
+            },
+        )
+        for name, code in (
+            ("chain", "function f<T extends U,U extends V,V extends Date>(x:T){ x = new Date(); }"),
+            ("reverse", "function f<U extends Date,T extends U>(x:T){ x = new Date(); }"),
+            ("object", "function f<T extends U,U extends object>(x:T){ x = new Error(); }"),
+            ("unrelated", "function f<T extends U,U extends string>(x:T){ x = new Date(); }"),
+            ("unbound", "function f<T>(x:T){ x = new Boolean(); }"),
+            ("same_bound", "class C<T extends Base,U extends Base>{t!:T;u!:U;f(){this.t=this.u;}}"),
+            ("arrow", "class C<T extends Base,U extends Base>{t!:T;u!:U;f=()=>{this.u=this.t;}}"),
+            ("compatible", "class C<T extends U,U>{t!:T;u!:U;f(){this.u=this.t;}}"),
+            ("opposite", "class C<T extends U,U>{t!:T;u!:U;f(){this.t=this.u;}}"),
+            ("self", "class C<T>{t!:T;f(){this.t=this.t;}}"),
+        )
+    },
+    **{
         f"generic_member_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

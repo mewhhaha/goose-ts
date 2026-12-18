@@ -9848,11 +9848,57 @@ fn check_nullish_class_write(checker: Checker&, source: const u8[:], path: const
     return false;
 }
 
+// A read through this retains the field's type parameter. Two fields
+// with the same upper bound can still have different instantiations.
+fn this_parameter_field(checker: Checker&, source: const u8[:], owner: i64, index: i64, writing: bool) -> i64 {
+    let expressions = checker.expressions;
+    let access .= expressions[index];
+    if access.kind != ExpressionKind.Property { return -1; }
+    let base .= expressions[ungroup(expressions, access.left)];
+    if base.kind != ExpressionKind.Leaf || !spells(source, base.token, "this") { return -1; }
+    let parent = class_this_owner(checker, source, expressions, owner);
+    if parent < 0 || checker.declarations[owner].static_member { return -1; }
+    let class .= checker.declarations[parent];
+    if class.generic_count == 0 { return -1; }
+    let name = object_member_name(source, access.token);
+    for &field in checker.declarations[parent + 1..parent + 1 + class.class_member_count] {
+        if field.static_member || field.computed_key >= 0 || field.static_block || field.function_declaration ||
+           field.type_start + 1 != field.type_end || object_member_name(source, field.name) != name ||
+           scan_spells(source, field.name.end, "?") { continue; }
+        let _, readonly = member_modifiers(source, field.statement_start, field.name.start);
+        if writing && readonly { continue; }
+        let parameter = assignment_type_parameter(checker, source, field.type_start, field.type_end);
+        if parameter >= class.generic_start && parameter < class.generic_end { return field.type_start; }
+    }
+    return -1;
+}
+
+fn check_this_parameter_input(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              target: i64, first: i64, index: i64, offset: i64) -> bool {
+    let input = this_parameter_field(checker, source, owner, index, false);
+    if input < 0 { return false; }
+    let parameter = assignment_type_parameter(checker, source, input, input + 1);
+    let bound, matches, known = assignment_constraint(checker, source, parameter, target);
+    if !known || matches || bound == "never" { return false; }
+    let token = checker.type_members[input].token;
+    return compare_parameter_source(checker, source, path, target, first, offset, source[token.start..token.end], bound);
+}
+
 fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: i64, value: i64, actual: u8, offset: i64, expected_type: u8) -> bool {
     let expressions = checker.expressions;
     if expected_type == TYPE_UNKNOWN && check_nullish_class_write(checker, source, path, owner, target, actual, offset) {
         return true;
+    }
+    if checker.this_class >= 0 && value >= 0 {
+        let field = this_parameter_field(checker, source, owner, target, true);
+        if field >= 0 {
+            let parameter = assignment_type_parameter(checker, source, field, field + 1);
+            let index = ungroup(expressions, value);
+            if expressions[index].kind == ExpressionKind.Leaf {
+                if check_parameter_source(checker, source, path, owner, parameter, field, index, offset, field + 1) { return true; }
+            } else if check_this_parameter_input(checker, source, path, owner, parameter, field, index, offset) { return true; }
+        }
     }
     if checker.has_class_binding && expected_type == TYPE_UNKNOWN && actual == TYPE_UNKNOWN &&
        check_member_instance_write(checker, source, path, owner, property_instance(checker, source, owner, target, true),
@@ -10394,7 +10440,8 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
     if target >= 0 {
         let constraint, _, known = assignment_constraint(checker, source, target, -1);
         if !known { return false; }
-        let instance = bound == "Date" || bound == "Object" || bound == "{}" || boxed_primitive(bound).len > 0;
+        let instance = bound == "Date" || bound == "RegExp" || bound == "Error" || bound == "Object" ||
+                       bound == "{}" || boxed_primitive(bound).len > 0;
         let compatible = constraint == "unknown" || (!unconstrained && (bound == constraint ||
             ((constraint == "Object" || constraint == "{}") && (primitive || bound == "object" || instance)) ||
             (constraint == "object" && instance) || (primitive && boxed_primitive(constraint) == bound)));
@@ -10443,6 +10490,8 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
        actual == TYPE_UNKNOWN && check_parameter_source(checker, source, path, owner, parameter, first, index, offset,
                                                         last, argument) { return true; }
     if parameter < 0 || last != first + 1 { return false; }
+    if !argument && index >= 0 && checker.this_class >= 0 &&
+       check_this_parameter_input(checker, source, path, owner, parameter, first, index, offset) { return true; }
     if index >= 0 && actual == TYPE_UNKNOWN && !checker.expressions[index].construct &&
        symbol_factory(checker, source, owner, index) {
         return compare_parameter_source(checker, source, path, parameter, first, offset, "symbol", "symbol", argument);
@@ -10508,9 +10557,15 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
     if constructed {
         let expression .= checker.expressions[index];
         let callee .= checker.expressions[ungroup(checker.expressions, expression.left)];
-        if callee.kind != ExpressionKind.Leaf || formal.base_end != parameter + 2 { return false; }
-        let bound .= checker.type_members[parameter + 1];
+        if callee.kind != ExpressionKind.Leaf { return false; }
         let text = source[callee.token.start..callee.token.end];
+        if contains_sorted_name("Boolean Date Error Number Object RegExp String", text) &&
+           standard_static_receiver(checker, source, checker.declarations, checker.expressions, owner, expression.left, text) &&
+           unshadowed_standard_type(checker, source, callee.token) {
+            return compare_parameter_source(checker, source, path, parameter, first, offset, text, text, argument);
+        }
+        if formal.base_end != parameter + 2 { return false; }
+        let bound .= checker.type_members[parameter + 1];
         if bound.kind != TypeSyntaxKind.Name || !spells(source, bound.token, text) ||
            !standard_static_receiver(checker, source, checker.declarations, checker.expressions, owner, expression.left, text) ||
            !unshadowed_standard_type(checker, source, bound.token) { return false; }
