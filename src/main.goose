@@ -24679,6 +24679,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                            type_parameter_index(source, checker.type_members, arrow_generic, input) < call.type_arguments {
                             rejected_argument = check_parameter_assignment(checker, source, path, owner, bound.start, bound.end,
                                                                            argument.left, actual, offset, false, true);
+                        } else if call.type_arguments == 0 && actual == TYPE_UNKNOWN && bound.start < bound.end &&
+                                  !formal.optional && formal.default_value < 0 && !rest_parameter {
+                            // Inference falls back to the constraint when the
+                            // caller's type parameter does not satisfy it.
+                            let value = ungroup(expressions, argument.left);
+                            if expressions[value].kind == ExpressionKind.Leaf {
+                                rejected_argument = check_parameter_source(checker, source, path, owner, -1,
+                                    bound.start, value, offset, bound.end, true);
+                            }
                         }
                         if !rejected_argument && bound.start + 1 == bound.end && checker.type_members[bound.start].kind == TypeSyntaxKind.Name {
                             let target, array, _ = assignment_class(checker, source, bound);

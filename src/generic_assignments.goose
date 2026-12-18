@@ -8236,7 +8236,15 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
     if !argument && last > first && (target >= 0 || first + 1 < last) &&
        check_parameter_union(checker, source, path, offset, Span { start: start, end: end },
                              Span { start: first, end: last }) { return true; }
-    if last > first + 1 { return false; }
+    if last > first + 1 {
+        if !argument || target >= 0 || last != first + 3 { return false; }
+        let nodes = checker.type_members;
+        if !builtin_record(checker, source, nodes[first]) || nodes[first].base_end != last ||
+           !spells(source, nodes[first + 1].token, "string") ||
+           (!spells(source, nodes[first + 2].token, "any") && !spells(source, nodes[first + 2].token, "unknown")) {
+            return false;
+        }
+    }
     if start == end { return !argument && check_callback_parameter_source(checker, source, path, owner, target, first, index, offset); }
     if start < 0 || start + 1 != end { return false; }
     let input .= checker.type_members[start];
@@ -8246,7 +8254,7 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
     if parameter < 0 && (target < 0 || (actual != "Object" && actual != "Date" && actual != "object")) { return false; }
     var bound = actual;
     if parameter >= 0 {
-        if target < 0 && check_constraint_union(checker, source, path, first, offset, source, checker.type_members, parameter) {
+        if !argument && target < 0 && check_constraint_union(checker, source, path, first, offset, source, checker.type_members, parameter) {
             return true;
         }
         let resolved, matches, known = assignment_constraint(checker, source, parameter, target);
@@ -8263,6 +8271,10 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
         let expected .= checker.type_members[first];
         let label = source[expected.token.start..expected.token.end];
         if expected.kind == TypeSyntaxKind.Object && expected.end == first + 1 { "{}" }
+        else if argument && target < 0 && expected.kind == TypeSyntaxKind.Generic {
+            if spells(source, checker.type_members[first + 2].token, "any") { "Record<string, any>" }
+            else { "Record<string, unknown>" }
+        }
         else if undefined_query_target(checker, source, first) { "undefined" }
         else if expected.kind != TypeSyntaxKind.Name || expected.keyof || expected.token.kind != TokenKind.Identifier ||
                 (target < 0 && label != "object" && label != "Object" && primitive_type(source, expected.token) == TYPE_UNKNOWN) { "" }
@@ -8282,11 +8294,12 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
     } else {
         let object_constraint = name != "object" && (bound == "{}" || bound == "object" || bound == "Date" ||
                                                       bound == "RegExp" || bound == "Error");
-        if name == "{}" || name == "Object" {
+        if name == "Record<string, any>" || name == "Record<string, unknown>" {
+            if !primitive && (!unconstrained || (!checker.strict_null_checks && name == "Record<string, any>")) { return false; }
+        } else if name == "{}" || name == "Object" {
             if !unconstrained || !checker.strict_null_checks { return false; }
         } else if name == bound || (!unconstrained && !primitive && !object_constraint) { return false; }
-        seek_diagnostic(checker, source, offset);
-        report_named_type_mismatch(checker.diagnostics, path, checker.position, actual, name);
+        report_assignment_difference(checker, source, path, offset, actual, name, argument);
         if primitive || object_constraint {
             checker.diagnostics.text.append("  Type '");
             checker.diagnostics.text.append(bound);

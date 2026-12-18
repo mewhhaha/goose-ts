@@ -4515,6 +4515,26 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"inferred_constraint_argument_{name}": (
+            f"declare function f<U extends {target}>(o:U):void;\n"
+            f"function user<{param}>(t:T){{{stmt}}}\n"
+        )
+        for name, target, param, stmt in [
+            ("empty", "{}", "T", "f(t);"),
+            ("object", "object", "T", "f(t);"),
+            ("unknown", "{}", "T extends unknown", "f(t);"),
+            ("default", "{}", "T = string", "f(t);"),
+            ("record", "Record<string, any>", "T", "f(t);"),
+            ("record_unknown", "Record<string, unknown>", "T", "f(t);"),
+            ("record_any", "Record<string, any>", "T extends any", "f(t);"),
+            ("primitive", "string", "T", "f(t);"),
+            ("bounded", "{}", "T extends object", "f(t);"),
+            ("guarded", "{}", "T", "if(t!=null) f(t);"),
+            ("truthy", "Record<string, any>", "T", "if(t) f(t);"),
+            ("unrestricted", "unknown", "T", "f(t);"),
+        ]
+    },
+    **{
         f"array_heritage_index_{name}": (
             f"{base}\ndeclare var c:C<{ty}>;\nvar r=c[0];\nr=0;r='';r=true;\nlet x:number=c[1];\n"
         )
