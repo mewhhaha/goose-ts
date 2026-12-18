@@ -23465,6 +23465,60 @@ fn receiver_leaf(expressions: const Expression[:], index: i64) -> Token {
     return Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
 }
 
+// A conflicting discriminant makes the whole intersection never. A pair
+// of broad types such as string and number only makes the property never.
+fn conflicting_discriminants(checker: Checker&, source: const u8[:], a: Span, b: Span) -> bool {
+    let nodes = checker.type_members;
+    let left = nodes[a.start - 1].optional;
+    let right = nodes[b.start - 1].optional;
+    if left && right { return false; }
+    let implicit_undefined = checker.strict_null_checks && !checker.exact_optional_property_types;
+    var left_literals = true;
+    var right_literals = true;
+    for i in a.start..a.end {
+        let x .= nodes[i];
+        if x.kind != TypeSyntaxKind.Name || x.end != i + 1 || x.keyof || x.intersection { return false; }
+        var l = annotation_member_type(source, x.token);
+        if left && checker.strict_null_checks && l == TYPE_NEVER { l = TYPE_UNDEFINED; }
+        let exact = plain_discriminant_literal(source, x.token) || l == TYPE_UNDEFINED;
+        if l == TYPE_UNKNOWN || l == TYPE_NEVER || (right && implicit_undefined && (l == TYPE_UNDEFINED || l == TYPE_VOID)) { return false; }
+        left_literals = left_literals && (exact || l == TYPE_BOOLEAN);
+        for j in b.start..b.end {
+            let y .= nodes[j];
+            if y.kind != TypeSyntaxKind.Name || y.end != j + 1 || y.keyof || y.intersection { return false; }
+            var r = annotation_member_type(source, y.token);
+            if right && checker.strict_null_checks && r == TYPE_NEVER { r = TYPE_UNDEFINED; }
+            let other = plain_discriminant_literal(source, y.token) || r == TYPE_UNDEFINED;
+            if r == TYPE_UNKNOWN || r == TYPE_NEVER || (left && implicit_undefined && (r == TYPE_UNDEFINED || r == TYPE_VOID)) { return false; }
+            if (l == TYPE_UNDEFINED && (r == TYPE_VOID || r == TYPE_UNDEFINED)) ||
+               (l == TYPE_VOID && r == TYPE_UNDEFINED) { return false; }
+            if l == r && (!exact || !other || discriminant_literal_equal(source, x.token, y.token)) { return false; }
+            right_literals = right_literals && (other || r == TYPE_BOOLEAN);
+        }
+    }
+    return left_literals || right_literals;
+}
+
+fn impossible_intersection_call(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    let nodes = checker.type_members;
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+    if start < 0 || start >= end { return false; }
+    let split = nodes[start].end;
+    if split <= start || split >= end || !nodes[split].intersection || nodes[split].end != end { return false; }
+    var at, limit = object_member_span(checker, source, checker.declarations, start, split);
+    let first, last = object_member_span(checker, source, checker.declarations, split, end);
+    if first >= last { return false; }
+    while at < limit {
+        let member .= nodes[at];
+        let values = Span { start: at + 1, end: member.end };
+        at = member.end;
+        if member.kind != TypeSyntaxKind.ObjectProperty || values.start >= values.end { continue; }
+        let a, b = own_property_annotation(checker, source, object_member_name(source, member.token), first, last);
+        if a < b && conflicting_discriminants(checker, source, values, Span { start: a, end: b }) { return true; }
+    }
+    return false;
+}
+
 fn check_primitive_invocation(checker: Checker&, source: const u8[:], path: const u8[:],
                               call: const Expression&, actual: u8, offset: i64, getter: bool = false) {
     if actual != TYPE_UNKNOWN && (actual & ~TYPE_NULLISH) == 0 {
@@ -24627,6 +24681,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let offset = if callee.kind == ExpressionKind.Property && call.left == callee_index { token.start }
                          else { expression_start(expressions, call.left) };
             check_primitive_invocation(checker, source, path, call, actual, offset, getter);
+        } else if report && !arity_known && callee.kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier &&
+                  impossible_intersection_call(checker, source, owner, callee_index) {
+            check_primitive_invocation(checker, source, path, call, TYPE_NEVER, expression_start(expressions, call.left));
         } else if report && !arity_known && call.construct &&
                   (callee.kind == ExpressionKind.Array || (callee.kind == ExpressionKind.Object && callee.left < 0)) {
             var array = if callee.kind == ExpressionKind.Array { primitive_array_input(checker, source, owner, callee_index) }

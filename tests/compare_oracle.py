@@ -10246,6 +10246,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"impossible_intersection_call_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"declare const f: {{ (): number; {left} }} & {{ {right} }}; f();\n",
+            },
+        )
+        for name, left, right, strict in (
+            ("mixed", "a: ''", "a: number", False),
+            ("broad", "a: string", "a: number", True),
+            ("number", "a: 1", "a: 2", True),
+            ("compatible", "a: 1", "a: number", True),
+            ("optional", "a?: true", "a?: false", True),
+            ("required", "a: true", "a?: false", True),
+            ("union", "a: 'a' | 'b'", "a: 'c'", True),
+            ("shared", "a: 'a' | 'b'", "a: 'b'", True),
+            ("undefined", "a: undefined", "a?: number", True),
+            ("void", "a: void", "a: undefined", True),
+            ("wide", "a: 'a' | string", "a: number", True),
+            ("excluded", "a?: never", "a: number", True),
+            ("boolean", "a: boolean", "a: number", True),
+        )
+    },
+    **{
         f"template_literal_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
