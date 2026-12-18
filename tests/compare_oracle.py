@@ -4515,6 +4515,25 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"mapped_record_assignment_{name}_{value}": (
+            "type Bag<K extends keyof any,V> = {[P in K]:V};\n"
+            f"function f<T>(x:{left},y:{right}){{x=y;}}\n"
+        ).replace("VALUE", value)
+        for value in ("string", "T")
+        for name, left, right in [
+            ("to_alias", "Bag<'a',VALUE>", "Record<string,VALUE>"),
+            ("to_builtin", "Record<'a',VALUE>", "Bag<string,VALUE>"),
+            ("same_alias", "Bag<'a',VALUE>", "Bag<string,VALUE>"),
+            ("same_builtin", "Record<'a',VALUE>", "Record<string,VALUE>"),
+            ("numeric", "Bag<1,VALUE>", "Record<number,VALUE>"),
+            ("numeric_text", "Record<'1',VALUE>", "Record<number,VALUE>"),
+            ("distinct", "Record<'a',VALUE>", "Record<'b',VALUE>"),
+            ("same_key", "Record<'a',VALUE>", "Bag<'a',VALUE>"),
+        ]
+    },
+    "mapped_record_assignment_values": "function f(x:Record<'a',string>,y:Record<string,number>){x=y;}\n",
+    "mapped_record_assignment_never": "function f(x:Record<'a',string>,y:Record<string,never>){x=y;}\n",
+    **{
         f"narrow_instance_member_{name}": f"{decl}\nif(x instanceof {kind}){{{read}}}\n"
         for name, decl, kind, read in [
             ("error", "declare var x:any;", "Error", "x.message; x.mesage;"),

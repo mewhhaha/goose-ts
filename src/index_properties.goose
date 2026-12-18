@@ -322,12 +322,83 @@ fn append_index_assignment_type(checker: Checker&, source: const u8[:], at: i64,
     return true;
 }
 
+// Recognize Record<K, V> and aliases whose entire body is { [P in K]: V }.
+fn required_record_map(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> bool {
+    if span.start + 3 != span.end { return false; }
+    let nodes = checker.type_members;
+    let head .= nodes[span.start];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 2 || head.base_end != span.end || head.keyof ||
+       !signature_atom(checker, Span { start: span.start + 1, end: span.start + 2 }) ||
+       !signature_atom(checker, Span { start: span.start + 2, end: span.end }) { return false; }
+    if builtin_record(checker, source, head) { return true; }
+    let target = type_view_declaration(checker, source, TypeView { syntax: span, owner: owner });
+    if target < 0 { return false; }
+    let alias .= checker.declarations[target];
+    let body = alias.type_start;
+    if !alias.alias || alias.interface_type || alias.generic_count != 2 || body + 4 != alias.type_end ||
+       nodes[body].kind != TypeSyntaxKind.Mapped || nodes[body].keyof ||
+       nodes[body + 1].kind != TypeSyntaxKind.MappedKey || nodes[body + 1].optional { return false; }
+    let key .= nodes[alias.generic_start];
+    let value .= nodes[key.end];
+    return signature_atom(checker, Span { start: body + 2, end: body + 3 }) &&
+           signature_atom(checker, Span { start: body + 3, end: body + 4 }) &&
+           spells(source, nodes[body + 2].token, object_member_name(source, key.token)) &&
+           spells(source, nodes[body + 3].token, object_member_name(source, value.token));
+}
+
+fn append_record_map(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) -> bool {
+    append_token(source, checker.type_members[span.start].token, display.text);
+    display.text.push('<');
+    if !append_signature_atom(checker, source, Span { start: span.start + 1, end: span.start + 2 }, display) { return false; }
+    display.text.append(", ");
+    if !append_signature_atom(checker, source, Span { start: span.start + 2, end: span.end }, display) { return false; }
+    display.text.push('>');
+    return true;
+}
+
+fn check_record_map_key(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        wanted: Span, supplied: Span, offset: i64) -> bool {
+    if !required_record_map(checker, source, owner, supplied) { return false; }
+    let nodes = checker.type_members;
+    let key = nodes[wanted.start + 1].token;
+    let other = nodes[supplied.start + 1].token;
+    let kind = literal_type(source, key);
+    if (kind != TYPE_STRING && kind != TYPE_NUMBER) || !plain_discriminant_literal(source, key) { return false; }
+    let name = object_member_name(source, key);
+    let broad = primitive_type(source, other);
+    if broad == TYPE_STRING || broad == TYPE_NUMBER {
+        // The same alias can relate its key arguments by variance before a structural comparison.
+        if kind == broad && spells(source, nodes[supplied.start].token, object_member_name(source, nodes[wanted.start].token)) {
+            let value = nodes[supplied.start + 2].token;
+            let actual = primitive_type(source, value);
+            let expected = primitive_type(source, nodes[wanted.start + 2].token);
+            if expected == TYPE_UNKNOWN || (actual == TYPE_UNKNOWN && !spells(source, value, "unknown")) ||
+               (actual != TYPE_UNKNOWN && assignable(actual, expected, checker.strict_null_checks)) { return false; }
+        }
+    } else if !plain_discriminant_literal(source, other) || object_member_name(source, other) == name {
+        return false;
+    }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_record_map(checker, source, wanted, left) || !append_record_map(checker, source, supplied, right) { return false; }
+    var missing: Span[1] = default<Span[1]>();
+    missing[0] = Span { start: 0, end: name.len };
+    seek_diagnostic(checker, source, offset);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, right.text, left.text, name, missing);
+    checker.failed = true;
+    return true;
+}
+
 fn check_index_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           wanted: Span, input: i64, offset: i64) -> bool {
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
     if expressions[index].kind != ExpressionKind.Leaf || expressions[index].token.kind != TokenKind.Identifier {
         return false;
+    }
+    if required_record_map(checker, source, owner, wanted) {
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        return check_record_map_key(checker, source, path, owner, wanted, Span { start: start, end: end }, offset);
     }
     let to, key = assignment_index_value(checker, source, wanted);
     if to < 0 || (key != TYPE_NUMBER && key != TYPE_STRING) { return false; }
