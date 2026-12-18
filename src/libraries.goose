@@ -196,6 +196,7 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
         },
         'B' => {
             if name == "BigInt" || name == "BigInt64Array" || name == "BigUint64Array" { return LIB_BIGINT, LIB_BIGINT; }
+            if name == "BigInt64ArrayConstructor" || name == "BigUint64ArrayConstructor" { return LIB_BIGINT, 0; }
             if name == "Boolean" { return LIB_ES5, LIB_ES5; }
             if name == "BuiltinIteratorReturn" { return LIB_ITERABLE, 0; }
         },

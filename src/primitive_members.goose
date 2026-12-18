@@ -36,6 +36,31 @@ fn string_member_library(name: const u8[:]) -> i64, const u8[:] {
     return 0, "";
 }
 
+fn check_buffer_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       receiver: i64, token: Token) {
+    let name = source[token.start..token.end];
+    if object_prototype_property(name) || name == "byteLength" || name == "slice" { return; }
+    let span = typed_array_buffer_argument(checker, source, checker.expressions, owner, receiver, true);
+    let buffer = source[span.start..span.end];
+    if (buffer != "ArrayBuffer" && buffer != "SharedArrayBuffer") ||
+       contains(checker.interface_heads, buffer) || global_binding(checker, buffer).has_type ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) { return; }
+    let shared = buffer == "SharedArrayBuffer";
+    let modern = (checker.libraries & (if shared { LIB_GROWABLE_BUFFER } else { LIB_RESIZABLE_BUFFER })) != 0;
+    let members = if shared { "byteLength grow growable maxByteLength slice" }
+                  else { "byteLength detached maxByteLength resizable resize slice transfer transferToFixedLength" };
+    if contains_sorted_name(members, name) {
+        if modern { return; }
+        seek_diagnostic(checker, source, token.start);
+        report_library_member(checker.diagnostics, path, checker.position, name, buffer, "es2024");
+    } else {
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, buffer,
+                                primitive_suggestion(name, if modern { members } else { "byteLength slice" }));
+    }
+    checker.failed = true;
+}
+
 fn check_library_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         input: i64, token: Token) {
     let libraries = checker.libraries;

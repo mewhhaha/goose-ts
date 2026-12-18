@@ -4237,6 +4237,32 @@ fn append_array_element_difference(message: Diagnostics&, supplied: const u8[:],
 
 fn check_buffer_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, value: i64,
                        offset: i64, target: const u8[:], argument: bool, constructor: bool = false) -> bool {
+    if !constructor && target != "ArrayBufferLike" && (checker.libraries & LIB_SHARED_MEMORY) != 0 {
+        let span = typed_array_buffer_argument(checker, source, checker.expressions, owner, value, true);
+        let declared = source[span.start..span.end];
+        let narrowed = if declared == "ArrayBufferLike" {
+            narrowed_instance_name(checker, source, owner, ungroup(checker.expressions, value), true)
+        } else { "" };
+        let buffer = if narrowed.len > 0 { narrowed } else { declared };
+        if buffer.len > 0 && buffer != target && (narrowed.len > 0 ||
+           unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, value)) {
+            let shared = target == "SharedArrayBuffer";
+            if buffer == "ArrayBufferLike" {
+                report_assignment_difference(checker, source, path, offset, buffer, target, argument);
+                append_buffer_difference(checker, if shared { "ArrayBuffer" } else { "SharedArrayBuffer" }, target, false);
+                return true;
+            }
+            if (checker.libraries & (if shared { LIB_GROWABLE_BUFFER } else { LIB_RESIZABLE_BUFFER })) != 0 {
+                return missing_library_members(checker, source, path, offset, buffer, target,
+                    if shared { "growable grow" } else { "resizable resize detached transfer transferToFixedLength" });
+            }
+            if (checker.libraries & LIB_WELL_KNOWN_SYMBOLS) != 0 {
+                report_assignment_difference(checker, source, path, offset, buffer, target, argument);
+                append_tag_difference(checker.diagnostics, buffer, target, 1);
+                return true;
+            }
+        }
+    }
     var view = TypedArraySource {};
     typed_array_receiver(checker, source, checker.expressions, owner, value, view);
     if view.name.start == view.name.end { return false; }
@@ -6217,7 +6243,8 @@ fn standard_assignment_annotation(checker: Checker&, source: const u8[:], span: 
     return name;
 }
 
-fn narrowed_instance_name(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> const u8[:] {
+fn narrowed_instance_name(checker: Checker&, source: const u8[:], owner: i64, input: i64,
+                          buffer_union: bool = false) -> const u8[:] {
     if checker.flow_facts.len == 0 || checker.expressions[input].kind != ExpressionKind.Leaf { return ""; }
     let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, input);
     if slot < 0 { return ""; }
@@ -6225,13 +6252,19 @@ fn narrowed_instance_name(checker: Checker&, source: const u8[:], owner: i64, in
     while current >= 0 {
         let flow .= checker.flow_values[current];
         if flow.kind != FlowValueKind.Narrow { break; }
-        let target = flow.instance_constructor;
+        let excluded = buffer_union && flow.instance_constructor < -1;
+        let target = if excluded { -2 - flow.instance_constructor } else { flow.instance_constructor };
         if target >= 0 {
             let node .= checker.expressions[target];
             if node.kind != ExpressionKind.Leaf { return ""; }
             let name = source[node.token.start..node.token.end];
             if !unshadowed_standard_value(checker, source, checker.declarations[owner], checker.expressions,
                                           owner, target, name) { return ""; }
+            if buffer_union {
+                if name == "SharedArrayBuffer" { return if excluded { "ArrayBuffer" } else { name }; }
+                if name == "ArrayBuffer" { return if excluded { "SharedArrayBuffer" } else { name }; }
+                return "";
+            }
             if name == "Array" { return "any[]"; }
             if name == "Function" || name == "Object" || standard_assignment_object(name) { return name; }
             return "";

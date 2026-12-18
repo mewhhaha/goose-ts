@@ -14947,6 +14947,32 @@ apply(1, { [Symbol.unscopables]: n => n.toUpperCase() });
             ),
         },
     ),
+    **{
+        f"buffer_library_{name}_{target}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"strict": True, "target": target}, "files": ["main.ts"]}),
+                "main.ts": source + ";\n",
+            },
+        )
+        for target in ["es2017", "es2024"]
+        for name, source in [
+            ("shared", "const x:ArrayBuffer=new SharedArrayBuffer(32)"),
+            ("ordinary", "declare const x:ArrayBuffer; const y:SharedArrayBuffer=x"),
+            ("union", "declare const x:ArrayBufferLike; const y:SharedArrayBuffer=x"),
+            ("narrow", "declare let x:ArrayBufferLike; if(x instanceof ArrayBuffer){const y:ArrayBuffer=x}"),
+            ("complement", "function f(x:ArrayBufferLike){if(!(x instanceof ArrayBuffer)){const y:SharedArrayBuffer=x}}"),
+            ("opposite", "declare let x:ArrayBufferLike; if(x instanceof ArrayBuffer){const y:SharedArrayBuffer=x}"),
+            ("mutable_guard", "let x=new SharedArrayBuffer(4); if ('length' in x) x.length"),
+            ("length", "var x=new SharedArrayBuffer(32); x.length; SharedArrayBuffer.length"),
+            ("methods", "const x=new ArrayBuffer(32); x.resize(64); x.slice(8); x.byteLength"),
+            ("grow", "declare const x:SharedArrayBuffer; x.growable; x.grow(64)"),
+            ("guard", "const x=new ArrayBuffer(4); if ('length' in x) x.length"),
+            ("shadow", "function f(SharedArrayBuffer:any){const x=new SharedArrayBuffer(4);x.length}"),
+            ("constructors", "type C = BigInt64ArrayConstructor | BigUint64ArrayConstructor"),
+        ]
+    },
     "typed_array_callback_receivers": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

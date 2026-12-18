@@ -890,6 +890,7 @@ struct FlowValue {
     included_literal: i32 = -1,
     enum_remaining: i64 = -1,
     guarded_key: i32 = -1,
+    // The constructor expression, or -2 - expression for a negative test.
     instance_constructor: i32 = -1,
     // A member array guard survives only in the control flow where it was tested.
     array_guard_scope: i32 = -2,
@@ -3701,15 +3702,16 @@ fn typed_array_descriptor(checker: Checker&, source: const u8[:], span: Span,
 }
 
 fn typed_array_buffer_argument(checker: Checker&, source: const u8[:], expressions: const Expression[:],
-                               owner: i64, input: i64) -> Span {
+                               owner: i64, input: i64, include_ordinary: bool = false) -> Span {
     var index = ungroup(expressions, input);
     loop {
         let value .= expressions[index];
         if value.construct {
             let callee = ungroup(expressions, value.left);
             let token = expressions[callee].token;
-            if spells(source, token, "SharedArrayBuffer") &&
-               standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee, "SharedArrayBuffer") {
+            let name = source[token.start..token.end];
+            if (name == "SharedArrayBuffer" || (include_ordinary && name == "ArrayBuffer")) &&
+               standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee, name) {
                 return Span { start: token.start, end: token.end };
             }
             break;
@@ -3717,9 +3719,17 @@ fn typed_array_buffer_argument(checker: Checker&, source: const u8[:], expressio
         let first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
         if first < last {
             let token = checker.type_members[first].token;
-            if first + 1 == last && (spells(source, token, "SharedArrayBuffer") || spells(source, token, "ArrayBufferLike")) &&
+            if first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name && !checker.type_members[first].keyof &&
+               (spells(source, token, "SharedArrayBuffer") || spells(source, token, "ArrayBufferLike") ||
+                (include_ordinary && spells(source, token, "ArrayBuffer"))) &&
                unshadowed_standard_type(checker, source, token) { return Span { start: token.start, end: token.end }; }
             break;
+        }
+        if initial < 0 && include_ordinary {
+            let inferred = prior_variable_initializer(checker, source, expressions, owner, index, value.token.start, false);
+            if inferred < 0 || !expressions[inferred].construct { break; }
+            index = inferred;
+            continue;
         }
         if initial < 0 || expression_start(expressions, initial) >= value.token.start { break; }
         index = ungroup(expressions, initial);
@@ -13458,7 +13468,7 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
            (!structural || value.structural) && (predicate == -1 || value.right == predicate) &&
            (!function_guard || value.function_guard) && (!object_equality || value.object_equality) &&
            (guarded_key < 0 || value.guarded_key == guarded_key) &&
-           (instance_constructor < 0 || value.instance_constructor == instance_constructor) &&
+           (instance_constructor == -1 || value.instance_constructor == instance_constructor) &&
            (interface_guard == -1 || value.interface_guard == interface_guard) &&
            (class_origin < 0 || fact.class_origin == class_origin) &&
            (!asserts_type || value.asserts_type) && (included_literal < 0 || value.included_literal == included_literal) { return; }
@@ -14917,10 +14927,13 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             narrow_property_presence(checker, source, function, expressions, expression, truthy);
             return;
         }
-        if truthy && spells(source, token, "instanceof") {
-            narrow_optional_chain(checker, source, function, expressions, expression.left);
-            narrow_reference(checker, source, function, expressions, expression.left, TYPE_ALL, true,
-                             -1, false, -1, -1, -1, ungroup(expressions, expression.right) as i32);
+        if spells(source, token, "instanceof") {
+            let constructor = ungroup(expressions, expression.right);
+            let key = expressions[constructor].token;
+            if truthy { narrow_optional_chain(checker, source, function, expressions, expression.left); }
+            else if !spells(source, key, "ArrayBuffer") && !spells(source, key, "SharedArrayBuffer") { return; }
+            narrow_reference(checker, source, function, expressions, expression.left, TYPE_ALL, truthy,
+                             -1, false, -1, -1, -1, (if truthy { constructor } else { -2 - constructor }) as i32);
             return;
         }
         let operator = logical_operator(source, token);
@@ -34723,8 +34736,15 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             property = TYPE_NUMBER;
         } else if receiver == TYPE_UNKNOWN {
             if receiver_annotation.start < 0 {
-                let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
+                let start, end, initial = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
                 receiver_annotation = Span { start: start, end: end };
+                if report && ((start + 1 == end && (spells(source, checker.type_members[start].token, "ArrayBuffer") ||
+                              spells(source, checker.type_members[start].token, "SharedArrayBuffer"))) ||
+                              (start == end && (expressions[ungroup(expressions, expression.left)].construct ||
+                               (initial >= 0 && expressions[ungroup(expressions, initial)].construct) ||
+                               (initial < 0 && expressions[expression.left].kind == ExpressionKind.Leaf)))) {
+                    check_buffer_member(checker, source, path, owner, expression.left, token);
+                }
             }
             let start = receiver_annotation.start;
             let end = receiver_annotation.end;
@@ -66531,7 +66551,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             for &test in expressions {
                 let spread = test.kind == ExpressionKind.ObjectMember && spells(source, test.token, "...");
                 let presence = test.kind == ExpressionKind.Binary && spells(source, test.token, "in");
-                if !spread && !presence && (test.kind != ExpressionKind.Unary || !spells(source, test.token, "typeof")) { continue; }
+                let instance = test.kind == ExpressionKind.Binary && spells(source, test.token, "instanceof");
+                if !spread && !presence && !instance &&
+                   (test.kind != ExpressionKind.Unary || !spells(source, test.token, "typeof")) { continue; }
                 let operand = if presence { test.right } else { test.left };
                 if operand < 0 { continue; }
                 let input = ungroup(expressions, operand);
@@ -66541,10 +66563,20 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
-                if presence {
+                if instance {
+                    if annotation.start + 1 != annotation.end ||
+                       !spells(source, type_members[annotation.start].token, "ArrayBufferLike") { continue; }
+                } else if presence {
                     // A positive in-test adds a key even to a closed property set.
-                    if annotation.start >= annotation.end ||
-                       !key_preserving_utility(checker, source, type_members[annotation.start]) { continue; }
+                    if annotation.start >= annotation.end {
+                        if declaration.initializer < 0 { continue; }
+                        let init .= expressions[ungroup(expressions, declaration.initializer)];
+                        if !init.construct { continue; }
+                        let key = expressions[ungroup(expressions, init.left)].token;
+                        if !spells(source, key, "ArrayBuffer") && !spells(source, key, "SharedArrayBuffer") { continue; }
+                    } else if !key_preserving_utility(checker, source, type_members[annotation.start]) &&
+                              !spells(source, type_members[annotation.start].token, "ArrayBuffer") &&
+                              !spells(source, type_members[annotation.start].token, "SharedArrayBuffer") { continue; }
                 } else if spread {
                     // Track assignments to a mixed union before spreading it.
                     if annotation.start >= annotation.end || type_members[annotation.start].end >= annotation.end ||
