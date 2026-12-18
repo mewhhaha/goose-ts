@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_function_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": f"var g = function<T,U{left}>({args}){body};\n"
+                            f"var f = function<T,U{right}>({args}){body};\ng = f;\n",
+            },
+        )
+        for name, (left, right, args, body) in {
+            "dependent": ("", " extends T", "x:T,y:U", ":void{}"),
+            "reordered": ("", " extends T", "y:U,x:T", "{}"),
+            "returned": ("", " extends T", "x:T,y:U", "{return x;}"),
+            "primitive": (" extends string", " extends number", "x:T,y:U", "{}"),
+            "record": (" extends {a:T;b:string}", " extends {a:T;b:number}", "x:T,y:U", "{}"),
+            "record_reverse": (" extends {a:T;b:number}", " extends {a:T;b:string}", "x:T,y:U", "{}"),
+            "record_unbounded": ("", " extends {a:T}", "x:T,y:U", "{}"),
+            "record_equal": (" extends {a:T;b:number}", " extends {a:T;b:number}", "x:T,y:U", "{}"),
+            "relaxed": (" extends T", "", "x:T,y:U", "{}"),
+            "unused": ("", " extends T", "x:T", "{}"),
+            "uninferred": ("", " extends T", "y:U", "{}"),
+        }.items()
+    },
+    **{
         f"function_interface_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

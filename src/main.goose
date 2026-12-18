@@ -41622,7 +41622,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                 }
                 if !annotation_error {
                     annotation_error = check_string_overload_write(checker, source, path, owner, target_index, statement.expression) ||
-                                       check_declared_function_write(checker, source, path, owner, target_index, statement.expression);
+                                       check_declared_function_write(checker, source, path, owner, target_index, statement.expression) ||
+                                       check_generic_function_write(checker, source, path, owner, target_index, statement.expression);
                 }
             }
         } else if assigned == TYPE_UNKNOWN && start == end && target != TYPE_UNKNOWN && statement.expression >= 0 {

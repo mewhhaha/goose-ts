@@ -12,7 +12,8 @@ fn append_signature_atom(checker: Checker&, source: const u8[:], span: Span, dis
     return true;
 }
 
-fn append_signature_generics(checker: Checker&, source: const u8[:], generics: Span, display: Diagnostics&) -> bool {
+fn append_signature_generics(checker: Checker&, source: const u8[:], generics: Span, display: Diagnostics&,
+                             last_constraint: const u8[:] = "") -> bool {
     let nodes = checker.type_members;
     var at = generics.start;
     while at < generics.end {
@@ -23,7 +24,8 @@ fn append_signature_generics(checker: Checker&, source: const u8[:], generics: S
         append_token(source, item.token, display.text);
         if at + 1 < item.base_end {
             display.text.append(" extends ");
-            if !append_signature_atom(checker, source, Span { start: at + 1, end: item.base_end }, display) { return false; }
+            if item.end == generics.end && last_constraint.len > 0 { display.text.append(last_constraint); }
+            else if !append_signature_atom(checker, source, Span { start: at + 1, end: item.base_end }, display) { return false; }
         }
         at = item.end;
     }
@@ -265,6 +267,171 @@ fn declared_parameter_difference(checker: Checker&, source: const u8[:], supplie
         if !b.rest { right += 1; }
     }
     return false;
+}
+
+fn generic_function_initializer(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64 {
+    let expressions = checker.expressions;
+    let binding = module_value_reference(checker, source, expressions, owner, input);
+    if binding < 0 { return -1; }
+    let variable .= checker.declarations[binding];
+    if variable.binding_leaf || variable.initializer < 0 || variable.type_start != variable.type_end ||
+       variable.name.start >= expressions[ungroup(expressions, input)].token.start { return -1; }
+    let index = ungroup(expressions, variable.initializer);
+    let function .= expressions[index];
+    if function.kind != ExpressionKind.Arrow || function.generic_start >= function.generic_end ||
+       function.async_function || function.generator { return -1; }
+    return index;
+}
+
+// With corresponding input types, each argument infers the target's type
+// parameter. The source constraint must then accept that parameter.
+fn constrained_input(checker: Checker&, source: const u8[:], target: const Expression&,
+                     supplied: const Expression&) -> i64, i64, i64, i64 {
+    let nodes = checker.type_members;
+    var left = target.generic_start;
+    var right = supplied.generic_start;
+    while left < target.generic_end && right < supplied.generic_end {
+        let a .= nodes[left];
+        let b .= nodes[right];
+        let name = source[a.token.start..a.token.end];
+        if a.kind != TypeSyntaxKind.TypeParameter || b.kind != TypeSyntaxKind.TypeParameter ||
+           a.base_end != a.end || b.base_end != b.end || a.const_parameter || b.const_parameter ||
+           !spells(source, b.token, name) { break; }
+        var x = target.right;
+        var y = supplied.right;
+        var first = -1;
+        var second = -1;
+        while x >= 0 && y >= 0 {
+            let p .= checker.expressions[x];
+            let q .= checker.expressions[y];
+            if !signature_atom(checker, Span { start: p.left, end: p.alternate }) ||
+               !signature_atom(checker, Span { start: q.left, end: q.alternate }) { return -1, -1, -1, -1; }
+            let token = nodes[p.left].token;
+            if !spells(source, nodes[q.left].token, source[token.start..token.end]) { return -1, -1, -1, -1; }
+            if first < 0 && spells(source, token, name) { first = x; second = y; }
+            x = p.right;
+            y = q.right;
+        }
+        if x >= 0 || y >= 0 || first < 0 { break; }
+        if a.end == target.generic_end && b.end == supplied.generic_end && right + 1 < b.end {
+            return left, right, first, second;
+        }
+        if a.end != left + 1 || b.end != right + 1 { break; }
+        left = a.end;
+        right = b.end;
+    }
+    return -1, -1, -1, -1;
+}
+
+fn append_input_constraint(checker: Checker&, source: const u8[:], parameter: i64, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let end = nodes[parameter].end;
+    let start = parameter + 1;
+    if start == end { return true; }
+    if signature_atom(checker, Span { start: start, end: end }) {
+        append_token(source, nodes[start].token, display.text);
+        return true;
+    }
+    if nodes[start].kind != TypeSyntaxKind.Object || nodes[start].base_end != end || start + 1 == end { return false; }
+    var at = start + 1;
+    display.text.push('{');
+    while at < end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.readonly_property ||
+           field.token.kind != TokenKind.Identifier || !signature_atom(checker, Span { start: at + 1, end: field.end }) {
+            return false;
+        }
+        display.text.push(' ');
+        append_token(source, field.token, display.text);
+        display.text.append(": ");
+        append_token(source, nodes[at + 1].token, display.text);
+        display.text.push(';');
+        at = field.end;
+    }
+    display.text.append(" }");
+    return true;
+}
+
+fn check_generic_function_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                target: i64, value: i64) -> bool {
+    let expressions = checker.expressions;
+    let lhs = generic_function_initializer(checker, source, owner, target);
+    if lhs < 0 { return false; }
+    let rhs = generic_function_initializer(checker, source, owner, value);
+    if rhs < 0 || lhs == rhs { return false; }
+    let left, right, x, y = constrained_input(checker, source, expressions[lhs], expressions[rhs]);
+    if left < 0 { return false; }
+    let nodes = checker.type_members;
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    if !append_input_constraint(checker, source, left, from) ||
+       !append_input_constraint(checker, source, right, to) || from.text == to.text { return false; }
+    let param = nodes[left].token;
+    let name = source[param.start..param.end];
+    let dependent = find_type_parameter(nodes, source, to.text, expressions[lhs].generic_start, left) >= 0;
+    var conflict = -1;
+    var required = -1;
+    if nodes[right + 1].kind == TypeSyntaxKind.Object {
+        if from.text.len > 0 {
+            if nodes[left + 1].kind != TypeSyntaxKind.Object { return false; }
+            var a = left + 2;
+            var b = right + 2;
+            while a < nodes[left].end && b < nodes[right].end {
+                let key = nodes[a].token;
+                let field = nodes[a + 1].token;
+                if !spells(source, nodes[b].token, source[key.start..key.end]) { return false; }
+                if !spells(source, nodes[b + 1].token, source[field.start..field.end]) {
+                    let other = nodes[b + 1].token;
+                    if !contains_sorted_name("bigint boolean number string symbol", source[field.start..field.end]) ||
+                       !contains_sorted_name("bigint boolean number string symbol", source[other.start..other.end]) { return false; }
+                    conflict = a;
+                    required = b;
+                    break;
+                }
+                a = nodes[a].end;
+                b = nodes[b].end;
+            }
+            if conflict < 0 { return false; }
+        }
+    } else if dependent {
+        if from.text.len > 0 { return false; }
+    } else if !contains_sorted_name("bigint boolean number string symbol", to.text) ||
+              (from.text.len > 0 && !contains_sorted_name("bigint boolean number string symbol", from.text)) {
+        return false;
+    }
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    var result = FunctionResultDisplay {};
+    if !append_function_value(checker, source, owner, lhs, expected, result, true, false, from.text) ||
+       !append_function_value(checker, source, owner, rhs, actual, result, true, false, to.text) { return false; }
+    report_assignment_difference(checker, source, path, expressions[target].token.start, actual.text, expected.text, false);
+    let message = checker.diagnostics;
+    append_parameter_conflict(source, expressions[y].token, expressions[x].token, message);
+    message.text.append("    Type '");
+    message.text.append(name);
+    message.text.append("' is not assignable to type '");
+    message.text.append(to.text);
+    message.text.append("'.\n");
+    if dependent {
+        message.text.append("    ");
+        append_parameter_mismatch(message, name, to.text, "");
+    } else if from.text.len > 0 {
+        message.text.append("      Type '");
+        message.text.append(from.text);
+        message.text.append("' is not assignable to type '");
+        message.text.append(to.text);
+        message.text.append("'.\n");
+        if conflict >= 0 {
+            message.text.append("        Types of property '");
+            append_token(source, nodes[conflict].token, message.text);
+            message.text.append("' are incompatible.\n          Type '");
+            append_token(source, nodes[conflict + 1].token, message.text);
+            message.text.append("' is not assignable to type '");
+            append_token(source, nodes[required + 1].token, message.text);
+            message.text.append("'.\n");
+        }
+    }
+    return true;
 }
 
 fn check_declared_function_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -1630,13 +1797,13 @@ struct FunctionResultDisplay {
 
 fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, value: i64, display: Diagnostics&,
                          returned_type: FunctionResultDisplay? = null, inferred_target: bool = false,
-                         record_result: bool = false) -> bool {
+                         record_result: bool = false, last_constraint: const u8[:] = "") -> bool {
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     let arrow .= expressions[index];
     if arrow.kind == ExpressionKind.Arrow && arrow.generic_start < arrow.generic_end {
         if !inferred_target || !append_signature_generics(checker, source,
-            Span { start: arrow.generic_start, end: arrow.generic_end }, display) { return false; }
+            Span { start: arrow.generic_start, end: arrow.generic_end }, display, last_constraint) { return false; }
     }
     var result = TYPE_UNKNOWN;
     if arrow.kind == ExpressionKind.Arrow {
