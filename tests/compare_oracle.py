@@ -10246,6 +10246,30 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"satisfies_shape_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in (
+            ("partial", "type P = {x:number, y:number}; const a = {x:1} satisfies Partial<P>; a.y;"),
+            ("optional", "const a = {x:1} satisfies {x:number,y?:number}; a.y;"),
+            ("record", 'type K = "a" | "b" | "d"; const p = {a:0,b:"hi",x:8} satisfies Record<K,unknown>; p.d;'),
+            ("partial_record", 'type K = "a" | "b" | "d"; const p = {a:0,b:"hi",x:8} satisfies Partial<Record<K,unknown>>; p.d;'),
+            ("inline", 'const a = {x:1,z:2} satisfies Partial<Record<"x" | "y",number>>; a.y;'),
+            ("prototype", "const a = {x:1} satisfies Record<string,unknown>; a.toString(); a.x;"),
+            ("suggest", "const a = {color:0} satisfies Record<string,unknown>; a.colour;"),
+            ("annotation", "type P = {x:number, y:number}; const a: Partial<P> = {x:1} satisfies Partial<P>; a.y;"),
+            ("guard", 'const a = {x:1} satisfies Record<string,unknown>; if ("y" in a) a.y;'),
+        )
+    },
+    **{
         f"loop_array_flow_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

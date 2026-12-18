@@ -5112,6 +5112,36 @@ recursive fn untyped_index_key(checker: Checker&, source: const u8[:], expressio
     return missing;
 }
 
+// A satisfies clause checks the literal but does not add the target's optional keys.
+fn check_satisfied_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          receiver: i64, initial: i64, token: Token) {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, if initial >= 0 { initial } else { receiver });
+    if expressions[index].kind != ExpressionKind.Satisfies { return; }
+    var object = ungroup(expressions, expressions[index].left);
+    if expressions[object].kind == ExpressionKind.ConstAssertion { object = ungroup(expressions, expressions[object].left); }
+    if expressions[object].kind != ExpressionKind.Object ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, receiver) { return; }
+    let name = source[token.start..token.end];
+    if object_prototype_property(name) { return; }
+    var suggestion = source[..0];
+    var best = (name.len * 2 / 5 + 1) * 10;
+    var field = expressions[object].left;
+    while field >= 0 {
+        let member .= expressions[field];
+        let candidate = object_member_name(source, member.token);
+        if candidate == name { return; }
+        let score = property_spelling_distance(name, candidate, best);
+        if score < best { best = score; suggestion = candidate; }
+        field = member.right;
+    }
+    var display = Diagnostics {};
+    if !append_closed_index_object(checker, source, expressions, index, false, display, 8, owner) { return; }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text, suggestion);
+    checker.failed = true;
+}
+
 recursive fn simple_object_context(checker: Checker&, source: const u8[:], first: i64, last: i64,
                                    depth: i64) -> bool {
     if depth == 0 || first >= last { return false; }
@@ -5120,7 +5150,16 @@ recursive fn simple_object_context(checker: Checker&, source: const u8[:], first
     if syntax.kind == TypeSyntaxKind.Name {
         let token = syntax.token;
         let types = primitive_type(source, token);
-        return token.kind == TokenKind.Identifier && (types == TYPE_STRING || types == TYPE_NUMBER);
+        if token.kind != TokenKind.Identifier { return false; }
+        if types == TYPE_STRING || types == TYPE_NUMBER || spells(source, token, "unknown") || spells(source, token, "any") {
+            return true;
+        }
+        let resolved = contextual_type_span(checker, source, first, last);
+        return resolved.start != first && simple_object_context(checker, source, resolved.start, resolved.end, depth - 1);
+    }
+    let operand = partial_operand(checker, source, Span { start: first, end: last });
+    if operand.start < operand.end {
+        return simple_object_context(checker, source, operand.start, operand.end, depth - 1);
     }
     if syntax.kind == TypeSyntaxKind.Generic && builtin_record(checker, source, syntax) {
         let value = checker.type_members[first + 1].argument_end;
@@ -31767,7 +31806,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                 property_context = Span { start: signature.base_end, end: signature.end };
                             }
                         }
-                        if simple && !indexed && excess < 0 && !partial && property_context.start == property_context.end {
+                        if simple && !indexed && excess < 0 && property_context.start == property_context.end &&
+                           (!partial || builtin_record(checker, source, checker.type_members[object_annotation.start])) {
                             excess = next;
                         }
                     }
@@ -36480,6 +36520,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 receiver_annotation = Span { start: start, end: end };
                 if report && start == end {
                     check_object_instance_member(checker, source, path, owner, expression.left, initial, token);
+                    check_satisfied_member(checker, source, path, owner, expression.left, initial, token);
                 }
                 if report && ((start + 1 == end && (spells(source, checker.type_members[start].token, "ArrayBuffer") ||
                               spells(source, checker.type_members[start].token, "SharedArrayBuffer"))) ||

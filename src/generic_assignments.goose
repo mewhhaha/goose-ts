@@ -267,6 +267,44 @@ fn literal_class_fields(checker: Checker&, source: const u8[:], context: Span) -
     return if known { fields } else { empty };
 }
 
+fn check_record_excess_key(checker: Checker&, source: const u8[:], path: const u8[:], context: Span, token: Token) {
+    let operand = partial_operand(checker, source, context);
+    let partial = operand.start < operand.end;
+    let span = if partial { operand } else { context };
+    let record .= checker.type_members[span.start];
+    if record.end != span.end || record.base_end != span.end || !builtin_record(checker, source, record) { return; }
+    let first = span.start + 1;
+    let value = checker.type_members[first].argument_end;
+    let keys = contextual_type_span(checker, source, first, value);
+    let name = object_member_name(source, token);
+    var closest = source[..0];
+    var limit = (name.len * 2 / 5 + 1) * 10;
+    // A broad index signature or unresolved key may still admit this property.
+    if keys.start >= keys.end { return; }
+    for i in keys.start..keys.end {
+        let key .= checker.type_members[i];
+        if key.kind != TypeSyntaxKind.Name || key.end != i + 1 || key.token.kind != TokenKind.String ||
+           key.intersection || key.keyof { return; }
+        let candidate = object_member_name(source, key.token);
+        if candidate == name { return; }
+        let score = property_spelling_distance(name, candidate, limit);
+        if score < limit { limit = score; closest = candidate; }
+    }
+    var display = Diagnostics {};
+    if partial { display.text.append("Partial<"); }
+    display.text.append("Record<");
+    if checker.type_members[first].token.kind == TokenKind.Identifier && first + 1 == value {
+        append_token(source, checker.type_members[first].token, display.text);
+    } else if !append_jsx_union_literals(checker, source, keys, display) { return; }
+    display.text.append(", ");
+    if !append_generic_result_type(checker, source, Span { start: value, end: span.end }, display) { return; }
+    display.text.push('>');
+    if partial { display.text.push('>'); }
+    seek_diagnostic(checker, source, token.start);
+    report_excess_property(checker.diagnostics, path, checker.position, source[token.start..token.end], display.text, closest);
+    checker.failed = true;
+}
+
 fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          context: Span, token: Token, class_fields: Span = Span { start: 0, end: 0 }) {
     if context.start >= context.end { return; }
@@ -274,7 +312,10 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
     let target = if node.kind == TypeSyntaxKind.Object && node.base_end == context.end && !node.keyof {
         AssignmentRecord { fields: Span { start: context.start + 1, end: context.end }, site: context.start }
     } else { annotated_record(checker, source, owner, context.start, context.end) };
-    if target.fields.start >= target.fields.end && class_fields.start >= class_fields.end { return; }
+    if target.fields.start >= target.fields.end && class_fields.start >= class_fields.end {
+        check_record_excess_key(checker, source, path, context, token);
+        return;
+    }
     let name = object_member_name(source, token);
     var closest = source[..0];
     var limit = (name.len * 2 / 5 + 1) * 10;
