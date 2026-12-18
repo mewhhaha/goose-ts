@@ -35134,13 +35134,53 @@ fn nonarray_jsx_element(checker: Checker&, source: const u8[:], child: i64) -> b
     return false;
 }
 
-// Only reject a tag if all contributions to the local intrinsic type have
-// finite, known names. An unresolved base or index signature can supply other tags.
+// Match a single string placeholder with literal text on either side.
+// Unsupported patterns cannot rule out a tag.
+fn jsx_template_key(checker: Checker&, source: const u8[:], at: i64, name: const u8[:]) -> bool, bool {
+    let nodes = checker.type_members;
+    let field .= nodes[at];
+    // Index signatures count key syntax nodes (template and placeholder).
+    if field.invalid_index_parameter || field.arguments != 2 || field.base_end != at + 3 ||
+       field.base_end >= field.end { return false, false; }
+    let key .= nodes[at + 1];
+    if key.kind != TypeSyntaxKind.Template || key.base_end != field.base_end || key.keyof ||
+       !spells(source, nodes[at + 2].token, "string") { return false, false; }
+    let begin = key.token.end;
+    let split = template_delimiter(source, begin);
+    if split < 0 || source[split] != '$' { return false, false; }
+    let close = scan(source, nodes[at + 2].token.end);
+    if !spells(source, close, "}") { return false, false; }
+    let end = template_delimiter(source, close.end);
+    if end < 0 || source[end] != '`' { return false, false; }
+    for byte in source[begin..end] { if byte == '\\' { return false, false; } }
+    let prefix = source[begin..split];
+    let suffix = source[close.end..end];
+    return name.len >= prefix.len + suffix.len && name[..prefix.len] == prefix &&
+           name[name.len - suffix.len..] == suffix, true;
+}
+
+// Matching index signatures intersect. For the same required property a
+// literal refines its primitive type, independent of declaration order.
+fn jsx_index_refinement(checker: Checker&, source: const u8[:], narrow: Span, broad: Span) -> bool {
+    let a = jsx_props_fields(checker, source, checker.declarations, narrow);
+    let b = jsx_props_fields(checker, source, checker.declarations, broad);
+    if a.start + 2 != a.end || b.start + 2 != b.end { return false; }
+    let nodes = checker.type_members;
+    if nodes[a.start].end != a.end || nodes[b.start].end != b.end ||
+       nodes[a.start].optional || nodes[b.start].optional ||
+       object_member_name(source, nodes[a.start].token) != object_member_name(source, nodes[b.start].token) { return false; }
+    let literal = literal_type(source, nodes[a.start + 1].token);
+    return literal != TYPE_UNKNOWN && literal == primitive_type(source, nodes[b.start + 1].token);
+}
+
+// An unresolved base or index signature can supply other tags.
 recursive fn missing_local_jsx_tag(checker: Checker&, source: const u8[:], name: const u8[:],
                                     shape: const u8[:], budget: i64&, props: Span&) -> bool {
     if budget <= 0 { return false; }
     budget -= 1;
     var found = false;
+    var pattern = Span { start: 0, end: 0 };
+    var uncertain = false;
     for &declaration in checker.declarations {
         if declaration.namespace_owner < 0 || !spells(source, declaration.name, shape) { continue; }
         let parent .= checker.declarations[declaration.namespace_owner];
@@ -35161,6 +35201,20 @@ recursive fn missing_local_jsx_tag(checker: Checker&, source: const u8[:], name:
                 if !missing_local_jsx_tag(checker, source, name, object_member_name(source, field.token), budget, props) {
                     return false;
                 }
+            } else if field.kind == TypeSyntaxKind.IndexSignature {
+                let accepted, known = jsx_template_key(checker, source, at, name);
+                if !known {
+                    if field.base_end != at + 2 || !spells(source, checker.type_members[at + 1].token, "string") ||
+                       field.base_end + 1 != field.end || !spells(source, checker.type_members[field.base_end].token, "any") {
+                        return false;
+                    }
+                    uncertain = true;
+                } else if accepted {
+                    let value = Span { start: field.base_end, end: field.end };
+                    if pattern.start == pattern.end || jsx_index_refinement(checker, source, value, pattern) {
+                        pattern = value;
+                    } else if !jsx_index_refinement(checker, source, pattern, value) { return false; }
+                }
             } else if field.kind != TypeSyntaxKind.ObjectProperty { return false; }
             else if object_member_name(source, field.token) == name {
                 props = Span { start: at + 1, end: field.end };
@@ -35169,7 +35223,11 @@ recursive fn missing_local_jsx_tag(checker: Checker&, source: const u8[:], name:
             at = field.end;
         }
     }
-    return found;
+    if pattern.start < pattern.end {
+        props = pattern;
+        return false;
+    }
+    return found && !uncertain;
 }
 
 fn check_local_jsx_tag(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

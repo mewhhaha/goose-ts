@@ -23304,6 +23304,29 @@ function read(flag: boolean): number {
             },
         ),
     **{
+        f"jsx_template_index_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"ES2015"},"files":["index.tsx"]}',
+                "index.tsx": "declare namespace JSX {interface IntrinsicElements {" + fields + "}}" + tag + ";",
+            },
+        )
+        for broad, narrow in [('[k:`foo${string}`]:{prop:string};', '[k:`foobar${string}`]:{prop:"literal"};')]
+        for name, fields, tag in [
+            ("prefix", broad, "<foobaz prop={10}/>"),
+            ("empty", broad, "<foo prop={10}/>"),
+            ("valid", broad, '<foobaz prop="other"/>'),
+            ("outside", broad, "<bar prop={10}/>"),
+            ("overlap", broad + narrow, '<foobarbaz prop="other"/>'),
+            ("reverse", narrow + broad, '<foobarbaz prop="other"/>'),
+            ("matching", broad + narrow, '<foobarbaz prop="literal"/>'),
+            ("explicit", broad + 'foobar:{prop:"literal"};', '<foobar prop="other"/>'),
+            ("suffix", '[k:`foo${string}bar`]:{prop:string};', "<fooXbar prop={10}/>"),
+            ("fallback", "[k:string]:any;" + broad, "<foobaz prop={10}/>"),
+        ]
+    },
+    **{
         f"jsx_tag_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
