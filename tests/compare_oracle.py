@@ -10246,6 +10246,28 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"excess_callable_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": "type Fn=()=>number; interface Item {a:number}\n"
+                           f"type Choice={union}; type Via=Choice; "
+                           f"const item:{'Via' if name == 'forwarded' else 'Choice'}={{{value}}};\n",
+            },
+        )
+        for name, union, value in [
+            ("first", "Fn | Item", "a:1, d:1"),
+            ("last", "{a:number} | Fn", "a:1, d:1"),
+            ("grouped", "Item | (()=>number)", "d:1"),
+            ("forwarded", "Item | Fn", "a:1, d:1"),
+            ("value", "Item | Fn", 'a:"wrong", d:1'),
+            ("valid", "Item | Fn", "a:1"),
+            ("unknown", "Item | unknown", "d:1"),
+            ("other_record", "Item | {b:number}", "a:1, b:1"),
+        ]
+    },
+    **{
         f"excess_index_key_value_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

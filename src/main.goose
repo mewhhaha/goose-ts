@@ -31350,29 +31350,46 @@ fn contextual_presence_branch(checker: Checker&, source: const u8[:], owner: i64
 }
 
 // A fresh object literal can only match the record in a union such as
-// Props | number. Preserve uncertainty if another branch may admit objects.
-fn sole_record_branch(checker: Checker&, source: const u8[:], union: Span) -> Span {
+// Props | number. A plain function signature contributes no named fields,
+// but keeps the enclosing union alias in an excess property diagnostic.
+fn sole_record_branch(checker: Checker&, source: const u8[:], union: Span, named: bool) -> Span, bool {
     let empty = Span { start: 0, end: 0 };
     var record = empty;
+    var callable = false;
+    var narrowed = false;
     var at = union.start;
     while at < union.end {
         let part .= checker.type_members[at];
         if part.intersection || part.keyof || part.end <= at || part.end > union.end ||
-           part.base_end != part.end { return empty; }
+           part.base_end != part.end { return empty, false; }
         let token = part.token;
         if part.kind == TypeSyntaxKind.Name && at + 1 == part.end &&
            (primitive_type(source, token) != TYPE_UNKNOWN || literal_type(source, token) != TYPE_UNKNOWN ||
             spells(source, token, "symbol")) {
+            if checker.strict_null_checks || (!spells(source, token, "null") && !spells(source, token, "undefined")) {
+                narrowed = true;
+            }
             at = part.end;
             continue;
         }
-        if record.start < record.end { return empty; }
+        if named {
+            let signature = callable_annotation(checker, source, at, part.end);
+            if signature.returns.start < signature.returns.end {
+                callable = true;
+                at = part.end;
+                continue;
+            }
+        }
+        if record.start < record.end { return empty, false; }
         let first, last = object_member_span(checker, source, checker.declarations, at, part.end);
-        if first >= last { return empty; }
+        if first >= last { return empty, false; }
         record = Span { start: at, end: part.end };
         at = part.end;
     }
-    return record;
+    // Filtering primitive branches from a callable union creates a new
+    // target. Leave those unions to the general union check.
+    if callable && narrowed { return empty, false; }
+    return record, callable && record.start < record.end;
 }
 
 // Resolve the complete object before checking its callbacks. A discriminant
@@ -31822,6 +31839,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     var class_fields = Span { start: 0, end: 0 };
     var union_record = Span { start: 0, end: 0 };
     var sole_record = Span { start: 0, end: 0 };
+    var callable_union = false;
     var selected_union = Span { start: 0, end: 0 };
     let site = checker.union_site;
     if report && expression.kind == ExpressionKind.Object && context.start < context.end {
@@ -31837,7 +31855,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         }
         else if span.start < span.end && checker.type_members[span.start].end < span.end &&
                 (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
-            sole_record = sole_record_branch(checker, source, span);
+            sole_record, callable_union = sole_record_branch(checker, source, span, signature_atom(checker, context));
             if sole_record.start >= sole_record.end {
                 unresolved_union = span;
                 union_record = record_or_array_context(checker, source, span);
@@ -32286,7 +32304,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     if excess >= 0 && !incompatible && context != contextual_types.constraint &&
        (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
         let target = if partial { context } else if sole_record.start < sole_record.end { sole_record } else { object_annotation };
-        check_excess_property(checker, source, path, owner, target, expressions[excess].token, class_fields);
+        let union = if callable_union { contextual_type_span(checker, source, context.start, context.end) }
+                    else { Span { start: 0, end: 0 } };
+        check_excess_property(checker, source, path, owner, target, expressions[excess].token, class_fields, union);
     }
 }
 

@@ -305,8 +305,25 @@ fn check_record_excess_key(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
+// Forwarding aliases share the union's original name. Its final syntax
+// index is unchanged by any outer parentheses around the declaration.
+fn declared_union_name(checker: Checker&, source: const u8[:], union: Span) -> const u8[:] {
+    for &alias in checker.local_type_aliases {
+        if alias.type_end == union.end && alias.type_start <= union.start {
+            return source[alias.name.start..alias.name.end];
+        }
+    }
+    for &alias in checker.declarations {
+        if alias.alias && alias.type_end == union.end && alias.type_start <= union.start {
+            return source[alias.name.start..alias.name.end];
+        }
+    }
+    return "";
+}
+
 fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                         context: Span, token: Token, class_fields: Span = Span { start: 0, end: 0 }) {
+                         context: Span, token: Token, class_fields: Span = Span { start: 0, end: 0 },
+                         union: Span = Span { start: 0, end: 0 }) {
     if context.start >= context.end { return; }
     let node .= checker.type_members[context.start];
     let target = if node.kind == TypeSyntaxKind.Object && node.base_end == context.end && !node.keyof {
@@ -367,7 +384,12 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
         }
     }
     var display = Diagnostics {};
-    if class_fields.start < class_fields.end { append_token(source, node.token, display.text); }
+    if union.start < union.end {
+        if object_prototype_property(name) { return; }
+        let alias = declared_union_name(checker, source, union);
+        if alias.len == 0 { return; }
+        display.text.append(alias);
+    } else if class_fields.start < class_fields.end { append_token(source, node.token, display.text); }
     else if !(target.parameters.start < target.parameters.end &&
               append_assertion_target(checker, source, owner, context, display)) &&
             !append_assignment_record(checker, source, target, display) { return; }
