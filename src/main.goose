@@ -25605,10 +25605,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         input_context = bound;
                         if call.type_arguments == 0 { input_types.constraint = bound; }
                     } else if kind == ExpressionKind.Array && local_signature && local_generic && !local_overload &&
-                              !call.construct && !rest_parameter && call.type_arguments == 0 && call.alternate == 1 &&
-                              input_types.callback_argument >= 0 {
-                        input_types.sibling_record = sibling_element_context(checker, source, owner,
-                            input_types.callback_argument, arrow_generic, parameter);
+                              !call.construct && !rest_parameter && input_types.callback_argument >= 0 {
+                        if call.type_arguments > 0 && !invalid_arrow_constraint &&
+                           call.alternate >= minimum_arguments && call.alternate <= parameter_count {
+                            // For a parameter T[], apply the explicit T to each literal element.
+                            let element = array_element_annotation(checker, source, parameter.start, parameter.end);
+                            let ordinal = type_parameter_index(source, checker.type_members, arrow_generic, element);
+                            if ordinal >= 0 && ordinal < call.type_arguments {
+                                input_types.inferred_element = explicit_call_type_argument(checker.type_members, call, ordinal);
+                            }
+                        } else if call.type_arguments == 0 && call.alternate == 1 {
+                            input_types.sibling_record = sibling_element_context(checker, source, owner,
+                                input_types.callback_argument, arrow_generic, parameter);
+                        }
                     } else if kind == ExpressionKind.Arrow && imported_context.start < 0 && array_context.parameters == 0 &&
                               ((arrow_signature_known && context.start == context.end) ||
                                (local_generic && !call.construct && !local_overload && expected_result.start == expected_result.end)) {
@@ -32294,8 +32303,20 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             // yield* compares the iterator's element type once at the operand.
             let unknown_element = report && expression.kind == ExpressionKind.Array && actual == TYPE_UNKNOWN &&
                                   property_context.start < property_context.end && unknown_array_element(checker, source, owner, member.left);
+            // Report the inner expression, including the operand of an 'as' assertion.
+            var item_index = member.left;
+            var item_offset = member.token.start;
+            if expression.kind == ExpressionKind.Array && value.kind == ExpressionKind.Group {
+                var open = value.token;
+                while expressions[item_index].kind == ExpressionKind.Group {
+                    open = expressions[item_index].token;
+                    item_index = expressions[item_index].left;
+                }
+                item_offset = scan(source, open.end).start;
+            }
+            let item .= expressions[item_index];
             let nested_literal = expression.kind == ExpressionKind.Array && actual == TYPE_UNKNOWN &&
-                                 (value.kind == ExpressionKind.Array || value.kind == ExpressionKind.Object);
+                                 (item.kind == ExpressionKind.Array || item.kind == ExpressionKind.Object);
             if report && !asserted_array && !any_elements && !(delegated && expression.kind == ExpressionKind.Array) &&
                (actual != TYPE_UNKNOWN || nested_union_object || unknown_element || nested_literal) && property_context.start < property_context.end {
                 // In T[] the element and the array share a syntax node. Resolve
@@ -32318,16 +32339,16 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                             object_annotation, property_context, context, site, actual, expected) {
                     incompatible = true;
                 } else if nested_literal {
-                    if check_nested_literal_element(checker, source, path, value, property_context, expected,
-                                                    member.token.start, element.start < element.end) { incompatible = true; }
+                    if check_nested_literal_element(checker, source, path, item, property_context, expected,
+                                                    item_offset, element.start < element.end) { incompatible = true; }
                 } else if unknown_element && expected != TYPE_UNKNOWN {
                     incompatible = true;
-                    seek_diagnostic(checker, source, member.token.start);
+                    seek_diagnostic(checker, source, item_offset);
                     var display = Diagnostics {};
                     append_type(display, expected);
                     report_named_type_mismatch(checker.diagnostics, path, checker.position, "unknown", display.text);
                     checker.failed = true;
-                } else if check_contextual_literal(checker, source, path, value, property_context, actual, member.token.start, optional) {
+                } else if check_contextual_literal(checker, source, path, item, property_context, actual, item_offset, optional) {
                     incompatible = true;
                 } else if expected != TYPE_UNKNOWN {
                     if !assignable(actual, accepted, checker.strict_null_checks) {
@@ -32337,7 +32358,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         }
                         incompatible = true;
                         if !index_mismatch {
-                            seek_diagnostic(checker, source, member.token.start);
+                            seek_diagnostic(checker, source, item_offset);
                             report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                             checker.failed = true;
                         }

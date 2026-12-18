@@ -10246,6 +10246,31 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"explicit_array_element_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "declare function f" + signature + ":void; f" + call + ";",
+            },
+        )
+        for name, signature, call in [
+            ("suffix", "<T>(a:T[])", '<number>([1,"s"])'),
+            ("grouped", "<T>(a:T[])", '<number>([(("s"))])'),
+            ("asserted", "<T>(a:T[])", '<number>([("s" as string)])'),
+            ("nested", "<T>(a:T[])", '<number>([(["s"])])'),
+            ("generic", "<T>(a:Array<T>)", '<number>(["s","t"])'),
+            ("readonly", "<T>(a:ReadonlyArray<T>)", "<boolean>([true,false,1])"),
+            ("null", "<T>(a:readonly T[])", "<number>([1,null])"),
+            ("second", "<T,U>(a:U[],b:T)", '<string,number>(["s"],"s")'),
+            ("valid", "<T>(a:T[])", '<string | number>(["s",1])'),
+            ("inferred", "<T>(a:T[])", '([1,"s"])'),
+            ("arity", "<T>(a:T[],b:T)", '<number>(["s"])'),
+            ("type_arity", "<T,U>(a:T[])", '<number>(["s"])'),
+            ("constraint", "<T extends string>(a:T[])", '<number>(["s"])'),
+        ]
+    },
+    **{
         f"asserted_generic_field_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
