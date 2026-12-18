@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"enum_initializer_scope_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2019", "strict": False, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": "declare const x: Promise<number>;\n" + source + "\n",
+            },
+        )
+        for name, source in (
+            ("combined", "async function* f() { enum E { a = await x, b = yield 1 } await x; yield 1; }"),
+            ("async", "async function f() { enum E { a = (await x) + 1 } await x; }"),
+            ("generator", "function* f() { enum E { a = (yield 1) } yield 2; }"),
+            ("target", "function f() { enum E { a = new.target ? 1 : 2 } return new.target; }"),
+            ("module", "export {}; enum E { a = await x }"),
+            ("script", "enum E { a = await x }"),
+            ("static", "class C { static { enum E { a = await x } } }"),
+            ("inner", "enum E { a = (function*() { yield 1; return 1 })().next().value }"),
+        )
+    },
+    **{
         f"contextual_presence_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -7157,6 +7157,29 @@ fn recover_field_call(parser: Parser&, source: const u8[:]) -> bool {
     return true;
 }
 
+// Neither class fields nor enum members inherit an enclosing function's
+// await, yield or new.target permissions. An enum inside a static block
+// still uses that block's more specific await diagnostic.
+recursive fn parse_member_initializer(parser: Parser&, source: const u8[:], enum_member: bool) -> i64 {
+    let outer_target = parser.new_target_allowed;
+    let outer_top_level = parser.top_level_await;
+    let outer_await = parser.await_allowed;
+    let outer_yield = parser.yield_allowed;
+    let outer_static = parser.class_static_block;
+    parser.new_target_allowed = false;
+    parser.top_level_await = false;
+    parser.await_allowed = false;
+    parser.yield_allowed = false;
+    parser.class_static_block = enum_member && outer_static;
+    let initializer = parse_expression(parser, source, 1, !enum_member);
+    parser.class_static_block = outer_static;
+    parser.yield_allowed = outer_yield;
+    parser.await_allowed = outer_await;
+    parser.top_level_await = outer_top_level;
+    parser.new_target_allowed = outer_target;
+    return initializer;
+}
+
 recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Declaration&,
                          ambient_syntax: bool = false) -> bool {
     declaration.class_declaration = true;
@@ -7551,22 +7574,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 }
                 if spells(source, parser.current, "=") {
                     advance(parser, source);
-                    let new_target_allowed = parser.new_target_allowed;
-                    parser.new_target_allowed = false;
-                    let outer_top_level = parser.top_level_await;
-                    let outer_await = parser.await_allowed;
-                    let outer_yield = parser.yield_allowed;
-                    let outer_static = parser.class_static_block;
-                    parser.top_level_await = false;
-                    parser.await_allowed = false;
-                    parser.yield_allowed = false;
-                    parser.class_static_block = false;
-                    member.initializer = parse_expression(parser, source, 1);
-                    parser.class_static_block = outer_static;
-                    parser.yield_allowed = outer_yield;
-                    parser.top_level_await = outer_top_level;
-                    parser.await_allowed = outer_await;
-                    parser.new_target_allowed = new_target_allowed;
+                    member.initializer = parse_member_initializer(parser, source, false);
                     if member.initializer < 0 { return false; }
                     // Untyped readonly ambient fields have separate literal/enum rules.
                     // An invalid decorator takes precedence over the initializer diagnostic.
@@ -8053,7 +8061,7 @@ fn parse_enum(parser: Parser&, source: const u8[:], declaration: Declaration&) -
         var initializer = -1;
         if spells(source, parser.current, "=") {
             advance(parser, source);
-            initializer = parse_expression(parser, source, 1, false);
+            initializer = parse_member_initializer(parser, source, true);
             if initializer < 0 { return false; }
         }
         let index = add_expression(parser, Expression { kind: ExpressionKind.EnumMember, token: name, left: initializer, alternate: key });
