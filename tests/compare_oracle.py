@@ -10246,6 +10246,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"loop_array_flow_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in (
+            ("spread", "let a = []; for (const x of [1,2]) { a = [...a, x]; }"),
+            ("local", "function f() { let a = []; for (const x of [1,2]) { a = [x, ...a]; } }"),
+            ("while", "let a = []; while (Math.random()) { a = [...a]; }"),
+            ("concat", "let a = []; for (const x of [1,2]) { a = a.concat(x); }"),
+            ("twice", "let a = []; for (const x of [1,2]) { a = [...a, ...a]; }"),
+            ("typed", "let a: number[] = []; for (const x of [1,2]) { a = [...a, x]; }"),
+            ("seeded", "let a = []; a.push(1); for (const x of [1,2]) { a = [...a, x]; }"),
+            ("length", "let a = []; for (const x of [1,2]) { a = [a.length]; }"),
+            ("assigned", "let a = []; for (const x of [1,2]) { a = [1]; a = [...a, x]; }"),
+            ("push", "let a = []; for (const x of [1,2]) { a.push(x); } const b = a;"),
+            ("read", "let a = []; for (const x of [1,2]) { const b = a; a = [...a,x]; } const c = a;"),
+            ("conditional", "let a = []; for (const x of [1,2]) { a = x ? [...a,x] : []; }"),
+            ("push_before", "let a = []; for (const x of [1,2]) { a.push(x); a = [...a,x]; }"),
+        )
+    },
+    **{
         f"ambient_export_scope_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

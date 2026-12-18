@@ -905,6 +905,7 @@ struct FlowValue {
     function_guard: bool = false,
     object_equality: bool = false,
     asserts_type: bool = false,
+    empty_array_entry: bool = false,
 }
 
 struct FlowChange { slot: i64, previous: FlowFact }
@@ -15713,7 +15714,22 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
             capture_branch(checker, checkpoint);
             merge_branches(checker, start, middle, true, true);
         }
-    } else if !projected { save_expression_flow(checker, source, function, expressions, right); }
+    } else if !projected {
+        // The replacement cannot supply its own element type. Read the incoming
+        // empty array while computing the RHS, before publishing the assignment.
+        if simple && right >= 0 && target.kind == ExpressionKind.Leaf && checker.no_implicit_any &&
+           checker.loop_frames.len > 0 {
+            let slot = flow_slot(checker, source, function, expressions, left);
+            if slot >= 0 {
+                var fact = checker.flow_facts[slot];
+                if fact.value >= 0 && checker.flow_values[fact.value].empty_array_entry {
+                    fact.evolving_elements = TYPE_NEVER;
+                    write_flow(checker, slot, fact);
+                }
+            }
+        }
+        save_expression_flow(checker, source, function, expressions, right);
+    }
     if simple && right >= 0 && checker.no_implicit_any && target.kind == ExpressionKind.Element && target.right >= 0 {
         let key = ungroup(expressions, target.right);
         let node .= expressions[key];
@@ -39990,7 +40006,8 @@ fn open_loop_binding(checker: Checker&, slot: i64, generation: i64, member_flow:
     if checker.loop_bindings[binding].header >= 0 { return; }
     let entry = checker.flow_facts[slot];
     let header = checker.flow_values.len;
-    checker.flow_values.push(FlowValue { kind: FlowValueKind.Loop, left: entry.value, right: -2 });
+    checker.flow_values.push(FlowValue { kind: FlowValueKind.Loop, left: entry.value, right: -2,
+                                         empty_array_entry: entry.evolving_elements == TYPE_NEVER });
     checker.loop_bindings[binding].header = header;
     var fact = if member_flow { entry } else { FlowFact { assigned: entry.assigned, guarded_members: entry.guarded_members } };
     fact.value = header;
