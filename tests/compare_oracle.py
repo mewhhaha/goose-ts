@@ -4515,6 +4515,24 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"reverse_mapped_callbacks_{shape}_{name}": (
+            "type Results<T>={[K in keyof T]:{data:T[K]; onData:(x:T[K])=>void}};\n"
+            "type Errors<E>={[P in keyof E]:{error:E[P]; onError:(x:E[P])=>void}};\n"
+            f"declare function f<T{bound},E{bound}>(arg:Results<T> & Errors<E>):void;\n"
+            f"f({opening}{{data:'ok', onData:x=>{{{data}}}, error:404, onError:x=>{{{error}}}}}{closing});\n"
+        )
+        for shape, bound, opening, closing in (
+            ("object", "", "{a:", "}"),
+            ("tuple", " extends {0:unknown}", "[", "]"),
+        )
+        for name, data, error in (
+            ("valid", "x.toUpperCase()", "x.toFixed()"),
+            ("text", "x.toFixed()", "x"),
+            ("number", "x", "x.toUpperCase()"),
+            ("both", "x.toFixed()", "x.toUpperCase()"),
+        )
+    },
+    **{
         f"mapped_callback_context_{name}": (
             "type Handler=(s:string)=>void;\n"
             f"declare function f<{parameters}>(obj:{target}):void;\n"

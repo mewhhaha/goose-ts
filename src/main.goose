@@ -23400,6 +23400,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                            !call.spread_arguments && !rest_parameter && call.right >= 0 &&
                            call.alternate >= minimum_arguments && call.alternate <= parameter_count {
                             contextual_types = contextual_type_arguments(checker, source, expressions, target, function, call);
+                            if !local_overload && parameter_count == 1 && call.alternate == 1 {
+                                prepare_mapped_handlers(checker, source, target, local_generics,
+                                                        checker.parameters[parameter_start], pipeline_argument(expressions, call, 0));
+                            }
                             // ts-rust fixes T from the first object argument. TypeScript 7
                             // also infers from the generic callback's return before fixing T.
                             if !checker.typescript && generic_count == 1 && parameter_count == 2 && call.alternate == 2 {

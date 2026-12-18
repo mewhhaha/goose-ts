@@ -533,6 +533,101 @@ fn declared_handler_argument(checker: Checker&, source: const u8[:], owner: i64,
     return argument;
 }
 
+// In { [K in keyof T]: { value: T[K], handle: (v: T[K]) => void } }
+// each row supplies its own inference candidate. Keep intersected maps
+// independent so a sibling callback cannot borrow the wrong input type.
+struct MappedHandler {
+    parameter: i64 = -1,
+    value: const u8[:] = "",
+    callback: const u8[:] = "",
+}
+
+fn mapped_handler(checker: Checker&, source: const u8[:], owner: i64, parameters: Span, at: i64) -> MappedHandler {
+    let nodes = checker.type_members;
+    let head .= nodes[at];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 1 || head.end != at + 2 ||
+       head.keyof || head.base_end != head.end { return MappedHandler {}; }
+    let parameter = type_parameter_index(source, nodes, parameters, Span { start: at + 1, end: head.end });
+    if parameter < 0 { return MappedHandler {}; }
+    let target = type_view_declaration(checker, source, TypeView { syntax: Span { start: at, end: head.end }, owner: owner });
+    if target < 0 { return MappedHandler {}; }
+    let alias .= checker.declarations[target];
+    let first = alias.type_start;
+    let end = alias.type_end;
+    if !alias.alias || alias.interface_type || alias.generic_count != 1 || first + 4 >= end ||
+       nodes[first].kind != TypeSyntaxKind.Mapped || nodes[first].base_end != end ||
+       nodes[first + 1].kind != TypeSyntaxKind.MappedKey || nodes[first + 1].optional ||
+       !nodes[first + 2].keyof || nodes[first + 2].end != first + 3 ||
+       nodes[first + 3].kind != TypeSyntaxKind.Object || nodes[first + 3].base_end != end { return MappedHandler {}; }
+    let object = object_member_name(source, nodes[alias.generic_start].token);
+    if !spells(source, nodes[first + 2].token, object) { return MappedHandler {}; }
+    let key = object_member_name(source, nodes[first + 1].token);
+    var handler = MappedHandler { parameter: parameter };
+    var index = first + 4;
+    while index < end {
+        let field .= nodes[index];
+        let annotation = Span { start: index + 1, end: field.end };
+        index = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional { return MappedHandler {}; }
+        let name = object_member_name(source, field.token);
+        if mapped_source_property(checker, source, TypeView { syntax: annotation, owner: target }, object, key) {
+            if handler.value.len > 0 { return MappedHandler {}; }
+            handler.value = name;
+        } else {
+            let signature = callable_annotation(checker, source, annotation.start, annotation.end);
+            let args = signature.parameters;
+            if handler.callback.len > 0 || signature.generic_count != 0 || args.start + 4 != args.end ||
+               nodes[args.start].end != args.end || nodes[args.start].rest || nodes[args.start].optional ||
+               !signature_atom(checker, signature.returns) || !spells(source, nodes[signature.returns.start].token, "void") ||
+               !mapped_source_property(checker, source, TypeView {
+                    syntax: Span { start: args.start + 1, end: args.end }, owner: target }, object, key) { return MappedHandler {}; }
+            handler.callback = name;
+        }
+    }
+    if handler.callback.len == 0 || handler.value.len == 0 { return MappedHandler {}; }
+    return handler;
+}
+
+fn prepare_mapped_handlers(checker: Checker&, source: const u8[:], owner: i64, parameters: Span,
+                           formal: const Parameter&, input: i64) {
+    let expressions = checker.expressions;
+    let collection .= expressions[input];
+    if (collection.kind != ExpressionKind.Object && collection.kind != ExpressionKind.Array) ||
+       collection.object_spread || formal.type_start >= formal.type_end { return; }
+    let nodes = checker.type_members;
+    var handlers: MappedHandler[2] = default<MappedHandler[2]>();
+    var count = 0;
+    var at = formal.type_start;
+    while at < formal.type_end {
+        if count == handlers.len || (count > 0 && !nodes[at].intersection) { return; }
+        let handler = mapped_handler(checker, source, owner, parameters, at);
+        if handler.parameter < 0 || (count > 0 && (handler.parameter == handlers[0].parameter ||
+           handler.callback == handlers[0].callback || handler.value == handlers[0].value)) { return; }
+        handlers[count] = handler;
+        count += 1;
+        at = nodes[at].end;
+    }
+    var next = collection.left;
+    while next >= 0 {
+        let item .= expressions[next];
+        next = item.right;
+        if item.left < 0 || item.alternate >= 0 || spells(source, item.token, "...") { continue; }
+        let row .= expressions[ungroup(expressions, item.left)];
+        if row.kind != ExpressionKind.Object || row.object_spread { continue; }
+        for handler in handlers[..count] {
+            let value = object_literal_property(source, expressions, row.left, handler.value);
+            let arrow = object_literal_property(source, expressions, row.left, handler.callback);
+            if value < 0 || arrow < 0 || expressions[arrow].kind != ExpressionKind.Arrow ||
+               contains(checker.tagged_handler_inputs, arrow) { continue; }
+            let literal .= expressions[ungroup(expressions, value)];
+            if literal.kind != ExpressionKind.Leaf { continue; }
+            let types = literal_type(source, literal.token);
+            if types != TYPE_STRING && types != TYPE_NUMBER && types != TYPE_BOOLEAN { continue; }
+            insert(checker.tagged_handler_inputs, arrow, ArrayCallbackContext { parameters: 1, element: types });
+        }
+    }
+}
+
 fn apply_tagged_handlers(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64,
                          call: const Expression&, signature: TaggedHandler, operand: i64, cases: i32) {
     if signature.container.origin < 0 || operand < 0 || call.construct || call.optional || call.spread_arguments ||
