@@ -7926,6 +7926,17 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     }
     let input = ungroup(checker.expressions, value);
     var expression = checker.expressions[input];
+    if single && head.token.kind == TokenKind.String && expression.kind == ExpressionKind.Template {
+        var literal = Diagnostics {};
+        var wanted = Diagnostics {};
+        wanted.text.push('"');
+        if !append_comparison_text(object_member_name(source, head.token), wanted, false) ||
+           !comparison_template(source, checker.expressions, input, literal) { return false; }
+        wanted.text.push('"');
+        if literal.text == wanted.text { return false; }
+        report_assignment_difference(checker, source, path, offset, literal.text, wanted.text, argument);
+        return true;
+    }
     if expression.kind == ExpressionKind.Leaf && actual == TYPE_UNKNOWN && never {
         let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
         if first < 0 || first + 1 != last || !spells(source, nodes[first].token, "any") { return false; }

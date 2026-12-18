@@ -72,24 +72,38 @@ fn comparison_token(source: const u8[:], token: Token, display: Diagnostics&) ->
     return append_assignment_literal(source, token, display);
 }
 
+fn append_comparison_text(input: const u8[:], display: Diagnostics&, template: bool) -> bool {
+    var decoded: u8[>..] = [];
+    if !append_escaped_export_name(input, decoded, template) { return false; }
+    for byte in decoded {
+        match byte {
+            8 => { display.text.append("\\b"); },
+            9 => { display.text.append("\\t"); },
+            10 => { display.text.append("\\n"); },
+            12 => { display.text.append("\\f"); },
+            13 => { display.text.append("\\r"); },
+            _ => {
+                if byte < 32 { return false; }
+                if byte == '"' || byte == '\\' { display.text.push('\\'); }
+                display.text.push(byte);
+            },
+        }
+    }
+    return true;
+}
+
 fn comparison_template(source: const u8[:], expressions: const Expression[:], index: i64, display: Diagnostics&) -> bool {
     display.text.push('"');
     var part = index;
     while part >= 0 {
         let chunk .= expressions[part];
         let end = chunk.token.end - (if chunk.left >= 0 { 2 } else { 1 });
-        for byte in source[chunk.token.start + 1..end] {
-            if byte == '\\' || byte == '"' || byte < 32 { return false; }
-            display.text.push(byte);
-        }
+        if !append_comparison_text(source[chunk.token.start + 1..end], display, true) { return false; }
         if chunk.left >= 0 {
             let value .= expressions[ungroup(expressions, chunk.left)];
             if value.kind != ExpressionKind.Leaf { return false; }
             if value.token.kind == TokenKind.String {
-                for byte in object_member_name(source, value.token) {
-                    if byte == '\\' || byte == '"' { return false; }
-                    display.text.push(byte);
-                }
+                if !append_comparison_text(object_member_name(source, value.token), display, false) { return false; }
             } else if (value.token.kind != TokenKind.Number && literal_type(source, value.token) != TYPE_BOOLEAN) ||
                       !comparison_token(source, value.token, display) { return false; }
         }

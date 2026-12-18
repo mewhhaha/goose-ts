@@ -43440,11 +43440,18 @@ fn append_export_codepoint(value: i64, output: u8[>..]&) {
     output.push((0x80 | (value & 63)) as! u8);
 }
 
-fn append_escaped_export_name(input: const u8[:], output: u8[>..]&) -> bool {
+fn append_escaped_export_name(input: const u8[:], output: u8[>..]&, template: bool = false) -> bool {
     var index = 0;
     while index < input.len {
         let byte = input[index];
         index += 1;
+        // Template values normalize raw CR and CRLF before decoding escapes.
+        // An explicit \r escape must remain a carriage return.
+        if template && byte == 13 {
+            if index < input.len && input[index] == 10 { index += 1; }
+            output.push(10);
+            continue;
+        }
         if byte != '\\' {
             output.push(byte);
             continue;

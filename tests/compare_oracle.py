@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"template_literal_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f'const v: "{expected}" = `{value}`;\n',
+            },
+        )
+        for name, expected, value in (
+            ("crlf", r"a\r\nb", "a\r\nb"),
+            ("cr", r"a\nb", "a\rb"),
+            ("lf", r"a\nb", "a\nb"),
+            ("explicit", r"a\r\nb", r"a\r\nb"),
+            ("escape", r"a\nb", r"a\x0ab"),
+            ("substitute", r"a\nb", r'a${"\n"}b'),
+            ("tab", r"a\nb", r"a\tb"),
+            ("number", "ab", "a${1}b"),
+        )
+    },
+    **{
         f"intrinsic_string_target_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
