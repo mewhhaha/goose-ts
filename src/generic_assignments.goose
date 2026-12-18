@@ -6705,7 +6705,7 @@ fn append_library_instance(checker: Checker&, source: const u8[:], owner: i64, i
 }
 
 fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                             value: i64, offset: i64, target: Span, inferred: u8, argument: bool) -> bool {
+                             value: i64, offset: i64, target: Span, inferred: u8, argument: bool, optional: bool = false) -> bool {
     var types = inferred;
     var symbol = false;
     if target.start == target.end {
@@ -6751,7 +6751,10 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     if symbol { expected.text.append("symbol"); }
     else if types != TYPE_UNKNOWN {
         let defined = types & ~TYPE_NULLISH;
-        if standard.len > 0 && defined != 0 && (defined & (defined - 1)) == 0 { types = defined; }
+        if argument {
+            if optional && checker.strict_null_checks { types |= TYPE_UNDEFINED; }
+            types = argument_target(TYPE_UNKNOWN, types);
+        } else if standard.len > 0 && defined != 0 && (defined & (defined - 1)) == 0 { types = defined; }
         append_type(expected, types);
     }
     else if !append_assignment_literal(source, checker.type_members[target.start].token, expected) { return false; }
@@ -6809,7 +6812,7 @@ fn check_void_input(checker: Checker&, source: const u8[:], path: const u8[:], o
 }
 
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                        target: Span, value: i64, actual: u8, offset: i64, argument: bool = false) -> bool {
+                        target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
     let nodes = checker.type_members;
     if actual == TYPE_UNKNOWN && !argument && target.start + 1 == target.end {
@@ -6834,7 +6837,7 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     if check_standard_object_target(checker, source, path, owner, standard_assignment_annotation(checker, source, object),
                                     value, actual, offset, argument) { return true; }
     if actual == TYPE_UNKNOWN && check_nonprimitive_source(checker, source, path, owner, value, offset,
-                                                           resolved, TYPE_UNKNOWN, argument) { return true; }
+                                                           resolved, TYPE_UNKNOWN, argument, optional) { return true; }
     if !never {
         if literal_type(source, head.token) == TYPE_UNKNOWN || spells(source, head.token, "null") ||
            (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }

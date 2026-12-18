@@ -3075,6 +3075,25 @@ fn explicit_call_type_argument(members: const TypeSyntax[:], call: const Express
     return Span { start: at, end: members[at].argument_end };
 }
 
+// For super(value), the type arguments are on the extends expression.
+fn super_parameter_annotation(checker: Checker&, source: const u8[:], base: i64, heritage: i64, annotation: Span) -> Span {
+    let declaration .= checker.declarations[base];
+    let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    let nodes = checker.type_members;
+    let ordinal = type_parameter_index(source, nodes, generics, annotation);
+    if ordinal < 0 { return Span { start: 0, end: 0 }; }
+    let reference .= checker.expressions[heritage];
+    var argument = reference.type_start;
+    var parameter = generics.start;
+    for position in ordinal {
+        if argument < reference.type_end { argument = nodes[argument].argument_end; }
+        parameter = nodes[parameter].end;
+    }
+    if argument < reference.type_end { return Span { start: argument, end: nodes[argument].argument_end }; }
+    let item .= nodes[parameter];
+    return Span { start: item.base_end, end: item.end };
+}
+
 fn constructor_inferred_argument(checker: Checker&, source: const u8[:], parameters: Span,
                                   name: const u8[:]) -> i64 {
     var parameter = parameters.start;
@@ -22822,6 +22841,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         check_super_expression(checker, source, path, owner, callee_index, token, true);
         handled_callee = true;
     }
+    var super_reference = -1;
     if report && !call.construct && callee.kind == ExpressionKind.Leaf && spells(source, token, "super") &&
        is_constructor(source, declarations[owner]) && checker.arrow_scopes.len == 0 && call.type_arguments == 0 {
         let parent = class_this_owner(checker, source, expressions, owner);
@@ -22830,6 +22850,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if heritage != null && heritage.base >= checker.declaration_base &&
                heritage.base < checker.declaration_base + declarations.len {
                 constructed_class = heritage.base - checker.declaration_base;
+                if declarations[constructed_class].generic_count > 0 { super_reference = declarations[parent].initializer; }
                 check_super_expression(checker, source, path, owner, callee_index, token);
                 handled_callee = true;
             }
@@ -22883,6 +22904,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             rest_parameter = signature.rest_parameter;
             rest_element = checker.values[constructor].rest_element;
             local_signature = true;
+            if constructor <= constructed_class || constructor > constructed_class + declarations[constructed_class].class_member_count ||
+               signatures.start >= 0 { super_reference = -1; }
         } else if inherited.parameter_start >= 0 {
             parameter_start = inherited.parameter_start;
             parameter_count = inherited.member.parameter_end - inherited.member.parameter_start;
@@ -24456,14 +24479,17 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             }
             var array_bound = Span { start: 0, end: 0 };
+            let base_argument = super_reference >= 0 && local_signature && !rest_argument;
             if (!rest_argument || generic_rest.start < generic_rest.end) &&
-               (local_generic || arrow_signature_known) && generic_count > 0 {
+               (base_argument || ((local_generic || arrow_signature_known) && generic_count > 0)) {
                 var annotation = if rest_argument { generic_rest } else { context };
                 if arrow_signature_known && arrow_parameter_index >= 0 {
                     let parameter .= expressions[arrow_parameter_index];
                     annotation = Span { start: parameter.left, end: parameter.alternate };
                 }
-                let bound = call_parameter_bound(checker, source, arrow_generic, call, annotation);
+                let bound = if base_argument {
+                    super_parameter_annotation(checker, source, constructed_class, super_reference, annotation)
+                } else { call_parameter_bound(checker, source, arrow_generic, call, annotation) };
                 if bound.start < bound.end && (primitive_constraint(source, checker.type_members, bound.start, bound.end) ||
                    discriminant_literals(checker, source, bound) || (bound.start + 1 == bound.end &&
                    (checker.type_members[bound.start].kind == TypeSyntaxKind.Object ||
@@ -24471,7 +24497,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     context = bound;
                     expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
                     if local_signature && !rest_argument { allows_undefined = checker.parameters[slot].optional; }
-                } else if call.type_arguments > 0 && bound.start < bound.end && actual != TYPE_UNKNOWN &&
+                    if base_argument && allows_undefined && expected != TYPE_UNKNOWN { expected |= TYPE_UNDEFINED; }
+                } else if (base_argument || call.type_arguments > 0) && bound.start < bound.end && actual != TYPE_UNKNOWN &&
                           array_element_annotation(checker, source, bound.start, bound.end).end > 0 {
                     array_bound = bound;
                     if local_signature && !rest_argument {
@@ -24491,7 +24518,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let literal_error = !rest_argument && !(actual == TYPE_UNDEFINED && (accepted & TYPE_UNDEFINED) != 0) &&
                 ((local_signature && check_enum_initializer_type(checker, source, path, expressions, owner, argument.token,
                                                                   context, argument.left, expected, actual, -1, true)) ||
-                 check_literal_target(checker, source, path, owner, context, argument.left, actual, argument.token.start, true));
+                 check_literal_target(checker, source, path, owner, context, argument.left, actual, argument.token.start, true,
+                                      allows_undefined || (local_signature && checker.parameters[slot].optional)));
             rejected_argument = literal_error;
             if !literal_error && actual == TYPE_UNKNOWN && !rest_argument && context.start + 1 == context.end &&
                checker.type_members[context.start].kind == TypeSyntaxKind.Name &&

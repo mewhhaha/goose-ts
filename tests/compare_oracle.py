@@ -4515,6 +4515,32 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"super_parameter_type_{name}": (
+            f"class B{params} {{ constructor({formal}) {{}} }}\n"
+            f"class D extends B{args} {{ constructor() {{ super({values}); }} }}\n"
+        )
+        for name, params, formal, args, values in [
+            ("property", "<T>", "public x:T", "<number>", '"x"'),
+            ("valid", "<T>", "x:T", "<number>", "1"),
+            ("string", "<T>", "x:T", "<string>", "1"),
+            ("optional", "<T>", "x?:T", "<number>", "null"),
+            ("omitted", "<T>", "x?:T", "<number>", ""),
+            ("undefined", "<T>", "x?:T", "<number>", "undefined"),
+            ("default", "<T=number>", "x:T", "", '"x"'),
+            ("trailing_default", "<T,U=number>", "x:U", "<string>", '"x"'),
+            ("union", "<T>", "x:T", "<number|string>", "true"),
+            ("second", "<T,U>", "x:U", "<number|string,string>", "1"),
+            ("reordered", "<T,U>", "x:U,y:T", "<number,string>", '"a","a"'),
+            ("any", "<T>", "x:T", "<any>", "1"),
+            ("optional_any", "<T>", "x?:T", "<any>", "1"),
+            ("optional_unknown", "<T>", "x?:T", "<unknown>", "null"),
+            ("optional_array", "<T>", "x?:T", "<number[]>", "null"),
+            ("nullable_target", "<T>", "x:T", "<number|null>", "[]"),
+            ("optional_boolean", "<T>", "x?:T", "<boolean>", "{}"),
+            ("optional_union", "<T>", "x?:T", "<string|number|null>", "[1]"),
+        ]
+    },
+    **{
         f"object_create_prototype_{name}": source + ";\n"
         for name, source in [
             ("number", "Object.create(1)"),
