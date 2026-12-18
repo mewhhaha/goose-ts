@@ -10246,6 +10246,28 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"fixed_callback_part_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type F=(arg:string)=>any;declare function f<T>(cb:" + param + "):T;"
+                           "declare function outer(arg:{prop:unknown}):void;" + test,
+            },
+        )
+        for name, param, test in [
+            ("intersection", "T & ((arg:string)=>any)", "const r=f(x=>x);"),
+            ("reversed", "((arg:string)=>any) & T", "const r=f(x=>x.toUpperCase());"),
+            ("alias", "T & F", "const r=f(x=>x.bad);"),
+            ("union", "F | T", "const r=f(x=>x.toFixed());"),
+            ("number", "T & ((arg:number)=>any)", "const r=f(x=>x.toUpperCase());"),
+            ("any", "T & F", "const r:any=f(x=>x);"),
+            ("unknown", "T & F", "outer({prop:f(x=>x)});"),
+            ("context", "T | F", "const r:(n:number)=>any=f(x=>x);"),
+            ("plain", "T", "const r=f(x=>x);"),
+        ]
+    },
+    **{
         f"interface_object_input_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

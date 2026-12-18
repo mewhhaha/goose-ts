@@ -20373,6 +20373,32 @@ fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, 
     return Span { start: index + 1, end: parameter.base_end };
 }
 
+// With T still uninferred, the fixed signature in T & F or T | F
+// supplies the callback parameters. A concrete result context can also
+// supply T, so leave that case to the ordinary inference path.
+fn fixed_callback_part(checker: Checker&, source: const u8[:], generic: Span, parameter: Span, result: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if generic.start + 1 != generic.end || parameter.start >= parameter.end { return empty; }
+    let nodes = checker.type_members;
+    if result.start < result.end {
+        let target .= nodes[result.start];
+        if result.start + 1 != result.end || target.kind != TypeSyntaxKind.Name || target.keyof ||
+           (!spells(source, target.token, "any") && !spells(source, target.token, "unknown")) { return empty; }
+    }
+    let split = nodes[parameter.start].end;
+    if split <= parameter.start || split >= parameter.end || nodes[split].end != parameter.end { return empty; }
+    let left = Span { start: parameter.start, end: split };
+    let right = Span { start: split, end: parameter.end };
+    let fixed = if type_parameter_index(source, nodes, generic, left) == 0 { right }
+                else if type_parameter_index(source, nodes, generic, right) == 0 { left }
+                else { return empty; };
+    let name = nodes[generic.start].token;
+    for &part in nodes[fixed.start..fixed.end] {
+        if part.kind == TypeSyntaxKind.Name && spells(source, part.token, source[name.start..name.end]) { return empty; }
+    }
+    return contextual_callable_span(checker, source, fixed.start, fixed.end);
+}
+
 // In a curried call like map(f) assigned to (xs: string[]) => number[],
 // the returned arrow's xs: T[] supplies T before we check f.
 fn returned_arrow_input(checker: Checker&, source: const u8[:], target: i64, expected: Span,
@@ -25807,7 +25833,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         let formal .= expressions[arrow_parameter_index];
                         parameter = Span { start: formal.left, end: formal.alternate };
                     }
-                    let bound = call_parameter_bound(checker, source, arrow_generic, call, parameter);
+                    var bound = call_parameter_bound(checker, source, arrow_generic, call, parameter);
+                    if bound.start == bound.end && kind == ExpressionKind.Arrow && local_signature && local_generic &&
+                       !local_overload && !call.construct && call.type_arguments == 0 && call.alternate == 1 &&
+                       imported_context.start < 0 && forwarded_annotation.start == forwarded_annotation.end {
+                        bound = fixed_callback_part(checker, source, arrow_generic, parameter, expected_result);
+                    }
                     let indexed = if bound.start == bound.end && local_signature && local_generic && !local_overload &&
                                      !call.construct && (kind == ExpressionKind.Arrow || kind == ExpressionKind.Object) {
                         indexed_argument_context(checker, source, owner, call, arrow_generic, parameter, parameter_start, parameter_count)
