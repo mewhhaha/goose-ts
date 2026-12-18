@@ -8767,13 +8767,82 @@ fn check_intersection_write(checker: Checker&, source: const u8[:], path: const 
 // Compare the nullish constituents separately when the same structural type
 // occurs on both sides. Optional bindings and properties can contribute an
 // implicit undefined even when their annotation has no union syntax.
+// Object.freeze preserves fresh literals when the object is passed directly.
+// Freezing an already widened variable does not restore its original values.
+fn frozen_property_initializer(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64 {
+    let expressions = checker.expressions;
+    let access .= expressions[ungroup(expressions, input)];
+    if access.kind != ExpressionKind.Property || access.optional { return -1; }
+    let base, _, frozen = const_literal_source(checker, source, expressions, owner, access.left);
+    let call .= expressions[base];
+    var object = base;
+    if call.kind == ExpressionKind.Call && !call.construct && call.type_arguments == 0 && call.alternate == 1 {
+        let callee .= expressions[ungroup(expressions, call.left)];
+        if callee.kind != ExpressionKind.Property || !spells(source, callee.token, "freeze") ||
+           !standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Object") {
+            return -1;
+        }
+        object = ungroup(expressions, expressions[call.right].left);
+        if expressions[object].kind == ExpressionKind.ConstAssertion { object = ungroup(expressions, expressions[object].left); }
+    } else if !frozen { return -1; }
+    if expressions[object].kind != ExpressionKind.Object { return -1; }
+    return object_literal_property(source, expressions, expressions[object].left, object_member_name(source, access.token));
+}
+
+fn inferred_literal_kind(source: const u8[:], expressions: const Expression[:], input: i64) -> u8 {
+    let initial .= expressions[ungroup(expressions, input)];
+    let frozen = initial.kind == ExpressionKind.ConstAssertion;
+    let literal .= expressions[ungroup(expressions, if frozen { initial.left } else { input })];
+    if literal.kind == ExpressionKind.Unary && (spells(source, literal.token, "-") || spells(source, literal.token, "+")) {
+        return TYPE_NUMBER;
+    }
+    return if literal.kind == ExpressionKind.Leaf { literal_type(source, literal.token) } else { TYPE_UNKNOWN };
+}
+
+fn check_inferred_literal_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                initial_owner: i64, initial: i64, value: i64, actual: u8, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let kind = inferred_literal_kind(source, expressions, initial);
+    if kind != TYPE_NUMBER && kind != TYPE_BOOLEAN && kind != TYPE_STRING { return false; }
+    let member = frozen_property_initializer(checker, source, owner, value);
+    let input = ungroup(expressions, if member >= 0 { member } else { value });
+    let types = if member >= 0 { inferred_literal_kind(source, expressions, input) } else { actual };
+    if types == TYPE_UNKNOWN || types == TYPE_NEVER || (types & (types - 1)) != 0 ||
+       (!checker.strict_null_checks && (types & TYPE_NULLISH) != 0) { return false; }
+    var expected = Diagnostics {};
+    append_argument_literal(checker, source, initial_owner, initial, kind, expected);
+    if expected.text.len == 0 { return false; }
+    var supplied = Diagnostics {};
+    append_argument_literal(checker, source, owner, input, types, supplied);
+    if supplied.text.len == 0 {
+        if expressions[input].kind != ExpressionKind.Leaf { return false; }
+        if types != TYPE_UNDEFINED {
+            let span = literal_reference_annotation(checker, source, owner, input);
+            if !signature_atom(checker, span) || primitive_type(source, checker.type_members[span.start].token) != types {
+                return false;
+            }
+        }
+        append_type(supplied, types);
+    }
+    if supplied.text == expected.text { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, false);
+    return true;
+}
+
+fn check_frozen_property_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               target: i64, value: i64, actual: u8) -> bool {
+    let offset = checker.expressions[target].token.start;
+    let initial = prior_variable_initializer(checker, source, checker.expressions, owner, target, offset, false);
+    if initial < 0 { return false; }
+    let member = frozen_property_initializer(checker, source, owner, initial);
+    return member >= 0 && check_inferred_literal_write(checker, source, path, owner, owner, member, value, actual, offset);
+}
+
 // An initialized readonly field retains its literal type in the constructor.
 // A parameter property with a default instead uses the widened parameter type.
 fn check_constructor_literal_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                    target: i64, value: i64, actual: u8, offset: i64) -> bool {
-    if owner < 0 || !is_constructor(source, checker.declarations[owner]) || checker.arrow_scopes.len > 0 ||
-       actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 ||
-       (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+    if owner < 0 || !is_constructor(source, checker.declarations[owner]) || checker.arrow_scopes.len > 0 { return false; }
     let expressions = checker.expressions;
     let access .= expressions[target];
     let receiver .= expressions[ungroup(expressions, access.left)];
@@ -8788,30 +8857,8 @@ fn check_constructor_literal_write(checker: Checker&, source: const u8[:], path:
            object_member_name(source, field.name) != name { continue; }
         let _, readonly = member_modifiers(source, field.statement_start, field.name.start);
         let initial .= expressions[ungroup(expressions, field.initializer)];
-        let frozen = initial.kind == ExpressionKind.ConstAssertion;
-        if !readonly && !frozen { return false; }
-        let literal .= expressions[ungroup(expressions, if frozen { initial.left } else { field.initializer })];
-        let kind = if literal.kind == ExpressionKind.Unary { TYPE_NUMBER } else { literal_type(source, literal.token) };
-        if kind != TYPE_NUMBER && kind != TYPE_BOOLEAN && kind != TYPE_STRING { return false; }
-        var expected = Diagnostics {};
-        append_argument_literal(checker, source, i, field.initializer, kind, expected);
-        if expected.text.len == 0 { return false; }
-        var supplied = Diagnostics {};
-        append_argument_literal(checker, source, owner, value, actual, supplied);
-        if supplied.text.len == 0 {
-            let input = ungroup(expressions, value);
-            if expressions[input].kind != ExpressionKind.Leaf { return false; }
-            if actual != TYPE_UNDEFINED {
-                let span = literal_reference_annotation(checker, source, owner, input);
-                if !signature_atom(checker, span) || primitive_type(source, checker.type_members[span.start].token) != actual {
-                    return false;
-                }
-            }
-            append_type(supplied, actual);
-        }
-        if supplied.text == expected.text { return false; }
-        report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, false);
-        return true;
+        if !readonly && initial.kind != ExpressionKind.ConstAssertion { return false; }
+        return check_inferred_literal_write(checker, source, path, owner, i, field.initializer, value, actual, offset);
     }
     return false;
 }

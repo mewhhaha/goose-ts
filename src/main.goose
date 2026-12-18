@@ -39711,6 +39711,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         if check_enum_initializer_type(checker, source, path, expressions, owner, target_expression.token,
                                        Span { start: start, end: end }, statement.expression, target, assigned, target_index) {
             annotation_error = true;
+        } else if start == end && statement.expression >= 0 &&
+                  check_frozen_property_write(checker, source, path, owner, target_index, statement.expression, assigned) {
+            annotation_error = true;
         } else if target == TYPE_UNKNOWN && start == end && statement.expression >= 0 {
             let standard = standard_assignment_source(checker, source, owner, target_index);
             annotation_error = check_standard_object_target(checker, source, path, owner, standard, statement.expression,

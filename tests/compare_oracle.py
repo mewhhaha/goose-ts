@@ -10246,6 +10246,33 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"frozen_property_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"const o = {initial}; {body}\n",
+            },
+        )
+        for name, initial, body in (
+            ("string", "Object.freeze({a:'x', b:'y'})", "let v = o.a; v = o.b;"),
+            ("number", "Object.freeze({a:1, b:2})", "let v = o.a; v = o.b;"),
+            ("boolean", "Object.freeze({a:true, b:false})", "let v = o.a; v = o.b;"),
+            ("same", "Object.freeze({a:1, b:1})", "let v = o.a; v = o.b;"),
+            ("literal", "Object.freeze({a:1})", "let v = o.a; v = -1;"),
+            ("annotated", "Object.freeze({a:1})", "let v:number = o.a; v = 2;"),
+            ("direct", "{}", "let v = Object.freeze({a:1}).a; v = 2;"),
+            ("explicit", "{}", "let v = Object.freeze<{a:number}>({a:1}).a; v = 2;"),
+            ("widened", "{a:1, b:2}", "const f = Object.freeze(o); let v = f.a; v = f.b;"),
+            ("mutable", "{a:'x', b:'y'}", "let v = o.a; v = o.b;"),
+            ("const", "{a:1, b:2} as const", "let v = o.a; v = o.b;"),
+            ("shadow", "{}", "function f(Object:any) { let v = Object.freeze({a:1}).a; v = 2; }"),
+        )
+    },
+    **{
         f"constructor_literal_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
