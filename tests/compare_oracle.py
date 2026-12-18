@@ -10246,6 +10246,39 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"exact_object_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "exactOptionalPropertyTypes": exact},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    declaration + "\n"
+                    "type A = { x?: Foo }; type B = { x?: Foo | undefined };\n"
+                    "declare const c: " + receiver + ";\n" + body + "\n"
+                ),
+            },
+        )
+        for name, declaration, receiver, body, exact in [
+            ("left", "type Foo = { v: number };", "A & B", "c.x = undefined;", True),
+            ("right", "type Foo = { v: number };", "B & A", "c.x = undefined;", True),
+            ("both", "type Foo = { v: number };", "A & { x?: Foo }", "c.x = undefined;", True),
+            ("single", "interface Foo { v: number }", "A", "c.x = undefined;", True),
+            ("three", "interface Foo { v: number }", "A & B & A", "c.x = undefined;", True),
+            ("class", "class Foo { v = 1; }", "B & A", "c.x = undefined;", True),
+            ("indexed", "type Foo = { v: number };", "A & B", 'c["x"] = undefined;', True),
+            ("required", "type Foo = { v: number };", "A & { x: Foo }", "c.x = undefined;", True),
+            ("null", "type Foo = { v: number };", "A & B", "c.x = null;", True),
+            ("permitted", "type Foo = { v: number };", "B & { x?: Foo | undefined }", "c.x = undefined;", True),
+            ("union", "type Foo = { v: number };", "A | B", "c.x = undefined;", True),
+            ("alias", "type Foo = { v: number } | undefined;", "A & B", "c.x = undefined;", True),
+            ("loose", "type Foo = { v: number };", "A & B", "c.x = undefined;", False),
+            ("value", "type Foo = { v: number };", "A & B", "c.x = { v: 1 };", True),
+        ]
+    },
+    **{
         f"delete_library_member_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

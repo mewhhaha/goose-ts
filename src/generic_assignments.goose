@@ -9045,6 +9045,53 @@ fn constituent_write_annotation(checker: Checker&, source: const u8[:], receiver
     return empty;
 }
 
+// An intersection permits an undefined write only when every declaration
+// of the property permits it. Keep the named object for the diagnostic.
+fn check_exact_object_write(checker: Checker&, source: const u8[:], path: const u8[:], receiver: Span,
+                            key: const u8[:], dot: bool, actual: u8, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    var name = source[0..0];
+    var optional = true;
+    var accepts_undefined = true;
+    var at = receiver.start;
+    while at < receiver.end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > receiver.end || (at != receiver.start && !part.intersection) { return false; }
+        let first, last = object_member_span(checker, source, checker.declarations, at, part.end);
+        if first >= last { return false; }
+        let start, end = own_property_annotation(checker, source, key, first, last);
+        if start >= end { return false; }
+        let field .= nodes[start - 1];
+        if field.readonly_property || field.object_accessor != 0 { return false; }
+        optional = optional && field.optional;
+        var object = -1;
+        var undef = false;
+        for i in start..end {
+            let item .= nodes[i];
+            if item.kind != TypeSyntaxKind.Name || item.end != i + 1 || item.base_end != item.end ||
+               item.keyof || item.intersection { return false; }
+            if spells(source, item.token, "undefined") { undef = true; }
+            else if object < 0 { object = i; }
+            else { return false; }
+        }
+        if object < 0 || !structural_target(checker, source, Span { start: object, end: object + 1 }) { return false; }
+        let token = nodes[object].token;
+        if name.len > 0 && !spells(source, token, name) { return false; }
+        name = source[token.start..token.end];
+        accepts_undefined = accepts_undefined && undef;
+        at = part.end;
+    }
+    if accepts_undefined || name.len == 0 { return false; }
+    seek_diagnostic(checker, source, offset);
+    if optional && dot && actual == TYPE_UNDEFINED {
+        report_exact_optional_write(checker.diagnostics, path, checker.position, actual, TYPE_UNKNOWN, "", name);
+    } else {
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, primitive_name(actual), name);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_intersection_write(checker: Checker&, source: const u8[:], path: const u8[:], receiver: Span,
                             key: const u8[:], input: const Expression&, actual: u8, offset: i64) -> bool {
     if input.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, input.token) ||

@@ -40088,13 +40088,18 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         annotation_error = check_contextual_literal(checker, source, path, expressions[input], span, assigned,
             expression_start(expressions, statement.child), false, input, owner);
     }
-    if write_receiver.start < write_receiver.end && code == 0 && !record_target &&
-       checker.type_members[write_receiver.start].end < write_receiver.end {
-        let token = if target_expression.kind == ExpressionKind.Property { target_expression.token }
-                    else { expressions[ungroup(expressions, target_expression.right)].token };
-        annotation_error = check_intersection_write(checker, source, path, write_receiver, object_member_name(source, token),
-                                                    expressions[ungroup(expressions, statement.expression)], assigned,
-                                                    expression_start(expressions, statement.child));
+    if write_receiver.start < write_receiver.end && code == 0 && !record_target {
+        let dot = target_expression.kind == ExpressionKind.Property;
+        let token = if dot { target_expression.token } else { expressions[ungroup(expressions, target_expression.right)].token };
+        let name = object_member_name(source, token);
+        let offset = expression_start(expressions, statement.child);
+        if checker.exact_optional_property_types && checker.strict_null_checks && target == TYPE_UNKNOWN &&
+           (assigned == TYPE_UNDEFINED || assigned == TYPE_NULL) {
+            annotation_error = check_exact_object_write(checker, source, path, write_receiver, name, dot, assigned, offset);
+        } else if checker.type_members[write_receiver.start].end < write_receiver.end {
+            annotation_error = check_intersection_write(checker, source, path, write_receiver, name,
+                                                        expressions[ungroup(expressions, statement.expression)], assigned, offset);
+        }
     }
     if iteration_input >= 0 && assigned == TYPE_UNKNOWN && target != TYPE_UNKNOWN && code == 0 {
         annotation_error = check_entry_write(checker, source, path, owner, iteration_input, target,
