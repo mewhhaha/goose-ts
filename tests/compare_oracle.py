@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"mapped_tag_handler_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": 'type A = { kind: "a"; text: string };\n'
+                            'type B = { kind: "b"; count: number };\n'
+                            "type U = A | B;\n"
+                            'type Table = { [K in U["kind"]]?: (u: U & {kind: K}) => void };\n'
+                            f"const table: Table = {{ {entry} }};\n",
+            },
+        )
+        for name, entry in (
+            ("both", "a: u => u.text, b: u => u.count"),
+            ("method", "a: u => u.text.toUpperCase()"),
+            ("wrong", "b: u => u.count.toUpperCase()"),
+            ("read", "a: u => { const n: number = u.text; }"),
+            ("tag", 'a: u => { const k: "a" = u.kind; }'),
+            ("wrong_tag", 'a: u => { const k: "b" = u.kind; }'),
+            ("write_tag", 'b: u => { let k: "a"; k = u["kind"]; }'),
+            ("missing", "a: u => u.count"),
+            ("suggest", "a: u => u.tex"),
+            ("binding", "b: ({count}) => count.toFixed()"),
+            ("bad_binding", "b: ({text}) => {}"),
+            ("wrong_binding", "a: ({text}) => text.toFixed()"),
+        )
+    },
+    **{
         f"mapped_enum_payload_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

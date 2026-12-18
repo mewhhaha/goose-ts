@@ -8979,6 +8979,19 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
             if !assignment_literal_text(source, expression.token, supplied) ||
                literal_target_accepts(checker, source, resolved, expression.token) { return false; }
         }
+    } else if !never && head.token.kind == TokenKind.String && checker.declared_context_scopes > 0 &&
+              (expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element) &&
+              (actual == TYPE_STRING || actual == TYPE_UNKNOWN) {
+        // A contextual callback parameter can expose a literal through a
+        // property read, even when the primitive type alone is just string.
+        let property = declared_contextual_property(checker, source, owner, input, 12);
+        let field = property.annotation;
+        if field.file != checker.file_id || property.optional || field.nominal ||
+           field.syntax.start + 1 != field.syntax.end { return false; }
+        let token = nodes[field.syntax.start].token;
+        if token.kind != TokenKind.String || !plain_discriminant_literal(source, token) ||
+           literal_target_accepts(checker, source, resolved, token) ||
+           !assignment_literal_text(source, token, supplied) { return false; }
     } else if expression.kind == ExpressionKind.Property && single && !never && actual != TYPE_UNKNOWN &&
               (actual & (actual - 1)) == 0 && !assignable(actual, literal_type(source, head.token), checker.strict_null_checks) {
         append_type(supplied, actual);

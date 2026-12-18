@@ -1080,6 +1080,7 @@ struct ImportTypeBinding {
 
 struct CallbackParameter {
     request: RequestParameter = RequestParameter.None,
+    tag_record: i32 = -1,
     declared_payload: i32 = -1,
     pipe_site: i32 = -1,
     map_lookup: i32 = -1,
@@ -1672,6 +1673,7 @@ root struct Checker {
     field_mapper_inputs: HashTable<i64, CallbackParameter>&,
     callback_literal_rows: HashTable<i64, i64>&,
     callback_type_arguments: HashTable<i64, Span>&,
+    has_callback_intersections: bool = false,
     indexed_callback_elements: HashTable<i64, Span>&,
     local_method_objects: HashTable<i64, Span>&,
     property_call_names: HashTable<ScopedMemberName, bool>&,
@@ -7855,11 +7857,69 @@ fn check_scoped_interface_property(checker: Checker&, source: const u8[:], path:
     return true;
 }
 
+fn check_tagged_input_property(checker: Checker&, source: const u8[:], path: const u8[:],
+                               formal: i64, token: Token, binding: bool) -> bool {
+    if formal < 0 || !checker.has_callback_intersections { return false; }
+    let parameter .= checker.expressions[formal];
+    if parameter.left != parameter.alternate || parameter.rest { return false; }
+    let slot = callback_parameter_slot(checker, checker.expressions, formal);
+    if slot < 0 || slot >= checker.imported_context_types.len { return false; }
+    let record = checker.imported_context_types[slot].tag_record as i64;
+    let row = get(checker.callback_type_arguments, slot);
+    if record < 0 || row == null { return false; }
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) { return false; }
+    let presence, _ = object_property_presence(checker, source, checker.declarations, row, name, 12);
+    if presence != PropertyPresence.Missing { return false; }
+    let nodes = checker.type_members;
+    let first, last = object_member_span(checker, source, checker.declarations, row.start, row.end);
+    let tag = nodes[record + 1].token;
+    let i, j = own_property_annotation(checker, source, object_member_name(source, tag), first, last);
+    if i + 1 != j { return false; }
+    var display = Diagnostics {};
+    if nodes[record].intersection {
+        if !append_intersection_property_type(checker, source, checker.declarations, row, display) { return false; }
+        display.text.append(" & ");
+    }
+    display.text.append("{ ");
+    append_token(source, tag, display.text);
+    display.text.append(": \"");
+    display.text.append(object_member_name(source, nodes[i].token));
+    display.text.append("\"; }");
+    if !nodes[record].intersection {
+        display.text.append(" & ");
+        if !append_intersection_property_type(checker, source, checker.declarations, row, display) { return false; }
+    }
+    let closest = if binding { -1 } else { field_suggestion(checker, source, Span { start: first, end: last }, name) };
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                            if closest >= 0 { object_member_name(source, nodes[closest].token) } else { "" });
+    if !binding {
+        checker.diagnostics.text.append("  Property '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("' does not exist on type '");
+        checker.diagnostics.text.append(display.text);
+        checker.diagnostics.text.append("'.\n");
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_named_object_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], start: i64, end: i64, token: Token, members: Span,
                                expressions: const Expression[:], owner: i64, receiver: i64) {
     if start >= end { return; }
     let syntax .= checker.type_members[start];
+    if checker.has_callback_intersections {
+        let index = ungroup(expressions, receiver);
+        let base .= expressions[index];
+        if base.kind == ExpressionKind.Leaf && base.token.kind == TokenKind.Identifier && local_reference(checker, index) < 0 &&
+           unrefined_object_receiver(checker, source, declarations, expressions, owner, index) {
+            let formal = arrow_parameter(checker, source, expressions, owner, source[base.token.start..base.token.end]);
+            if formal >= 0 && expressions[formal].binding < 0 &&
+               check_tagged_input_property(checker, source, path, formal, token, false) { return; }
+        }
+    }
     if check_structural_member(checker, source, path, owner, receiver, Span { start: start, end: end }, token) { return; }
     if (checker.namespace_declarations.count > 0 || syntax.kind == TypeSyntaxKind.Generic) &&
        check_scoped_interface_property(checker, source, path, owner, receiver, Span { start: start, end: end }, token) { return; }
@@ -32335,6 +32395,25 @@ fn contextual_object_argument(checker: Checker&, source: const u8[:], owner: i64
     return view;
 }
 
+struct TagIntersection {
+    alias: i64 = -1,
+    record: i64 = -1,
+}
+
+fn tag_intersection(source: const u8[:], nodes: const TypeSyntax[:], parameter: Token, left: i64, end: i64) -> TagIntersection {
+    let right = nodes[left].end;
+    if right >= end || !nodes[right].intersection || nodes[right].end != end { return TagIntersection {}; }
+    let record = if nodes[left].kind == TypeSyntaxKind.Object { left } else { right };
+    let alias = if record == left { right } else { left };
+    if nodes[alias].kind != TypeSyntaxKind.Name || nodes[alias].keyof || nodes[alias].end != alias + 1 ||
+       nodes[record].kind != TypeSyntaxKind.Object || nodes[record].base_end != record + 3 ||
+       nodes[record].end != record + 3 || nodes[record].keyof ||
+       nodes[record + 1].kind != TypeSyntaxKind.ObjectProperty || nodes[record + 1].optional ||
+       nodes[record + 2].kind != TypeSyntaxKind.Name || nodes[record + 2].keyof ||
+       !spells(source, nodes[record + 2].token, source[parameter.start..parameter.end]) { return TagIntersection {}; }
+    return TagIntersection { alias: alias, record: record };
+}
+
 // For (U & { tag: K })["field"], select the field only if exactly one
 // constituent of U has the computed enum member as its required tag.
 fn enum_indexed_input(checker: Checker&, source: const u8[:], view: DeclaredType, key: EnumReference,
@@ -32345,17 +32424,10 @@ fn enum_indexed_input(checker: Checker&, source: const u8[:], view: DeclaredType
     if group.kind != TypeSyntaxKind.Group || group.keyof || group.end != input.end ||
        suffix + 2 != input.end || nodes[suffix].kind != TypeSyntaxKind.IndexSuffix ||
        nodes[suffix + 1].token.kind != TokenKind.String { return DeclaredType {}; }
-    let left = input.start + 1;
-    let right = nodes[left].end;
-    if right >= suffix || !nodes[right].intersection || nodes[right].end != suffix { return DeclaredType {}; }
-    let record = if nodes[left].kind == TypeSyntaxKind.Object { left } else { right };
-    let alias = if record == left { right } else { left };
-    if nodes[alias].kind != TypeSyntaxKind.Name || nodes[alias].keyof || nodes[alias].end != alias + 1 ||
-       nodes[record].kind != TypeSyntaxKind.Object || nodes[record].base_end != record + 3 ||
-       nodes[record].end != record + 3 || nodes[record].keyof ||
-       nodes[record + 1].kind != TypeSyntaxKind.ObjectProperty || nodes[record + 1].optional ||
-       nodes[record + 2].kind != TypeSyntaxKind.Name || nodes[record + 2].keyof ||
-       !spells(source, nodes[record + 2].token, source[parameter.start..parameter.end]) { return DeclaredType {}; }
+    let shape = tag_intersection(source, nodes, parameter, input.start + 1, suffix);
+    let alias = shape.alias;
+    let record = shape.record;
+    if alias < 0 { return DeclaredType {}; }
     let union = resolve_declared_type(checker, declared_type_slice(view, alias, alias + 1));
     if union.file != checker.file_id || union.bindings >= 0 || union.nominal { return DeclaredType {}; }
     let tag = object_member_name(source, nodes[record + 1].token);
@@ -32381,6 +32453,56 @@ fn enum_indexed_input(checker: Checker&, source: const u8[:], view: DeclaredType
         part = item.end;
     }
     return selected;
+}
+
+// [K in U["tag"]]: (item: U & { tag: K }) => R
+// Keep both the selected row for member lookup and the intersection
+// for diagnostics. Repeated tags do not identify a unique row.
+fn mapped_tag_callback(checker: Checker&, source: const u8[:], input: DeclaredType, name: const u8[:]) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    let view = resolve_declared_type(checker, input);
+    let nodes = checker.type_members;
+    let start = view.syntax.start;
+    let end = view.syntax.end;
+    if view.file != checker.file_id || view.nominal || start + 5 >= end ||
+       nodes[start].kind != TypeSyntaxKind.Mapped || nodes[start].base_end != end ||
+       nodes[start + 1].kind != TypeSyntaxKind.MappedKey || nodes[start + 2].kind != TypeSyntaxKind.Name ||
+       nodes[start + 2].keyof || nodes[start + 2].end != start + 5 ||
+       nodes[start + 3].kind != TypeSyntaxKind.IndexSuffix || nodes[start + 4].token.kind != TokenKind.String ||
+       nodes[start + 5].kind != TypeSyntaxKind.Function { return empty; }
+    let signature = callable_annotation(checker, source, start + 5, end);
+    let slot = signature.parameters.start;
+    let limit = signature.parameters.end;
+    if slot + 1 >= limit || nodes[slot].end != limit || nodes[slot].rest || nodes[slot].optional { return empty; }
+    let shape = tag_intersection(source, nodes, nodes[start + 1].token, slot + 1, limit);
+    let tag = object_member_name(source, nodes[start + 4].token);
+    if shape.alias < 0 || !spells(source, nodes[shape.alias].token, object_member_name(source, nodes[start + 2].token)) ||
+       object_member_name(source, nodes[shape.record + 1].token) != tag { return empty; }
+    let union = resolve_declared_type(checker, declared_type_slice(view, shape.alias, shape.alias + 1));
+    if union.file != checker.file_id || union.bindings >= 0 || union.nominal ||
+       union.syntax.start >= union.syntax.end || nodes[union.syntax.start].end == union.syntax.end { return empty; }
+    var part = union.syntax.start;
+    var selected = DeclaredType {};
+    while part < union.syntax.end {
+        let item .= nodes[part];
+        if item.intersection || item.end <= part || item.end > union.syntax.end { return empty; }
+        let first, last = object_member_span(checker, source, checker.declarations, part, item.end);
+        let i, j = own_property_annotation(checker, source, tag, first, last);
+        if i + 1 != j || nodes[i - 1].optional || nodes[i].token.kind != TokenKind.String ||
+           !plain_discriminant_literal(source, nodes[i].token) { return empty; }
+        if object_member_name(source, nodes[i].token) == name {
+            if selected.file >= 0 { return empty; }
+            selected = declared_type_slice(union, part, item.end);
+        }
+        part = item.end;
+    }
+    if selected.file < 0 { return empty; }
+    let offset = checker.imported_context_types.len;
+    push_declared_callback_parameter(checker, selected, false, false);
+    insert(checker.callback_type_arguments, offset, selected.syntax);
+    checker.imported_context_types[offset].tag_record = shape.record as i32;
+    checker.has_callback_intersections = true;
+    return Span { start: offset, end: offset + 1 };
 }
 
 fn mapped_enum_callback(checker: Checker&, source: const u8[:], input: DeclaredType, key: EnumReference) -> Span {
@@ -32860,6 +32982,12 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         callback_context = mapped_symbol_callback(checker, source, view, object_member_name(source, expressions[key].token));
                     }
                 }
+            }
+            if report && simple && expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Arrow &&
+               callback_context.start < 0 && property_context.start == property_context.end &&
+               object_annotation.start < object_annotation.end {
+                let view = contextual_object_argument(checker, source, owner, object_annotation, contextual_types);
+                callback_context = mapped_tag_callback(checker, source, view, name);
             }
             if report && checker.has_enum_bindings && expression.kind == ExpressionKind.Object &&
                value.kind == ExpressionKind.Arrow && member.alternate >= 0 && callback_context.start < 0 &&
@@ -37213,7 +37341,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                           annotation, annotation.start == annotation.end && parameter.default_value < 0 &&
                                           position >= array_context.parameters && position >= callback_context.end - callback_context.start,
                                           next, index);
-                check_object_binding_properties(checker, source, path, declarations, expressions, owner, parameter.binding, annotation);
+                check_object_binding_properties(checker, source, path, declarations, expressions, owner, parameter.binding,
+                                                annotation, false, next);
                 let fields = array_context.element_properties;
                 let pattern .= expressions[parameter.binding];
                 if !parameter.rest && annotation.start == annotation.end && pattern.kind == ExpressionKind.Array &&
@@ -38732,7 +38861,7 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
 
 recursive fn check_object_binding_properties(checker: Checker&, source: const u8[:], path: const u8[:],
                                             declarations: const Declaration[:], expressions: const Expression[:],
-                                            owner: i64, pattern: i64, annotation: Span, ambient: bool = false) {
+                                            owner: i64, pattern: i64, annotation: Span, ambient: bool = false, formal: i64 = -1) {
     if pattern < 0 || annotation.start >= annotation.end { return; }
     let object .= expressions[pattern];
     if object.kind == ExpressionKind.BindingDefault {
@@ -38778,7 +38907,9 @@ recursive fn check_object_binding_properties(checker: Checker&, source: const u8
         }
         if ambient && annotation_is_unknown(checker, source, annotation) {
             if !object_prototype_property(object_member_name(source, token)) { missing_binding_member(checker, source, path, token, "{}"); }
-        } else { check_binding_member(checker, source, path, annotation, token); }
+        } else if !check_tagged_input_property(checker, source, path, formal, token, true) {
+            check_binding_member(checker, source, path, annotation, token);
+        }
         var binding = item.left;
         if expressions[binding].kind == ExpressionKind.BindingDefault { binding = expressions[binding].left; }
         if expressions[binding].kind == ExpressionKind.Object {
