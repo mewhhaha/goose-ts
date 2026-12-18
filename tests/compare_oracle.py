@@ -10245,6 +10245,39 @@ batch(new Sized(), new Sized());
             ("esnext", {"lib": ["ESNext"]}),
         )
     },
+    "mapped_input_constraint_nested_record": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+            "main.ts": "declare function f<T extends Record<string,{prop:unknown}>>(o:{[K in keyof T]:T[K]}):T;"
+                       "const result=f({foo:{prop:1,prop2:0},bar:{prop:true,prop2:null}});",
+        },
+    ),
+    **{
+        f"mapped_input_constraint_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "interface Props{when:(s:string)=>boolean}"
+                           "declare function f<P extends Props>(o:" + parameter + "):void;f(" + value + ");",
+            },
+        )
+        for mapped in ["{[K in keyof P]:P[K]}"]
+        for name, parameter, value in [
+            ("direct", mapped, "{when:x=>true}"),
+            ("both", f"string extends keyof P?{mapped}:{mapped}", "{when:x=>true}"),
+            ("left", f"string extends keyof P?P:{mapped}", "{when:x=>true}"),
+            ("right", f"string extends keyof P?{mapped}:P", "{when:x=>true}"),
+            ("property", mapped, "{when:x=>x.toFixed()}"),
+            ("result", mapped, "{when:x=>x.toUpperCase()}"),
+            ("extra", mapped, "{when:x=>true,other:1}"),
+            ("nested", f"P extends object?{mapped}:P", "{when:x=>x.toFixed()}"),
+            ("unchanged", "P", "{when:x=>true}"),
+            ("transformed", "{[K in keyof P]:(n:number)=>boolean}", "{when:(n:number)=>n>0}"),
+        ]
+    },
     **{
         f"identity_callback_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],

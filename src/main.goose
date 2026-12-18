@@ -20373,6 +20373,34 @@ fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, 
     return Span { start: index + 1, end: parameter.base_end };
 }
 
+// A map copying every property P[K] preserves the contextual types of P.
+// For a deferred conditional, both branches must preserve the same P.
+fn mapped_input_constraint(checker: Checker&, source: const u8[:], owner: i64, input: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if owner < 0 || input.start >= input.end { return empty; }
+    let declaration .= checker.declarations[owner];
+    if declaration.generic_count != 1 { return empty; }
+    let bound = parameter_constraint(checker, declaration.generic_start);
+    if bound.start >= bound.end { return empty; }
+    let nodes = checker.type_members;
+    if homomorphic_identity(checker, source, declaration, input) { return bound; }
+    let split = nodes[input.start].end;
+    if split <= input.start || split >= input.end { return empty; }
+    let conditional .= nodes[split];
+    if conditional.kind != TypeSyntaxKind.Conditional || conditional.end != input.end { return empty; }
+    for &part in nodes[split + 1..conditional.base_end] {
+        if part.kind == TypeSyntaxKind.Infer { return empty; }
+    }
+    let generic = Span { start: declaration.generic_start, end: declaration.generic_end };
+    let yes = Span { start: conditional.base_end, end: conditional.arguments };
+    let no = Span { start: conditional.arguments, end: conditional.end };
+    for branch in [yes, no] {
+        if type_parameter_index(source, nodes, generic, branch) != 0 &&
+           !homomorphic_identity(checker, source, declaration, branch) { return empty; }
+    }
+    return bound;
+}
+
 // A wrapper taking and returning the same T can infer a callback from
 // the result context. Preserve more specific constraints on the input.
 fn identity_callback_context(checker: Checker&, source: const u8[:], owner: i64, generic: Span,
@@ -32510,6 +32538,21 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     checker.const_method = if item.kind == ExpressionKind.ObjectMethod {
                         checker.local_classes[item.alternate].method_body
                     } else { child };
+                }
+            }
+            // Only project a callback signature. Fresh nested objects still
+            // infer their own fields, including fields beyond the constraint.
+            if report && expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Arrow && named &&
+               property_context.start == property_context.end && callback_context.start < 0 &&
+               contextual_types.object_function >= 0 && contextual_types.callback_argument >= 0 &&
+               contextual_types.explicit_arguments.start == contextual_types.explicit_arguments.end &&
+               expressions[contextual_types.callback_argument].token.start == expression.token.start {
+                let bound = mapped_input_constraint(checker, source, contextual_types.object_function, context);
+                if bound.start < bound.end {
+                    let first, last = property_annotation_named(checker, source, declarations, name, bound.start, bound.end);
+                    if contextual_signature_start(checker, source, first, last) >= 0 {
+                        property_context = Span { start: first, end: last };
+                    }
                 }
             }
             let sibling = contextual_types.sibling_record;
