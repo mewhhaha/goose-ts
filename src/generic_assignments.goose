@@ -3505,6 +3505,7 @@ struct BuiltinMethodSignature {
     result: u8 = TYPE_UNKNOWN,
     overloaded: bool = false,
     prototype_argument: bool = false,
+    forwarded_function: i64 = -1,
 }
 
 fn check_object_prototype(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -3582,7 +3583,32 @@ fn builtin_method_signature(checker: Checker&, source: const u8[:], path: const 
     let key = member_key(checker.expressions, index);
     let name = object_member_name(source, key);
     var signature = BuiltinMethodSignature {};
-    if name == "charAt" || name == "charCodeAt" {
+    if name == "call" && checker.namespace_declarations.count > 0 && callee.kind == ExpressionKind.Property {
+        let target = namespace_function_target(checker, source, owner, callee);
+        if target < 0 { return signature; }
+        // Function.call requires thisArg. Strict calls infer the remaining
+        // arguments from the last overload, omitting any explicit this parameter.
+        signature.minimum = 1;
+        if checker.strict_bind_call_apply && call.alternate > 0 {
+            var selected = target;
+            for &item, position in checker.declarations {
+                if namespace_overload(checker, source, target, item) { selected = position; }
+            }
+            let function .= checker.declarations[selected];
+            let start = runtime_parameters(source, checker.parameters, function);
+            signature.minimum += max(0, function.minimum_arguments - (start - function.parameter_start)) as i32;
+            if !function.rest_parameter { signature.maximum = 1 + (function.parameter_end - start) as i32; }
+            if start > function.parameter_start { signature.first = checker.parameter_types[function.parameter_start]; }
+            if call.spread_arguments {
+                if report && !function.rest_parameter {
+                    check_spread_arguments(checker, source, path, owner, call, callee.token.start, -1,
+                                           signature.minimum, signature.maximum, false, Span { start: 0, end: 0 }, CallableArity {});
+                }
+                return signature;
+            }
+            signature.forwarded_function = selected;
+        }
+    } else if name == "charAt" || name == "charCodeAt" {
         if contains(checker.interface_heads, "String") || global_binding(checker, "String").has_type ||
            !string_receiver(checker, source, checker.declarations, checker.expressions, owner, callee.left) {
             return signature;

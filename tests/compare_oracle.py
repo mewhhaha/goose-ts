@@ -10246,6 +10246,41 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"namespace_function_read_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": "declare namespace app { " + signature + " }\n" + body + "\n",
+            },
+        )
+        for name, signature, body in [
+            ("read", "function foo(): void;", "app.foo.bar;"),
+            ("write", "function foo(): void;", "app.foo.bar = 1;"),
+            ("chain", "function foo(x: number): string;", "app.foo.bar.sub();"),
+            ("optional", "function foo(flag?: boolean): number;", "app.foo?.bar;"),
+            ("call", "function foo(): void;", "app.foo().bar;"),
+            ("overloads", "function foo(): number; function foo(x: number): number;", "app.foo.bar;"),
+            ("merged", "function foo(): void; namespace foo { const bar: number; }", "app.foo.bar;"),
+            ("shadow", "function foo(): void;", "function f(app: any) { app.foo.bar; }"),
+            ("length", "function foo(): void;", "let x: string = app.foo.length;"),
+            ("name", "function foo(): void;", "let y: number = app.foo.name;"),
+            ("methods", "function foo(): void;", "app.foo.call(null); app.foo.apply; app.foo.toString();"),
+            ("this_arg", "function foo(): void;", "app.foo.call();"),
+            ("required", "function foo(x: number): void;", "app.foo.call(null);"),
+            ("last", "function foo(): void; function foo(x: number): void;", "app.foo.call(null);"),
+            ("extra", "function foo(x?: number): void;", "app.foo.call(null, 1, true);"),
+            ("rest", "function foo(...args: number[]): void;", "app.foo.call(null, 1, 2);"),
+            ("bad_rest", "function foo(...args: number[]): void;", "app.foo.call(null, 1, true);"),
+            ("bad_this", "function foo(this: string, x: number): void;", "app.foo.call(null, 1);"),
+            ("spread", "function foo(): void;", "app.foo.call(null, ...[1]);"),
+            ("value", "const foo: number;", "app.foo.bar;"),
+        ]
+    },
+    **{
         f"early_static_property_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

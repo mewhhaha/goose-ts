@@ -18115,6 +18115,70 @@ fn merged_class_declaration(checker: Checker&, source: const u8[:], index: i64, 
     return false;
 }
 
+fn namespace_function_target(checker: Checker&, source: const u8[:], owner: i64, access: const Expression&) -> i64 {
+    let receiver .= checker.expressions[ungroup(checker.expressions, access.left)];
+    if receiver.kind != ExpressionKind.Property { return -1; }
+    let parent = local_namespace_receiver(checker, source, checker.declarations[owner],
+                                          checker.expressions, owner, receiver.left);
+    if parent < 0 { return -1; }
+    let name = source[receiver.token.start..receiver.token.end];
+    let target = scoped_namespace_member(checker, source, parent, name, false, false, true);
+    if target < 0 || !checker.declarations[target].function_declaration { return -1; }
+    return target;
+}
+
+fn namespace_overload(checker: Checker&, source: const u8[:], target: i64, item: const Declaration&) -> bool {
+    let original .= checker.declarations[target];
+    return item.function_declaration && item.body < 0 && !item.class_member &&
+           exported_namespace_child(checker.declarations, item) &&
+           spells(source, item.name, source[original.name.start..original.name.end]) &&
+           same_namespace_scope(source, checker.declarations, original.namespace_owner, item.namespace_owner);
+}
+
+// The namespace export stores a function's result for calls. A property
+// read on the function itself uses its call signatures instead.
+fn namespace_function_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               access: const Expression&, report: bool) -> u8, bool {
+    let target = namespace_function_target(checker, source, owner, access);
+    if target < 0 { return TYPE_UNKNOWN, false; }
+    let key = source[access.token.start..access.token.end];
+    if function_library_property(checker.libraries, key) {
+        if key == "length" { return TYPE_NUMBER, true; }
+        if key == "name" { return TYPE_STRING, true; }
+        return TYPE_UNKNOWN, true;
+    }
+    if (checker.libraries & LIB_ES5) != 0 && object_prototype_property(key) { return TYPE_UNKNOWN, true; }
+    if !report { return TYPE_UNKNOWN, true; }
+    var display = Diagnostics {};
+    var signatures = 0;
+    var first = target;
+    // Bodyless overloads can be split across merged namespace declarations.
+    for &item, index in checker.declarations {
+        if !namespace_overload(checker, source, target, item) { continue; }
+        if signatures == 0 { first = index; }
+        else {
+            if signatures == 1 {
+                display.text.append("{ ");
+                if !append_local_function_signature(checker, source, checker.declarations[first], true, display) {
+                    return TYPE_UNKNOWN, false;
+                }
+                display.text.append("; ");
+            }
+            if !append_local_function_signature(checker, source, item, true, display) { return TYPE_UNKNOWN, false; }
+            display.text.append("; ");
+        }
+        signatures += 1;
+    }
+    if signatures > 1 { display.text.push('}'); }
+    else if !append_local_function_signature(checker, source, checker.declarations[first], false, display) {
+        return TYPE_UNKNOWN, false;
+    }
+    seek_diagnostic(checker, source, access.token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, key, display.text);
+    checker.failed = true;
+    return TYPE_UNKNOWN, true;
+}
+
 fn local_namespace_value(checker: Checker&, source: const u8[:], index: i64) -> NamespaceMember? {
     let cached = get(checker.namespace_value_slots, index);
     if cached != null { return checker.namespace_members[cached]; }
@@ -25478,7 +25542,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if report && builtin_method.prototype_argument && index == 0 {
             check_object_prototype(checker, source, path, owner, argument.left, actual);
         }
-        let insertion = if index == 0 { builtin_method.first } else if index == 1 { builtin_method.second } else { builtin_method.rest };
+        var insertion = if index == 0 { builtin_method.first } else if index == 1 { builtin_method.second } else { builtin_method.rest };
+        if report && index > 0 && builtin_method.forwarded_function >= 0 {
+            let function .= declarations[builtin_method.forwarded_function];
+            let start = runtime_parameters(source, checker.parameters, function);
+            insertion = spread_parameter_type(checker, source, start, function.parameter_end - start,
+                                              function.rest_parameter, index - 1);
+        }
         if report && insertion != TYPE_UNKNOWN && !(builtin_method.overloaded && index == 1 && actual == TYPE_UNDEFINED) {
             let spread = spells(source, argument.token, "...");
             let supplied = if spread { primitive_array_input(checker, source, owner, argument.left).types } else { actual };
@@ -36374,6 +36444,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         return if types != TYPE_UNKNOWN && asserted == TYPE_UNKNOWN { TYPE_NEVER } else { asserted };
     }
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
+        if checker.namespace_declarations.count > 0 && expression.kind == ExpressionKind.Property {
+            let types, handled = namespace_function_property(checker, source, path, owner, expression, report);
+            if handled { return types; }
+        }
         if checker.has_request_context && left == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
             let types = request_property(checker, source, path, owner, expression, report);
             if types != TYPE_UNKNOWN { return member_value_after_narrowing(checker, source, expressions, owner, index, types); }
