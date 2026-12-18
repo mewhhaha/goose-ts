@@ -10246,6 +10246,32 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"index_method_overloads_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": "interface C { " + body + " }\n",
+            },
+        )
+        for name, body in {
+            "same": "f(): any; f(): any; [s: string]: number;",
+            "distinct": "f(a: number): string; f(a: string): number; [s: string]: number;",
+            "interleaved": "f(): void; g(): any; f(x: boolean): void; [s: string]: number;",
+            "optional": "f?(): number; f?(a: string): number; [s: string]: number;",
+            "three": "f(x:string): string; f(x:number): number; f(x:boolean): boolean; [s:string]: number;",
+            "quoted": 'f(): string; "f"(): number; [s: string]: number;',
+            "duplicate_index": "f(): any; f(): any; [s: string]: number; [t: string]: number;",
+            "numeric": "0(): number; 0(a: string): number; [s: string]: number; [n: number]: number;",
+            "independent": "f(): void; g(): number; [s: string]: string;",
+            "permitted": "f(): any; f(a:string): number; [s: string]: any;",
+            "unrelated": "f(): any; f(a:string): number; [n: number]: number;",
+        }.items()
+    },
+    **{
         f"property_modifier_merge_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

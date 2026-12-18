@@ -46704,7 +46704,7 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
 }
 
 fn check_index_member_compatibility(checker: Checker&, source: const u8[:], path: const u8[:],
-                                   member: TypeSyntax) {
+                                   member: TypeSyntax, scope: const TypeSyntax[:] = []) {
     let members = checker.type_members;
     var value = resolve_annotation(checker, source, checker.declarations, members, member.base_end, member.end);
     let optional = member.optional && checker.strict_null_checks && !checker.exact_optional_property_types;
@@ -46731,6 +46731,8 @@ fn check_index_member_compatibility(checker: Checker&, source: const u8[:], path
                 if !spells(source, close, "]") { continue; }
                 end = close.end;
             }
+            if scope.len > 0 && expected != TYPE_UNKNOWN && value == TYPE_UNKNOWN &&
+               check_index_overloads(checker, source, path, scope, member, target, key, expected, optional) { continue; }
             let offset = if symbol { start } else { member.index_signature_start };
             check_structured_index(checker, source, path, offset, source[start..end], key,
                                    Span { start: member.base_end, end: member.end }, value, signature, expected, optional);
@@ -47525,7 +47527,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         // Direct properties of merged interfaces are checked against the
         // combined shape in check_interface_heritage. Nested objects stay local.
         if (syntax.string_index >= 0 || syntax.number_index >= 0) && !(direct && index_data_property(source, syntax)) {
-            check_index_member_compatibility(checker, source, path, syntax);
+            check_index_member_compatibility(checker, source, path, syntax, members);
         }
         if syntax.kind == TypeSyntaxKind.IndexSignature {
             check_index_signature_key(checker, source, path, syntax, mapped_keys);

@@ -1069,6 +1069,49 @@ recursive fn named_index_mismatch(checker: Checker&, source: const u8[:], value:
     return false;
 }
 
+// A method with multiple call signatures is one property. Use the index
+// signature identity to keep methods in nested object types separate.
+fn check_index_overloads(checker: Checker&, source: const u8[:], path: const u8[:], scope: const TypeSyntax[:],
+                         member: TypeSyntax, target: i64, key: const u8[:], expected: u8, optional: bool) -> bool {
+    if member.kind != TypeSyntaxKind.ObjectProperty || member.object_accessor != 0 ||
+       member.base_end >= member.end || checker.type_members[member.base_end].kind != TypeSyntaxKind.Function ||
+       index_data_property(source, member) { return false; }
+    let name = object_member_name(source, member.token);
+    var supplied = Diagnostics {};
+    var first = -1;
+    var count = 0;
+    for &item in scope {
+        if item.kind != TypeSyntaxKind.ObjectProperty || item.object_accessor != 0 ||
+           (if key == "number" { item.number_index } else { item.string_index }) != target ||
+           object_member_name(source, item.token) != name { continue; }
+        if item.base_end >= item.end || checker.type_members[item.base_end].kind != TypeSyntaxKind.Function ||
+           index_data_property(source, item) { return false; }
+        let syntax = Span { start: item.base_end, end: item.end };
+        let signature, construct, _ = assignment_signature(checker, source, syntax);
+        if construct || signature.returns.start >= signature.returns.end { return false; }
+        if count == 0 { supplied.text.append("{ "); first = item.index_signature_start; }
+        let _, size = append_simple_signature(checker, source, signature, supplied, true, true);
+        if size < 0 { return false; }
+        supplied.text.append("; ");
+        count += 1;
+    }
+    if count < 2 { return false; }
+    supplied.text.push('}');
+    if optional { supplied.text.append(" | undefined"); }
+    let index .= checker.type_members[target];
+    var required = Diagnostics {};
+    if !index_property_display(checker, source, Span { start: index.base_end, end: index.end }, expected, false, required) {
+        return false;
+    }
+    if first == member.index_signature_start {
+        seek_diagnostic(checker, source, first);
+        report_incompatible_index_property(checker.diagnostics, path, checker.position, name, key,
+                                           TYPE_UNKNOWN, expected, supplied.text, required.text);
+        checker.failed = true;
+    }
+    return true;
+}
+
 fn check_structured_index(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                           name: const u8[:], key: const u8[:], syntax: Span, actual: u8,
                           signature: TypeSyntax, expected: u8, optional: bool, pair: bool = false) {
