@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"object_getter_flow_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": f"declare let a:boolean; const obj={{ {member} }};",
+            },
+        )
+        for name, member in [
+            ("fallthrough", "get x(){1;}"),
+            ("yield", "get x(){yield x;}"),
+            ("typed", "get x():number{1;}"),
+            ("empty", "get x(){}"),
+            ("throws", "get x(){throw 1;}"),
+            ("conditional_throw", "get x(){if(a) throw 1;}"),
+            ("conditional_return", "get x(){if(a) return 1;}"),
+            ("bare_return", "get x(){return;}"),
+            ("nested_return", "get x(){function f(){return 1;}}"),
+            ("nested_getter", "get x(){return {get y(){1;}};}"),
+            ("others", "set x(n:number){1;}, y(){1;}"),
+        ]
+    },
+    **{
         f"object_member_modifier_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

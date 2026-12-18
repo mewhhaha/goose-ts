@@ -35971,6 +35971,14 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             checker.arrow_scopes.pop();
         }
+        // Both method paths prepare control flow. Parsing handles empty getters.
+        if report && method.accessor == 'g' && !method.ambient && method.body >= 0 &&
+           checker.statements[method.body].child >= 0 {
+            let flow = checker.controls[method.body];
+            if flow.falls_through && !flow.reachable_return {
+                grammar_error_at(checker, source, path, method.name.start, 2378);
+            }
+        }
         return TYPE_UNKNOWN;
     }
     if expression.kind == ExpressionKind.Update {
