@@ -10246,6 +10246,35 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"switch_object_case_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    f"function f(x: {shape}) {{ {guard} switch (x.a) {{ case {label}: break; }} }}\n"
+                ),
+            },
+        )
+        for name, shape, guard, label, strict in (
+            ("untyped", '{a: "A", b} | {a: "C", e}', "", "x", False),
+            ("reverse", '{a: "Z", b: string} | {a: "A", e: number}', "", "x", True),
+            ("single", '{a: "A"}', "", "(x)", True),
+            ("duplicates", '{a: "A"} | {a: "A"}', "", "x", True),
+            ("three", '{a: "A"} | {a: "B"} | {a: "C"}', "", "x", True),
+            ("positive", '{a: "X"} | {a: "Y"}', 'if (x.a === "X")', "x", True),
+            ("negative", '{a: "X"} | {a: "Y"}', 'if (x.a !== "X")', "x", True),
+            ("assigned", '{a: "X"} | {a: "Y"}', 'x = {a: "X"};', "x", True),
+            ("assigned_duplicate", '{a: "Y"} | {a: "X"} | {a: "X", b?: string}', 'x = {a: "X"};', "x", True),
+            ("tag", '{a: "X"} | {a: "Y"}', "", "x.a", True),
+            ("literal", '{a: "X"} | {a: "Y"}', "", '"X"', True),
+            ("any", '{a: any} | {a: "Y"}', "", "x", True),
+        )
+    },
+    **{
         f"dictionary_record_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

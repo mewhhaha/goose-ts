@@ -891,10 +891,91 @@ recursive fn case_strings(checker: Checker&, source: const u8[:], owner: i64, in
     return true;
 }
 
+// Recover a tag fixed by a preceding object assignment. Other writes may
+// select only part of the union, so do not fall back to the declared type.
+fn assigned_switch_tag(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,
+                       key: const u8[:]) -> bool, Token {
+    let empty = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    let expressions = checker.expressions;
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, receiver);
+    if slot < 0 { return true, empty; }
+    var at = flow_at(checker, slot, receiver).value;
+    while at >= 0 {
+        let flow .= checker.flow_values[at];
+        if flow.kind == FlowValueKind.MemberNarrow || (flow.kind == FlowValueKind.Narrow && !flow.structural) {
+            at = flow.left;
+            continue;
+        }
+        if flow.kind != FlowValueKind.Assignment || flow.left < 0 || flow.operator != '=' { return false, empty; }
+        let value .= expressions[ungroup(expressions, flow.left)];
+        if value.kind != ExpressionKind.Object { return false, empty; }
+        let field = object_literal_property(source, expressions, value.left, key);
+        if field < 0 { return false, empty; }
+        let tag .= expressions[ungroup(expressions, field)];
+        return tag.kind == ExpressionKind.Leaf && tag.token.kind == TokenKind.String &&
+               plain_discriminant_literal(source, tag.token), tag.token;
+    }
+    return true, empty;
+}
+
+// A case can refer to the object being switched on through a discriminant.
+// Read its declared variants directly so resolving the case does not feed
+// back into the switch's own narrowing.
+fn check_discriminant_case(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           access: const Expression&, label: i64) {
+    let expressions = checker.expressions;
+    let receiver = ungroup(expressions, access.left);
+    if owner < 0 || access.optional || expressions[receiver].kind != ExpressionKind.Leaf ||
+       !same_key_reference(source, expressions, receiver, label) { return; }
+    let annotation = literal_reference_annotation(checker, source, owner, receiver);
+    let nodes = checker.type_members;
+    if annotation.start >= annotation.end || nodes[annotation.start].kind != TypeSyntaxKind.Object { return; }
+    let key = object_member_name(source, access.token);
+    let known, assigned = assigned_switch_tag(checker, source, owner, receiver, key);
+    if !known { return; }
+    let discriminant = flow_discriminant_for_expression(checker, source, checker.declarations[owner], expressions, receiver);
+    var tags: Token[>..<] = [];
+    var supplied = Diagnostics {};
+    var last = 0;
+    var index = annotation.start;
+    while index < annotation.end {
+        let variant .= nodes[index];
+        if variant.kind != TypeSyntaxKind.Object || variant.keyof || variant.intersection ||
+           variant.end != variant.base_end { return; }
+        let fields = Span { start: index + 1, end: variant.end };
+        index = variant.end;
+        let first, end = own_property_annotation(checker, source, key, fields.start, fields.end);
+        let tag = Span { start: first, end: end };
+        if !signature_atom(checker, tag) || nodes[first - 1].optional || nodes[first].token.kind != TokenKind.String ||
+           !plain_discriminant_literal(source, nodes[first].token) { return; }
+        if assigned.kind == TokenKind.String && !discriminant_literal_equal(source, assigned, nodes[first].token) { continue; }
+        if discriminant >= 0 {
+            let filter .= checker.flow_discriminants[discriminant];
+            if filter.property_presence || filter.previous_conjunction >= 0 ||
+               object_member_name(source, filter.key) != key { return; }
+            if !matches_discriminant(checker, source, tag, filter) { continue; }
+        }
+        if tags.len > 0 { supplied.text.append(" | "); }
+        last = supplied.text.len;
+        if !append_jsx_object_annotation(checker, source, checker.declarations, fields, supplied, 12) { return; }
+        tags.push(nodes[first].token);
+    }
+    var expected = Diagnostics {};
+    if tags.len == 0 || !append_sorted_string_literals(source, tags, expected) { return; }
+    let detail = if tags.len > 1 { supplied.text[last..] } else { "" };
+    seek_diagnostic(checker, source, expression_start(expressions, label));
+    report_incomparable_case(checker.diagnostics, path, checker.position, supplied.text, expected.text, detail);
+    checker.failed = true;
+}
+
 fn check_switch_case(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                      input: i64, label: i64, target: u8, actual: u8) {
     let expressions = checker.expressions;
     let value .= expressions[ungroup(expressions, input)];
+    if value.kind == ExpressionKind.Property {
+        check_discriminant_case(checker, source, path, owner, value, label);
+        return;
+    }
     if value.kind != ExpressionKind.Leaf && value.kind != ExpressionKind.Template && value.kind != ExpressionKind.Unary { return; }
     let allowed = TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN | TYPE_STRING;
     if ((target | actual) & ~(allowed | TYPE_NULLISH)) != 0 { return; }
