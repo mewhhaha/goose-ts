@@ -10246,6 +10246,31 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"wrapper_contract_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    f"interface {wrapper} {{ foo(): string }} interface I {{ foo(): string; {methods} }}\n"
+                    f"declare var a: {wrapper}, b: I; {source}\n"
+                ),
+            },
+        )
+        for name, wrapper, methods, source, strict in (
+            ("number", "Number", "", "a = b;", True),
+            ("partial", "String", "length: number; charAt(n: number): string;", "a = b;", True),
+            ("match", "String", "match(r: string): RegExpMatchArray;", "b = a;", True),
+            ("regexp", "String", "match(r: RegExp): RegExpMatchArray;", "b = a;", True),
+            ("nullable", "String", "match(r: string): RegExpMatchArray | null;", "b = a;", True),
+            ("loose", "String", "match(r: string): RegExpMatchArray;", "b = a;", False),
+            ("primitive", "String", "match(r: string): RegExpMatchArray;", 'var y = ""; b = y;', True),
+        )
+    },
+    **{
         f"wrapper_interface_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

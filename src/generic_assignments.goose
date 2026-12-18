@@ -1009,6 +1009,24 @@ fn single_record_method(checker: Checker&, source: const u8[:], record: Assignme
     return if next < last { -1 } else { start - 1 };
 }
 
+// String.match can fail even if the target method requires a successful
+// match. A nullable return annotation accepts both outcomes.
+fn requires_successful_match(checker: Checker&, source: const u8[:], target: AssignmentRecord) -> bool {
+    if !checker.strict_null_checks || target.interface_index < 0 || target.parameters.start < target.parameters.end {
+        return false;
+    }
+    let first, last = own_property_annotation(checker, source, "match", target.fields.start, target.fields.end);
+    if first >= last { return false; }
+    let method = callable_annotation(checker, source, first, last);
+    let inputs = method.parameters;
+    if method.generic_count > 0 || inputs.start + 2 != inputs.end ||
+       !signature_atom(checker, method.returns) { return false; }
+    let value = checker.type_members[inputs.start + 1].token;
+    let result = checker.type_members[method.returns.start].token;
+    return (spells(source, value, "string") || spells(source, value, "RegExp")) &&
+           spells(source, result, "RegExpMatchArray") && unshadowed_standard_type(checker, source, result);
+}
+
 fn check_record_method(checker: Checker&, source: const u8[:], path: const u8[:], supplied: AssignmentRecord,
                        wanted: AssignmentRecord, key: const u8[:], offset: i64, argument: bool) -> bool {
     let from = single_record_method(checker, source, supplied, key);
@@ -1242,6 +1260,25 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         !standard_type(checker.libraries, object_member_name(source, checker.declarations[supplied.interface_index].name)));
     if check_missing_record_fields(checker, source, path, supplied, wanted, offset,
                                    Span { start: 0, end: 0 }, false, false, true, indexed) { return true; }
+    if !argument && supplied.interface_index >= 0 && wanted.interface_index >= 0 &&
+       supplied.interface_index != wanted.interface_index {
+        let expected = augmented_wrapper(checker, source, wanted.interface_index);
+        let from = object_member_name(source, checker.declarations[supplied.interface_index].name);
+        if (expected == "String" || expected == "Number") && !standard_type(checker.libraries, from) &&
+           interface_heritage_end(checker.type_members, supplied.fields.start, supplied.fields.end) == supplied.fields.start {
+            seek_diagnostic(checker, source, offset);
+            if missing_wrapper_members(checker, path, from, expected, source, supplied.fields) { return true; }
+        }
+        if augmented_wrapper(checker, source, supplied.interface_index) == "String" &&
+           requires_successful_match(checker, source, wanted) {
+            let to = object_member_name(source, checker.declarations[wanted.interface_index].name);
+            report_assignment_difference(checker, source, path, offset, from, to, false);
+            checker.diagnostics.text.append("  The types returned by 'match(...)' are incompatible between these types.\n");
+            checker.diagnostics.text.append("    Type 'RegExpMatchArray | null' is not assignable to type 'RegExpMatchArray'.\n");
+            checker.diagnostics.text.append("      Type 'null' is not assignable to type 'RegExpMatchArray'.\n");
+            return true;
+        }
+    }
     let members = checker.type_members;
     let expressions = checker.expressions;
     var signature = -1;
@@ -8099,6 +8136,15 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
     if check_literal_target(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_array_assignment(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_signature_assignment(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
+    if actual == TYPE_STRING && first + 1 == last && checker.strict_null_checks &&
+       checker.type_members[first].kind == TypeSyntaxKind.Name {
+        let target = annotated_record(checker, source, owner, first, last);
+        if requires_successful_match(checker, source, target) {
+            report_assignment_difference(checker, source, path, offset, "string",
+                object_member_name(source, checker.declarations[target.interface_index].name), false);
+            return true;
+        }
+    }
     if check_object_requirement(checker, source, path, first, last, actual, offset) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 {
         if check_unknown_assignment(checker, source, path, owner, first, last, value, offset) { return true; }

@@ -707,34 +707,37 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
 
 // Missing properties are displayed in declaration order. Exclude members
 // inherited from Object, and count only augmentations in the selected libs.
-fn missing_wrapper_members(checker: Checker&, path: const u8[:], supplied: const u8[:], expected: const u8[:]) {
-    let names = if expected == "Number" { "toFixed toExponential toPrecision" } else { "charAt charCodeAt concat indexOf" };
-    var missing: Span[4] = default<Span[4]>();
+fn missing_wrapper_members(checker: Checker&, path: const u8[:], supplied: const u8[:], expected: const u8[:],
+                           source: const u8[:] = "", fields: Span = Span { start: 0, end: 0 }) -> bool {
+    let names = if expected == "Number" { "toFixed toExponential toPrecision" }
+                else { "charAt charCodeAt concat indexOf lastIndexOf localeCompare match replace search slice split substring toLowerCase toLocaleLowerCase toUpperCase toLocaleUpperCase trim length substr codePointAt includes endsWith normalize repeat startsWith anchor big blink bold fixed fontcolor fontsize italics link small strike sub sup [Symbol.iterator] padStart padEnd trimEnd trimStart trimLeft trimRight matchAll replaceAll at isWellFormed toWellFormed" };
+    var missing: Span[5] = default<Span[5]>();
     var count = 0;
     var index = 0;
+    var ordinal = 0;
     while index < names.len {
         let start = index;
         while index < names.len && names[index] != ' ' { index += 1; }
-        missing[count] = Span { start: start, end: index };
-        count += 1;
+        let name = names[start..index];
         index += 1;
+        ordinal += 1;
+        if ordinal > 19 {
+            let library, _ = string_member_library(name);
+            let required = if library != 0 { library } else if name == "[Symbol.iterator]" { LIB_ITERABLE }
+                           else { LIB_ES2015_CORE };
+            if (checker.libraries & required) == 0 { continue; }
+        }
+        let first, last = own_property_annotation(checker, source, name, fields.start, fields.end);
+        if first < last { continue; }
+        if count < missing.len { missing[count] = Span { start: start, end: index - 1 }; }
+        count += 1;
     }
-    var remaining = 0;
-    if expected == "String" {
-        let libraries = checker.libraries;
-        remaining = 19 - count;
-        if (libraries & LIB_ES2015_CORE) != 0 { remaining += 19; }
-        if (libraries & LIB_ITERABLE) != 0 { remaining += 1; }
-        if (libraries & LIB_STRING_PAD) != 0 { remaining += 2; }
-        if (libraries & LIB_STRING_TRIM) != 0 { remaining += 4; }
-        if (libraries & LIB_STRING_MATCH_ALL) != 0 { remaining += 1; }
-        if (libraries & LIB_STRING_REPLACE_ALL) != 0 { remaining += 1; }
-        if (libraries & LIB_STRING_AT) != 0 { remaining += 1; }
-        if (libraries & LIB_STRING_WELL_FORMED) != 0 { remaining += 2; }
-    }
+    if count == 0 { return false; }
+    let shown = if count > 5 { 4 } else { count };
     report_missing_required_properties(checker.diagnostics, path, checker.position, supplied, expected, names,
-                                       missing[..count], remaining);
+                                       missing[..shown], count - shown);
     checker.failed = true;
+    return true;
 }
 
 fn primitive_members(types: u8) -> const u8[:] {
