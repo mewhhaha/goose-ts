@@ -3240,6 +3240,21 @@ fn single_object_call_signature(checker: Checker&, source: const u8[:], fields: 
     return signature;
 }
 
+fn single_interface_method(checker: Checker&, source: const u8[:], fields: Span, method: const u8[:]) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    var signature = empty;
+    var at = fields.start;
+    while at < fields.end {
+        let member .= checker.type_members[at];
+        if member.kind == TypeSyntaxKind.ObjectProperty && object_member_name(source, member.token) == method {
+            if signature.start < signature.end || member.optional { return empty; }
+            signature = Span { start: at + 1, end: member.end };
+        }
+        at = member.end;
+    }
+    return signature;
+}
+
 fn generic_callable_target(checker: Checker&, source: const u8[:], annotation: Span) -> i64 {
     if annotation.start >= annotation.end { return -1; }
     let head .= checker.type_members[annotation.start];
@@ -3318,20 +3333,8 @@ fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotati
            checker.type_members[fields.start].base_end != fields.end { return empty, empty, empty, empty; }
         fields.start += 1;
     }
-    var signature = empty;
-    if method.len == 0 {
-        signature = single_object_call_signature(checker, source, fields, construct);
-    } else {
-        var at = fields.start;
-        while at < fields.end {
-            let member .= nodes[at];
-            if member.kind == TypeSyntaxKind.ObjectProperty && object_member_name(source, member.token) == method {
-                if signature.start < signature.end || member.optional { return empty, empty, empty, empty; }
-                signature = Span { start: at + 1, end: member.end };
-            }
-            at = member.end;
-        }
-    }
+    let signature = if method.len == 0 { single_object_call_signature(checker, source, fields, construct) }
+                    else { single_interface_method(checker, source, fields, method) };
     if signature.start >= signature.end || checker.type_members[signature.start].kind != TypeSyntaxKind.Function {
         return empty, empty, empty, empty;
     }
@@ -3370,6 +3373,38 @@ fn generic_method_receiver(checker: Checker&, source: const u8[:], owner: i64, r
     let fields = declaration_type_shape(nodes, checker.declarations[target]);
     if fields.start >= fields.end || nodes[fields.start].kind != TypeSyntaxKind.Generic { return empty; }
     return Span { start: fields.start, end: nodes[fields.start].end };
+}
+
+// In I<S>, both f(x: S) and f<T extends S>(x: T) contextually type an
+// object literal with S. Only the latter infers a subtype with extra fields.
+fn interface_object_input(checker: Checker&, source: const u8[:], owner: i64, callee: const Expression&) -> Span, bool {
+    let empty = Span { start: 0, end: 0 };
+    let receiver = generic_method_receiver(checker, source, owner, callee.left);
+    let target = generic_callable_target(checker, source, receiver);
+    if target < 0 { return empty, false; }
+    let decl .= checker.declarations[target];
+    if !decl.interface_type || decl.generic_count != 1 { return empty, false; }
+    let nodes = checker.type_members;
+    let argument = type_argument_view(checker, TypeView { syntax: receiver, owner: owner }, 0).syntax;
+    if argument.start >= argument.end || nodes[argument.start].kind != TypeSyntaxKind.Object ||
+       nodes[argument.start].base_end != argument.end || nodes[argument.start].keyof { return empty, false; }
+    let fields = declaration_type_shape(nodes, decl);
+    let member = single_interface_method(checker, source, fields, object_member_name(source, callee.token));
+    if member.start >= member.end || (nodes[member.start].kind != TypeSyntaxKind.Function &&
+       nodes[member.start].kind != TypeSyntaxKind.GenericFunction) { return empty, false; }
+    let signature = callable_annotation(checker, source, member.start, member.end);
+    let first = signature.parameters.start;
+    if first >= signature.parameters.end || nodes[first].end != signature.parameters.end ||
+       nodes[first].rest || spells(source, nodes[first].token, "this") { return empty, false; }
+    var input = Span { start: first + 1, end: nodes[first].end };
+    if signature.generic_count > 0 {
+        if signature.generic_count != 1 || type_parameter_index(source, nodes, signature.generics, input) != 0 { return empty, false; }
+        input = parameter_constraint(checker, signature.generics.start);
+        if type_parameter_index(source, nodes, signature.generics, input) >= 0 { return empty, false; }
+    }
+    let outer = Span { start: decl.generic_start, end: decl.generic_end };
+    if type_parameter_index(source, nodes, outer, input) != 0 { return empty, false; }
+    return argument, signature.generic_count > 0;
 }
 
 fn specialized_interface_call_span(checker: Checker&, source: const u8[:], annotation: Span,
@@ -25753,6 +25788,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if report && overload < 0 && !call.spread_arguments {
                 input_types.callback_argument = ungroup(expressions, argument.left);
                 input_types.local_overload = local_overload;
+                if context.start == context.end && !call.construct && call.alternate == 1 && call.type_arguments == 0 &&
+                   callee.kind == ExpressionKind.Property && !checker.javascript &&
+                   expressions[input_types.callback_argument].kind == ExpressionKind.Object {
+                    let object, inferred = interface_object_input(checker, source, owner, callee);
+                    if object.start < object.end {
+                        input_context = object;
+                        if inferred { input_types.constraint = object; }
+                    }
+                }
             }
             if report && arrow_generic.start < arrow_generic.end && !call.spread_arguments && !invalid_arrow_types {
                 let kind = expressions[ungroup(expressions, argument.left)].kind;

@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"interface_object_input_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "interface I<S>{" + method + "}declare const x:I<{s:string}>;x.f(" + arg + ");",
+            },
+        )
+        for name, method, arg in [
+            ("property", "f:<T extends S>(x:T)=>void", "{s:1}"),
+            ("method", "f<T extends S>(x:T):void", "{s:1}"),
+            ("direct", "f(x:S):void", "{s:1}"),
+            ("additional", "f<T extends S>(x:T):void", '{s:"ok",more:1}'),
+            ("mismatch", "f<T extends S>(x:T):void", "{s:true,more:1}"),
+            ("excess", "f(x:S):void", '{s:"ok",more:1}'),
+            ("valid", "f(x:S):void", '{s:"ok"}'),
+            ("unbound", "f<T>(x:T):void", "{s:1}"),
+            ("shadow", "f<S>(x:S):void", "{s:1}"),
+            ("overload", "f(x:S):void;f(x:{s:number}):void", "{s:1}"),
+            ("asserted", "f<T extends S>(x:T):void", "{s:1} as any"),
+        ]
+    },
+    **{
         f"conditional_return_{form}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
