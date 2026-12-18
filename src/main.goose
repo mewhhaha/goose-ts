@@ -19956,6 +19956,56 @@ fn arrow_return_argument(checker: Checker&, source: const u8[:], expressions: co
     return argument;
 }
 
+// Only compare against the constraint if the other inference candidates
+// are understood. An any argument can absorb a primitive mismatch, and an
+// incompatible earlier object must be diagnosed at its own argument.
+fn structural_inference_inputs(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                               current: i64, parameters: i64, generic: Span, bound: Span, fields: Span) -> bool {
+    if call.alternate == 1 { return true; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    var at = call.right;
+    for position in call.alternate {
+        let argument .= expressions[at];
+        at = argument.right;
+        if position == current { continue; }
+        let formal .= checker.parameters[parameters + position];
+        let annotation = Span { start: formal.type_start, end: formal.type_end };
+        if type_parameter_index(source, nodes, generic, annotation) != 0 { continue; }
+        let input = ungroup(expressions, argument.left);
+        let value .= expressions[input];
+        if value.kind == ExpressionKind.Leaf {
+            if literal_type(source, value.token) != TYPE_UNKNOWN { continue; }
+            let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+            if first + 1 == last && bound.start + 1 == bound.end && nodes[first].kind == TypeSyntaxKind.Name &&
+               spells(source, nodes[first].token, object_member_name(source, nodes[bound.start].token)) { continue; }
+            return false;
+        }
+        if value.kind != ExpressionKind.Object || value.object_spread { return false; }
+        if position > current { continue; }
+        var field = fields.start;
+        var shared = false;
+        while field < fields.end {
+            let member .= nodes[field];
+            if member.kind != TypeSyntaxKind.ObjectProperty || member.end != field + 2 ||
+               !primitive_constraint(source, nodes, field + 1, member.end) { return false; }
+            let key = object_member_name(source, member.token);
+            let candidate = object_literal_property(source, expressions, value.left, key);
+            if candidate < 0 {
+                if !member.optional { return false; }
+            } else {
+                let item .= expressions[ungroup(expressions, candidate)];
+                if item.kind != ExpressionKind.Leaf ||
+                   literal_type(source, item.token) != primitive_type(source, nodes[field + 1].token) { return false; }
+                shared = true;
+            }
+            field = member.end;
+        }
+        if !shared { return false; }
+    }
+    return true;
+}
+
 fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, call: const Expression&, annotation: Span) -> Span {
     let nodes = checker.type_members;
     let ordinal = type_parameter_index(source, nodes, generics, annotation);
@@ -25521,7 +25571,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                 }
             }
-            var array_bound = Span { start: 0, end: 0 };
+            var structural_bound = Span { start: 0, end: 0 };
+            var inferred_structure = false;
             let base_argument = super_reference >= 0 && local_signature && !rest_argument;
             if (!rest_argument || generic_rest.start < generic_rest.end) &&
                (base_argument || ((local_generic || arrow_signature_known) && generic_count > 0)) {
@@ -25541,9 +25592,21 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
                     if local_signature && !rest_argument { allows_undefined = checker.parameters[slot].optional; }
                     if base_argument && allows_undefined && expected != TYPE_UNKNOWN { expected |= TYPE_UNDEFINED; }
+                } else if local_signature && local_generic && generic_count == 1 && !local_overload && !rest_parameter &&
+                          !call.construct && call.type_arguments == 0 && bound.start < bound.end &&
+                          expected == TYPE_UNKNOWN && actual != TYPE_UNKNOWN && actual != TYPE_NEVER &&
+                          (actual & (actual - 1)) == 0 {
+                    let first, last = object_member_span(checker, source, declarations, bound.start, bound.end);
+                    if first < last && checker.type_members[first].kind == TypeSyntaxKind.ObjectProperty &&
+                       structural_inference_inputs(checker, source, owner, call, index, parameter_start, arrow_generic,
+                                                   bound, Span { start: first, end: last }) {
+                        structural_bound = bound;
+                        inferred_structure = true;
+                        allows_undefined = checker.parameters[slot].optional || checker.parameters[slot].default_value >= 0;
+                    }
                 } else if (base_argument || call.type_arguments > 0) && bound.start < bound.end && actual != TYPE_UNKNOWN &&
                           array_element_annotation(checker, source, bound.start, bound.end).end > 0 {
-                    array_bound = bound;
+                    structural_bound = bound;
                     if local_signature && !rest_argument {
                         allows_undefined = checker.parameters[slot].optional || checker.parameters[slot].default_value >= 0;
                     } else if arrow_signature_known && arrow_parameter_index >= 0 {
@@ -25582,9 +25645,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     rejected_argument = true;
                     checker.failed = true;
                 }
-            } else if array_bound.start < array_bound.end && !(allows_undefined && actual == TYPE_UNDEFINED) {
-                rejected_argument = check_primitive_structure(checker, source, path, owner, array_bound,
-                                      argument.left, actual, argument.token.start, true, false, allows_undefined);
+            } else if structural_bound.start < structural_bound.end && !(allows_undefined && actual == TYPE_UNDEFINED) {
+                // A compatible primitive (e.g. a string for { length: number })
+                // participates in inference before checking subsequent arguments.
+                let infer = inferred_structure && (actual & TYPE_NULLISH) == 0 && call.alternate > 1;
+                if !infer || checker.inference_arguments.len == inference_start {
+                    rejected_argument = check_primitive_structure(checker, source, path, owner, structural_bound,
+                                          argument.left, actual, argument.token.start, true, false, allows_undefined);
+                }
+                if infer && !rejected_argument {
+                    checker.inference_arguments.push(InferenceArgument {
+                        ordinal: 0, value: argument.left, types: actual, offset: argument.token.start, preserve: true,
+                    });
+                }
             } else if expected == TYPE_UNKNOWN && !rest_argument && actual != TYPE_UNDEFINED {
                 rejected_argument = check_object_requirement(checker, source, path, context.start, context.end, actual, argument.token.start, true);
             } else if expected == TYPE_UNKNOWN && actual == TYPE_UNDEFINED && !rest_argument &&

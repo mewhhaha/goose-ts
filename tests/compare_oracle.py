@@ -10246,6 +10246,40 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"generic_object_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    "interface Item { name: string } interface Weak { name?: string } interface Sized { length: number }\n"
+                    "declare const untyped: any; declare const item: Item;\n"
+                    f"declare function f<T extends {bound}>(x?: T, y?: T): T;\nf({arguments});\n"
+                ),
+            },
+        )
+        for name, strict, bound, arguments in (
+            ("null", True, "Item", "null"),
+            ("loose_null", False, "Item", "null"),
+            ("any_first", True, "Item", "untyped, 5"),
+            ("any_last", True, "Item", "5, untyped"),
+            ("named_first", True, "Item", "item, 5"),
+            ("optional", True, "Item", "undefined"),
+            ("first", True, "Item", '"abc", 5'),
+            ("second", True, "Item", '{name: "a"}, 5'),
+            ("valid", True, "Item", '{name: "a", n: 1}'),
+            ("inline", True, "{name: string}", "false"),
+            ("weak", True, "Weak", '"abc"'),
+            ("weak_number", True, "Weak", "12"),
+            ("length_ok", True, "Sized", '"abc"'),
+            ("length_number", True, "Sized", "1"),
+            ("length_inferred", True, "Sized", '"abc", 5'),
+        )
+    },
+    **{
         f"mapped_symbol_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
