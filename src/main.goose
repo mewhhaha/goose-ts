@@ -22999,7 +22999,8 @@ fn method_access_key(expressions: const Expression[:], access: const Expression&
     return Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
 }
 
-fn object_literal_callable(checker: Checker&, source: const u8[:], owner: i64, callee: i64) -> i64 {
+fn object_literal_callable(checker: Checker&, source: const u8[:], owner: i64, callee: i64,
+                           include_assertions: bool = false) -> i64 {
     let expressions = checker.expressions;
     let access .= expressions[callee];
     if access.kind != ExpressionKind.Property && access.kind != ExpressionKind.Element { return -1; }
@@ -23020,6 +23021,7 @@ fn object_literal_callable(checker: Checker&, source: const u8[:], owner: i64, c
         let declaration .= checker.local_classes[expressions[method].alternate];
         return if declaration.accessor == 0 { declaration.method_body } else { -1 };
     }
+    if include_assertions && expressions[method].kind == ExpressionKind.TypeAssertion { return method; }
     return if expressions[method].kind == ExpressionKind.Arrow { method } else { -1 };
 }
 
@@ -24492,8 +24494,25 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 last = view.syntax.end;
             }
         }
+        // An assertion on an object literal field supplies its public call
+        // signature even when the underlying function accepts any input.
+        var literal_method = -1;
+        var asserted_function = false;
+        if first == last && initializer < 0 {
+            literal_method = object_literal_callable(checker, source, owner, callee_index, true);
+            if literal_method >= 0 && expressions[literal_method].kind == ExpressionKind.TypeAssertion {
+                let assertion .= expressions[literal_method];
+                literal_method = -1;
+                if assertion.type_start < assertion.type_end &&
+                   checker.type_members[assertion.type_start].kind == TypeSyntaxKind.GenericFunction {
+                    first = assertion.type_start;
+                    last = assertion.type_end;
+                    asserted_function = true;
+                }
+            }
+        }
         var selection = MethodSelection {};
-        if first < last && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
+        if first < last && !asserted_function && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
             selection = select_method_annotation(checker, source, owner, call, callee.left, first, last);
             if selection.mismatch.offset >= 0 {
                 if report { report_overload_mismatch(checker, source, path, selection.mismatch); }
@@ -24586,11 +24605,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         var start = if signature.start < signature.end { signature.start + 1 } else { predicate.first_parameter };
         var end = if predicate.marker >= 0 { predicate.end } else { signature.end };
         if predicate.marker >= 0 { generic_count = predicate.generic_count; }
-        if start < 0 && first < last && constructor.marker < 0 && (callee.kind == ExpressionKind.Leaf ||
+        if start < 0 && first < last && constructor.marker < 0 && (asserted_function || callee.kind == ExpressionKind.Leaf ||
            (callee.kind == ExpressionKind.Property && !call.construct && !call.spread_arguments && call.type_arguments == 0)) {
             let callable = callable_annotation(checker, source, first, last);
             let method = callee.kind == ExpressionKind.Property && generic_callback_method(checker, source, callable, call, first, last);
-            if callable.generic_count > 0 && (callee.kind == ExpressionKind.Leaf || method) {
+            if callable.generic_count > 0 && (asserted_function || callee.kind == ExpressionKind.Leaf || method) {
                 start = callable.parameters.start;
                 if method { generic_method_start = start; }
                 end = callable.returns.end;
@@ -24641,10 +24660,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         } else if !handled_callee {
             var target = if first == last && initializer >= 0 { ungroup(expressions, initializer) } else { callee_index };
-            if first == last && target == callee_index {
-                let method = object_literal_callable(checker, source, owner, callee_index);
-                if method >= 0 { target = method; }
-            }
+            if first == last && target == callee_index && literal_method >= 0 { target = literal_method; }
             if first == last && (expressions[target].kind == ExpressionKind.Call ||
                                  (initializer >= 0 && expressions[target].kind == ExpressionKind.Leaf)) {
                 let forwarded = local_callable_arrow(checker, source, expressions, owner, callee_index);

@@ -10246,6 +10246,25 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"asserted_generic_field_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": "var x={a:" + field + "}; x.a" + call + ";",
+            },
+        )
+        for name, field, call in [
+            ("angle", "< <T>(x:T)=>T > ((x:any)=>1)", "<string>(1)"),
+            ("as", "((x:any)=>1) as <T>(x:T)=>T", '<boolean>("s")'),
+            ("arity", "((x:any)=>1) as <T>(x:T)=>T", "<string>()"),
+            ("fixed", "< <T>(x:string)=>T > ((x:any)=>1)", "<number>(1)"),
+            ("valid", "< <T>(x:T)=>T > ((x:any)=>1)", '<string>("s")'),
+            ("inferred", "((x:any)=>1) as <T>(x:T)=>T", "(1)"),
+            ("arrow", "<T>(x:T)=>x", "<string>(1)"),
+        ]
+    },
+    **{
         f"unknown_object_guard_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
