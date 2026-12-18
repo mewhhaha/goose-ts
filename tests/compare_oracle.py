@@ -4515,6 +4515,28 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"intersection_source_{name}": (
+            "interface A {a:number} interface B {b:string} interface C {c:boolean}\n"
+            f"function f<T,U extends A,V extends U>(s:{source_type}){{let x:{target}; x=s;}}\n"
+        )
+        for name, source_type, target in [
+            ("free", "A & B", "T"),
+            ("constrained", "B & A", "U"),
+            ("transitive", "A & B", "V"),
+            ("three", "A & B & C", "V"),
+            ("unrelated", "T & B", "U"),
+            ("constraint_member", "T & A", "V"),
+            ("subtype", "U & B", "V"),
+            ("ancestor", "V & B", "U"),
+            ("same", "T & B", "T"),
+            ("number", "A & B", "number"),
+            ("boolean", "B & A", "boolean"),
+            ("string", "A & B", "string"),
+            ("never", "number & boolean", "string"),
+            ("branded", "A & number", "number"),
+        ]
+    },
+    **{
         f"generic_update_operand_{name}": f"class Box<T{bound}>{{x!:T; run(v:T){{{body}}}}}\n"
         for name, bound, body in [
             ("field", "", "this.x++;"),

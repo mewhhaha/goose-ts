@@ -8327,6 +8327,90 @@ fn check_parameter_union(checker: Checker&, source: const u8[:], path: const u8[
     return true;
 }
 
+fn intersection_interface_fields(checker: Checker&, source: const u8[:], name: const u8[:]) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let index = get(checker.aliases, name);
+    if index == null { return empty; }
+    let declaration .= checker.declarations[index];
+    if !declaration.interface_type || declaration.generic_count != 0 ||
+       other_named_interface(checker, name, declaration.name.start) { return empty; }
+    let nodes = checker.type_members;
+    let fields = declaration_type_shape(nodes, declaration);
+    var at = fields.start;
+    while at < fields.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.token.kind != TokenKind.Identifier ||
+           field.end != at + 2 || (nodes[at + 1].kind != TypeSyntaxKind.ImplicitAny &&
+           primitive_type(source, nodes[at + 1].token) == TYPE_UNKNOWN) { return empty; }
+        at = field.end;
+    }
+    return fields;
+}
+
+// A constituent may satisfy a constraint without satisfying every possible
+// instantiation. A parameter that extends the target itself is sufficient.
+fn check_intersection_source(checker: Checker&, source: const u8[:], path: const u8[:], target: i64,
+                             first: i64, input: Span, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    if input.start < 0 || input.start + 1 >= input.end || !nodes[input.start + 1].intersection { return false; }
+    var constraint = source[0..0];
+    var required = Span { start: 0, end: 0 };
+    if target >= 0 {
+        let bound, _, known = assignment_constraint(checker, source, target, -1);
+        if !known { return false; }
+        if bound.len > 0 && bound != "unknown" {
+            required = intersection_interface_fields(checker, source, bound);
+            if required.start >= required.end { return false; }
+            constraint = bound;
+        }
+    } else {
+        let primitive = primitive_type(source, nodes[first].token);
+        if primitive != TYPE_NUMBER && primitive != TYPE_STRING && primitive != TYPE_BOOLEAN && primitive != TYPE_BIGINT { return false; }
+    }
+    var satisfied = false;
+    var keys: i64[32] = default<i64[32]>();
+    var count = 0;
+    var overlap = false;
+    for at in input.start..input.end {
+        let node .= nodes[at];
+        if node.kind != TypeSyntaxKind.Name || node.keyof || node.end != at + 1 ||
+           (at > input.start && !node.intersection) { return false; }
+        var name = source[node.token.start..node.token.end];
+        let parameter = assignment_type_parameter(checker, source, at, at + 1);
+        if parameter >= 0 {
+            let bound, matches, known = assignment_constraint(checker, source, parameter, target);
+            if !known || matches { return false; }
+            if bound.len == 0 || bound == "unknown" { continue; }
+            name = bound;
+        }
+        let fields = intersection_interface_fields(checker, source, name);
+        if fields.start >= fields.end { return false; }
+        if name == constraint { satisfied = true; }
+        var field = fields.start;
+        while field < fields.end {
+            let key = object_member_name(source, nodes[field].token);
+            // Conflicting discriminants can reduce the whole source to never.
+            for prior in keys[..count] {
+                if spells(source, nodes[prior].token, key) { return false; }
+            }
+            if count == keys.len { return false; }
+            keys[count] = field;
+            count += 1;
+            var wanted = required.start;
+            while wanted < required.end {
+                if spells(source, nodes[wanted].token, key) { overlap = true; }
+                wanted = nodes[wanted].end;
+            }
+            field = nodes[field].end;
+        }
+    }
+    if count == 0 || (overlap && !satisfied) { return false; }
+    var display = Diagnostics {};
+    if !append_intersection_property_type(checker, source, checker.declarations, input, display) { return false; }
+    return compare_parameter_source(checker, source, path, target, first, offset, display.text,
+                                    if satisfied { constraint } else { "" });
+}
+
 fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           target: i64, first: i64, index: i64, offset: i64, last: i64 = -1,
                           argument: bool = false) -> bool {
@@ -8337,6 +8421,8 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
         if fact >= 0 && checker.flow_values[fact].kind != FlowValueKind.Assignment { return false; }
     }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if !argument && first >= 0 && last == first + 1 &&
+       check_intersection_source(checker, source, path, target, first, Span { start: start, end: end }, offset) { return true; }
     if !argument && last > first && (target >= 0 || first + 1 < last) &&
        check_parameter_union(checker, source, path, offset, Span { start: start, end: end },
                              Span { start: first, end: last }) { return true; }
