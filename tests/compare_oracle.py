@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generator_call_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":'
+                                 + str(strict).lower() + '},"files":["index.ts"]}',
+                "index.ts": "function* f(): Iterator<" + target + "> { yield function* () { " + body + " }(); }\n",
+            },
+        )
+        for name, (strict, target, body) in {
+            "iterable_callback": (False, "() => Iterable<(x: string) => number>", "yield x => x.length;"),
+            "strict_callback": (True, "() => Iterable<(x: string) => number>", "yield x => x.length;"),
+            "iterable_context": (True, "Iterable<(x: string) => number>", "yield x => x.length;"),
+            "implicit_any": (True, "() => string", "yield x => x.length;"),
+            "callback": (False, "() => number", "yield () => 42;"),
+            "identity": (False, "() => number", "yield x => x;"),
+            "void": (False, "(p: string) => void", "yield 1;"),
+            "string": (False, "() => Iterable<string>", "yield 'x';"),
+            "empty": (True, "() => string", ""),
+            "bare_strict": (True, "() => string", "yield;"),
+            "bare_loose": (False, "() => string", "yield;"),
+            "return": (False, "() => number", "return true;"),
+            "yield_return": (False, "() => number", "yield 1; return 3;"),
+        }.items()
+    },
+    **{
         f"nullable_object_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

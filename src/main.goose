@@ -25639,8 +25639,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 if signature.returns.start < signature.returns.end { checker.immediate_result = expected_result; }
             }
         }
-        let context = if callee.kind == ExpressionKind.Arrow && callee.generator { forwarded_annotation }
-                      else { Span { start: 0, end: 0 } };
+        var context = Span { start: 0, end: 0 };
+        if callee.kind == ExpressionKind.Arrow && callee.generator && forwarded_annotation.start < forwarded_annotation.end {
+            // The assignment context applies to the iterator produced by
+            // the call. A function target cannot type the generator body.
+            let signature = callable_annotation(checker, source, forwarded_annotation.start, forwarded_annotation.end);
+            if signature.returns.start >= signature.returns.end { context = forwarded_annotation; }
+        }
         let actual = check_expression(checker, source, path, declarations, expressions,
                                       owner, if immediate { callee_index } else { call.left }, report, context,
                                       EMPTY_ARRAY_CALLBACK_CONTEXT, parameters);

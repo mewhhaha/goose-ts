@@ -3256,6 +3256,66 @@ fn check_generic_rest_assignment(checker: Checker&, source: const u8[:], path: c
     return false;
 }
 
+// Calling a generator expression produces an iterator, even if its yielded
+// values are themselves callable. Infer the two output channels separately.
+fn check_generator_call_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                    target: Span, call: const Expression&, offset: i64, argument: bool) -> bool {
+    let expressions = checker.expressions;
+    let generator .= expressions[ungroup(expressions, call.left)];
+    if generator.kind != ExpressionKind.Arrow || !generator.generator || generator.async_function ||
+       generator.body < 0 || generator.type_start != generator.type_end || generator.right >= 0 ||
+       call.construct || call.alternate != 0 || call.type_arguments != 0 { return false; }
+    let body .= checker.statements[generator.body];
+    if body.kind != StatementKind.Block { return false; }
+    var child = body.child;
+    var supplied = Diagnostics {};
+    supplied.text.append("Generator<");
+    if child >= 0 && checker.statements[child].kind == StatementKind.Expression {
+        let statement .= checker.statements[child];
+        if statement.expression < 0 { return false; }
+        let yielded .= expressions[ungroup(expressions, statement.expression)];
+        if yielded.kind != ExpressionKind.Yield || yielded.delegated_yield { return false; }
+        child = statement.next;
+        if yielded.left < 0 {
+            supplied.text.append(if checker.strict_null_checks { "undefined" } else { "any" });
+        } else {
+            let value .= expressions[ungroup(expressions, yielded.left)];
+            if value.kind == ExpressionKind.Arrow && !value.async_function {
+                var result = FunctionResultDisplay {};
+                if !append_function_value(checker, source, owner, yielded.left, supplied, result) { return false; }
+            } else if value.kind == ExpressionKind.Leaf {
+                let types = literal_type(source, value.token);
+                if types == TYPE_UNKNOWN { return false; }
+                if !checker.strict_null_checks && (types & TYPE_NULLISH) != 0 { supplied.text.append("any"); }
+                else { append_type(supplied, types); }
+            } else { return false; }
+        }
+    } else { supplied.text.append("never"); }
+    var returned = TYPE_VOID;
+    if child >= 0 {
+        let statement .= checker.statements[child];
+        if statement.kind != StatementKind.Return || statement.next >= 0 || statement.expression < 0 { return false; }
+        let value .= expressions[ungroup(expressions, statement.expression)];
+        if value.kind != ExpressionKind.Leaf { return false; }
+        returned = literal_type(source, value.token);
+        if returned == TYPE_UNKNOWN || (returned & TYPE_NULLISH) != 0 { return false; }
+    }
+    supplied.text.append(", ");
+    append_type(supplied, returned);
+    supplied.text.append(", unknown>");
+    var wanted = Diagnostics {};
+    var signature = Diagnostics {};
+    if !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, wanted) ||
+       !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, signature, 24, true) { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(supplied.text);
+    checker.diagnostics.text.append("' provides no match for the signature '");
+    checker.diagnostics.text.append(signature.text);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -3288,6 +3348,9 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         if input.start >= input.end {
             if value < 0 { return false; }
             let expression .= checker.expressions[ungroup(checker.expressions, value)];
+            if !construct && expression.kind == ExpressionKind.Call && checker.type_members[target.start].kind == TypeSyntaxKind.Function {
+                return check_generator_call_assignment(checker, source, path, owner, target, expression, offset, argument);
+            }
             if construct && expression.kind == ExpressionKind.Arrow { function_value = value; }
             else if !argument && expression.kind == ExpressionKind.Arrow && checker.type_members[target.start].kind == TypeSyntaxKind.Function {
                 return check_callable_parameter_write(checker, source, path, owner, expected, value, offset);
