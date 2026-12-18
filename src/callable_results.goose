@@ -139,6 +139,11 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         display.text.append("any");
         return required, count;
     }
+    if signature.returns.start < signature.returns.end && nodes[signature.returns.start].kind == TypeSyntaxKind.Object {
+        let record = annotated_record(checker, source, -1, signature.returns.start, signature.returns.end);
+        if record.site < 0 || !append_assignment_record(checker, source, record, display) { return -1, -1; }
+        return required, count;
+    }
     if !signature_atom(checker, signature.returns) { return -1, -1; }
     let result = signature_binding(checker, source, signature, signature.returns.start, scope);
     if !append_bound_atom(checker, source, result, display) { return -1, -1; }
@@ -1383,7 +1388,8 @@ struct FunctionResultDisplay {
 }
 
 fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, value: i64, display: Diagnostics&,
-                         returned_type: FunctionResultDisplay? = null, inferred_target: bool = false) -> bool {
+                         returned_type: FunctionResultDisplay? = null, inferred_target: bool = false,
+                         record_result: bool = false) -> bool {
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     let arrow .= expressions[index];
@@ -1411,6 +1417,10 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
         display.text.append(") => ");
         if returned_type { returned_type.start = display.text.len; }
         if arrow.type_start < arrow.type_end {
+            if record_result && checker.type_members[arrow.type_start].kind == TypeSyntaxKind.Object {
+                let record = annotated_record(checker, source, owner, arrow.type_start, arrow.type_end);
+                return record.site >= 0 && append_assignment_record(checker, source, record, display);
+            }
             return append_signature_atom(checker, source, Span { start: arrow.type_start, end: arrow.type_end }, display);
         }
         if index < checker.arrow_return_types.len { result = checker.arrow_return_types[index].types; }
@@ -1434,6 +1444,10 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
             }
             if returned >= 0 {
                 let body .= expressions[ungroup(expressions, returned)];
+                if record_result && body.kind == ExpressionKind.Object && !arrow.async_function {
+                    let record = AssignmentRecord { literal: body.left, empty_literal: body.left < 0 };
+                    return append_assignment_record(checker, source, record, display);
+                }
                 if body.kind == ExpressionKind.Leaf { result = literal_type(source, body.token); }
                 if body.kind == ExpressionKind.Template { result = TYPE_STRING; }
                 if owner >= 0 && arrow.right < 0 && checker.strict_null_checks &&
@@ -1831,6 +1845,8 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
     var arrow = value;
     var annotation = Span { start: 0, end: 0 };
     var signature = CallableAnnotation {};
+    var construct = false;
+    var abstract_source = false;
     if node.kind != ExpressionKind.Arrow {
         if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return false; }
         let function = result_function_target(checker, source, expressions, owner, value);
@@ -1838,9 +1854,8 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
             let first, last, init = expression_annotation(checker, source, checker.declarations, expressions, owner, value);
             if first < last {
                 annotation = Span { start: first, end: last };
-                let found, constructor, _ = assignment_signature(checker, source, annotation);
-                if constructor || found.returns.start >= found.returns.end { return false; }
-                signature = found;
+                signature, construct, abstract_source = assignment_signature(checker, source, annotation);
+                if signature.returns.start >= signature.returns.end { return false; }
             } else {
                 let assigned = if init >= 0 { init } else {
                     prior_variable_initializer(checker, source, expressions, owner, value, node.token.start, false)
@@ -1854,13 +1869,23 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
     var expected = Diagnostics {};
     var info = FunctionTarget {};
     if !append_noncallable_target(checker, source, owner, target, expected, info) { return false; }
+    // Primitive targets are disjoint from constructor values. Structural targets
+    // also need a comparison against the constructed instance for weak types.
+    if construct && info.primitives == TYPE_UNKNOWN &&
+       !(signature_atom(checker, target) && primitive_type(source, checker.type_members[target.start].token) != TYPE_UNKNOWN) {
+        return false;
+    }
     var actual = Diagnostics {};
     var returned = FunctionResultDisplay {};
     if annotation.start < annotation.end {
         if signature_atom(checker, annotation) { append_token(source, checker.type_members[annotation.start].token, actual.text); }
         else {
+            if construct { actual.text.append(if abstract_source { "abstract new " } else { "new " }); }
             let _, count = append_simple_signature(checker, source, signature, actual);
             if count < 0 { return false; }
+        }
+        if signature_atom(checker, signature.returns) {
+            returned.primitive = primitive_type(source, checker.type_members[signature.returns.start].token);
         }
     } else if !append_function_value(checker, source, owner, arrow, actual, returned) { return false; }
     let accepts_undefined = optional && checker.strict_null_checks && !checker.exact_optional_property_types;
@@ -2542,7 +2567,7 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         var total = 0;
         var depth = 0;
         if function_value >= 0 {
-            if !append_function_value(checker, source, owner, function_value, supplied) { return false; }
+            if !append_function_value(checker, source, owner, function_value, supplied, null, false, construct) { return false; }
         } else {
             if !records && type_parameter_index(source, checker.type_members, expected.generics, expected.returns) >= 0 {
                 while !signature_atom(checker, signature.returns) {
