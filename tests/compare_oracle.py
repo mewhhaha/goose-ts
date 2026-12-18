@@ -4515,6 +4515,24 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"fixed_callback_result_{name}": (
+            f"interface A{{a:A}} interface B extends A{{{extra}}}\n"
+            f"declare var a:A,b:B;\ndeclare function f<T,U>(a:T,b:U,p:{prior},q:(t:T)=>U):void;\n"
+            f"f(a,b,{first},{second});\n"
+        )
+        for name, extra, prior, first, second in [
+            ("identity", "b:B", "(u:U)=>T", "x=>x", "x=>x"),
+            ("property", "b:B", "(u:U)=>T", "x=>x.b", "z=>z"),
+            ("any_field", "b:any", "(u:U)=>T", "x=>x.b", "z=>z"),
+            ("any_assertion", "b:B", "(u:U)=>T", "x=>x as any", "z=>z"),
+            ("void", "b:number", "(u:U)=>void", "x=>x", "z=>z"),
+            ("optional", "b?:B", "(u:U)=>T", "x=>x", "z=>z"),
+            ("compatible", "b:B", "(u:U)=>T", "x=>x", "z=>b"),
+            ("unfixed", "b:B", "(t:T)=>void", "x=>x", "z=>z"),
+            ("empty", "b:B", "()=>U", "()=>b", "z=>z"),
+        ]
+    },
+    **{
         f"generic_interface_property_{name}": (
             f"interface A<T>{{{fields}}}\ninterface B{{m:string}}\n{decl}\n{read}\n"
         )

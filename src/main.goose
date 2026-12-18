@@ -20076,6 +20076,116 @@ fn method_container_input(checker: Checker&, source: const u8[:], owner: i64, in
     return TYPE_UNKNOWN;
 }
 
+fn contextual_arrow_input(checker: Checker&, source: const u8[:], generics: Span, signature: CallableAnnotation,
+                           arrow: const Expression&) -> i64 {
+    if arrow.kind != ExpressionKind.Arrow || arrow.right < 0 || arrow.generic_start != arrow.generic_end ||
+       arrow.async_function || arrow.generator || signature.generic_count != 0 ||
+       signature.parameters.start >= signature.parameters.end { return -1; }
+    let input .= checker.expressions[arrow.right];
+    if input.right >= 0 || input.left != input.alternate || input.optional || input.rest ||
+       input.binding >= 0 || input.default_value >= 0 { return -1; }
+    let formal .= checker.type_members[signature.parameters.start];
+    if formal.optional || formal.rest || formal.end != signature.parameters.end { return -1; }
+    return type_parameter_index(source, checker.type_members, generics,
+                                Span { start: signature.parameters.start + 1, end: formal.end });
+}
+
+// The earlier callback can contribute another candidate for the input.
+// Only keep its original type if the return is known to be that type or
+// its subtype. An any-valued field, for example, changes the inference.
+fn preserves_callback_input(checker: Checker&, source: const u8[:], owner: i64, arrow: const Expression&,
+                            from: i64, to: i64) -> bool {
+    let body = inferred_arrow_return(checker, arrow);
+    if body < 0 || arrow.body >= 0 || from < 0 || to < 0 { return false; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let result = ungroup(expressions, body);
+    let value .= expressions[result];
+    let parameter = expressions[arrow.right].token;
+    let name = source[parameter.start..parameter.end];
+    var start = -1;
+    var end = -1;
+    if value.kind == ExpressionKind.Leaf {
+        if spells(source, value.token, name) { return true; }
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, result);
+        start = first;
+        end = last;
+    } else if value.kind == ExpressionKind.Property && !value.optional {
+        let base .= expressions[ungroup(expressions, value.left)];
+        if base.kind != ExpressionKind.Leaf || !spells(source, base.token, name) { return false; }
+        let record = annotated_record(checker, source, owner, to, to + 1);
+        start, end = own_property_annotation(checker, source, object_member_name(source, value.token),
+                                              record.fields.start, record.fields.end);
+        if start <= 0 || nodes[start - 1].optional { return false; }
+    } else { return false; }
+    if start < 0 || start + 1 != end || nodes[start].kind != TypeSyntaxKind.Name { return false; }
+    let token = nodes[start].token;
+    let type_name = source[token.start..token.end];
+    return type_name == "never" || spells(source, nodes[from].token, type_name) || spells(source, nodes[to].token, type_name);
+}
+
+// Contextually typing an earlier arrow parameter fixes its type variable.
+// A later identity callback must then return that type, even if widening
+// the result to the input's base interface would otherwise be possible.
+fn check_fixed_callback_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               call: const Expression&, start: i64, generics: Span, position: i64,
+                               context: Span, arrow: const Expression&) {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let body = inferred_arrow_return(checker, arrow);
+    if body < 0 || arrow.body >= 0 { return; }
+    let result .= expressions[ungroup(expressions, body)];
+    if result.kind != ExpressionKind.Leaf || result.token.kind != TokenKind.Identifier { return; }
+    let signature = callable_annotation(checker, source, context.start, context.end);
+    let input = contextual_arrow_input(checker, source, generics, signature, arrow);
+    let output = type_parameter_index(source, nodes, generics, signature.returns);
+    if input < 0 || output < 0 || input == output { return; }
+    let parameter = expressions[arrow.right].token;
+    if !spells(source, result.token, source[parameter.start..parameter.end]) { return; }
+    var from = -1;
+    var to = -1;
+    var fixed = false;
+    var item = call.right;
+    for i in position {
+        let formal .= checker.parameters[start + i];
+        let annotation = Span { start: formal.type_start, end: formal.type_end };
+        let ordinal = type_parameter_index(source, nodes, generics, annotation);
+        let actual = ungroup(expressions, expressions[item].left);
+        item = expressions[item].right;
+        if ordinal == input || ordinal == output {
+            let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, actual);
+            if first < 0 || first + 1 != last || nodes[first].kind != TypeSyntaxKind.Name { return; }
+            if ordinal == input {
+                if from >= 0 { return; }
+                from = first;
+            } else {
+                if to >= 0 || fixed { return; }
+                to = first;
+            }
+        } else if expressions[actual].kind == ExpressionKind.Arrow {
+            let earlier = callable_annotation(checker, source, annotation.start, annotation.end);
+            if contextual_arrow_input(checker, source, generics, earlier, expressions[actual]) == output {
+                let returned = type_parameter_index(source, nodes, generics, earlier.returns);
+                if returned == output || (returned == input &&
+                   !preserves_callback_input(checker, source, owner, expressions[actual], from, to)) { return; }
+                fixed = true;
+            }
+        }
+    }
+    if !fixed || from < 0 || to < 0 { return; }
+    let supplied = annotated_record(checker, source, owner, from, from + 1);
+    var wanted = annotated_record(checker, source, owner, to, to + 1);
+    if supplied.interface_index < 0 || wanted.interface_index < 0 || supplied.interface_index == wanted.interface_index ||
+       supplied.parameters.start < supplied.parameters.end || wanted.parameters.start < wanted.parameters.end { return; }
+    let parent = wanted.fields.start;
+    let fields = interface_heritage_end(nodes, parent, wanted.fields.end);
+    if fields != parent + 1 || nodes[parent].kind != TypeSyntaxKind.Name ||
+       local_record_declaration(checker, source, Span { start: parent, end: fields }, wanted.interface_index) !=
+       supplied.interface_index { return; }
+    wanted.fields.start = fields;
+    check_missing_record_fields(checker, source, path, supplied, wanted, result.token.start);
+}
+
 // A callback can come before the argument that supplies its parameter
 // type. Read the other arguments without rechecking their expressions.
 fn callback_inference_source(checker: Checker&, source: const u8[:], call: const Expression&, owner: i64,
@@ -24616,6 +24726,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                                                       ungroup(expressions, argument.left), arrow_target, expected_result,
                                                                       owner, start, generic_method_start >= 0);
                         if imported_context.start >= 0 { input_types.declared_callback = true; }
+                        else if local_signature && local_generic && start >= 0 && generic_method_start < 0 &&
+                                call.type_arguments == 0 && index >= 3 && index + 1 == call.alternate &&
+                                checker.diagnostics.text.len == before_arguments {
+                            check_fixed_callback_result(checker, source, path, owner, call, start, arrow_generic, index,
+                                                        parameter, expressions[ungroup(expressions, argument.left)]);
+                        }
                     }
                 }
             }
