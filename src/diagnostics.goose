@@ -1363,14 +1363,27 @@ fn report_expected_identifier(message: Diagnostics&, path: const u8[:], position
 }
 
 fn report_incompatible_predicate(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                                  actual: u8, expected: u8) {
+                                  actual: u8, expected: u8, parameter: const u8[:] = "",
+                                  target: const u8[:] = "", constraint: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2677: A type predicate's type must be assignable to its parameter's type.\n  Type '");
-    append_type(message, actual);
+    if parameter.len > 0 { message.text.append(parameter); }
+    else { append_type(message, actual); }
     message.text.append("' is not assignable to type '");
-    append_type(message, argument_target(actual, expected));
+    if target.len > 0 {
+        message.text.append(target);
+        if (expected & TYPE_UNDEFINED) != 0 { message.text.append(" | undefined"); }
+    } else if parameter.len > 0 { append_type(message, expected); }
+    else { append_type(message, argument_target(actual, expected)); }
     message.text.append("'.\n");
-    append_union_mismatch(message, actual, expected, false, "", "  ");
+    if constraint.len > 0 {
+        message.text.append("    Type '");
+        message.text.append(constraint);
+        message.text.append("' is not assignable to type '");
+        if target.len > 0 { message.text.append(target); }
+        else { append_type(message, argument_target(actual, expected)); }
+        message.text.append("'.\n");
+    } else if parameter.len == 0 { append_union_mismatch(message, actual, expected, false, "", "  "); }
 }
 
 fn report_invalid_readonly_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition) {

@@ -46330,8 +46330,55 @@ fn check_primitive_type_index(checker: Checker&, source: const u8[:], path: cons
     checker.failed = true;
 }
 
+// A predicate must hold for every instantiation. An unconstrained type
+// parameter can include null and undefined even when its parameter is {}.
+fn check_generic_predicate(checker: Checker&, source: const u8[:], path: const u8[:], parameter: i64,
+                           asserted: Token, first: i64, last: i64, optional: bool) {
+    let nodes = checker.type_members;
+    let bound, _, known = assignment_constraint(checker, source, parameter, -1);
+    if !known || bound == "never" { return; }
+    let unknown = bound.len == 0 || bound == "unknown";
+    let nullable = bound == "null" || bound == "undefined";
+    if nullable && (!checker.strict_null_checks || (optional && bound == "undefined")) { return; }
+    let actual = scalar_assertion_type(source, nodes, Span { start: parameter + 1, end: nodes[parameter].base_end });
+    let constraint = if unknown { "" } else if actual != TYPE_UNKNOWN { primitive_name(actual) } else { bound };
+    let target .= nodes[first];
+    var expected = TYPE_UNKNOWN;
+    var label = "";
+    if first + 1 == last && target.kind == TypeSyntaxKind.Object {
+        if !checker.strict_null_checks || (!unknown && !nullable) { return; }
+        label = "{}";
+    } else if first + 1 == last && target.kind == TypeSyntaxKind.Name && spells(source, target.token, "object") {
+        if !unknown && !nullable && !contains_sorted_name("bigint boolean number string symbol", constraint) { return; }
+        label = "object";
+    } else if first + 1 == last && target.kind == TypeSyntaxKind.Name && spells(source, target.token, "never") {
+        expected = TYPE_NEVER;
+    } else {
+        if !primitive_constraint(source, nodes, first, last) { return; }
+        expected = scalar_assertion_type(source, nodes, Span { start: first, end: last });
+        if expected == TYPE_UNKNOWN || expected == TYPE_NEVER { return; }
+        if !unknown {
+            if actual == TYPE_UNKNOWN && bound != "{}" && bound != "object" { return; }
+            if actual != TYPE_UNKNOWN && assignable(actual, expected, checker.strict_null_checks) { return; }
+        }
+    }
+    if optional && checker.strict_null_checks { expected = (expected & ~TYPE_NEVER) | TYPE_UNDEFINED; }
+    let defined = expected & ~(TYPE_NULLISH | TYPE_NEVER);
+    var literal = Diagnostics {};
+    if label.len == 0 && actual != TYPE_UNKNOWN && !nullable &&
+       (defined == 0 || (actual != TYPE_BOOLEAN && (defined & (defined - 1)) != 0)) {
+        let token = nodes[parameter + 1].token;
+        if literal_type(source, token) != TYPE_UNKNOWN && !append_assignment_literal(source, token, literal) { return; }
+    }
+    seek_diagnostic(checker, source, asserted.start);
+    report_incompatible_predicate(checker.diagnostics, path, checker.position, actual, expected,
+                                  source[asserted.start..asserted.end], label,
+                                  if literal.text.len > 0 { literal.text } else { constraint });
+    checker.failed = true;
+}
+
 fn check_predicate_parameter(checker: Checker&, source: const u8[:], path: const u8[:], predicate: i64,
-                             first: i64, last: i64, optional: bool, rest: bool) {
+                             first: i64, last: i64, optional: bool, rest: bool, nested: i64 = -1) {
     let marker .= checker.type_members[predicate];
     if rest {
         seek_diagnostic(checker, source, marker.token.start);
@@ -46341,6 +46388,11 @@ fn check_predicate_parameter(checker: Checker&, source: const u8[:], path: const
         return;
     }
     if first < 0 || first >= last || predicate + 1 >= marker.end { return; }
+    let parameter = if nested >= 0 { nested } else { assignment_type_parameter(checker, source, predicate + 1, marker.end) };
+    if parameter >= 0 {
+        check_generic_predicate(checker, source, path, parameter, checker.type_members[predicate + 1].token, first, last, optional);
+        return;
+    }
     var expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, first, last);
     if expected == TYPE_UNKNOWN { return; }
     if optional && checker.strict_null_checks { expected = union_types(expected, TYPE_UNDEFINED); }
@@ -46709,8 +46761,17 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
         } else if syntax.kind == TypeSyntaxKind.Predicate && syntax.base_end > 0 {
             let formal = syntax.base_end;
             let parameter .= checker.type_members[formal];
+            var nested = -1;
+            if start + index + 2 == syntax.end && checker.type_members[start + index + 1].kind == TypeSyntaxKind.Name {
+                let asserted = checker.type_members[start + index + 1].token;
+                for scope in inferred {
+                    if index >= scope.start && index < scope.end && spells(source, scope.token, source[asserted.start..asserted.end]) {
+                        nested = scope.parameter;
+                    }
+                }
+            }
             check_predicate_parameter(checker, source, path, start + index, formal + 1, parameter.end,
-                                      parameter.optional, parameter.rest);
+                                      parameter.optional, parameter.rest, nested);
         }
         let ambient_type = syntax.kind == TypeSyntaxKind.AmbientInterface || syntax.kind == TypeSyntaxKind.AmbientAlias ||
                            syntax.kind == TypeSyntaxKind.AmbientFunction || syntax.kind == TypeSyntaxKind.AmbientClass ||

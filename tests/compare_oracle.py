@@ -10246,6 +10246,37 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"generic_predicate_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body, strict in (
+            ("callback", "declare function f<T>(guard: (x: {}) => x is T): T;", True),
+            ("unconstrained", "declare function f<T>(x: {}): x is T;", True),
+            ("loose", "declare function f<T>(x: {}): x is T;", False),
+            ("constraint", "declare function f<T extends {}>(x: {}): x is T;", True),
+            ("optional", "declare function f<T>(x?: {}): x is T;", True),
+            ("explicit_undefined", "declare function f<T>(x?: string | undefined): x is T;", True),
+            ("literal_bound", "declare function f<T extends 'a'>(x?: number): x is T;", True),
+            ("literal_null", "declare function f<T extends 'a'>(x: null): x is T;", True),
+            ("never", "declare function f<T>(x: never): x is T;", True),
+            ("alias", "type Guard<T> = (x: {}) => x is T;", True),
+            ("inner_bound", "type Guard<T> = <T extends string>(x: {}) => x is T;", True),
+            ("outer_bound", "type Guard<T extends string> = <T>(x: {}) => x is T;", True),
+            ("primitive", "declare function f<T extends number>(x: string): x is T;", True),
+            ("object", "declare function f<T>(x: object): x is T;", True),
+            ("valid", "declare function f<T extends number>(x: string | number): x is T;", True),
+            ("unknown", "declare function f<T>(x: unknown): x is T;", True),
+        )
+    },
+    **{
         f"instantiated_signature_assertion_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
