@@ -4515,6 +4515,21 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"namespace_return_annotation_{name}": (
+            f"namespace A {{ {members} }}\nlet x:A.B={call};\n"
+        )
+        for name, members, call in [
+            ("interface", "export interface B{n:number} export function make():B{return null;}", "A.make()"),
+            ("alias", "export type B={n:number}; export function make():B{return undefined;}", "A.make()"),
+            ("nested", "export interface B{n:number} export namespace B{export function make():B{return null;}}",
+             "A.B.make()"),
+            ("reverse", "export namespace B{export function make():B{return undefined;}} export interface B{n:number}",
+             "A.B.make()"),
+            ("valid", "export interface B{n:number} export function make():B{return {n:1};}", "A.make()"),
+            ("inferred", "export interface B{n:number} export function make(){return null;}", "A.make()"),
+        ]
+    },
+    **{
         f"destructure_object_default_{name}": (
             f"{decl}\n({{ {key} = {fallback} }} = {source});\n"
         )

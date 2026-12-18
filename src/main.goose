@@ -42798,7 +42798,6 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
         inferred = check_expression(checker, source, "", declarations, expressions,
                                     owner, declaration.initializer, false, context);
     }
-    checker.type_owner = previous_owner;
     checker.value_stack.pop();
     checker.values[owner].stack_index = -1;
     checker.values[owner].resolved = true;
@@ -42813,6 +42812,9 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
              (inferred == TYPE_UNKNOWN || !assignable(inferred, annotation, checker.strict_null_checks))) {
         types = annotation;
     }
+    // The structural annotation above also resolves names in the
+    // declaration's namespace, even when inference began at a call site.
+    checker.type_owner = previous_owner;
     checker.values[owner].types = types;
     return types;
 }
