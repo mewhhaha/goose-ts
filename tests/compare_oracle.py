@@ -4515,6 +4515,27 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"signature_function_properties_{name}": (
+            f"interface Base {{{body}}}\ninterface Derived extends Base {{tag:string}}\n"
+            f"declare var item:{receiver};\n"
+            + "".join(f"const v{i}=item.{key};\n" for i, key in enumerate(keys.split()))
+        )
+        for name, body, receiver, keys in [
+            ("call", "():void", "Base", "apply call bind"),
+            ("construct", "new():number", "Base", "prototype length name"),
+            ("override", "():void; apply(x:any):void", "Base", "apply arguments"),
+            ("generic", "<T>(x:T):T", "Base", "arguments caller"),
+            ("generic_construct", "new<T>(x:T):T", "Base", "apply caller"),
+            ("overloads", "():void; (x:number):number", "Base", "call bind"),
+            ("inherited", "():void", "Derived", "length name apply"),
+            ("inherited_construct", "new():number", "Derived", "prototype arguments"),
+            ("method_only", "method():void", "Base", "apply arguments"),
+            ("ordinary", "value:number", "Derived", "caller bind"),
+            ("unknown", "():void", "Base", "length missing"),
+            ("construct_unknown", "new():number", "Derived", "call missing"),
+        ]
+    },
+    **{
         f"literal_overload_assignment_{name}": (
             "".join(f"function f(x:{t}):number;\n" for t in wanted)
             + f"function f(x:{implementation}):number{{return 0;}}\n"

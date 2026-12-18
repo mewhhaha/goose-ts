@@ -6957,6 +6957,13 @@ fn object_prototype_property(name: const u8[:]) -> bool {
            name == "propertyIsEnumerable";
 }
 
+// Call and construct signatures inherit Function members. The name property
+// is added separately by the ES2015 core library.
+fn function_library_property(libraries: i64, name: const u8[:]) -> bool {
+    if name == "name" { return (libraries & LIB_ES2015_CORE) != 0; }
+    return (libraries & LIB_ES5) != 0 && function_object_property(name);
+}
+
 fn inherited_property_may_exist(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                 name: const u8[:], root: Span) -> bool {
     var first = root.start;
@@ -6964,9 +6971,9 @@ fn inherited_property_may_exist(checker: Checker&, source: const u8[:], declarat
         let member .= checker.type_members[first];
         if member.kind == TypeSyntaxKind.ObjectProperty {
             if object_member_name(source, member.token) == name { return true; }
-        } else if member.kind != TypeSyntaxKind.Function && member.kind != TypeSyntaxKind.GenericFunction {
-            break;
-        }
+        } else if member.kind == TypeSyntaxKind.Function || member.kind == TypeSyntaxKind.GenericFunction {
+            if function_library_property(checker.libraries, name) { return true; }
+        } else { break; }
         first = member.end;
     }
     if first == root.end { return false; }
@@ -7022,9 +7029,9 @@ fn inherited_property_may_exist(checker: Checker&, source: const u8[:], declarat
                         return true;
                     }
                 }
-            } else if member.kind != TypeSyntaxKind.Function && member.kind != TypeSyntaxKind.GenericFunction {
-                return true;
-            }
+            } else if member.kind == TypeSyntaxKind.Function || member.kind == TypeSyntaxKind.GenericFunction {
+                if function_library_property(checker.libraries, name) { return true; }
+            } else { return true; }
             index = member.end;
         }
     }
