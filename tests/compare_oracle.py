@@ -10246,6 +10246,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"record_presence_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, strict, body in (
+            ("qualified", False, "namespace T {export interface I{p:number}} interface I{k:number} declare var y:I; var x:T.I=y;"),
+            ("qualified_optional", False, "namespace T {export interface I{x?:number}} interface I{x:number} declare var a:I,b:T.I; a=b;"),
+            ("qualified_both", False, "namespace T {export interface I{x:number}} namespace U {export interface I{y:number}} declare var a:T.I,b:U.I; a=b;"),
+            ("optional", False, "interface C {x:number} interface D {x?:number} declare var a:C,b:D; a=b;"),
+            ("callback", True, "interface C {x:()=>void} interface D {x?:()=>void} declare var a:C,b:D; a=b;"),
+            ("inferred", False, "class A {} interface D {x?:A} var a={x:new A()}; declare var b:D; a=b;"),
+            ("derived", True, "class A {} class B extends A {} interface D {x?:B} declare var a:{x:A},b:D; a=b;"),
+            ("absent", True, "class A {} interface D {y:A} var a={x:new A()}; declare var b:D; a=b;"),
+            ("scope", False, "namespace A {interface D{x:number}} namespace B {interface D{y:number} declare var a:{x:number},b:D; a=b;}"),
+            ("weak", False, "interface C{x?:number} interface D{y?:number} declare var a:C,b:D; a=b;"),
+            ("weak_query", False, "interface D{y:number} declare var a:{x?:number}; var b:typeof a={x:1}; declare var d:D; b=d;"),
+            ("overlap", True, "interface C{x?:number} interface D{x:number} declare var a:C,b:D; a=b;"),
+            ("merged", True, "interface C{x?:number} interface D{y:number} interface D{x:number} declare var a:C,b:D; a=b;"),
+        )
+    },
+    **{
         f"satisfies_shape_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

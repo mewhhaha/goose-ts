@@ -642,19 +642,13 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         count += 1;
     }
     if count == 0 || (signature >= 0 && !paired) { return false; }
-    if supplied.interface_index >= 0 {
-        let original .= checker.declarations[supplied.interface_index];
-        let name = object_member_name(source, original.name);
-        for &declaration, index in checker.declarations {
-            if index != supplied.interface_index && (declaration.interface_type || declaration.class_declaration) &&
-               spells(source, declaration.name, name) { return false; }
-        }
-    }
+    if merged_assignment_record(checker, source, supplied) { return false; }
     var left = Diagnostics {};
     var right = Diagnostics {};
     if !append_assignment_record(checker, source, supplied, right, wanted.fields) ||
        !append_assignment_record(checker, source, wanted, left) { return false; }
     if !report { return true; }
+    distinguish_record_names(checker, source, path, supplied, wanted, right, left);
     let nested = union.start < union.end || supplied.object_keyword;
     let shown = if count > 5 { 4 } else { count };
     if supplied.object_keyword {
@@ -1282,6 +1276,178 @@ fn check_open_record_source(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// Missing-property errors and the assignment headline distinguish homonymous
+// interfaces. Nested property details use the original short names.
+fn distinguish_record_names(checker: Checker&, source: const u8[:], path: const u8[:], supplied: AssignmentRecord,
+                            wanted: AssignmentRecord, from: Diagnostics&, to: Diagnostics&) {
+    if supplied.interface_index < 0 || wanted.interface_index < 0 || supplied.interface_index == wanted.interface_index ||
+       from.text[..] != to.text[..] { return; }
+    qualify_record_name(checker, source, path, supplied.interface_index, from);
+    qualify_record_name(checker, source, path, wanted.interface_index, to);
+}
+
+fn qualify_record_name(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, display: Diagnostics&) {
+    let declaration .= checker.declarations[index];
+    if declaration.namespace_owner < 0 { return; }
+    display.text.clear();
+    append_namespace_path(checker, source, path, declaration.namespace_owner, display.text);
+    display.text.push('.');
+    append_token(source, declaration.name, display.text);
+}
+
+fn merged_assignment_record(checker: Checker&, source: const u8[:], record: AssignmentRecord) -> bool {
+    if record.interface_index < 0 { return false; }
+    let original .= checker.declarations[record.interface_index];
+    let name = object_member_name(source, original.name);
+    for &declaration, index in checker.declarations {
+        if index != record.interface_index && (declaration.interface_type || declaration.class_declaration) &&
+           spells(source, declaration.name, name) &&
+           same_namespace_scope(source, checker.declarations, original.namespace_owner, declaration.namespace_owner) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A typeof annotation can preserve a single optional property even when the
+// initializer gives it a value. Use the queried declaration for the target.
+fn queried_assignment_record(checker: Checker&, source: const u8[:], target: i64) -> AssignmentRecord {
+    let binding .= checker.declarations[target];
+    if binding.type_start + 1 != binding.type_end { return AssignmentRecord {}; }
+    let query .= checker.type_members[binding.type_start];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.arguments != 0 { return AssignmentRecord {}; }
+    let name = object_member_name(source, query.token);
+    var index = lexical_namespace_member(checker, source, name, false);
+    if index < 0 {
+        let symbol = get(checker.symbols, name);
+        if symbol == null { return AssignmentRecord {}; }
+        index = symbol;
+    }
+    let value .= checker.declarations[index];
+    if value.type_start >= value.type_end || checker.type_members[value.type_start].kind != TypeSyntaxKind.Object {
+        return AssignmentRecord {};
+    }
+    return assignment_record(checker, source, index);
+}
+
+fn single_record_field(checker: Checker&, record: AssignmentRecord) -> bool {
+    if record.fields.start >= record.fields.end || record.parameters.start < record.parameters.end { return false; }
+    let field .= checker.type_members[record.fields.start];
+    return field.kind == TypeSyntaxKind.ObjectProperty && field.end == record.fields.end &&
+           field.token.kind == TokenKind.Identifier && field.object_accessor == 0;
+}
+
+fn check_record_presence(checker: Checker&, source: const u8[:], path: const u8[:], target: i64,
+                         supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64) -> bool {
+    if !single_record_field(checker, supplied) || supplied.interface_index < 0 { return false; }
+    let nodes = checker.type_members;
+    let input .= nodes[supplied.fields.start];
+    var token = input.token;
+    var optional = false;
+    var expected = -1;
+    var instance = -1;
+    if wanted.literal >= 0 {
+        let entry .= checker.expressions[wanted.literal];
+        if entry.right >= 0 || entry.left < 0 || entry.alternate >= 0 || entry.token.kind != TokenKind.Identifier { return false; }
+        let value .= checker.expressions[ungroup(checker.expressions, entry.left)];
+        if !value.construct || value.left < 0 || checker.expressions[value.left].kind != ExpressionKind.Leaf { return false; }
+        instance = class_value_origin(checker, source, checker.expressions, target, value.left);
+        if instance < 0 || checker.all_declarations[instance].generic_count > 0 { return false; }
+    }
+    var to = Diagnostics {};
+    if wanted.literal >= 0 {
+        let entry .= checker.expressions[wanted.literal];
+        let name = class_display_name(checker, instance);
+        if name.len == 0 || !append_assignment_record(checker, source, wanted, to, wanted.fields, entry.left, name) {
+            return false;
+        }
+        token = entry.token;
+    } else {
+        if !single_record_field(checker, wanted) || merged_assignment_record(checker, source, wanted) { return false; }
+        let field .= nodes[wanted.fields.start];
+        optional = field.optional;
+        token = field.token;
+        expected = wanted.fields.start + 1;
+        if !append_assignment_record(checker, source, wanted, to) { return false; }
+    }
+    let key = object_member_name(source, token);
+    let same = spells(source, input.token, key);
+    if same && (!input.optional || optional) { return false; }
+    if !same && !optional && instance < 0 { return false; }
+    if merged_assignment_record(checker, source, supplied) { return false; }
+    var from = Diagnostics {};
+    if !append_assignment_record(checker, source, supplied, from) { return false; }
+    if !same {
+        if optional { report_no_shared_properties(checker, source, path, offset, from.text, to.text); }
+        else {
+            seek_diagnostic(checker, source, offset);
+            let missing = [Span { start: token.start, end: token.end }];
+            report_missing_required_properties(checker.diagnostics, path, checker.position, from.text, to.text,
+                                               source, missing[..], 0, false, false);
+            checker.failed = true;
+        }
+        return true;
+    }
+    let actual = supplied.fields.start + 1;
+    if actual >= input.end { return false; }
+    var a = Diagnostics {};
+    var b = Diagnostics {};
+    let callable = nodes[actual].kind == TypeSyntaxKind.Function;
+    if callable {
+        if expected < 0 || expected >= wanted.fields.end || nodes[expected].kind != TypeSyntaxKind.Function { return false; }
+        let left = callable_annotation(checker, source, actual, input.end);
+        let right = callable_annotation(checker, source, expected, wanted.fields.end);
+        if !signature_atom(checker, left.returns) || !signature_atom(checker, right.returns) { return false; }
+        let x, _ = append_simple_signature(checker, source, left, a);
+        let y, _ = append_simple_signature(checker, source, right, b);
+        if x < 0 || y < 0 || a.text[..] != b.text[..] { return false; }
+    } else {
+        if !append_signature_atom(checker, source, Span { start: actual, end: input.end }, a) { return false; }
+        if instance >= 0 { b.text.append(class_display_name(checker, instance)); }
+        else if !append_signature_atom(checker, source, Span { start: expected, end: wanted.fields.end }, b) { return false; }
+        if a.text[..] == "never" { return false; }
+        if instance < 0 && contains(checker.aliases, b.text[..]) {
+            let resolved = contextual_type_span(checker, source, expected, wanted.fields.end);
+            if resolved.start != expected { return false; }
+        }
+        if a.text[..] != b.text[..] {
+            let origin, _ = class_annotation_origin(checker, source, actual, input.end);
+            if instance < 0 {
+                let base, _ = class_annotation_origin(checker, source, expected, wanted.fields.end);
+                instance = base;
+            }
+            if origin < 0 || instance < 0 || !derives_from_class(checker, origin, instance) { return false; }
+        }
+    }
+    let short_from = from.text.len;
+    let short_to = to.text.len;
+    distinguish_record_names(checker, source, path, supplied, wanted, from, to);
+    report_assignment_difference(checker, source, path, offset, from.text, to.text, false);
+    let message = checker.diagnostics;
+    if checker.strict_null_checks && !checker.exact_optional_property_types &&
+       b.text[..] != "any" && b.text[..] != "unknown" && b.text[..] != "undefined" && b.text[..] != "void" {
+        message.text.append("  Types of property '");
+        message.text.append(key);
+        message.text.append("' are incompatible.\n    Type '");
+        if callable { message.text.push('('); }
+        message.text.append(a.text);
+        if callable { message.text.push(')'); }
+        message.text.append(" | undefined' is not assignable to type '");
+        message.text.append(b.text);
+        message.text.append("'.\n      Type 'undefined' is not assignable to type '");
+        message.text.append(b.text);
+    } else {
+        message.text.append("  Property '");
+        message.text.append(key);
+        message.text.append("' is optional in type '");
+        message.text.append(from.text[from.text.len - short_from..]);
+        message.text.append("' but required in type '");
+        message.text.append(to.text[to.text.len - short_to..]);
+    }
+    message.text.append("'.\n");
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -1300,6 +1466,9 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
     }
     var wanted = if first < last { annotated_record(checker, source, owner, first, last) }
                  else { assignment_record(checker, source, target) };
+    if target >= 0 && wanted.site < 0 && wanted.literal < 0 && !wanted.empty_literal {
+        wanted = queried_assignment_record(checker, source, target);
+    }
     let expression .= checker.expressions[ungroup(checker.expressions, value)];
     var union = Span { start: 0, end: 0 };
     if expression.kind == ExpressionKind.Object && expression.left < 0 && checker.enum_definitions.count > 0 &&
@@ -1370,6 +1539,9 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         supplied = assignment_record(checker, source, from);
         if argument && (supplied.site < 0 || supplied.parameters.start < supplied.parameters.end) { return false; }
         if supplied.site < 0 && supplied.literal < 0 && !supplied.empty_literal { return false; }
+        if !argument && target >= 0 && supplied.interface_index >= 0 &&
+           direct_record_assignment(checker, source, owner, from, expression.token.start) &&
+           check_record_presence(checker, source, path, target, supplied, wanted, offset) { return true; }
         if !argument && supplied.interface_index >= 0 && wanted.interface_index >= 0 &&
            direct_record_assignment(checker, source, owner, from, expression.token.start) {
             let own = interface_assignment_fields(checker, source, supplied, wanted);
