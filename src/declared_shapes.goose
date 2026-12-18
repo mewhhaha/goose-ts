@@ -2436,7 +2436,19 @@ fn check_callback_interface_property(checker: Checker&, source: const u8[:], pat
     let formal = arrow_parameter(checker, source, expressions, owner, source[base.token.start..base.token.end]);
     if formal < 0 || expressions[formal].binding >= 0 || expressions[formal].rest { return; }
     let view = resolve_declared_type(checker, declared_callback_type(checker, formal));
-    if !view.nominal || view.syntax.start >= view.syntax.end { return; }
+    if view.file < 0 || view.syntax.start >= view.syntax.end { return; }
+    if !view.nominal {
+        if view.file != checker.file_id || view.bindings >= 0 { return; }
+        let part .= checker.type_members[view.syntax.start];
+        if part.kind != TypeSyntaxKind.Object && part.base_end == part.end { return; }
+        let named = view.owner >= 0 && checker.all_declarations[view.owner].alias &&
+                    checker.all_declarations[view.owner].type_start == view.syntax.start &&
+                    checker.all_declarations[view.owner].type_end == view.syntax.end;
+        let alias = if named { checker.all_declarations[view.owner].name } else { token };
+        check_structural_member(checker, source, path, owner, receiver, view.syntax, token,
+                                if named { source[alias.start..alias.end] } else { "" });
+        return;
+    }
     let declaration .= checker.all_declarations[view.owner];
     if !declaration.interface_type || declaration.generic_count != 0 { return; }
     let name = object_member_name(source, token);
@@ -3578,6 +3590,53 @@ fn annotated_declared_callback(checker: Checker&, owner: i64, syntax: Span, decl
     });
     declared = declared || callback.start >= 0;
     return callback;
+}
+
+// In a factory (input: T) => { ... }, an explicit input annotation
+// supplies T to the handlers in the returned object, even through an alias.
+fn factory_object_context(checker: Checker&, source: const u8[:], owner: i64, target: i64,
+                          annotation: Span, arrow: const Expression&) -> i32 {
+    let expressions = checker.expressions;
+    if arrow.right < 0 || arrow.body >= 0 || arrow.left < 0 || arrow.async_function || arrow.generator ||
+       arrow.generic_start < arrow.generic_end || arrow.type_start < arrow.type_end ||
+       expressions[ungroup(expressions, arrow.left)].kind != ExpressionKind.Object { return -1; }
+    let input .= expressions[arrow.right];
+    if input.left >= input.alternate || input.rest || input.optional || input.right >= 0 { return -1; }
+    let declaration .= checker.declarations[target];
+    let outer = Span { start: declaration.generic_start, end: declaration.generic_end };
+    let formal = DeclaredType { file: checker.file_id, syntax: annotation, owner: checker.declaration_base + target };
+    let callable, signature = declared_callable_type(checker, formal);
+    if callable.file != checker.file_id || callable.owner < 0 || signature.generic_count > 0 ||
+       signature.parameters.start >= signature.parameters.end || signature.returns.start >= signature.returns.end { return -1; }
+    let nodes = checker.type_members;
+    let head .= nodes[signature.returns.start];
+    if (head.kind != TypeSyntaxKind.Mapped && head.kind != TypeSyntaxKind.Object) ||
+       head.base_end != signature.returns.end { return -1; }
+    // Only an open key set infers its result from the returned handlers.
+    // A finite key set also needs a return compatibility check.
+    if head.kind == TypeSyntaxKind.Mapped &&
+       (signature.returns.start + 2 >= signature.returns.end || !nodes[signature.returns.start + 2].keyof) { return -1; }
+    let slot = signature.parameters.start;
+    if nodes[slot].rest || nodes[slot].optional || slot + 2 != signature.parameters.end ||
+       nodes[slot].end != signature.parameters.end { return -1; }
+    let token = nodes[slot + 1].token;
+    let name = source[token.start..token.end];
+    let parameter = declared_type_parameter(checker, callable, name, callable.owner);
+    if parameter < 0 { return -1; }
+    var actual = Span { start: slot + 1, end: signature.parameters.end };
+    if callable.owner != formal.owner {
+        let argument, found = declared_generic_argument(checker, callable, name);
+        if !found || argument.file != formal.file || argument.owner != formal.owner { return -1; }
+        actual = argument.syntax;
+    }
+    if type_parameter_index(source, nodes, outer, actual) < 0 { return -1; }
+    var result = declared_type_slice(callable, signature.returns.start, signature.returns.end);
+    let value = DeclaredType { file: checker.file_id, syntax: Span { start: input.left, end: input.alternate },
+                               owner: checker.declaration_base + owner };
+    checker.declared_type_bindings.push(DeclaredTypeBinding { owner: callable.owner, name: nodes[parameter].token,
+                                                             argument: value, previous: result.bindings });
+    result.bindings = checker.declared_type_bindings.len - 1;
+    return remember_declared_type(checker, result);
 }
 
 fn contextual_function_argument(checker: Checker&, owner: i64, origin: i64, call: const Expression&,

@@ -10246,6 +10246,38 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"handler_factory_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    "type Props = {value: string};\n"
+                    f"type Factory<T, U> = (init: T) => {result};\n"
+                    f"declare function make<T, U>(fn: {formal}): U;\n"
+                    f"const handlers = make((init: {annotation}) => ({{on: {callback}}}));\n"
+                ),
+            },
+        )
+        for name, formal, result, annotation, callback in (
+            ("named", "Factory<T, U>", "{[K in keyof U]: (x: T) => U[K]}", "Props", "x => x.missing"),
+            ("alias", "Factory<T, U>", "{[K in keyof U]: (x: T) => U[K]}", "string", "x => x.length"),
+            ("alias_error", "Factory<T, U>", "{[K in keyof U]: (x: T) => U[K]}", "string", "x => x.toFixed()"),
+            ("field_missing", "Factory<T, U>", "{[K in keyof U]: (x: T) => U[K]}", "{out: number}", "x => x.missing"),
+            ("field_read", "Factory<T, U>", "{[K in keyof U]: (x: T) => U[K]}", "{out: number}", "x => x.out"),
+            ("array_missing", "Factory<T, U>", "{[K in keyof U]: (x: T) => U[K]}", "string[]", "x => x.missing"),
+            ("suggest", "Factory<T, U>", "{[K in keyof U]: (x: T) => U[K]}", "number", "x => x.value"),
+            ("arrow", "Factory<T, U>", "{[K in keyof U]: (x: T) => U[K]}", "{out: number}", "x => (e: any) => {}"),
+            ("field", "Factory<T, U>", "{on: (x: T) => void}", "string", "x => x.toFixed()"),
+            ("direct", "(init: T) => {[K in keyof U]: (x: T) => U[K]}", "unknown", "string", "x => x.length"),
+            ("direct_error", "(init: T) => {[K in keyof U]: (x: T) => U[K]}", "unknown", "string", "x => x.toFixed()"),
+            ("untyped", "Factory<T, U>", "{[K in keyof U]: any}", "string", "x => {}"),
+        )
+    },
+    **{
         f"call_bound_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -574,7 +574,7 @@ fn check_class_primitive_member(checker: Checker&, source: const u8[:], path: co
 // For a union, identify the first constituent without the member. Leave
 // unresolved or augmented declarations to their own member lookup.
 fn check_structural_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                           receiver: i64, annotation: Span, token: Token) -> bool {
+                           receiver: i64, annotation: Span, token: Token, alias: const u8[:] = "") -> bool {
     let name = source[token.start..token.end];
     if object_prototype_property(name) { return false; }
     if check_class_primitive_member(checker, source, path, owner, receiver, annotation, token) { return true; }
@@ -690,7 +690,8 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
     // A member path may have its own guard independently of the root binding.
     if present && checker.expressions[ungroup(checker.expressions, receiver)].kind != ExpressionKind.Leaf { return false; }
     seek_diagnostic(checker, source, token.start);
-    report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+    report_missing_property(checker.diagnostics, path, checker.position, name,
+                            if alias.len > 0 { alias } else { display.text[..] },
                             if named || count > 1 { common[..] } else if closest >= 0 { object_member_name(source, nodes[closest].token) }
                             else { suggestion });
     if count > 1 {
@@ -1092,7 +1093,10 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
         display.text.clear();
         append_type(display, types);
     }
-    let suggestion = if missing == types { primitive_suggestion(name, primitive_members(missing)) } else { "" };
+    var suggestion = if missing == types { primitive_suggestion(name, primitive_members(missing)) } else { "" };
+    if missing == types && suggestion.len == 0 {
+        suggestion = primitive_suggestion(name, "toLocaleString toString valueOf");
+    }
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, name, display.text, suggestion);
     if missing != types {

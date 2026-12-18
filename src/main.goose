@@ -25189,6 +25189,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                             check_fixed_callback_result(checker, source, path, owner, call, start, arrow_generic, index,
                                                         parameter, expressions[ungroup(expressions, argument.left)]);
                         }
+                        if signature_owner >= 0 && local_signature && start >= 0 && call.type_arguments == 0 &&
+                           call.alternate == 1 && !local_overload && !declarations[signature_owner].class_member {
+                            input_types.declared_object = factory_object_context(checker, source, owner, signature_owner,
+                                parameter, expressions[ungroup(expressions, argument.left)]);
+                        }
                     }
                 }
             }
@@ -34714,7 +34719,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     let expression .= expressions[index];
     let token = expression.token;
     if (object_member || context.start < context.end || array_context.parameters > 0 || imported_context.start >= 0 ||
-         imported_object.start < imported_object.end) &&
+         imported_object.start < imported_object.end || contextual_types.declared_object >= 0) &&
        expression.kind == ExpressionKind.Group {
         return check_expression(checker, source, path, declarations, expressions,
                                 owner, expression.left, report, context, array_context,
@@ -35177,6 +35182,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             let actual = if expression.async_function {
                 check_awaited_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context)
+            } else if contextual_types.declared_object >= 0 && return_context.start == return_context.end &&
+                      expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Object {
+                let types = ContextualTypeArguments { declared_object: contextual_types.declared_object };
+                check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context,
+                                 EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 }, Span { start: 0, end: 0 }, types)
             } else {
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context)
             };
