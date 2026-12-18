@@ -10246,6 +10246,37 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"dictionary_record_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    "interface Dict<T> { [k: string]: T } interface Row { text: string }\n"
+                    "type Each<O,R> = (x: O[keyof O], key: string, o: O) => R;\n"
+                    "type Iter<T,R> = Each<Dict<T>,R>;\n"
+                    "declare function map<T,R>(o: Dict<T> | null | undefined, fn: Iter<T,R>): Dict<R>;\n"
+                    f"interface Out {{ {field} }} declare const d: Dict<string>;\n"
+                    f"function f(o: Record<string, Row>): Record<string, {target}> {{ {body} }}\n"
+                ),
+            },
+        )
+        for name, field, target, body in (
+            ("conditional", "id: number", "Out | null", "const r = o == null ? {} : map(o, x => x.text); return r;"),
+            ("inferred", "id: number", "Out", "const r = map(o, x => x.text); return r;"),
+            ("literal", "id: number", "Out", "const r = map(o, x => 1); return r;"),
+            ("annotated", "id: number", "Out", "return d;"),
+            ("undefined", "id: number", "Out | undefined", "return d;"),
+            ("weak", "id?: number", "Out", "return d;"),
+            ("empty", "", "Out", "return d;"),
+            ("string_length", "length: number", "Out", "return d;"),
+            ("compatible", "id: number", "string", "const r = map(o, x => x.text); return r;"),
+        )
+    },
+    **{
         f"generic_predicate_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

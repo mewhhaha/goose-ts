@@ -8507,6 +8507,8 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
     if check_literal_target(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_array_assignment(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_signature_assignment(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
+    if actual == TYPE_UNKNOWN && owner >= 0 && value >= 0 && first + 3 <= last &&
+       check_dictionary_record(checker, source, path, owner, first, last, value, offset) { return true; }
     if actual == TYPE_STRING && first + 1 == last && checker.strict_null_checks &&
        checker.type_members[first].kind == TypeSyntaxKind.Name {
         let target = annotated_record(checker, source, owner, first, last);

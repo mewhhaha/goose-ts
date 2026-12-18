@@ -322,6 +322,171 @@ fn append_index_assignment_type(checker: Checker&, source: const u8[:], at: i64,
     return true;
 }
 
+// For an iterator parameter written O[keyof O], first substitute O and
+// then look up the type parameter used in its string index signature.
+fn dictionary_iterator_parameter(checker: Checker&, source: const u8[:], view: TypeView, first: i64,
+                                 generics: Span, bindings: TypeViewBinding[>..<]&) -> i64 {
+    let nodes = checker.type_members;
+    let end = nodes[first].end;
+    if first + 1 >= end { return -1; }
+    let value = resolve_type_view(checker, source, type_view_slice(view, first + 1, end), bindings);
+    let at = value.syntax.start;
+    if at + 3 != value.syntax.end || nodes[at].kind != TypeSyntaxKind.Name ||
+       nodes[at + 1].kind != TypeSyntaxKind.IndexSuffix || !nodes[at + 2].keyof ||
+       !spells(source, nodes[at + 2].token, object_member_name(source, nodes[at].token)) {
+        return type_parameter_index(source, nodes, generics, value.syntax);
+    }
+    let object = resolve_type_view(checker, source, type_view_slice(value, at, at + 1), bindings);
+    if object.syntax.start >= object.syntax.end { return -1; }
+    let element, key = assignment_index_value(checker, source, object.syntax);
+    if element < 0 || key != TYPE_STRING { return -1; }
+    let item = resolve_type_view(checker, source, type_view_slice(object, element, element + 1), bindings);
+    return type_parameter_index(source, nodes, generics, item.syntax);
+}
+
+// Follow the result type parameter of a dictionary-producing call back
+// to its callback, including signatures declared through iterator aliases.
+fn dictionary_call_result(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> i64, u8 {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    if call.kind != ExpressionKind.Call || call.construct || call.spread_arguments || call.type_arguments != 0 ||
+       call.alternate != 2 || call.optional { return -1, TYPE_UNKNOWN; }
+    let callee = ungroup(expressions, call.left);
+    let name = expressions[callee].token;
+    if expressions[callee].kind != ExpressionKind.Leaf || local_reference(checker, callee) >= 0 { return -1, TYPE_UNKNOWN; }
+    let symbol = get(checker.symbols, source[name.start..name.end]);
+    if symbol == null { return -1, TYPE_UNKNOWN; }
+    let function .= checker.declarations[symbol];
+    if !function.function_declaration || function.parameter_start + 2 != function.parameter_end ||
+       function.type_start + 2 != function.type_end || function.overload_signature || function.async_function ||
+       function.generator || function.generic_count == 0 { return -1, TYPE_UNKNOWN; }
+    let result = Span { start: function.type_start, end: function.type_end };
+    let element, key = assignment_index_value(checker, source, result);
+    if key != TYPE_STRING || element != result.start + 1 { return -1, TYPE_UNKNOWN; }
+    let generics = Span { start: function.generic_start, end: function.generic_end };
+    let ordinal = type_parameter_index(source, nodes, generics, Span { start: element, end: result.end });
+    if ordinal < 0 { return -1, TYPE_UNKNOWN; }
+    let formal .= checker.parameters[function.parameter_start + 1];
+    var bindings: TypeViewBinding[>..<] = [];
+    let view = resolve_type_view(checker, source, TypeView {
+        syntax: Span { start: formal.type_start, end: formal.type_end }, owner: symbol }, bindings);
+    let signature = callable_annotation(checker, source, view.syntax.start, view.syntax.end);
+    if signature.generic_count != 0 || signature.returns.start >= signature.returns.end { return -1, TYPE_UNKNOWN; }
+    let returned = resolve_type_view(checker, source,
+        type_view_slice(view, signature.returns.start, signature.returns.end), bindings);
+    if type_parameter_index(source, nodes, generics, returned.syntax) != ordinal { return -1, TYPE_UNKNOWN; }
+    let argument = expressions[call.right].right;
+    let callback = ungroup(expressions, expressions[argument].left);
+    let arrow .= expressions[callback];
+    if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator { return -1, TYPE_UNKNOWN; }
+    let types = if callback < checker.arrow_return_types.len { checker.arrow_return_types[callback].types } else { TYPE_UNKNOWN };
+    if types != TYPE_UNKNOWN { return result.start, types; }
+    let body = inferred_arrow_return(checker, arrow);
+    if body < 0 || arrow.right < 0 || signature.parameters.start >= signature.parameters.end { return -1, TYPE_UNKNOWN; }
+    let property .= expressions[ungroup(expressions, body)];
+    let parameter .= expressions[arrow.right];
+    if property.kind != ExpressionKind.Property || property.optional || parameter.binding >= 0 ||
+       parameter.left < parameter.alternate || expressions[property.left].kind != ExpressionKind.Leaf ||
+       !spells(source, expressions[property.left].token, object_member_name(source, parameter.token)) { return -1, TYPE_UNKNOWN; }
+    let item = dictionary_iterator_parameter(checker, source, view, signature.parameters.start, generics, bindings);
+    if item < 0 || item == ordinal { return -1, TYPE_UNKNOWN; }
+    let collection .= checker.parameters[function.parameter_start];
+    if collection.type_start >= collection.type_end { return -1, TYPE_UNKNOWN; }
+    let branch = Span { start: collection.type_start, end: nodes[collection.type_start].end };
+    let supplied, domain = assignment_index_value(checker, source, branch);
+    if domain != TYPE_STRING || supplied < 0 ||
+       type_parameter_index(source, nodes, generics, Span { start: supplied, end: supplied + 1 }) != item { return -1, TYPE_UNKNOWN; }
+    let input = ungroup(expressions, expressions[call.right].left);
+    if expressions[input].kind != ExpressionKind.Leaf { return -1, TYPE_UNKNOWN; }
+    // An argument narrowed to null, undefined or never supplies no item type.
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, input);
+    if slot >= 0 {
+        let fact = flow_at(checker, slot, input);
+        if fact.unreachable || fact.boolean_values == BOOLEAN_FALSE { return -1, TYPE_UNKNOWN; }
+        if fact.value >= 0 {
+            let flow .= checker.flow_values[fact.value];
+            if flow.kind == FlowValueKind.Narrow && (flow.mask & ~(TYPE_NULLISH | TYPE_VOID)) == 0 {
+                return -1, TYPE_UNKNOWN;
+            }
+        }
+    }
+    let record = literal_reference_annotation(checker, source, owner, input);
+    if record.start + 3 != record.end || !builtin_record(checker, source, nodes[record.start]) ||
+       !spells(source, nodes[record.start + 1].token, "string") { return -1, TYPE_UNKNOWN; }
+    let first, last = object_member_span(checker, source, checker.declarations, record.start + 2, record.end);
+    let start, end = own_property_annotation(checker, source, object_member_name(source, property.token), first, last);
+    if start >= end || nodes[start - 1].optional { return -1, TYPE_UNKNOWN; }
+    return result.start, instance_primitive_argument(checker, source, Span { start: start, end: end });
+}
+
+fn check_dictionary_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           first: i64, last: i64, input: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[first];
+    if !builtin_record(checker, source, head) || head.base_end != last || last > first + 4 ||
+       nodes[first + 1].argument_end != first + 2 || nodes[first + 2].end != first + 3 ||
+       !spells(source, nodes[first + 1].token, "string") { return false; }
+    let target = first + 2;
+    if !signature_atom(checker, Span { start: target, end: target + 1 }) { return false; }
+    let nullable = target + 2 == last;
+    if nullable && (!checker.strict_null_checks || nodes[target + 1].intersection ||
+       (annotation_member_type(source, nodes[target + 1].token) & TYPE_NULLISH) == 0) { return false; }
+    let start, end = object_member_span(checker, source, checker.declarations, target, target + 1);
+    if start >= end { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    if expressions[index].kind != ExpressionKind.Leaf { return false; }
+    let a, b, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    var origin = a;
+    var types = TYPE_UNKNOWN;
+    if a < b {
+        let element, key = assignment_index_value(checker, source, Span { start: a, end: b });
+        if key != TYPE_STRING || element != a + 1 || b != a + 2 { return false; }
+        types = primitive_type(source, nodes[element].token);
+    } else {
+        var value = prior_const_initializer(checker, source, expressions, owner, index, expressions[index].token.start);
+        if value < 0 { return false; }
+        let initial .= expressions[value];
+        if initial.kind == ExpressionKind.Conditional {
+            let left .= expressions[ungroup(expressions, initial.right)];
+            let right .= expressions[ungroup(expressions, initial.alternate)];
+            if left.kind == ExpressionKind.Object && left.left < 0 { value = ungroup(expressions, initial.alternate); }
+            else if right.kind == ExpressionKind.Object && right.left < 0 { value = ungroup(expressions, initial.right); }
+            else { return false; }
+        }
+        origin, types = dictionary_call_result(checker, source, owner, expressions[value]);
+    }
+    if origin < 0 || (types != TYPE_STRING && types != TYPE_NUMBER) { return false; }
+    var weak = true;
+    var at = start;
+    while at < end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier { return false; }
+        let name = object_member_name(source, field.token);
+        if object_prototype_property(name) || contains_sorted_name(primitive_members(types), name) { return false; }
+        if !field.optional { weak = false; }
+        at = field.end;
+    }
+    var supplied = Diagnostics {};
+    append_collection_type(supplied, object_member_name(source, nodes[origin].token), false, TYPE_UNKNOWN, types);
+    var expected = Diagnostics {};
+    expected.text.append("Record<string, ");
+    append_token(source, nodes[target].token, expected.text);
+    if nullable {
+        expected.text.append(" | ");
+        append_token(source, nodes[target + 1].token, expected.text);
+    }
+    expected.text.push('>');
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, false);
+    let message = checker.diagnostics;
+    message.text.append("  'string' index signatures are incompatible.\n    Type '");
+    append_type(message, types);
+    message.text.append(if weak { "' has no properties in common with type '" } else { "' is not assignable to type '" });
+    append_token(source, nodes[target].token, message.text);
+    message.text.append("'.\n");
+    return true;
+}
+
 // Recognize Record<K, V> and aliases whose entire body is { [P in K]: V }.
 fn required_record_map(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> bool {
     if span.start + 3 != span.end { return false; }
