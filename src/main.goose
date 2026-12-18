@@ -12906,13 +12906,25 @@ recursive fn bind_pattern_expressions(checker: Checker&, source: const u8[:], fu
     }
 }
 
-fn declare_scope_locals(checker: Checker&, source: const u8[:], function: const Declaration&,
-                        scope: i64, first: i64) {
+fn unbraced_scope(kind: StatementKind) -> bool {
+    return kind == StatementKind.If || kind == StatementKind.While || kind == StatementKind.DoWhile ||
+           kind == StatementKind.Labeled || kind == StatementKind.With;
+}
+
+recursive fn declare_scope_locals(checker: Checker&, source: const u8[:], function: const Declaration&,
+                                  scope: i64, first: i64, embedded: bool = false) {
     var statement_index = first;
     while statement_index >= 0 {
         let statement .= checker.statements[statement_index];
-        if statement.kind == StatementKind.Local || statement.kind == StatementKind.Class || statement.kind == StatementKind.Enum ||
-           statement.kind == StatementKind.Function {
+        // An illegal unbraced let or const still binds in the surrounding
+        // scope. A block introduces its own scope when bind_statement visits it.
+        if unbraced_scope(statement.kind) {
+            declare_scope_locals(checker, source, function, scope, statement.child, true);
+            if statement.kind == StatementKind.If {
+                declare_scope_locals(checker, source, function, scope, statement.alternate, true);
+            }
+        } else if statement.kind == StatementKind.Local || (!embedded && (statement.kind == StatementKind.Class ||
+                  statement.kind == StatementKind.Enum || statement.kind == StatementKind.Function)) {
             for index in statement.child..statement.alternate {
                 if statement.kind == StatementKind.Local &&
                    (checker.locals[index].binding_owner != statement.token.start || checker.locals[index].function_scoped) { continue; }
@@ -66132,10 +66144,20 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         // A var nested in a top-level statement belongs to the file, including
         // when a later statement or a function refers to it.
         for &declaration in declarations {
-            if declaration.executable_statement && declaration.namespace_owner < 0 &&
-               statements[declaration.body].has_function_variables {
+            if !declaration.executable_statement || declaration.namespace_owner >= 0 { continue; }
+            let body .= statements[declaration.body];
+            if body.has_function_variables {
                 if file_variable_scope < 0 { file_variable_scope = declaration.body; }
                 declare_function_variables(checker, source, declaration, file_variable_scope, declaration.body);
+            }
+            if unbraced_scope(body.kind) && declaration.local_start < declaration.local_end {
+                let saved = checker.scope_entries.len;
+                let scope = if file_variable_scope >= 0 { file_variable_scope } else { declaration.body };
+                declare_scope_locals(checker, source, declaration, scope, declaration.body, true);
+                for &entry in checker.scope_entries[saved..] {
+                    checker.local_states[entry.index].file_variable = true;
+                    file_variable_scope = scope;
+                }
             }
         }
         if file_variable_scope >= 0 { merge_file_variables(checker, source); }

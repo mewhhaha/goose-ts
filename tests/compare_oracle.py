@@ -4515,6 +4515,20 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"embedded_lexical_binding_{name}": f"{statement}\n{use}\n"
+        for name, statement, use in [
+            ("export", "if(true) export const x:Missing;", "export default x;"),
+            ("typed", "if(true) export const x=1;", "const y:string=x;"),
+            ("const", "if(true) const x=1;", "const y:string=x;"),
+            ("let", "if(true) let x=1;", "const y:string=x;"),
+            ("else", "if(false);else const x=1;", "const y:string=x;"),
+            ("nested", "if(true) if(true) const x=1;", "const y:string=x;"),
+            ("block", "if(true){const x=1;}", "const y:string=x;"),
+            ("variable", "if(true) var x=1;", "const y:string=x;"),
+            ("function", "function f(){if(true) const x=1;return x;}", "f();"),
+        ]
+    },
+    **{
         f"instance_argument_contract_{name}": (
             f"class X{{{expected}}}class Y{{{actual}}}\nfunction f(x:X){{}}\nlet y=new Y();\nf(y);\n"
         )
