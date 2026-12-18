@@ -3997,6 +3997,35 @@ fn class_this_owner(checker: Checker&, source: const u8[:], expressions: const E
     return parent;
 }
 
+// An explicit this parameter describes the receiver even for a static
+// method. The lexical class still determines super and private access.
+fn method_this_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64) -> i64, bool {
+    let parent = class_this_owner(checker, source, expressions, owner);
+    if owner < 0 { return -1, false; }
+    let method .= checker.declarations[owner];
+    if parent < 0 && (method.class_member || checker.local_receiver.class >= 0 ||
+       this_function_scope(checker, source, expressions, owner) >= 0) { return -1, false; }
+    let static = method.static_member;
+    if !method.function_declaration || method.parameter_start >= method.parameter_end { return parent, static; }
+    let parameter .= checker.parameters[method.parameter_start];
+    if !spells(source, parameter.name, "this") || parameter.type_start + 1 != parameter.type_end { return parent, static; }
+    let span = Span { start: parameter.type_start, end: parameter.type_end };
+    let head .= checker.type_members[span.start];
+    if head.keyof || spells(source, head.token, "this") { return parent, static; }
+    let query = head.kind == TypeSyntaxKind.Query;
+    var origin = -1;
+    if query { origin = queried_class_origin(checker, source, expressions, owner, span, false); }
+    else if head.kind == TypeSyntaxKind.Name {
+        let instance, _ = class_annotation_origin(checker, source, span.start, span.end);
+        origin = instance;
+    }
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+       !checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].generic_count > 0 {
+        return parent, static;
+    }
+    return origin - checker.declaration_base, query;
+}
+
 fn this_property_annotation(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                              owner: i64, name: Token, require_present: bool = false) -> i64, i64 {
     if local_class_this(checker, source) {
@@ -4010,8 +4039,7 @@ fn this_property_annotation(checker: Checker&, source: const u8[:], expressions:
     if checker.generator_class >= 0 && generator_method_this(checker, source, expressions) {
         return local_class_property_annotation(checker, source, name, checker.generator_class, checker.generator_method_static, require_present);
     }
-    var parent = class_this_owner(checker, source, expressions, owner);
-    let static = checker.declarations[owner].static_member;
+    var parent, static = method_this_receiver(checker, source, expressions, owner);
     let key = object_member_name(source, name);
     var remaining = checker.declarations.len;
     while parent >= 0 && parent < checker.declarations.len && remaining > 0 {
@@ -22462,10 +22490,10 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
     var origin = -1;
     var static = false;
     if value.kind == ExpressionKind.Leaf && spells(source, value.token, "this") {
-        let parent = class_this_owner(checker, source, expressions, owner);
+        let parent, constructor = method_this_receiver(checker, source, expressions, owner);
         if parent < 0 { return -1; }
         origin = checker.declaration_base + parent;
-        static = checker.declarations[owner].static_member;
+        static = constructor;
     } else {
         origin = class_value_origin(checker, source, expressions, owner, receiver);
         static = origin >= 0;
@@ -26366,8 +26394,8 @@ fn class_field_array(checker: Checker&, source: const u8[:], expressions: const 
     let expression .= expressions[target];
     var origin = -1;
     if expression.kind == ExpressionKind.Leaf && spells(source, expression.token, "this") {
-        if checker.declarations[owner].static_member { return false, TYPE_UNKNOWN; }
-        let parent = class_this_owner(checker, source, expressions, owner);
+        let parent, static = method_this_receiver(checker, source, expressions, owner);
+        if static { return false, TYPE_UNKNOWN; }
         if parent >= 0 { origin = checker.declaration_base + parent; }
     } else {
         var annotation = Span { start: 0, end: 0 };
@@ -26502,15 +26530,16 @@ fn class_property_receiver(checker: Checker&, source: const u8[:], expressions: 
     if expressions[root].kind != ExpressionKind.Leaf || (!spells(source, token, "this") && !spells(source, token, "super")) {
         return class_receiver_shape(checker, source, expressions, owner, root, true);
     }
+    if spells(source, token, "this") {
+        let parent, static = method_this_receiver(checker, source, expressions, owner);
+        if parent < 0 { return IteratorClass {}; }
+        return IteratorClass { origin: checker.declaration_base + parent, static: static };
+    }
     let parent = class_this_owner(checker, source, expressions, owner);
     if parent < 0 { return IteratorClass {}; }
-    var origin = checker.declaration_base + parent;
-    if spells(source, token, "super") {
-        let heritage = get(checker.class_heritage, origin);
-        if heritage == null { return IteratorClass {}; }
-        origin = heritage.base;
-    }
-    return IteratorClass { origin: origin, static: checker.declarations[owner].static_member };
+    let heritage = get(checker.class_heritage, checker.declaration_base + parent);
+    if heritage == null { return IteratorClass {}; }
+    return IteratorClass { origin: heritage.base, static: checker.declarations[owner].static_member };
 }
 
 fn class_member_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
@@ -26572,8 +26601,8 @@ fn class_interface_property(checker: Checker&, source: const u8[:], expressions:
     let expression = expressions[target];
     var origin = -1;
     if expression.kind == ExpressionKind.Leaf && spells(source, expression.token, "this") {
-        if checker.declarations[owner].static_member { return TYPE_UNKNOWN; }
-        let parent = class_this_owner(checker, source, expressions, owner);
+        let parent, static = method_this_receiver(checker, source, expressions, owner);
+        if static { return TYPE_UNKNOWN; }
         if parent >= 0 { origin = checker.declaration_base + parent; }
     } else {
         var annotation = Span { start: 0, end: 0 };
@@ -28846,11 +28875,15 @@ fn check_member_visibility(checker: Checker&, source: const u8[:], path: const u
     }
     let parent = property.declaring_class;
     let local = query_class_owner(checker, owner);
-    let enclosing = if local < 0 { -1 } else { checker.declaration_base + local };
+    var enclosing = if local < 0 { -1 } else { checker.declaration_base + local };
     if source[token.start] == '#' { code = 18013; }
     if code == 0 && enclosing != parent {
         if property.visibility == 1 { code = 2341; }
         if property.visibility == 2 {
+            if !super_receiver && !property.static_member && !derives_from_class(checker, enclosing, parent) {
+                let receiver, static = method_this_receiver(checker, source, checker.expressions, owner);
+                if receiver >= 0 && !static { enclosing = checker.declaration_base + receiver; }
+            }
             if !derives_from_class(checker, enclosing, parent) { code = 2445; }
             else if !super_receiver && !property.static_member && !derives_from_class(checker, origin, enclosing) {
                 code = 2446;
@@ -29271,15 +29304,9 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                                 checker.declarations[owner + 1..owner + 1 + class.class_member_count]);
         return;
     } else if this_receiver || super_receiver {
-        let parent = class_this_owner(checker, source, expressions, owner);
-        if parent < 0 { return; }
-        origin = checker.declaration_base + parent;
-        static = checker.declarations[owner].static_member;
-        if super_receiver {
-            let heritage = get(checker.class_heritage, origin);
-            if heritage == null { return; }
-            origin = heritage.base;
-        }
+        let target = class_property_receiver(checker, source, expressions, owner, receiver_index);
+        origin = target.origin;
+        static = target.static;
     } else {
         origin = class_value_origin(checker, source, expressions, owner, receiver_index);
         if origin < 0 {

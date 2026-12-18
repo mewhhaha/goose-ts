@@ -4515,6 +4515,40 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"method_this_receiver_{name}": (
+            "class A {a=1; static c=1; getA(){return 1}}\n"
+            f"class B {{b=1; {method}}}\n"
+        )
+        for name, method in (
+            ("instance", "f(this:A){return this.a}"),
+            ("static", "static f(this:A){return this.a}"),
+            ("other", "f(this:A){return this.b}"),
+            ("query", "f(this:typeof A){return this.c}"),
+            ("query_static", "static f(this:typeof A){return this.c}"),
+            ("own", "static f(this:B){return this.b}"),
+            ("lexical", "f(this:this){return this.b}"),
+            ("arrow", "f(this:A){return (()=>this.a)()}"),
+            ("call", "f(this:A){return this.getA()}"),
+            ("default", "f(this:A,p=this.getA()){return p}"),
+            ("missing", "f(this:A){return this.missing}"),
+            ("suggest_static", "f(this:A){return this.c}"),
+        )
+    },
+    **{
+        f"method_this_receiver_access_{name}": (
+            f"class A {{{member}}} class D extends A {{}}\n"
+            f"class B {{ f(this:{receiver},a:A,d:D){{this.x=0; a.x=0; d.x=0;}} }}\n"
+            f"function f(this:{receiver},a:A,d:D){{this.x=0; a.x=0; d.x=0;}}\n"
+        )
+        for name, receiver, member in (
+            ("protected", "A", "protected x=0"),
+            ("setter", "A", "get x(){return 1} protected set x(v:number){}"),
+            ("private", "A", "private x=0"),
+            ("derived", "D", "protected x=0"),
+            ("unrelated", "B", "protected x=0"),
+        )
+    },
+    **{
         f"conditional_literal_target_{name}": (
             f"type U = {left} extends {right} ? 1 : 0; let x:U; x=1; x=0;\n"
         )
