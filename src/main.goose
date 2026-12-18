@@ -2036,6 +2036,7 @@ root struct Checker {
     binding_function_expression: i64 = -1,
     binding_iteration_source: i64 = -1,
     immediate_function_expression: i64 = -1,
+    immediate_result: Span = Span { start: 0, end: 0 },
     delegated_operand: i64 = -1,
     discarded_result: i64 = -1,
     contextual_result: i64 = -1,
@@ -22200,6 +22201,12 @@ fn arrow_return_context(checker: Checker&, source: const u8[:], value: i64, expl
         let initializer = get(checker.initializer_contexts, scope.expression);
         if initializer != null && initializer.result.start < initializer.result.end { return initializer.result; }
     }
+    // An immediately invoked function can return another such call before
+    // reaching the callback that receives the contextual parameter types.
+    if scope.expression == checker.immediate_function_expression && checker.immediate_result.start < checker.immediate_result.end {
+        let kind = checker.expressions[ungroup(checker.expressions, value)].kind;
+        if kind == ExpressionKind.Arrow || kind == ExpressionKind.Call { return checker.immediate_result; }
+    }
     if scope.contextual_start < 0 || scope.async_function { return explicit; }
     let returned .= checker.expressions[ungroup(checker.expressions, value)];
     if returned.kind != ExpressionKind.Object && returned.kind != ExpressionKind.Array && returned.kind != ExpressionKind.Arrow {
@@ -24774,16 +24781,25 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     // The map signature supplies the result without inferring its receiver again.
     if parameter_start < 0 && !handled_callee && (report || !map_signature) {
         let enclosing = checker.immediate_function_expression;
+        let enclosing_result = checker.immediate_result;
         let immediate = callee.kind == ExpressionKind.Arrow && arrow_parameter_index >= 0;
         let parameters = if immediate { immediate_call_context(checker, source, path, owner, call, arrow_parameter_index, report) }
                          else { Span { start: -1, end: -1 } };
-        if report && callee.kind == ExpressionKind.Arrow { checker.immediate_function_expression = callee_index; }
+        if report && callee.kind == ExpressionKind.Arrow {
+            checker.immediate_function_expression = callee_index;
+            checker.immediate_result = Span { start: 0, end: 0 };
+            if !call.construct && !callee.async_function && !callee.generator && expected_result.start < expected_result.end {
+                let signature = callable_annotation(checker, source, expected_result.start, expected_result.end);
+                if signature.returns.start < signature.returns.end { checker.immediate_result = expected_result; }
+            }
+        }
         let context = if callee.kind == ExpressionKind.Arrow && callee.generator { forwarded_annotation }
                       else { Span { start: 0, end: 0 } };
         let actual = check_expression(checker, source, path, declarations, expressions,
                                       owner, if immediate { callee_index } else { call.left }, report, context,
                                       EMPTY_ARRAY_CALLBACK_CONTEXT, parameters);
         checker.immediate_function_expression = enclosing;
+        checker.immediate_result = enclosing_result;
         // The body of an immediately invoked function is checked after its signature.
         // A contextual undefined permits falling through without a return value.
         if callee.kind == ExpressionKind.Arrow && !call.construct && !callee.async_function &&

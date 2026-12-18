@@ -10246,6 +10246,24 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"immediate_return_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": f"const x: {target} = {body};\n",
+            },
+        )
+        for name, target, body in [
+            ("nested", "(v:any)=>string", "function(){return function(){return function(v){return v;};}();}()"),
+            ("concise", "(v:string)=>string", "(()=>v=>v.missing)()"),
+            ("block", "(v:number)=>number", "(function(){return v=>v.missing;})()"),
+            ("explicit", "(v:string)=>string", "(function():any{return v=>v;})()"),
+            ("local", "(v:string)=>string", "(function(){const y = v=>v; return y;})()"),
+            ("untyped", "Function", "(()=>v=>v)()"),
+        ]
+    },
+    **{
         f"ts71_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
