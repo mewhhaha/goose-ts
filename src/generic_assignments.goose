@@ -8495,7 +8495,18 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
         supplied.text.clear();
         if !append_structural_source(checker, source, owner, input, annotation, supplied) {
             supplied.text.clear();
-            if !append_library_instance(checker, source, owner, instance, annotation, element, resolved_name, supplied) { return false; }
+            if checker.declared_context_scopes > 0 && owner >= 0 && expression.kind == ExpressionKind.Leaf &&
+               expression.token.kind == TokenKind.Identifier && local_reference(checker, input) < 0 &&
+               (types == TYPE_NUMBER || types == TYPE_STRING || types == TYPE_BOOLEAN) &&
+               unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, input) {
+                let formal = arrow_parameter(checker, source, checker.expressions, owner, object_member_name(source, expression.token));
+                if formal >= 0 && checker.expressions[formal].binding < 0 {
+                    let view = resolve_declared_type(checker, declared_callback_type(checker, formal));
+                    if !append_bound_callback_shape(checker, source, view, supplied) { supplied.text.clear(); }
+                }
+            }
+            if supplied.text.len == 0 &&
+               !append_library_instance(checker, source, owner, instance, annotation, element, resolved_name, supplied) { return false; }
         }
     }
     var expected = Diagnostics {};
@@ -9363,9 +9374,70 @@ fn check_intersection_call(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
+// A method taking a callback on T makes distinct primitive instantiations
+// incompatible. Use the result of the entire chain, including the final map.
+fn check_callback_container_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   target: Span, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, value)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.alternate != 1 || call.type_arguments != 0 ||
+       expressions[ungroup(expressions, expressions[call.right].left)].kind != ExpressionKind.Arrow { return false; }
+    let callee .= expressions[ungroup(expressions, call.left)];
+    if callee.kind != ExpressionKind.Property || callee.optional { return false; }
+    let index = generic_callable_target(checker, source, target);
+    if index < 0 { return false; }
+    let decl .= checker.declarations[index];
+    if !decl.interface_type || decl.generic_count != 1 { return false; }
+    let nodes = checker.type_members;
+    let required = primitive_type(source, nodes[target.start + 1].token);
+    if required != TYPE_NUMBER && required != TYPE_STRING && required != TYPE_BOOLEAN { return false; }
+    let fields = declaration_type_shape(nodes, decl);
+    let method = single_interface_method(checker, source, fields, object_member_name(source, callee.token));
+    let signature = callable_annotation(checker, source, method.start, method.end);
+    let first = signature.parameters.start;
+    if signature.generic_count != 1 || first >= signature.parameters.end || nodes[first].end != signature.parameters.end ||
+       nodes[first].optional || nodes[first].rest { return false; }
+    let callback = callable_annotation(checker, source, first + 1, nodes[first].end);
+    let slot = callback.parameters.start;
+    if callback.generic_count != 0 || slot >= callback.parameters.end || nodes[slot].end != callback.parameters.end ||
+       nodes[slot].optional || nodes[slot].rest ||
+       type_parameter_index(source, nodes, Span { start: decl.generic_start, end: decl.generic_end },
+                            Span { start: slot + 1, end: nodes[slot].end }) != 0 ||
+       type_parameter_index(source, nodes, signature.generics, Span { start: slot + 1, end: nodes[slot].end }) >= 0 {
+        return false;
+    }
+    let view = resolve_declared_type(checker, declared_value_type(checker, source, owner, value, 12));
+    if !view.nominal || view.owner != checker.declaration_base + index || view.bindings < 0 { return false; }
+    let binding = checker.declared_type_bindings[view.bindings];
+    if binding.owner != view.owner { return false; }
+    let supplied = declared_primitive_type(checker, binding.argument);
+    if supplied == required || (supplied != TYPE_NUMBER && supplied != TYPE_STRING && supplied != TYPE_BOOLEAN) { return false; }
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    append_token(source, decl.name, from.text);
+    from.text.push('<');
+    to.text.append(from.text);
+    append_type(from, supplied);
+    append_type(to, required);
+    from.text.push('>');
+    to.text.push('>');
+    report_assignment_difference(checker, source, path, offset, from.text, to.text, false);
+    checker.diagnostics.text.append("  Type '");
+    append_type(checker.diagnostics, supplied);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    append_type(checker.diagnostics, required);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if owner >= 0 && value >= 0 && first + 2 == last && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
+       check_callback_container_result(checker, source, path, owner, Span { start: first, end: last }, value, offset) {
+        return true;
+    }
     if value >= 0 && check_this_type_input(checker, source, path, first, last, actual, offset, false) { return true; }
     if checker.has_class_binding && value >= 0 && actual == TYPE_UNKNOWN && first + 2 == last &&
        checker.expressions[ungroup(checker.expressions, value)].kind == ExpressionKind.Property {

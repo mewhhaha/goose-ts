@@ -12799,6 +12799,40 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"chained_callback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface Seq<T> {\n"
+                            f"  f<U>(a:(v:T)=>U):Seq<{result}>;\n"
+                            "  each(cb:(v:T)=>void):void;\n}\n"
+                            f"declare const s:Seq<{arg}>;\n{body}\n",
+            },
+        )
+        for name, (arg, result, body) in {
+            "mutable": ("number", "T", "var r=s.f(x=>x.toString()); r.f(x=>x.length);"),
+            "preserve": ("number", "T", "let r=s.f(x=>x.toString()); r.each(x=>x.toFixed());"),
+            "two_steps": ("number", "T", "var a=s.f(x=>x); var r=a.f(x=>x); r.f(x=>x.length);"),
+            "local": ("number", "T", "function run(){var r=s.f(x=>x); r.f(x=>x.length);}"),
+            "explicit_any": ("number", "T", "var r:any=s.f(x=>x); r.f(x=>x.length);"),
+            "reassigned": ("number", "T", "let r=s.f(x=>x); r=s; r.f(x=>x.length);"),
+            "string_length": ("string", "U", "var r=s.f(x=>x.length); r.each(x=>x.toFixed());"),
+            "to_string": ("number", "U", "var r=s.f(x=>x.toString()); r.each(x=>x.length);"),
+            "wrong_result": ("number", "U", "var r:Seq<string>=s.f(x=>x.toString()).f(y=>y.length);"),
+            "correct_result": ("number", "U", "var r:Seq<number>=s.f(x=>x.toString()).f(y=>y.length);"),
+            "wrong_primitive": ("number", "U", "var r:Seq<number>=s.f(x=>x.toString());"),
+            "retained_input": ("number", "T", "var r:Seq<string>=s.f(x=>x.toString());"),
+            "record": ("string", "{key:U;items:T[]}", "var r=s.f(x=>x.length); r.each(x=>{x.key});"),
+            "record_missing": ("string", "{key:U;items:T[]}", "var r=s.f(x=>x.length); r.each(x=>x.length);"),
+            "record_assignment": ("number", "{key:U;items:T[]}", "var r=s.f(x=>x.toString()); r.each(x=>{const n:number=x;});"),
+            "array_missing": ("number", "T[]", "var r=s.f(x=>x.toString()); r.each(x=>x.toFixed());"),
+            "array_suggestion": ("number", "T[]", "var r=s.f(x=>x.toString()); r.each(x=>x.key);"),
+            "array_assignment": ("number", "T[]", "var r=s.f(x=>x.toString()); r.each(x=>{const n:number=x;});"),
+            "constant": ("number", "T", "const r=s.f(x=>x); r.each(x=>x.length);"),
+        }.items()
+    },
+    **{
         f"generic_rest_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

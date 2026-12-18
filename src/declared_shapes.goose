@@ -1828,6 +1828,27 @@ recursive fn declared_value_type(checker: Checker&, source: const u8[:], owner: 
                     declared_value_type(checker, source, owner, local.initializer, remaining - 1));
                 if view.nominal { return view; }
             }
+        } else {
+            // Like local variables, mutable module bindings retain the
+            // interface and type arguments inferred from a method result.
+            let symbol = module_value_reference(checker, source, expressions, owner, index);
+            if symbol >= 0 {
+                let decl .= checker.declarations[symbol];
+                if decl.initializer >= 0 && !decl.binding_leaf && decl.type_start == decl.type_end &&
+                   (spells(source, decl.keyword, "var") || spells(source, decl.keyword, "let")) {
+                    let init = ungroup(expressions, decl.initializer);
+                    let call .= expressions[init];
+                    if call.kind == ExpressionKind.Call && !call.construct && !call.optional &&
+                       expressions[ungroup(expressions, call.left)].kind == ExpressionKind.Property &&
+                       expression_start(expressions, init) < node.token.start {
+                        let view = resolve_declared_type(checker,
+                            declared_value_type(checker, source, symbol, init, remaining - 1));
+                        if view.nominal && view.bindings >= 0 && checker.all_declarations[view.owner].interface_type {
+                            return view;
+                        }
+                    }
+                }
+            }
         }
         return imported_declared_value(checker, source, owner, index, false);
     }
@@ -2427,6 +2448,52 @@ fn distinct_computed_field(checker: Checker&, file: i64, token: Token, name: con
     return false;
 }
 
+fn append_bound_callback_value(checker: Checker&, source: const u8[:], view: DeclaredType,
+                               span: Span, display: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    if span.start >= span.end { return false; }
+    let part .= nodes[span.start];
+    if part.kind != TypeSyntaxKind.Name || part.keyof || part.readonly_start >= 0 ||
+       part.base_end != span.start + 1 || part.end != span.end { return false; }
+    for i in part.base_end..part.end {
+        if nodes[i].kind != TypeSyntaxKind.ArraySuffix { return false; }
+    }
+    let arg, _ = declared_generic_argument(checker, view, object_member_name(source, part.token));
+    if arg.file < 0 { return false; }
+    let kind = declared_primitive_type(checker, arg);
+    if kind != TYPE_STRING && kind != TYPE_BOOLEAN && kind != TYPE_NUMBER { return false; }
+    append_type(display, kind);
+    for _ in part.base_end..part.end { display.text.append("[]"); }
+    return true;
+}
+
+// Use the original syntax for member lookup, and the instantiated type
+// arguments for the diagnostic shared by reads and assignments.
+fn append_bound_callback_shape(checker: Checker&, source: const u8[:], view: DeclaredType, display: Diagnostics&) -> bool {
+    if view.file != checker.file_id || view.nominal || view.bindings < 0 || view.syntax.start >= view.syntax.end { return false; }
+    let nodes = checker.type_members;
+    let part .= nodes[view.syntax.start];
+    if part.kind == TypeSyntaxKind.Name && part.base_end < part.end {
+        return append_bound_callback_value(checker, source, view, view.syntax, display);
+    }
+    if part.kind != TypeSyntaxKind.Object || part.base_end != view.syntax.end || part.keyof { return false; }
+    var at = view.syntax.start + 1;
+    display.text.push('{');
+    while at < view.syntax.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier ||
+           field.readonly_property || field.optional { return false; }
+        display.text.push(' ');
+        append_token(source, field.token, display.text);
+        display.text.append(": ");
+        if !append_bound_callback_value(checker, source, view, Span { start: at + 1, end: field.end }, display) { return false; }
+        display.text.push(';');
+        at = field.end;
+    }
+    display.text.append(" }");
+    return at > view.syntax.start + 1;
+}
+
 fn check_callback_interface_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                      receiver: i64, token: Token) {
     let expressions = checker.expressions;
@@ -2467,7 +2534,14 @@ fn check_callback_interface_property(checker: Checker&, source: const u8[:], pat
             checker.failed = true;
             return;
         }
-        if view.bindings >= 0 || (part.kind != TypeSyntaxKind.Object && part.base_end == part.end) { return; }
+        if view.bindings >= 0 {
+            var display = Diagnostics {};
+            if append_bound_callback_shape(checker, source, view, display) {
+                check_structural_member(checker, source, path, owner, receiver, view.syntax, token, display.text);
+            }
+            return;
+        }
+        if part.kind != TypeSyntaxKind.Object && part.base_end == part.end { return; }
         let named = view.owner >= 0 && checker.all_declarations[view.owner].alias &&
                     checker.all_declarations[view.owner].type_start == view.syntax.start &&
                     checker.all_declarations[view.owner].type_end == view.syntax.end;
@@ -2675,9 +2749,28 @@ fn infer_callback_method_result(checker: Checker&, method: DeclaredType, input: 
             let body .= expressions[ungroup(expressions, returned)];
             let first .= expressions[arrow.right];
             let parameter .= nodes[fn_type.parameters.start];
-            if first.binding < 0 && !first.rest && first.default_value < 0 && !parameter.rest && !parameter.optional &&
-               body.kind == ExpressionKind.Leaf && spells(source, body.token, source[first.token.start..first.token.end]) {
-                actual = declared_type_slice(input, fn_type.parameters.start + 1, parameter.end);
+            if first.binding < 0 && !first.rest && first.default_value < 0 && !parameter.rest && !parameter.optional {
+                let value = declared_type_slice(input, fn_type.parameters.start + 1, parameter.end);
+                let key = source[first.token.start..first.token.end];
+                if body.kind == ExpressionKind.Leaf && spells(source, body.token, key) {
+                    actual = value;
+                } else if first.left == first.alternate && (body.kind == ExpressionKind.Property ||
+                          (body.kind == ExpressionKind.Call && !body.construct && !body.optional && body.alternate == 0 &&
+                           body.type_arguments == 0)) {
+                    let member .= expressions[ungroup(expressions, if body.kind == ExpressionKind.Call { body.left } else { returned })];
+                    if member.kind == ExpressionKind.Property && !member.optional {
+                        let base .= expressions[ungroup(expressions, member.left)];
+                        if base.kind == ExpressionKind.Leaf && spells(source, base.token, key) {
+                            let kind = declared_primitive_type(checker, value);
+                            if kind == TYPE_STRING && body.kind == ExpressionKind.Property && spells(source, member.token, "length") {
+                                actual = DeclaredType { file: caller.file, combined: TYPE_NUMBER };
+                            } else if (kind == TYPE_STRING || kind == TYPE_NUMBER || kind == TYPE_BOOLEAN) &&
+                                      body.kind == ExpressionKind.Call && spells(source, member.token, "toString") {
+                                actual = DeclaredType { file: caller.file, combined: TYPE_STRING };
+                            }
+                        }
+                    }
+                }
             }
         }
     }

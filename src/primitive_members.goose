@@ -667,7 +667,8 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
         }
         if count > 0 { display.text.append(" | "); }
         let begin = display.text.len;
-        if part.kind == TypeSyntaxKind.Name && part.end == at + 1 { display.text.append(type_name); }
+        if alias.len > 0 && at == annotation.start && part.end == annotation.end { display.text.append(alias); }
+        else if part.kind == TypeSyntaxKind.Name && part.end == at + 1 { display.text.append(type_name); }
         else if projected {
             if !append_jsx_object_annotation(checker, source, checker.declarations,
                                               Span { start: at + 1, end: part.end }, display, 24) { return false; }
