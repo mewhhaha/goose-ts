@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"nullable_object_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strictNullChecks":true},"files":["index.ts"]}',
+                "index.ts": "declare var b: " + annotation + "; " + body + "\n",
+            },
+        )
+        for name, (annotation, body) in {
+            "null": ("object | null", "var a: object; a = b;"),
+            "undefined": ("object | undefined", "let a: object = b;"),
+            "both": ("object | null | undefined", "var a: object; a = b;"),
+            "partial": ("object | null | undefined", "var a: object | null; a = b;"),
+            "typeof": ("object | null", "var a: object; if (typeof b === 'object') a = b;"),
+            "negative_typeof": ("object | undefined", "function f(x: object | undefined, a: object) { if (typeof x !== 'object') a = x; }"),
+            "absent_union": ("object | null | undefined", "var a: object; if (b == null) a = b;"),
+            "absent": ("object | null", "var a: object; if (b == null) a = b;"),
+            "argument": ("object | null", "declare function f(a: object): void; f(b);"),
+            "parameter": ("object | null", "function f(x: object | null, a: object) { a = x; }"),
+            "reassigned": ("object | null", "var a: object; b = {}; a = b;"),
+            "truthy": ("object | undefined", "var a: object; if (b) a = b;"),
+            "defined": ("object | null | undefined", "var a: object; if (b != null) a = b;"),
+            "asserted": ("object | null", "var a: object; a = b!;"),
+            "allowed": ("object | null", "var a: object | null; a = b;"),
+        }.items()
+    },
+    **{
         f"mixed_parameter_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

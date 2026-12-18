@@ -10108,12 +10108,17 @@ fn check_nullable_object_assignment(checker: Checker&, source: const u8[:], path
     let input = Span { start: start, end: end };
     let from = nonnull_union_constituent(checker, source, input);
     let actual = if from.start < from.end { from } else { input };
+    let object = signature_atom(checker, base) && spells(source, checker.type_members[base.start].token, "object");
+    var absent = object && nullish_only_object(checker, source, owner, index);
     var supplied = Diagnostics {};
     var expected = Diagnostics {};
-    if !append_jsx_prop_annotation(checker, source, checker.declarations, actual, false, supplied) ||
+    if object {
+        if !signature_atom(checker, actual) || !spells(source, checker.type_members[actual.start].token, "object") { return false; }
+        supplied.text.append("object");
+        expected.text.append("object");
+    } else if !append_jsx_prop_annotation(checker, source, checker.declarations, actual, false, supplied) ||
        !append_jsx_prop_annotation(checker, source, checker.declarations, base, false, expected) ||
        supplied.text != expected.text { return false; }
-    var absent = false;
     if node.kind == ExpressionKind.Property && start > 0 && checker.type_members[start - 1].optional {
         let possible = optional_member_types(checker, source, owner, index, TYPE_ALL);
         let narrowed = narrowed_member_mask(checker, source, expressions, owner, index, possible, true);
@@ -10134,7 +10139,7 @@ fn check_nullable_object_assignment(checker: Checker&, source: const u8[:], path
     } else {
         report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
     }
-    if absent { return true; }
+    if absent && (!object || nullish != TYPE_NULLISH) { return true; }
     if argument && node.kind == ExpressionKind.Property && checker.diagnostics.track_entries {
         checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
     }

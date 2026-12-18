@@ -14554,40 +14554,48 @@ fn singleton_nullish_guard(checker: Checker&, source: const u8[:], function: con
 
 // Unlike Object and {}, the lowercase object type excludes primitives.
 // Both object and null pass a typeof comparison with "object".
-fn object_or_null_annotation(checker: Checker&, source: const u8[:], span: Span) -> bool {
-    if span.start >= span.end || span.end > span.start + 2 { return false; }
+fn object_or_null_annotation(checker: Checker&, source: const u8[:], span: Span, allow_undefined: bool = false) -> bool {
+    if span.start >= span.end || span.end > span.start + (if allow_undefined { 3 } else { 2 }) { return false; }
     var object = false;
     for i in span.start..span.end {
         let item .= checker.type_members[i];
         if item.kind != TypeSyntaxKind.Name || item.end != i + 1 || item.keyof || item.intersection { return false; }
         if spells(source, item.token, "object") { object = true; }
+        else if allow_undefined && spells(source, item.token, "undefined") { continue; }
         else if !spells(source, item.token, "null") { return false; }
     }
     return object;
 }
 
-fn impossible_object_guard(checker: Checker&, source: const u8[:], function: const Declaration&,
-                           expressions: const Expression[:], target: i64, excludes_object: bool) -> bool {
-    if checker.flow_facts.len == 0 { return false; }
+fn object_guard_result(checker: Checker&, source: const u8[:], function: const Declaration&,
+                       expressions: const Expression[:], target: i64, excludes_object: bool) -> u8 {
+    if checker.flow_facts.len == 0 { return TYPE_UNKNOWN; }
     let index = ungroup(expressions, target);
     let slot = flow_slot(checker, source, function, expressions, index);
-    if slot < 0 || slot >= checker.module_flow_slots.end { return false; }
+    if slot < 0 || slot >= checker.module_flow_slots.end { return TYPE_UNKNOWN; }
     // A prior guard can narrow an object to a callable.
-    if excludes_object && checker.flow_facts[slot].value >= 0 { return false; }
+    if excludes_object && checker.flow_facts[slot].value >= 0 { return TYPE_UNKNOWN; }
+    var span = Span { start: 0, end: 0 };
     if slot < checker.locals.len {
         let local .= checker.locals[slot];
-        return object_or_null_annotation(checker, source, Span { start: local.type_start, end: local.type_end });
-    }
-    if is_module_flow_slot(checker, slot) {
+        span = Span { start: local.type_start, end: local.type_end };
+    } else if is_module_flow_slot(checker, slot) {
         let token = expressions[index].token;
         let symbol = flow_value_binding(checker, source, function, source[token.start..token.end]);
-        if symbol < 0 { return false; }
+        if symbol < 0 { return TYPE_UNKNOWN; }
         let declaration .= checker.declarations[symbol];
-        return object_or_null_annotation(checker, source, Span { start: declaration.type_start, end: declaration.type_end });
+        span = Span { start: declaration.type_start, end: declaration.type_end };
+    } else {
+        let parameter .= checker.parameters[slot - checker.locals.len];
+        if parameter.optional { return TYPE_UNKNOWN; }
+        span = Span { start: parameter.type_start, end: parameter.type_end };
     }
-    let parameter .= checker.parameters[slot - checker.locals.len];
-    return !parameter.optional && object_or_null_annotation(checker, source,
-        Span { start: parameter.type_start, end: parameter.type_end });
+    if !object_or_null_annotation(checker, source, span, excludes_object && checker.strict_null_checks) { return TYPE_UNKNOWN; }
+    // typeof null is "object", leaving only undefined in the negative branch.
+    for i in span.start..span.end {
+        if spells(source, checker.type_members[i].token, "undefined") { return TYPE_UNDEFINED; }
+    }
+    return TYPE_NEVER;
 }
 
 fn typeof_mask(source: const u8[:], token: const Token&) -> u8 {
@@ -15716,10 +15724,11 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 let primitive = operand.kind == ExpressionKind.Unary && equal == truthy &&
                                 (mask == TYPE_STRING || mask == TYPE_NUMBER || mask == TYPE_BOOLEAN || mask == TYPE_BIGINT);
                 let excludes_object = operand.kind == ExpressionKind.Unary && equal != truthy && mask == (TYPE_ALL & ~TYPE_NULL);
-                let impossible = (primitive || excludes_object) && spells(source, operand.token, "typeof") &&
-                                 impossible_object_guard(checker, source, function, expressions, target, excludes_object);
-                if impossible { mask = TYPE_NEVER; }
-                narrow_reference(checker, source, function, expressions, target, mask, structural, -1, primitive || impossible,
+                if (primitive || excludes_object) && spells(source, operand.token, "typeof") {
+                    let narrowed = object_guard_result(checker, source, function, expressions, target, excludes_object);
+                    if narrowed != TYPE_UNKNOWN { mask = narrowed; }
+                }
+                narrow_reference(checker, source, function, expressions, target, mask, structural, -1, primitive || mask == TYPE_NEVER,
                                  -1, -1, -1, -1, -1, function_guard);
                 if (operand.kind != ExpressionKind.Unary || equal == truthy) && (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
                     narrow_optional_chain(checker, source, function, expressions, target);
@@ -40913,7 +40922,7 @@ fn nullish_only_object(checker: Checker&, source: const u8[:], owner: i64, index
     if fact.boolean_values != BOOLEAN_FALSE {
         if fact.value < 0 { return false; }
         let flow .= checker.flow_values[fact.value];
-        if flow.kind != FlowValueKind.Narrow || (flow.mask & ~(TYPE_NULLISH | TYPE_VOID)) != 0 { return false; }
+        if flow.kind != FlowValueKind.Narrow || flow.structural || (flow.mask & ~(TYPE_NULLISH | TYPE_VOID)) != 0 { return false; }
     }
     let local = local_reference(checker, index);
     if local < 0 || !checker.locals[local].function_binding {
@@ -42389,6 +42398,7 @@ recursive fn object_receiver_nullish(checker: Checker&, source: const u8[:], ann
     }
     if head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic && head.kind != TypeSyntaxKind.Qualified { return TYPE_NULLISH; }
     if head.kind == TypeSyntaxKind.Name {
+        if spells(source, head.token, "object") { return 0; }
         if spells(source, head.token, "null") { return TYPE_NULL; }
         if spells(source, head.token, "undefined") || spells(source, head.token, "void") { return TYPE_UNDEFINED; }
     }
