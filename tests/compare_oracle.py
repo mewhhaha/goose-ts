@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"indexed_callee_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":'
+                                 + str(strict).lower() + '},"files":["index.ts"]}',
+                "index.ts": f"declare const x: {typ};\n{code}\n",
+            },
+        )
+        for name, (typ, strict, code) in {
+            "call_as_constructor": ("{():string}[]", False, "var r=x[0]; new r();"),
+            "constructor_as_call": ("{new():string}[]", False, "var r=x[0]; r();"),
+            "strict_construct": ("{():string}[]", True, "var r=x[0]; new r();"),
+            "void_construct": ("{():void}[]", False, "var r=x[0]; new r();"),
+            "required_construct": ("{(n:number):string}[]", False, "var r=x[0]; new r();"),
+            "strict_required_construct": ("{(n:number):string}[]", True, "var r=x[0]; new r();"),
+            "excess_construct": ("{():string}[]", False, "const r=x[0]; new r(1);"),
+            "required_call": ("{(n:number):string}[]", True, "var r=x[0]; r();"),
+            "direct_construct": ("{():string}[]", False, "new x[0]();"),
+            "array_function": ("Array<()=>string>", False, "let r=x[0]; new r();"),
+            "dual": ("{():number;new():string}[]", True, "var r=x[0]; r(); new r();"),
+            "explicit_any": ("{new():string}[]", True, "var r:any=x[0]; r();"),
+        }.items()
+    },
+    **{
         f"shadowed_type_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

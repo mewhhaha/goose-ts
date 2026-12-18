@@ -24374,6 +24374,47 @@ fn indexed_function_target(checker: Checker&, source: const u8[:], expressions: 
     return target;
 }
 
+// An indexed initializer can supply a signature even for a mutable
+// binding. Reassignments must remain compatible with that signature.
+fn indexed_callee_signature(checker: Checker&, source: const u8[:], owner: i64, callee: i64,
+                            annotation: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if checker.no_unchecked_indexed_access || checker.javascript { return empty; }
+    let expressions = checker.expressions;
+    var index = callee;
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let token = expressions[index].token;
+        if token.kind != TokenKind.Identifier { return empty; }
+        index = prior_variable_initializer(checker, source, expressions, owner, index, token.start, false);
+        if index < 0 { return empty; }
+        if annotation.start < annotation.end {
+            let local = local_reference(checker, callee);
+            if local >= 0 {
+                if checker.locals[local].type_start < checker.locals[local].type_end { return empty; }
+            } else {
+                let symbol = get(checker.symbols, object_member_name(source, token));
+                if symbol == null || checker.declarations[symbol].type_start < checker.declarations[symbol].type_end { return empty; }
+            }
+        }
+    }
+    let access .= expressions[index];
+    if access.kind != ExpressionKind.Element || access.right < 0 || access.optional { return empty; }
+    let key .= expressions[ungroup(expressions, access.right)];
+    if key.kind != ExpressionKind.Leaf || tuple_index_position(source, key.token) < 0 { return empty; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, access.left);
+    if first >= last { return empty; }
+    let item = array_element_annotation(checker, source, first, last);
+    let span = contextual_type_span(checker, source, item.start, item.end);
+    if span.start >= span.end { return empty; }
+    let node .= checker.type_members[span.start];
+    if node.kind == TypeSyntaxKind.Function && node.base_end == span.end { return span; }
+    if node.kind != TypeSyntaxKind.Object || node.base_end != span.end { return empty; }
+    let fields = Span { start: span.start + 1, end: span.end };
+    let callable = single_object_call_signature(checker, source, fields);
+    if callable.start < callable.end { return callable; }
+    return single_object_call_signature(checker, source, fields, true);
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -24878,7 +24919,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
     }
     if parameter_start < 0 && !handled_callee && call.construct {
-        let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
+        var first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
+        let indexed = if call.type_arguments == 0 && !call.spread_arguments {
+            indexed_callee_signature(checker, source, owner, callee_index, Span { start: first, end: last })
+        } else { Span { start: 0, end: 0 } };
+        if indexed.start < indexed.end { first = indexed.start; last = indexed.end; }
         construct_type = annotated_constructor(checker, source, declarations, first, last, call.alternate, owner, call.right);
         if construct_type.marker < 0 && first < last && callee.kind == ExpressionKind.Leaf &&
            call.type_arguments == 0 && !call.spread_arguments && !checker.javascript {
@@ -24957,6 +25002,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         } else {
             let callable = contextual_callable_span(checker, source, first, last);
             if callable.start < callable.end { construct_arrow = true; }
+            if indexed.start < indexed.end {
+                let signature = callable_annotation(checker, source, first, last);
+                let arity = annotated_callable_arity(checker, source, indexed);
+                if arity.maximum >= 0 && signature.generic_count == 0 && signature.returns.start < signature.returns.end {
+                    construct_arrow = true;
+                    nonvoid_construction = resolve_annotation(checker, source, declarations, checker.type_members,
+                        signature.returns.start, signature.returns.end) != TYPE_VOID;
+                    annotation_parameter = first_contextual_parameter(checker, source, signature.parameters.start);
+                    annotation_end = signature.parameters.end;
+                    minimum_arguments = arity.minimum;
+                    parameter_count = arity.maximum;
+                }
+            }
             // If no construct signature is present, 'new' falls back to the
             // call signature for explicit type-argument arity.
             if report && call.type_arguments > 0 && first < last && !checker.javascript {
@@ -25042,6 +25100,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if parameter_start < 0 && !handled_callee && !call.construct {
         var first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
+        if first == last && callee.kind == ExpressionKind.Leaf && call.type_arguments == 0 && !call.spread_arguments {
+            let indexed = indexed_callee_signature(checker, source, owner, callee_index, Span { start: first, end: last });
+            if indexed.start < indexed.end { first = indexed.start; last = indexed.end; }
+        }
         // Contextual generic callbacks use the same argument checks as
         // explicit annotations when the signature belongs to this file.
         if first == last && call.type_arguments > 0 && checker.arrow_scopes.len > 0 &&
