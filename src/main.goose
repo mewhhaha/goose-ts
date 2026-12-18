@@ -40692,6 +40692,23 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                               rhs.kind == ExpressionKind.Object || rhs.kind == ExpressionKind.Array) {
             let first, last, unused = expression_annotation(checker, source, declarations, expressions, owner, target_index);
             context = Span { start: first, end: last };
+            if rhs.kind == ExpressionKind.Object && operator == '=' && first < last && !annotation_error {
+                // Use the indexed property's declared shape for the fresh literal.
+                // A nullish alternative cannot contribute any object members.
+                var span = contextual_type_span(checker, source, first, last);
+                let selected = nonnull_union_constituent(checker, source, span);
+                if selected.start < selected.end { span = selected; }
+                if span.start < span.end {
+                    let head .= checker.type_members[span.start];
+                    if !head.keyof && head.base_end + 2 == span.end {
+                        let key = literal_type_index(checker, head.base_end, span.end);
+                        if key.kind != TokenKind.End {
+                            let start, end = property_annotation(checker, source, declarations, key, span.start, head.base_end);
+                            if start < end { context = Span { start, end }; }
+                        }
+                    }
+                }
+            }
             if rhs.kind == ExpressionKind.Array && first < last && !annotation_error {
                 check_tuple_literal(checker, source, path, context, rhs.left, expression_start(expressions, statement.child),
                                     if operator == '=' { owner } else { -1 }, statement.expression);

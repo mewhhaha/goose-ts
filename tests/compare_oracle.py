@@ -10246,6 +10246,25 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"indexed_object_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": f'interface F{{a:{{b:string}}}} let q:{target}; {statement}',
+            },
+        )
+        for name, target, statement in [
+            ("direct", 'F["a"]', "q={b:42};"),
+            ("nullable", 'F["a"]|null', "q={b:false};"),
+            ("optional", 'F["a"]|undefined', "const x:F={a:q={b:42}};"),
+            ("extra", 'F["a"]', 'q={b:"",c:1};'),
+            ("valid", 'F["a"]|undefined', 'const x:F={a:q={b:"ok"}};'),
+            ("mixed", 'F["a"]|{b:number}', 'q={b:42};'),
+            ("asserted", 'F["a"]', 'q={b:42} as any;'),
+        ]
+    },
+    **{
         f"imported_const_literal_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
