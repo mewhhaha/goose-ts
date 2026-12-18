@@ -10246,6 +10246,28 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"async_return_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "type F=(s:string)=>void;" + statement,
+            },
+        )
+        for name, statement in [
+            ("conditional", "declare function h(cb:(v:boolean)=>F|PromiseLike<F>):void;h(v=>v?x=>{}:Promise.reject());"),
+            ("async_conditional", "declare function h(cb:(v:boolean)=>F|PromiseLike<F>):void;h(async v=>v?x=>{}:Promise.reject());"),
+            ("alternate", "const f:(v:boolean)=>Promise<F>=async v=>v?Promise.reject():x=>x.toUpperCase();"),
+            ("block", "const f:(v:boolean)=>Promise<F|string>|string=async v=>{return x=>x.length};"),
+            ("inline", "const f:(v:boolean)=>Promise<((s:string)=>any)|string>=async v=>{return x=>{return x.length}};"),
+            ("like", "const f:(v:boolean)=>PromiseLike<F>=async v=>x=>x.toUpperCase();"),
+            ("property", "const f:(v:boolean)=>Promise<F>=async v=>x=>x.toFixed();"),
+            ("ambiguous", "const f:(v:boolean)=>Promise<F|((x:number)=>void)>=async v=>x=>{};"),
+            ("conflicting", "const f:(v:boolean)=>Promise<F>|Promise<(s:number)=>void>=async v=>x=>{};"),
+            ("any", "declare function h(cb:(v:boolean)=>any):void;h(async v=>v?x=>{}:Promise.reject());"),
+        ]
+    },
+    **{
         f"accessor_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

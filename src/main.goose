@@ -22375,6 +22375,32 @@ fn initializer_updater_state(checker: Checker&, source: const u8[:], owner: i64,
     return empty;
 }
 
+// An async arrow returns a promise even when its body returns a callback
+// directly. Only the promise alternatives can supply its resolved value type.
+fn promise_callback_context(checker: Checker&, source: const u8[:], result: Span, asynchronous: bool) -> Span {
+    let union = contextual_type_span(checker, source, result.start, result.end);
+    let empty = Span { start: 0, end: 0 };
+    var awaited = empty;
+    var index = union.start;
+    while index < union.end {
+        let member .= checker.type_members[index];
+        if member.intersection || member.end <= index || member.end > union.end { return empty; }
+        let part = contextual_type_span(checker, source, index, member.end);
+        if part.start >= part.end { return empty; }
+        let head .= checker.type_members[part.start];
+        if head.kind == TypeSyntaxKind.Generic && head.arguments == 1 && head.base_end == part.end && !head.keyof &&
+           (spells(source, head.token, "Promise") || spells(source, head.token, "PromiseLike")) &&
+           unshadowed_standard_type(checker, source, head.token) {
+            if awaited.start < awaited.end { return empty; }
+            awaited = Span { start: part.start + 1, end: part.end };
+        }
+        index = member.end;
+    }
+    if awaited.start >= awaited.end { return empty; }
+    let context = if asynchronous { awaited } else { result };
+    return if contextual_signature_start(checker, source, context.start, context.end) >= 0 { context } else { empty };
+}
+
 fn arrow_return_context(checker: Checker&, source: const u8[:], value: i64, explicit: Span) -> Span {
     if explicit.start < explicit.end { return explicit; }
     let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
@@ -22388,9 +22414,13 @@ fn arrow_return_context(checker: Checker&, source: const u8[:], value: i64, expl
         let kind = checker.expressions[ungroup(checker.expressions, value)].kind;
         if kind == ExpressionKind.Arrow || kind == ExpressionKind.Call { return checker.immediate_result; }
     }
-    if scope.contextual_start < 0 || scope.async_function { return explicit; }
+    if scope.contextual_start < 0 { return explicit; }
     let returned .= checker.expressions[ungroup(checker.expressions, value)];
-    if returned.kind != ExpressionKind.Object && returned.kind != ExpressionKind.Array && returned.kind != ExpressionKind.Arrow {
+    let conditional = returned.kind == ExpressionKind.Conditional &&
+        (checker.expressions[ungroup(checker.expressions, returned.right)].kind == ExpressionKind.Arrow ||
+         checker.expressions[ungroup(checker.expressions, returned.alternate)].kind == ExpressionKind.Arrow);
+    if !conditional && returned.kind != ExpressionKind.Arrow &&
+       (scope.async_function || (returned.kind != ExpressionKind.Object && returned.kind != ExpressionKind.Array)) {
         return explicit;
     }
     let parameters = if scope.this_annotation >= 0 { scope.this_annotation as i64 } else { scope.contextual_start };
@@ -22398,7 +22428,9 @@ fn arrow_return_context(checker: Checker&, source: const u8[:], value: i64, expl
     let head = parameters - 1;
     let syntax .= checker.type_members[head];
     if syntax.kind != TypeSyntaxKind.Function || syntax.end <= parameters { return explicit; }
-    return callable_annotation(checker, source, head, syntax.end).returns;
+    let result = callable_annotation(checker, source, head, syntax.end).returns;
+    if conditional || scope.async_function { return promise_callback_context(checker, source, result, scope.async_function); }
+    return result;
 }
 
 recursive fn call_pipeline_input(checker: Checker&, source: const u8[:], expressions: const Expression[:],
