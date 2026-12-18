@@ -4515,6 +4515,36 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"class_assignment_chain_{name}": (
+            "class X{a=1}class Y{a=1;b=\"\"}class Z{z=false}\n"
+            f"{bindings}\n{statement}\n"
+        )
+        for name, bindings, statement in [
+            ("inferred", "let x=new X(),y=new Y(),z=new Z();", "x=y=z;"),
+            ("separate", "let x=new X();let y=new Y();let z=new Z();", "x=y=z;"),
+            ("inferred_rhs", "declare let x:X;let z=new Z();", "x=z;"),
+            ("new", "let x=new X(),y=new Y();", "x=y=new Z();"),
+            ("declared", "declare var x:X,y:Y,z:Z;", "x=y=z;"),
+            ("group", "declare var x:X,y:Y,z:Z;", "x=(y=z);"),
+            ("long", "declare var x:X,y:Y,z:Z;", "x=y=z=new Z();"),
+            ("compatible", "let x=new X(),y=new Y();", "y=x=new Y();"),
+            ("direct", "let x=new X(),y=new Y();", "y=x;"),
+            ("inner", "let x=new X(),y=new Y();", "x=y=new X();"),
+            ("outer", "let x=new X(),y=new Y();", "y=x=new X();"),
+        ]
+    },
+    **{
+        f"class_assignment_chain_derived_{name}": (
+            "class A{id=1}class B extends A{value=\"\"}\n"
+            f"declare let a:A,b:B;\n{statement}\n"
+        )
+        for name, statement in [
+            ("outer", "b=a=new A();"),
+            ("inner", "a=b=new A();"),
+            ("valid", "b=a=new B();"),
+        ]
+    },
+    **{
         f"constructor_instance_assignment_{name}": (
             f"class B{{{member}}}interface I{{{field}}}\n"
             "declare let i:I;\ni=B;\nlet value:I=B;\n"

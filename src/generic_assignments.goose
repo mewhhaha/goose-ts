@@ -4004,13 +4004,19 @@ fn check_constructor_as_instance(checker: Checker&, source: const u8[:], path: c
 }
 
 fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          context: Span, value: i64, offset: i64, argument: bool) -> bool {
-    let target, array, frozen = assignment_class(checker, source, context);
+                          context: Span, value: i64, offset: i64, argument: bool, inferred: i64 = -1) -> bool {
+    let declared, array, frozen = assignment_class(checker, source, context);
+    let target = if inferred >= 0 { inferred } else { declared };
     if target < 0 && (context.start < 0 || context.start >= context.end ||
                       (checker.type_members[context.start].kind != TypeSyntaxKind.Generic &&
                        checker.type_members[context.start].kind != TypeSyntaxKind.Name)) { return false; }
     let expressions = checker.expressions;
-    let index = ungroup(expressions, value);
+    // The result of a simple assignment has the type of its right operand.
+    // Each write in a chain is checked against that same value.
+    var index = ungroup(expressions, value);
+    while expressions[index].kind == ExpressionKind.Assignment && spells(source, expressions[index].token, "=") {
+        index = ungroup(expressions, expressions[index].right);
+    }
     let node .= expressions[index];
     if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
     if !argument && !array && !node.construct && context.start + 1 == context.end &&
@@ -4038,6 +4044,10 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         let call .= expressions[origin];
         if call.construct && !array {
             instance = class_value_origin(checker, source, expressions, owner, call.left);
+        } else if !array && !argument && initializer < 0 && node.kind == ExpressionKind.Leaf {
+            var annotation = supplied;
+            let resolved, _ = class_instance_origin(checker, source, expressions, owner, index, annotation, false, true);
+            if resolved >= 0 && checker.all_declarations[resolved].class_declaration { instance = resolved; }
         } else if array && call.kind == ExpressionKind.Call && call.type_arguments == 1 &&
                   unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner, call.left, "Array") {
             let item = explicit_call_type_argument(checker.type_members, call, 0);

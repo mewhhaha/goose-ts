@@ -2137,23 +2137,29 @@ fn queried_constructor_interface(checker: Checker&, source: const u8[:], owner: 
     return -1;
 }
 
-// A mutable binding initialized with a class keeps its constructor type
-// across writes. Resolve the initializer in its declaration's scope.
+// A mutable binding keeps the inferred constructor or instance type across
+// writes. Resolve the initializer in its declaration's scope.
 fn check_inferred_constructor_write(checker: Checker&, source: const u8[:], path: const u8[:],
                                    owner: i64, index: i64, value: i64) -> bool {
     let expressions = checker.expressions;
     let token = expressions[index].token;
     let initializer = prior_variable_initializer(checker, source, expressions, owner, index, token.start, false);
-    if initializer < 0 || expressions[initializer].kind != ExpressionKind.Leaf { return false; }
+    if initializer < 0 { return false; }
+    let initial .= expressions[initializer];
+    if !initial.construct && initial.kind != ExpressionKind.Leaf { return false; }
     var scope = owner;
     if local_reference(checker, index) < 0 {
         let binding = get(checker.symbols, source[token.start..token.end]);
         if binding == null || checker.declarations[owner].namespace_owner >= 0 { return false; }
         scope = binding;
     }
-    let origin = class_value_origin(checker, source, expressions, scope, initializer);
+    let origin = class_value_origin(checker, source, expressions, scope, if initial.construct { initial.left } else { initializer });
     let local = origin - checker.declaration_base;
     if local < 0 || local >= checker.declarations.len || !checker.declarations[local].class_declaration { return false; }
+    if initial.construct {
+        if checker.declarations[local].generic_count != 0 { return false; }
+        return check_class_assignment(checker, source, path, owner, Span { start: 0, end: 0 }, value, token.start, false, origin);
+    }
     return check_constructor_assignment(checker, source, path, owner, Span { start: 0, end: 0 }, value,
                                         CallableAnnotation {}, true, false, token.start, false, local);
 }
