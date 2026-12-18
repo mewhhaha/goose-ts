@@ -10246,6 +10246,41 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"numeric_alias_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"type A = {target}; type B = {actual}; function f(a:A, b:B) {{ {body} }}\n",
+            },
+        )
+        for name, target, actual, body in (
+            ("infinity", "1e999", "number", "a = Infinity;"),
+            ("nan", "1e999", "number", "a = NaN;"),
+            ("overflow", "1e999", "1e9999", "a = b; a = 1e9999;"),
+            ("decimal", "1.5", "number", "a = 2;"),
+            ("radix", "0x10", "16", "a = b; a = 16;"),
+            ("separator", "1_000", "1000", "a = b; a = 1000;"),
+            ("exponent", "1e0", "number", "a = b;"),
+            ("union", "2 | 3", "1", "a = b;"),
+            ("overlap", "1 | 2", "2 | 3", "a = b; a === b;"),
+            ("subset", "1 | 2 | 3", "2 | 3", "a = b;"),
+            ("ordering", "1", "11 | 2", "a = b;"),
+            ("duplicate_target", "1 | 1", "2", "a = b;"),
+            ("duplicate_source", "2", "1 | 1", "a = b;"),
+            ("duplicate_partial", "1", "1 | 2 | 2", "a = b;"),
+            ("disjoint", "1", "2 | 3", "a === b; b === a;"),
+            ("compatible", "1", "1 | 2", "a === b; b === a;"),
+            ("assigned", "1", "1 | 2", "b = 1; a = b;"),
+            ("assigned_other", "1", "1 | 2", "b = 2; a = b;"),
+            ("destructured", "1", "1 | 2", "[b] = [1]; a = b;"),
+            ("joined", "1", "1 | 2", "if (b) b = 1; else b = 1; a = b;"),
+        )
+    },
+    **{
         f"open_record_source_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

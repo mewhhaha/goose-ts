@@ -138,14 +138,22 @@ fn comparison_annotation(checker: Checker&, source: const u8[:], owner: i64, inp
         return Span { start: 0, end: 0 };
     }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
+    if first >= 0 && first + 1 == last && checker.type_members[first].token.kind == TokenKind.Identifier {
+        let span = reduce_numeric_union(checker, source, contextual_type_span(checker, source, first, last));
+        if signature_atom(checker, span) && checker.type_members[span.start].token.kind == TokenKind.Number { return span; }
+    }
     return Span { start: first, end: last };
 }
 
 fn disjoint_literal_union(checker: Checker&, source: const u8[:], owner: i64, input: i64, other: i64,
-                          annotation: Span, display: Diagnostics&) -> bool {
+                          annotation: Span, other_type: Span, display: Diagnostics&) -> bool {
     let index = ungroup(checker.expressions, input);
     let value .= checker.expressions[index];
-    let literal .= checker.expressions[ungroup(checker.expressions, other)];
+    var literal = checker.expressions[ungroup(checker.expressions, other)];
+    if literal.token.kind == TokenKind.Identifier && signature_atom(checker, other_type) &&
+       checker.type_members[other_type.start].token.kind == TokenKind.Number {
+        literal.token = checker.type_members[other_type.start].token;
+    }
     if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier ||
        literal.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, literal.token) ||
        (literal.token.kind != TokenKind.String && literal.token.kind != TokenKind.Number) { return false; }
@@ -189,15 +197,12 @@ fn assigned_comparison_value(checker: Checker&, source: const u8[:], owner: i64,
                              annotation: Span, slot: i64, flow: i64) -> i64 {
     if annotation.start < 0 || annotation.start >= annotation.end { return -1; }
     let span = contextual_type_span(checker, source, annotation.start, annotation.end);
-    if !string_literal_union_annotation(source, checker.type_members, span.start, span.end) { return -1; }
+    if !string_literal_union_annotation(source, checker.type_members, span.start, span.end) &&
+       !numeric_literal_union(checker, source, span) { return -1; }
     let start = assigned_literal_initializer(checker, source, owner, index, slot, flow);
     if start < 0 { return -1; }
     let literal .= checker.expressions[start];
-    if literal.token.kind != TokenKind.String { return -1; }
-    for i in span.start..span.end {
-        if object_member_name(source, checker.type_members[i].token) == object_member_name(source, literal.token) { return start; }
-    }
-    return -1;
+    return if literal_target_accepts(checker, source, span, literal.token) { start } else { -1 };
 }
 
 fn assigned_literal_initializer(checker: Checker&, source: const u8[:], owner: i64, index: i64,
@@ -695,9 +700,9 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
         if !right_known && !disjoint_mixed_union(checker, source, owner, ungroup(checker.expressions, expression.right),
                                                  b_type, a.text, left, b) { return; }
     } else {
-        if !left_known && !disjoint_literal_union(checker, source, owner, expression.left, expression.right, a_type, a) &&
+        if !left_known && !disjoint_literal_union(checker, source, owner, expression.left, expression.right, a_type, b_type, a) &&
            !disjoint_record_union(checker, source, owner, expression.left, a_type, b, right, a) { return; }
-        if !right_known && !disjoint_literal_union(checker, source, owner, expression.right, expression.left, b_type, b) &&
+        if !right_known && !disjoint_literal_union(checker, source, owner, expression.right, expression.left, b_type, a_type, b) &&
            !disjoint_record_union(checker, source, owner, expression.right, b_type, a, left, b) { return; }
     }
     if a.text == b.text { return; }

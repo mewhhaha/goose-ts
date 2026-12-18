@@ -6478,9 +6478,23 @@ fn append_assignment_literal(source: const u8[:], token: Token, display: Diagnos
     return true;
 }
 
+fn assignment_literal_text(source: const u8[:], value: Token, display: Diagnostics&) -> bool {
+    if value.kind != TokenKind.Number { return append_assignment_literal(source, value, display); }
+    let start = display.text.len;
+    append_numeric_or_literal(source, value, false, display);
+    return display.text.len > start;
+}
+
 fn literal_target_accepts(checker: Checker&, source: const u8[:], target: Span, value: Token) -> bool {
     for i in target.start..target.end {
         if discriminant_literal_equal(source, value, checker.type_members[i].token) { return true; }
+        let token = checker.type_members[i].token;
+        if token.kind == TokenKind.Number && value.kind == TokenKind.Number {
+            var left = Diagnostics {};
+            var right = Diagnostics {};
+            if assignment_literal_text(source, token, left) && assignment_literal_text(source, value, right) &&
+               left.text == right.text { return true; }
+        }
     }
     return false;
 }
@@ -6514,34 +6528,64 @@ fn incompatible_literal_source(checker: Checker&, source: const u8[:], owner: i6
     }
     let narrowed = fact.literal_start < fact.literal_end;
     if narrowed {
-        return incompatible_string_choices(checker, source, annotation, target, supplied, detail, fact, Span { start: 0, end: 0 });
+        return incompatible_literal_choices(checker, source, annotation, target, supplied, detail, fact, Span { start: 0, end: 0 });
     }
     if annotation.start == annotation.end {
         let token = checker.expressions[input].token;
+        let name = object_member_name(source, token);
+        if actual == TYPE_NUMBER && (name == "Infinity" || name == "NaN") &&
+           unshadowed_standard_value(checker, source, checker.declarations[owner], checker.expressions, owner, input, name) {
+            supplied.text.append("number");
+            return true;
+        }
         let initial = prior_variable_initializer(checker, source, checker.expressions, owner, input, token.start, false);
         if initial < 0 || checker.expressions[initial].kind != ExpressionKind.Leaf ||
            actual == TYPE_UNKNOWN || literal_type(source, checker.expressions[initial].token) != actual { return false; }
         append_type(supplied, actual);
         return true;
     }
-    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    let span = reduce_numeric_union(checker, source, contextual_type_span(checker, source, annotation.start, annotation.end));
     if span.start >= span.end { return false; }
     if span.end == span.start + 1 {
         let node .= checker.type_members[span.start];
         if node.kind != TypeSyntaxKind.Name || node.keyof { return false; }
         if literal_type(source, node.token) != TYPE_UNKNOWN {
             return !literal_target_accepts(checker, source, target, node.token) &&
-                   append_assignment_literal(source, node.token, supplied);
+                   assignment_literal_text(source, node.token, supplied);
         }
         if actual == TYPE_UNKNOWN || primitive_type(source, node.token) != actual { return false; }
         append_type(supplied, actual);
         return true;
     }
-    if !string_literal_union_annotation(source, checker.type_members, span.start, span.end) { return false; }
-    return incompatible_string_choices(checker, source, annotation, target, supplied, detail, fact, span);
+    if !string_literal_union_annotation(source, checker.type_members, span.start, span.end) {
+        if !numeric_literal_union(checker, source, span) { return false; }
+        // A write or a join can leave a subset of the declared choices.
+        // Direct literal initializers were handled by comparison_literal.
+        if fact.value >= 0 && checker.flow_values[fact.value].kind != FlowValueKind.Narrow { return false; }
+    }
+    return incompatible_literal_choices(checker, source, annotation, target, supplied, detail, fact, span);
 }
 
-fn incompatible_string_choices(checker: Checker&, source: const u8[:], annotation: Span, target: Span,
+fn numeric_literal_union(checker: Checker&, source: const u8[:], span: Span) -> bool {
+    if span.start + 1 >= span.end || !discriminant_literals(checker, source, span) { return false; }
+    for i in span.start..span.end {
+        if checker.type_members[i].token.kind != TokenKind.Number { return false; }
+    }
+    return true;
+}
+
+// A union of the same literal repeated has no alias in diagnostics.
+fn reduce_numeric_union(checker: Checker&, source: const u8[:], span: Span) -> Span {
+    if span.start < 0 || span.start + 1 >= span.end || checker.type_members[span.start].token.kind != TokenKind.Number ||
+       !numeric_literal_union(checker, source, span) { return span; }
+    let first = checker.type_members[span.start].token;
+    for i in span.start + 1..span.end {
+        if !discriminant_literal_equal(source, first, checker.type_members[i].token) { return span; }
+    }
+    return Span { start: span.start, end: span.start + 1 };
+}
+
+fn incompatible_literal_choices(checker: Checker&, source: const u8[:], annotation: Span, target: Span,
                                supplied: Diagnostics&, detail: Diagnostics&, fact: FlowFact, span: Span) -> bool {
     var options: Token[>..<] = [];
     for token in checker.literal_guards[fact.literal_start..fact.literal_end] {
@@ -6552,11 +6596,16 @@ fn incompatible_string_choices(checker: Checker&, source: const u8[:], annotatio
         if !comparison_excluded(checker, source, fact.value, token) { options.push(token); }
     }
     if options.len == 0 { return false; }
-    sort(options) { a, b => compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
+    sort(options) { a, b =>
+        if a.kind == TokenKind.Number && b.kind == TokenKind.Number { read_enum_number(source, a).number < read_enum_number(source, b).number }
+        else { compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
+    }
     let alias = annotation.end == annotation.start + 1 && options.len == span.end - span.start;
     if alias { append_token(source, checker.type_members[annotation.start].token, supplied.text); }
     var invalid = false;
     for i in options.len {
+        if i > 0 && options[i].kind == TokenKind.Number &&
+           discriminant_literal_equal(source, options[i - 1], options[i]) { continue; }
         if !alias {
             if i > 0 { supplied.text.append(" | "); }
             if !append_assignment_literal(source, options[i], supplied) { return false; }
@@ -8153,7 +8202,7 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     if nodes[target.start].kind != TypeSyntaxKind.Name && nodes[target.start].kind != TypeSyntaxKind.Tuple { return false; }
     let context = contextual_type_span(checker, source, target.start, target.end);
     if context.start >= context.end { return false; }
-    let resolved = conditional_literal_target(checker, source, context);
+    let resolved = reduce_numeric_union(checker, source, conditional_literal_target(checker, source, context));
     let head .= nodes[resolved.start];
     if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != resolved.start + 1 { return false; }
     let single = head.end == resolved.end;
@@ -8169,7 +8218,7 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     if !never {
         if literal_type(source, head.token) == TYPE_UNKNOWN || spells(source, head.token, "null") ||
            (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
-        if !single {
+        if !single && !(target.start + 1 == target.end && numeric_literal_union(checker, source, resolved)) {
             for index in resolved.start..resolved.end {
                 let part .= nodes[index];
                 if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != index + 1 ||
@@ -8222,10 +8271,8 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
                 if initial < 0 || checker.expressions[initial].kind != ExpressionKind.Leaf { return false; }
                 expression = checker.expressions[initial];
             }
-            if !append_assignment_literal(source, expression.token, supplied) { return false; }
-            for index in resolved.start..resolved.end {
-                if discriminant_literal_equal(source, expression.token, nodes[index].token) { return false; }
-            }
+            if !assignment_literal_text(source, expression.token, supplied) ||
+               literal_target_accepts(checker, source, resolved, expression.token) { return false; }
         }
     } else if expression.kind == ExpressionKind.Property && single && !never && actual != TYPE_UNKNOWN &&
               (actual & (actual - 1)) == 0 && !assignable(actual, literal_type(source, head.token), checker.strict_null_checks) {
@@ -8234,7 +8281,7 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
     var expected = Diagnostics {};
     if never { expected.text.append("never"); }
     else if single {
-        if !append_assignment_literal(source, head.token, expected) { return false; }
+        if !assignment_literal_text(source, head.token, expected) { return false; }
     } else if target.start + 1 == target.end { append_token(source, nodes[target.start].token, expected.text); }
     else if !append_jsx_union_literals(checker, source, resolved, expected) { return false; }
     report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
