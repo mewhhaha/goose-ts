@@ -2750,6 +2750,7 @@ struct AssignmentArray {
     alias: i64 = -1,
     literal_elements: i64 = -1,
     mapped_call: i64 = -1,
+    nested_element: bool = false,
 }
 
 fn assignment_array_type(checker: Checker&, source: const u8[:], start: i64, end: i64) -> AssignmentArray {
@@ -4115,6 +4116,25 @@ fn array_call_assignment(checker: Checker&, source: const u8[:], owner: i64, ind
            name != "filter" && name != "split" && name != "keys" && name != "values" &&
            name != "getOwnPropertyNames" && name != "from" && name != "of" { return AssignmentArray {}; }
     } else if call.type_arguments != 1 || !spells(source, callee.token, "Array") { return AssignmentArray {}; }
+    else if standard_static_receiver(checker, source, checker.declarations, expressions, owner, call.left, "Array") {
+        var item = assignment_array_type(checker, source, call.type_start, call.type_end);
+        if item.array {
+            // A single argument may be a length or an element. If neither
+            // overload is applicable the call itself carries the error.
+            if call.alternate == 1 && !call.spread_arguments {
+                let argument = ungroup(expressions, expressions[call.right].left);
+                let value = primitive_array_input(checker, source, owner, argument);
+                if value.array {
+                    if value.types == TYPE_UNKNOWN || !assignable(value.types, item.types, checker.strict_null_checks) ||
+                       (value.frozen && !item.frozen) { return AssignmentArray {}; }
+                } else if value.types != TYPE_NUMBER && evolving_element(source, expressions, argument) != TYPE_NUMBER {
+                    return AssignmentArray {};
+                }
+            }
+            item.nested_element = true;
+            return item;
+        }
+    }
     let known, types = array_callback_receiver(checker, source, checker.declarations, expressions, owner, index);
     if !known || types == TYPE_NEVER { return AssignmentArray {}; }
     var result = AssignmentArray { types: types, array: true };
@@ -5536,6 +5556,29 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
         }
         if !supplied.array || (supplied.types == TYPE_UNKNOWN && tuple < 0 && supplied.mapped_call < 0) { return false; }
     } else if !target.array || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+    if supplied.nested_element {
+        // Array<T[]> adds a mutable outer array even when T[] is readonly.
+        var element = Diagnostics {};
+        append_assignment_array(checker, source, element, supplied);
+        var outer = Diagnostics {};
+        let group = supplied.frozen && supplied.alias < 0;
+        if group { outer.text.push('('); }
+        outer.text.append(element.text);
+        if group { outer.text.push(')'); }
+        outer.text.append("[]");
+        var expected = Diagnostics {};
+        append_assignment_array(checker, source, expected, target);
+        report_assignment_difference(checker, source, path, offset, outer.text, expected.text, argument);
+        if target.array {
+            let message = checker.diagnostics;
+            message.text.append("  Type '");
+            message.text.append(element.text);
+            message.text.append("' is not assignable to type '");
+            append_type(message, target.types);
+            message.text.append("'.\n");
+        }
+        return true;
+    }
     let immutable = supplied.frozen && target.array && !target.frozen;
     if !immutable && supplied.mapped_call < 0 && supplied.array == target.array &&
        assignable(supplied.types, target.types, checker.strict_null_checks) {

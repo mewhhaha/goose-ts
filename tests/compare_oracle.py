@@ -4515,6 +4515,22 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"nested_array_constructor_{name}": source + ";\n"
+        for name, source in [
+            ("length", "var a:number[]=new Array<number[]>(1)"),
+            ("call", "let a:number[]=Array<number[]>(1)"),
+            ("item", "let a:number[]=new Array<Array<number>>([1])"),
+            ("alias", "type Row=number[]; let a:number[]=new Array<Row>(1)"),
+            ("readonly", "let a:readonly number[]=new Array<readonly number[]>(1)"),
+            ("empty", "let a:number[]=new Array<string[]>()"),
+            ("argument", "declare function f(arg:number[]):void; f(new Array<number[]>(1))"),
+            ("variable", "const a=new Array<number[]>(1); const b:number[]=a"),
+            ("nested", "const a:number[][]=new Array<number[]>(1)"),
+            ("scalar", "const a:number[]=new Array<number>(1)"),
+            ("shadow", "function f(Array:{new<T>(n:number):number[]}){const a:number[]=new Array<number[]>(1)}"),
+        ]
+    },
+    **{
         f"enum_object_assignment_{name}": source + ";\n"
         for name, source in [
             ("number", "enum E{a,b} const n:number=E"),
