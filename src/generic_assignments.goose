@@ -3866,13 +3866,47 @@ fn inherited_assignment_class(checker: Checker&, source: const u8[:], origin: i6
     return -1;
 }
 
+// A type assertion on an element supplies the asserted instance or interface,
+// even when the operand itself is an empty object literal.
+fn check_asserted_record_element(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 context: Span, input: i64) -> bool {
+    let value .= checker.expressions[ungroup(checker.expressions, input)];
+    if value.kind != ExpressionKind.TypeAssertion { return false; }
+    let offset = if spells(source, value.token, "as") { expression_start(checker.expressions, value.left) }
+                 else { value.token.start };
+    let asserted = Span { start: value.type_start, end: value.type_end };
+    if !signature_atom(checker, asserted) { return false; }
+    let target .= checker.type_members[context.start];
+    let inline = target.kind == TypeSyntaxKind.Object && target.base_end == context.end && !target.keyof;
+    if !inline && !signature_atom(checker, context) { return false; }
+    let first, last = object_member_span(checker, source, checker.declarations, context.start, context.end);
+    if first >= last { return false; }
+    let wanted = AssignmentRecord { fields: Span { start: first, end: last }, site: context.start };
+    let instance, _, _ = assignment_class(checker, source, asserted);
+    if instance < 0 {
+        let supplied = annotated_record(checker, source, owner, asserted.start, asserted.end);
+        if supplied.interface_index < 0 || supplied.parameters.start < supplied.parameters.end { return false; }
+        return check_missing_record_fields(checker, source, path, supplied, wanted, offset);
+    }
+    if contains(checker.augmentation_heads, instance) ||
+       merged_class_declaration(checker, source, instance - checker.declaration_base, false) { return false; }
+    if !inline {
+        let local = local_record_declaration(checker, source, context, owner);
+        return local >= 0 && check_symbol_field_assignment(checker, source, path, offset, instance,
+                                                           checker.declaration_base + local, false, false, true);
+    }
+    var display = Diagnostics {};
+    if !append_assignment_record(checker, source, wanted, display) { return false; }
+    return missing_interface_fields(checker, source, path, offset, instance, -1, false,
+                                    class_display_name(checker, instance), display.text, wanted.fields);
+}
+
 // The interface's own fields precede inherited ones in a missing-property
 // diagnostic, and a redeclaration replaces the corresponding base member.
 fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
-                            instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:]) -> bool {
+                            instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:], shape: Span) -> bool {
     let members = checker.type_members;
-    let shape = declaration_type_shape(members, checker.all_declarations[contract]);
-    let first = interface_heritage_end(members, shape.start, shape.end);
+    let first = if contract < 0 { shape.start } else { interface_heritage_end(members, shape.start, shape.end) };
     var parent = -1;
     var inherited = Span { start: 0, end: 0 };
     if first > shape.start {
@@ -3997,7 +4031,8 @@ fn check_symbol_field_assignment(checker: Checker&, source: const u8[:], path: c
         }
     }
     if report && !argument && class.class_declaration &&
-       missing_interface_fields(checker, source, path, offset, instance, contract, to_class, from, to) { return true; }
+       missing_interface_fields(checker, source, path, offset, instance, contract, to_class, from, to,
+                                declaration_type_shape(checker.type_members, parent)) { return true; }
     let inherited = inherited_assignment_class(checker, source, contract);
     if inherited >= 0 {
         let other = inherited_assignment_class(checker, source, instance);

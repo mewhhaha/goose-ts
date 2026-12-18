@@ -31606,10 +31606,16 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 }
             }
             if report && !asserted_array && !any_elements && !delegated && !spread &&
-               actual == TYPE_UNKNOWN && signature_atom(checker, property_context) &&
+               actual == TYPE_UNKNOWN && property_context.start < property_context.end &&
                (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
-                if check_contextual_record_fields(checker, source, path, owner, property_context,
-                                                   member.left, expression.token.start, member.token.start) { incompatible = true; }
+                if expression.kind == ExpressionKind.Array &&
+                   check_asserted_record_element(checker, source, path, owner, property_context, member.left) {
+                    incompatible = true;
+                } else if signature_atom(checker, property_context) &&
+                          check_contextual_record_fields(checker, source, path, owner, property_context,
+                                                         member.left, expression.token.start, member.token.start) {
+                    incompatible = true;
+                }
             }
             if unresolved_union.start < unresolved_union.end && simple && actual != TYPE_UNKNOWN {
                 check_union_tag(checker, source, path, owner, unresolved_union, member, actual);

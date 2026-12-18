@@ -10246,6 +10246,31 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"asserted_record_element_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": source + "\n",
+            },
+        )
+        for name, source in (
+            ("self", "class Row { items: {id: number}[] = [<Row>({})]; }"),
+            ("named", "interface I { id: number } class C {} const xs: I[] = [{} as C];"),
+            ("interface", "interface I { x: string } const xs: {id: number}[] = [{} as I];"),
+            ("several", "class C { x = 1 } const xs: {a: number; b: string}[] = [<C>{}];"),
+            ("group", "class C {} const xs: {id: number}[] = [(<C>({}))];"),
+            ("group_as", "class C {} const xs: {id: number}[] = [({} as C)];"),
+            ("inherited", "class B { id = 1 } class C extends B {} const xs: {id: number}[] = [{} as C];"),
+            ("merged", "class C {} interface C {id: number} const xs: {id: number}[] = [{} as C];"),
+            ("parameter", "class C { constructor(public id: number) {} } const xs: {id: number}[] = [{} as C];"),
+            ("static", "class C { static id = 1 } const xs: {id: number}[] = [{} as C];"),
+        )
+    },
+    **{
         f"library_array_element_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
