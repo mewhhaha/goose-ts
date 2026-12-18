@@ -6889,10 +6889,13 @@ fn standard_assignment_object(name: const u8[:]) -> bool {
     return boxed_primitive(name).len > 0 || name == "Date" || name == "RegExp" || name == "Error";
 }
 
-fn standard_assignment_annotation(checker: Checker&, source: const u8[:], span: Span) -> const u8[:] {
+fn standard_assignment_annotation(checker: Checker&, source: const u8[:], span: Span, element: bool = false) -> const u8[:] {
     if span.start < 0 || span.end != span.start + 1 { return ""; }
     let node .= checker.type_members[span.start];
-    if node.kind != TypeSyntaxKind.Name || node.keyof || node.end != span.end { return ""; }
+    if node.kind != TypeSyntaxKind.Name || node.keyof { return ""; }
+    // In Date[] the element's name shares its node with the array suffix.
+    if node.end != span.end && !(element && node.end > span.end && node.base_end == span.end &&
+                                 checker.type_members[span.end].kind == TypeSyntaxKind.ArraySuffix) { return ""; }
     let name = source[node.token.start..node.token.end];
     if !standard_assignment_object(name) || !standard_type(checker.libraries, name) ||
        contains(checker.aliases, name) || contains(checker.imports, name) || declared_type_parameter(checker, source, name) ||

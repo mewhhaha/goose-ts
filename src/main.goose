@@ -31674,6 +31674,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                           check_parameter_assignment(checker, source, path, owner, property_context.start, property_context.end,
                                                      member.left, actual, member.token.start, true) {
                     incompatible = true;
+                } else if expression.kind == ExpressionKind.Array && actual != TYPE_UNKNOWN &&
+                          check_standard_object_target(checker, source, path, owner,
+                                                       standard_assignment_annotation(checker, source, property_context, true),
+                                                       member.left, actual, member.token.start, false) {
+                    incompatible = true;
                 } else if expression.kind == ExpressionKind.Array && !(optional && actual == TYPE_UNDEFINED) &&
                           check_primitive_structure(checker, source, path, owner, property_context, member.left,
                                                     actual, member.token.start, false, true) {

@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"library_array_element_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": source + "\n",
+            },
+        )
+        for name, source, strict in (
+            ("indexed", "interface I { [i: number]: Date } var values: I = [new Date(), 1];", False),
+            ("suffix", "const dates: Date[] = [true, new Date()];", True),
+            ("nested", "const dates: Date[][] = [[1]];", True),
+            ("boxed", "const values: String[] = ['ok', 1];", True),
+            ("tuple", "const xs: [RegExp, Error] = ['abc', false];", True),
+            ("generic", "const xs: Array<Date> = [1];", True),
+            ("shadow", "function f<Date>(x: Date) { const xs: Date[] = [x]; }", True),
+            ("nullable", "const xs: Date[] = [null, new Date()];", False),
+        )
+    },
+    **{
         f"wrapper_contract_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
