@@ -1089,6 +1089,44 @@ fn check_empty_enum_record(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
+// Only use a declared interface on a straight-line assignment. A prior
+// assertion call or an early exit can narrow even a top-level variable.
+fn direct_record_assignment(checker: Checker&, source: const u8[:], owner: i64, origin: i64, start: i64) -> bool {
+    if origin < 0 || origin >= owner { return false; }
+    for &prior in checker.declarations[origin + 1..owner] {
+        if prior.executable_statement && (prior.body < 0 || checker.statements[prior.body].kind != StatementKind.Assignment) {
+            return false;
+        }
+    }
+    let declaration .= checker.declarations[owner];
+    var root = declaration.initializer;
+    if declaration.executable_statement && declaration.body >= 0 {
+        let statement .= checker.statements[declaration.body];
+        if statement.kind != StatementKind.Assignment && statement.kind != StatementKind.Expression { return false; }
+        root = statement.expression;
+        if root >= 0 && checker.expressions[root].kind == ExpressionKind.Binary {
+            if !spells(source, checker.expressions[root].token, "=") { return false; }
+            root = checker.expressions[root].right;
+        }
+    }
+    return root >= 0 && checker.expressions[ungroup(checker.expressions, root)].token.start == start;
+}
+
+fn interface_assignment_fields(checker: Checker&, source: const u8[:], supplied: AssignmentRecord,
+                               target: AssignmentRecord) -> AssignmentRecord {
+    var wanted = target;
+    let parent = wanted.fields.start;
+    if supplied.interface_index >= 0 && wanted.interface_index >= 0 &&
+       supplied.parameters.start == supplied.parameters.end && wanted.parameters.start == wanted.parameters.end &&
+       parent < wanted.fields.end && checker.type_members[parent].kind == TypeSyntaxKind.Name &&
+       checker.type_members[parent].end == parent + 1 &&
+       local_record_declaration(checker, source, Span { start: parent, end: parent + 1 }, wanted.interface_index) ==
+           supplied.interface_index {
+        wanted.fields.start += 1;
+    }
+    return wanted;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -1175,6 +1213,13 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         supplied = assignment_record(checker, source, from);
         if argument && (supplied.site < 0 || supplied.parameters.start < supplied.parameters.end) { return false; }
         if supplied.site < 0 && supplied.literal < 0 && !supplied.empty_literal { return false; }
+        if !argument && supplied.interface_index >= 0 && wanted.interface_index >= 0 &&
+           direct_record_assignment(checker, source, owner, from, expression.token.start) {
+            let own = interface_assignment_fields(checker, source, supplied, wanted);
+            if own.fields.start != wanted.fields.start {
+                return check_missing_record_fields(checker, source, path, supplied, own, offset);
+            }
+        }
     }
     // A local augmentation describes only the additional library members.
     let indexed = !argument && (supplied.interface_index < 0 ||

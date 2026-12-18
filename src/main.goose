@@ -31210,6 +31210,32 @@ fn record_or_array_context(checker: Checker&, source: const u8[:], span: Span) -
     return record;
 }
 
+fn check_contextual_record_fields(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  owner: i64, context: Span, input: i64, start: i64, offset: i64) -> bool {
+    let value .= checker.expressions[input];
+    let empty = value.kind == ExpressionKind.Object && value.left < 0;
+    if !empty && (value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier) { return false; }
+    // In T[] the element and array share a syntax node, so resolve the
+    // fields using the element span rather than the end of the node.
+    let first, last = object_member_span(checker, source, checker.declarations, context.start, context.end);
+    if first >= last { return false; }
+    var supplied = AssignmentRecord { empty_literal: empty };
+    var wanted = AssignmentRecord { fields: Span { start: first, end: last }, site: context.start };
+    if !empty {
+        let origin = assignment_origin(checker, source, owner, input);
+        if !direct_record_assignment(checker, source, owner, origin, start) { return false; }
+        supplied = assignment_record(checker, source, origin);
+        if supplied.interface_index < 0 || supplied.parameters.start < supplied.parameters.end { return false; }
+        let narrowed = predicate_flow_annotation(checker, source, checker.declarations[owner], checker.expressions, input);
+        if narrowed.start < narrowed.end { return false; }
+        let target = local_record_declaration(checker, source, context, owner);
+        if target < 0 || target == supplied.interface_index || !checker.declarations[target].interface_type { return false; }
+        wanted.interface_index = target;
+        wanted = interface_assignment_fields(checker, source, supplied, wanted);
+    }
+    return check_missing_record_fields(checker, source, path, supplied, wanted, offset);
+}
+
 recursive fn check_collection_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                          declarations: const Declaration[:], expressions: const Expression[:],
                                          owner: i64, expression: const Expression&, report: bool, context: Span,
@@ -31580,16 +31606,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 }
             }
             if report && !asserted_array && !any_elements && !delegated && !spread &&
-               value.kind == ExpressionKind.Object && value.left < 0 && signature_atom(checker, property_context) &&
+               actual == TYPE_UNKNOWN && signature_atom(checker, property_context) &&
                (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
-                // T[] shares its first syntax node with T. Only inspect the
-                // element span when the empty literal is an array element.
-                let first, last = object_member_span(checker, source, declarations, property_context.start, property_context.end);
-                if first < last {
-                    let wanted = AssignmentRecord { fields: Span { start: first, end: last }, site: property_context.start };
-                    if check_missing_record_fields(checker, source, path, AssignmentRecord { empty_literal: true },
-                                                   wanted, member.token.start) { incompatible = true; }
-                }
+                if check_contextual_record_fields(checker, source, path, owner, property_context,
+                                                   member.left, expression.token.start, member.token.start) { incompatible = true; }
             }
             if unresolved_union.start < unresolved_union.end && simple && actual != TYPE_UNKNOWN {
                 check_union_tag(checker, source, path, owner, unresolved_union, member, actual);

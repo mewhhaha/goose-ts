@@ -10246,6 +10246,36 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"contextual_interface_field_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    f"interface A {{ x: number }} interface B extends A {{ {fields} }}\n"
+                    f"declare const a: A, b: B; {source}\n"
+                ),
+            },
+        )
+        for name, fields, source in (
+            ("numeric", "y: string", "const o: { [s: string]: A; [n: number]: B } = { x: b, 0: a };"),
+            ("string", "y: string", "const o: { [s: string]: B } = { x: a };"),
+            ("named", "y: string; z: number", "const o: { p: B } = { p: a };"),
+            ("array", "y: string", "const o: B[] = [a];"),
+            ("optional", "y?: string", "const o: B[] = [a];"),
+            ("direct", "y: string", "const o: B = a;"),
+            ("assignment", "y: string", "declare let o: B; o = a;"),
+            ("guard", "y: string", "declare function isB(x: A): x is B; if (isB(a)) { const o: B[] = [a]; }"),
+            ("guard_direct", "y: string", "declare function isB(x: A): x is B; if (isB(a)) { const o: B = a; }"),
+            ("asserted", "y: string", "declare function assertB(x: A): asserts x is B; assertB(a); const o: B[] = [a];"),
+            ("exit", "y: string", "declare function isB(x: A): x is B; if (!isB(a)) throw new Error(); const o: B = a;"),
+            ("reverse", "y: string", "const o: A[] = [b];"),
+        )
+    },
+    **{
         f"missing_class_override_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
