@@ -24217,6 +24217,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             check_iterator_operand(checker, source, path, expressions, owner, argument.left, actual, IterationKind.Spread);
         }
         if dynamic_import && report { check_import_input(checker, source, path, owner, argument, index, actual); }
+        if report && builtin_method.prototype_argument && index == 0 {
+            check_object_prototype(checker, source, path, owner, argument.left, actual);
+        }
         let insertion = if index == 0 { builtin_method.first } else if index == 1 { builtin_method.second } else { builtin_method.rest };
         if report && insertion != TYPE_UNKNOWN && !(builtin_method.overloaded && index == 1 && actual == TYPE_UNDEFINED) {
             let spread = spells(source, argument.token, "...");

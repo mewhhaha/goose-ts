@@ -2840,6 +2840,28 @@ struct BuiltinMethodSignature {
     maximum: i32 = -1,
     result: u8 = TYPE_UNKNOWN,
     overloaded: bool = false,
+    prototype_argument: bool = false,
+}
+
+fn check_object_prototype(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          value: i64, actual: u8) {
+    let types = if checker.strict_null_checks { actual } else { actual & ~TYPE_NULLISH };
+    if types == TYPE_NULL || types == TYPE_NEVER || (actual != TYPE_UNKNOWN && types == TYPE_UNKNOWN) { return; }
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, value);
+    let symbol = if types == TYPE_UNKNOWN { symbol_source(checker, source, owner, input) } else { SymbolSource.None };
+    let unknown = types == TYPE_UNKNOWN && symbol == SymbolSource.None;
+    if unknown && unknown_binding_type(checker, source, checker.declarations, expressions, owner, input) != UnknownBindingType.Unknown &&
+       !expression_has_unknown_type(checker, source, checker.declarations, expressions, owner, input) { return; }
+    var display = Diagnostics {};
+    if unknown { display.text.append("unknown"); }
+    else { symbol_operand_name(checker, source, input, symbol, types, true, display); }
+    let nullable = checker.strict_null_checks && (unknown || (types & (TYPE_UNDEFINED | TYPE_VOID)) != 0 ||
+                                                  (types != TYPE_UNKNOWN && (types & (types - 1)) != 0));
+    let target = if nullable { "object | null" } else { "object" };
+    report_assignment_difference(checker, source, path, expression_start(expressions, input), display.text, target, true);
+    append_union_mismatch(checker.diagnostics, types, TYPE_NULL, false,
+                          if (types & (TYPE_UNDEFINED | TYPE_VOID)) != 0 { target } else { "object" });
 }
 
 fn array_method_signature(checker: Checker&, source: const u8[:], owner: i64,
@@ -2903,6 +2925,9 @@ fn builtin_method_signature(checker: Checker&, source: const u8[:], path: const 
         }
         signature = BuiltinMethodSignature { first: TYPE_NUMBER, minimum: 1, maximum: 1,
                                              result: if name == "charAt" { TYPE_STRING } else { TYPE_NUMBER } };
+    } else if name == "create" && !contains(checker.interface_heads, "ObjectConstructor") &&
+              standard_static_receiver(checker, source, checker.declarations, checker.expressions, owner, callee.left, "Object") {
+        signature = BuiltinMethodSignature { minimum: 1, maximum: 2, prototype_argument: true };
     } else if callee.kind == ExpressionKind.Property {
         signature = array_method_signature(checker, source, owner, callee, call, name);
     }

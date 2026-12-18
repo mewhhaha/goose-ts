@@ -4515,6 +4515,25 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"object_create_prototype_{name}": source + ";\n"
+        for name, source in [
+            ("number", "Object.create(1)"),
+            ("string", 'Object.create("s", {})'),
+            ("boolean", "Object.create(false)"),
+            ("undefined", "Object.create(undefined, {})"),
+            ("null", "Object.create(null)"),
+            ("object", "Object.create({})"),
+            ("function", "Object.create(()=>1, {})"),
+            ("any", "Object.create(1 as any)"),
+            ("unknown", "declare const p:unknown; Object.create(p)"),
+            ("union", "declare const p:number|null; Object.create(p)"),
+            ("optional", "declare const p:string|undefined; Object.create(p)"),
+            ("shadowed", "function f(Object:any){Object.create(1)}"),
+            ("missing", "Object.create()"),
+            ("extra", "Object.create(1, {}, {})"),
+        ]
+    },
+    **{
         f"descriptor_setter_{name}": source + ";\n"
         for name, source in [
             ("function", "const p:PropertyDescriptor = {set:function(v){}}"),
