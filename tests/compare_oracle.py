@@ -23304,6 +23304,36 @@ function read(flag: boolean): number {
             },
         ),
     **{
+        f"jsx_class_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"ES2015","noImplicitAny":true,'
+                                 '"strictNullChecks":true},"files":["index.tsx"]}',
+                "index.tsx": "export {}; declare global {namespace JSX {interface Element {} "
+                             "interface ElementAttributesProperty {props:{}}}}\n"
+                             "interface Props {children?:(data:{x:number})=>void;}\n"
+                             "interface TextProps {children?:(data:{x:string})=>void;}\n"
+                             "declare class Base<P> {constructor(props:P);props:" + field + ";}\n"
+                             + component + "\n<C" + args + " children={" + callback + "}/>;",
+            },
+        )
+        for name, field, component, args, callback in [
+            ("default", "Readonly<{children?:{}}>&Readonly<P>",
+             "class C<T extends Props=Props> extends Base<T>{}", "", "({x})=>{}"),
+            ("default_assignment", "Readonly<{children?:{}}>&Readonly<P>",
+             "class C<T=Props> extends Base<T>{}", "", "({x})=>{const wrong:string=x;}"),
+            ("constrained", "P", "class C<T extends Props> extends Base<T>{}", "", "v=>v.x.toFixed()"),
+            ("missing", "Readonly<P>", "class C extends Base<Props>{}", "", "({y})=>{}"),
+            ("member", "P", "class C extends Base<Props>{}", "", "({x})=>x.missing()"),
+            ("explicit", "P", "class C<T> extends Base<T>{}", "<TextProps>", "({x})=>x.toUpperCase()"),
+            ("direct", "P", "declare class C {constructor(p:Props);props:Props;}", "", "({x})=>{}"),
+            ("unconstrained", "P", "class C<T> extends Base<T>{}", "", "({x})=>{}"),
+            ("any", "any", "class C extends Base<Props>{}", "", "({x})=>{}"),
+            ("override", "P", "class C extends Base<Props>{props:any;}", "", "({x})=>{}"),
+        ]
+    },
+    **{
         f"jsx_attribute_grammar_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

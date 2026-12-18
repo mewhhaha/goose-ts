@@ -3136,14 +3136,15 @@ fn explicit_call_type_argument(members: const TypeSyntax[:], call: const Express
     return Span { start: at, end: members[at].argument_end };
 }
 
-// For super(value), the type arguments are on the extends expression.
-fn super_parameter_annotation(checker: Checker&, source: const u8[:], base: i64, heritage: i64, annotation: Span) -> Span {
+// The type arguments for an inherited constructor come from the extends
+// expression. A generic JSX tag can supply a second set of arguments.
+fn class_parameter_annotation(checker: Checker&, source: const u8[:], base: i64, reference: const Expression&,
+                              annotation: Span, contextual: bool = false) -> Span {
     let declaration .= checker.declarations[base];
     let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
     let nodes = checker.type_members;
     let ordinal = type_parameter_index(source, nodes, generics, annotation);
-    if ordinal < 0 { return Span { start: 0, end: 0 }; }
-    let reference .= checker.expressions[heritage];
+    if ordinal < 0 { return if contextual { annotation } else { Span { start: 0, end: 0 } }; }
     var argument = reference.type_start;
     var parameter = generics.start;
     for position in ordinal {
@@ -3152,6 +3153,7 @@ fn super_parameter_annotation(checker: Checker&, source: const u8[:], base: i64,
     }
     if argument < reference.type_end { return Span { start: argument, end: nodes[argument].argument_end }; }
     let item .= nodes[parameter];
+    if contextual && item.base_end == item.end { return Span { start: parameter + 1, end: item.base_end }; }
     return Span { start: item.base_end, end: item.end };
 }
 
@@ -26324,7 +26326,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     annotation = Span { start: parameter.left, end: parameter.alternate };
                 }
                 let bound = if base_argument {
-                    super_parameter_annotation(checker, source, constructed_class, super_reference, annotation)
+                    class_parameter_annotation(checker, source, constructed_class, checker.expressions[super_reference], annotation)
                 } else { call_parameter_bound(checker, source, arrow_generic, call, annotation) };
                 if bound.start < bound.end && (primitive_constraint(source, checker.type_members, bound.start, bound.end) ||
                    discriminant_literals(checker, source, bound) || (bound.start + 1 == bound.end &&
@@ -32837,6 +32839,67 @@ fn jsx_declared_props(checker: Checker&, declaration: const Declaration&) -> Spa
     return Span { start: 0, end: 0 };
 }
 
+// A class can expose attributes through an instance property or the first
+// constructor parameter. Use their shared annotation, including Readonly<P>
+// intersected with optional empty-object fields that add no call signatures.
+fn jsx_class_props(checker: Checker&, source: const u8[:], target: i64, jsx: const Expression&) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.type_members;
+    var current = target;
+    while true {
+        let declaration .= checker.declarations[current];
+        var props = empty;
+        var input = empty;
+        for index in current + 1..current + 1 + declaration.class_member_count {
+            let member .= checker.declarations[index];
+            if member.static_member { continue; }
+            if spells(source, member.name, "props") {
+                if member.function_declaration || member.type_start >= member.type_end || props.start < props.end { return empty; }
+                props = Span { start: member.type_start, end: member.type_end };
+            } else if member.function_declaration && spells(source, member.name, "constructor") {
+                if member.parameter_start >= member.parameter_end || input.start < input.end { return empty; }
+                let first .= checker.parameters[member.parameter_start];
+                if first.rest || first.type_start + 1 != first.type_end { return empty; }
+                input = Span { start: first.type_start, end: first.type_end };
+            }
+        }
+        if props.start == props.end && input.start == input.end {
+            if current != target || declaration.initializer < 0 { return empty; }
+            let base = direct_class_base(checker, checker.declaration_base + target, false) - checker.declaration_base;
+            if base < 0 || base == current || base >= checker.declarations.len { return empty; }
+            current = base;
+            continue;
+        }
+        if props.start >= props.end || input.start >= input.end || nodes[input.start].kind != TypeSyntaxKind.Name { return empty; }
+        var matched = false;
+        var at = props.start;
+        while at < props.end {
+            let part .= nodes[at];
+            if (at != props.start && !part.intersection) || part.end <= at || part.end > props.end { return empty; }
+            let inner = if readonly_wrapper(checker, source, part, part.end) { at + 1 } else { at };
+            let value .= nodes[inner];
+            if value.kind == TypeSyntaxKind.Name && inner + 1 == part.end &&
+               spells(source, value.token, object_member_name(source, nodes[input.start].token)) {
+                matched = true;
+            } else if value.kind == TypeSyntaxKind.Object && value.base_end == part.end {
+                var field = inner + 1;
+                while field < part.end {
+                    if nodes[field].kind != TypeSyntaxKind.ObjectProperty || !nodes[field].optional ||
+                       nodes[field].end != field + 2 || nodes[field + 1].kind != TypeSyntaxKind.Object { return empty; }
+                    field += 2;
+                }
+            } else { return empty; }
+            at = part.end;
+        }
+        if !matched { return empty; }
+        if current != target {
+            let heritage = checker.declarations[target].initializer;
+            input = class_parameter_annotation(checker, source, current, checker.expressions[heritage], input, true);
+        }
+        return class_parameter_annotation(checker, source, target, jsx, input, true);
+    }
+}
+
 fn jsx_queried_props(checker: Checker&, source: const u8[:], declaration: const Declaration&) -> Span {
     let empty = Span { start: 0, end: 0 };
     if declaration.function_declaration || declaration.class_declaration || declaration.binding_leaf { return empty; }
@@ -32982,6 +33045,10 @@ recursive fn jsx_component_props(checker: Checker&, source: const u8[:], declara
             if declaration.function_declaration && declaration.parameter_start < declaration.parameter_end {
                 let props = checker.parameters[declaration.parameter_start];
                 if !props.rest { return Span { start: props.type_start, end: props.type_end }, empty, no_remote; }
+            }
+            if declaration.class_declaration {
+                let props = jsx_class_props(checker, source, target, jsx);
+                if props.start < props.end { return props, empty, no_remote; }
             }
             let queried = jsx_queried_props(checker, source, declaration);
             if queried.start < queried.end { return queried, empty, no_remote; }
