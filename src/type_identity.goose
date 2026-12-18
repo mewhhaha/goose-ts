@@ -1049,6 +1049,7 @@ fn describe_repeated_property(checker: Checker&, source: const u8[:], index: i64
     let span = Span { start: index + 1, end: field.end };
     if span.start >= span.end { return false; }
     let node .= checker.type_members[span.start];
+    if node.kind == TypeSyntaxKind.ImplicitAny { display.text.append("any"); return true; }
     // TS2717 compares property reads, including undefined for optional properties.
     let optional = field.optional && checker.strict_null_checks;
     if signature_atom(checker, span) {
@@ -1127,7 +1128,8 @@ fn check_merged_member_kinds(checker: Checker&, source: const u8[:], path: const
             var separator = scan(source, token.end);
             if spells(source, separator, "?") { separator = scan(source, separator.end); }
             let method = spells(source, separator, "(") || spells(source, separator, "<");
-            if !method && !spells(source, separator, ":") { continue; }
+            if !method && !spells(source, separator, ":") &&
+               !(index + 1 < field.end && checker.type_members[index + 1].kind == TypeSyntaxKind.ImplicitAny) { continue; }
             let name, symbol = member_binding_key(source, token, bytes);
             if symbol { continue; }
             names.push(token);
@@ -1150,13 +1152,54 @@ fn check_merged_member_kinds(checker: Checker&, source: const u8[:], path: const
     }
 }
 
+struct MergedProperty {
+    first: i64 = -1,
+    owner: i64 = -1,
+    modifiers: PropertyModifiers = PropertyModifiers {},
+}
+
+fn check_merged_modifiers(checker: Checker&, source: const u8[:], path: const u8[:],
+                          fields: HashTable<const u8[:], MergedProperty>&, owner: i64, token: Token, flags: u8) {
+    let name = object_member_name(source, token);
+    let binding: MergedProperty& = get_or_insert(fields, name, MergedProperty {});
+    // Duplicates inside one declaration are checked by the parser.
+    if binding.owner == owner { return; }
+    if binding.owner < 0 { binding.owner = owner; }
+    else if !checker.declarations[binding.owner].interface_type && !checker.declarations[owner].interface_type { return; }
+    let original, conflict = conflicting_modifiers(binding.modifiers, token.start, flags);
+    if !conflict { return; }
+    let first = binding.modifiers.start;
+    for position in [first, token.start] {
+        if position == first && !original { continue; }
+        seek_diagnostic(checker, source, position);
+        report_grammar_issue(checker.diagnostics, path, checker.position, source,
+                             GrammarIssue { start: position, code: 2687, first_name: first });
+    }
+    checker.failed = true;
+}
+
 fn check_merged_properties(checker: Checker&, source: const u8[:], path: const u8[:], group: const i64[:],
                            merged: HashTable<i64, bool>&) {
-    var fields = HashTable<const u8[:], PropertyBinding> {};
+    var fields = HashTable<const u8[:], MergedProperty> {};
     for offset in group.len {
         let owner = group[group.len - 1 - offset];
         let part .= checker.declarations[owner];
-        if !part.interface_type { continue; }
+        if part.class_declaration {
+            for &member in checker.declarations[owner + 1..owner + 1 + part.class_member_count] {
+                if member.static_member || member.static_block || member.computed_key >= 0 { continue; }
+                if !member.function_declaration {
+                    let flags = class_field_modifiers(source, member.statement_start, member.name);
+                    check_merged_modifiers(checker, source, path, fields, owner, member.name, flags);
+                } else if is_constructor(source, member) {
+                    for &parameter in checker.parameters[member.parameter_start..member.parameter_end] {
+                        if !parameter.property || parameter.binding >= 0 { continue; }
+                        let flags = class_field_modifiers(source, parameter.property_start, parameter.name);
+                        check_merged_modifiers(checker, source, path, fields, owner, parameter.name, flags);
+                    }
+                }
+            }
+            continue;
+        }
         var next = interface_heritage_end(checker.type_members, part.type_start, part.type_end);
         while next < part.type_end {
             let index = next;
@@ -1164,27 +1207,17 @@ fn check_merged_properties(checker: Checker&, source: const u8[:], path: const u
             next = field.end;
             if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 { continue; }
             let token = type_property_token(source, field);
-            let separator = scan(source, token.end);
+            var separator = scan(source, token.end);
+            if spells(source, separator, "?") { separator = scan(source, separator.end); }
             if !spells(source, separator, ":") &&
-               !(spells(source, separator, "?") && scan_spells(source, separator.end, ":")) { continue; }
+               !(index + 1 < field.end && checker.type_members[index + 1].kind == TypeSyntaxKind.ImplicitAny) { continue; }
+            var flags: u8 = if field.optional { 1 } else { 0 };
+            if field.readonly_property { flags |= 2; }
+            check_merged_modifiers(checker, source, path, fields, owner, token, flags);
             let name = object_member_name(source, token);
-            let binding: PropertyBinding& = get_or_insert(fields, name, PropertyBinding { first: index });
-            // Same-declaration duplicates are checked by the parser's grammar issues.
+            let binding: MergedProperty& = get_or_insert(fields, name, MergedProperty {});
+            if binding.first < 0 { binding.first = index; continue; }
             if binding.first >= part.type_start { continue; }
-            let original .= checker.type_members[binding.first];
-            if original.optional != field.optional || original.readonly_property != field.readonly_property {
-                let first = type_property_token(source, original);
-                for position in [first.start, token.start] {
-                    if position == first.start && binding.modifiers { continue; }
-                    seek_diagnostic(checker, source, position);
-                    report_grammar_issue(checker.diagnostics, path, checker.position, source,
-                                         GrammarIssue { start: position, code: 2687, first_name: first.start });
-                }
-                binding.modifiers = true;
-                checker.failed = true;
-            }
-            // Later declarations compare against the original symbol even
-            // when the same property is also repeated within that declaration.
             insert(merged, index, true);
             check_property_redeclaration(checker, source, path, binding.first, index, owner);
         }

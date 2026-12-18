@@ -7028,10 +7028,28 @@ fn method_function_expression(parser: Parser&, method: const Declaration&) -> i6
     });
 }
 
+struct PropertyModifiers {
+    start: i64 = -1,
+    flags: u8 = 0,
+    reported: bool = false,
+}
+
+// Compare each declaration with the original, reporting its location once.
+fn conflicting_modifiers(first: PropertyModifiers&, start: i64, flags: u8) -> bool, bool {
+    if first.start < 0 {
+        first.start = start;
+        first.flags = flags;
+    }
+    if first.flags == flags { return false, false; }
+    let original = !first.reported;
+    first.reported = true;
+    return original, true;
+}
+
 struct ClassBinding {
     first: i64,
     field_origin: i32 = -1,
-    modifiers: bool = false,
+    modifiers: PropertyModifiers = PropertyModifiers {},
     fields: i64 = 0,
     getters: i64 = 0,
     setters: i64 = 0,
@@ -7039,16 +7057,22 @@ struct ClassBinding {
     implementations: i64 = 0,
 }
 
-fn class_field_modifiers(source: const u8[:], member: const Declaration&) -> u8 {
-    var flags: u8 = if scan_spells(source, member.name.end, "?") { 1 } else { 0 };
-    var token = scan(source, member.statement_start);
-    while token.start < member.name.start && token.kind == TokenKind.Identifier {
+fn class_field_modifiers(source: const u8[:], start: i64, name: Token) -> u8 {
+    var flags: u8 = if scan_spells(source, name.end, "?") { 1 } else { 0 };
+    var token = scan(source, start);
+    while token.start < name.start && token.kind == TokenKind.Identifier {
         if spells(source, token, "readonly") { flags |= 2; }
         if spells(source, token, "private") { flags |= 4; }
         if spells(source, token, "protected") { flags |= 8; }
         token = scan(source, token.end);
     }
     return flags;
+}
+
+fn check_class_field_modifiers(parser: Parser&, source: const u8[:], first: PropertyModifiers&, start: i64, name: Token) {
+    let original, conflict = conflicting_modifiers(first, name.start, class_field_modifiers(source, start, name));
+    if original { parser.grammar.push(GrammarIssue { start: first.start, code: 2687, first_name: first.start }); }
+    if conflict { parser.grammar.push(GrammarIssue { start: name.start, code: 2687, first_name: first.start }); }
 }
 
 fn check_class_names(parser: Parser&, source: const u8[:], declaration: const Declaration&, static_side: bool) {
@@ -7072,17 +7096,7 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
         }
         if !member.function_declaration || member.accessor == 'g' {
             if group.field_origin < 0 { group.field_origin = offset as! i32; }
-            else if !member.function_declaration {
-                member.previous_field = group.field_origin;
-                let original .= parser.class_members[first + (group.field_origin as i64)];
-                if original.accessor == 0 && class_field_modifiers(source, original) != class_field_modifiers(source, member) {
-                    if !group.modifiers {
-                        parser.grammar.push(GrammarIssue { start: original.name.start, code: 2687, first_name: original.name.start });
-                        group.modifiers = true;
-                    }
-                    parser.grammar.push(GrammarIssue { start: member.name.start, code: 2687, first_name: original.name.start });
-                }
-            }
+            else if !member.function_declaration { member.previous_field = group.field_origin; }
         }
         if member.accessor == 'g' { group.getters += 1; }
         else if member.accessor == 's' { group.setters += 1; }
@@ -7097,10 +7111,14 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
                     let property, _ = member_binding_key(source, parameter.name, bytes);
                     let field: ClassBinding& = get_or_insert(seen, property,
                                                             ClassBinding { first: parameter.name.start });
+                    check_class_field_modifiers(parser, source, field.modifiers, parameter.property_start, parameter.name);
                     field.fields += 1;
                 }
             }
-        } else { group.fields += 1; }
+        } else {
+            check_class_field_modifiers(parser, source, group.modifiers, member.statement_start, member.name);
+            group.fields += 1;
+        }
     }
     // Report every declaration in a conflicting group, including signatures
     // preceding a second implementation. A getter and setter may coexist.

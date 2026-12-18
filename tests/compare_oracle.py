@@ -10246,6 +10246,37 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"property_modifier_merge_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in {
+            "implicit": "interface C { x; } interface C { x?; }",
+            "readonly": "interface C { readonly x; } interface C { x; }",
+            "method": "interface C { x(); } interface C { x; }",
+            "public": "class C { public x: number; } interface C { x: number; }",
+            "private": "class C { private x: number; } interface C { x: number; }",
+            "protected": "interface C { x: number; } declare class C { protected x: number; }",
+            "static": "class C { static x: number; } interface C { x?: number; }",
+            "optional": "class C { x?: number; } interface C { x: number; }",
+            "parameter": "class C { x: number; constructor(private x: number) {} }",
+            "reverse": "class C { constructor(protected x: number) {} x: number; }",
+            "plain": "class C { x: number; constructor(x: number) {} }",
+            "same": "class C { x: number; constructor(public x: number) {} }",
+            "overload": "class C { constructor(private x: number); constructor(public x: number) {} }",
+            "overload_same": "class C { constructor(private x: number); constructor(private x: number) {} }",
+            "merged_parameter": "class C { constructor(readonly x: number) {} } interface C { x: number; }",
+            "accessor": "interface C { x: number; } class C { get x() { return 1; } }",
+        }.items()
+    },
+    **{
         f"generic_body_conflict_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
