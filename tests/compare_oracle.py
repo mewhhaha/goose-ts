@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_member_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": f"class Box<U> {{ {field} }}\n"
+                            f"class C<T> {{ data!: Box<{read}>;\n"
+                            f"  get value(): Box<{read}> {{ return this.data; }}\n"
+                            "  set value(v: Box<string>) { this.data = v; }\n}\n"
+                            f"const c = new C{args}();\n{write}\n",
+            },
+        )
+        for name, field, read, args, write in (
+            ("generic", "item!: U;", "T", "", "const r = c.value; c.value = r;"),
+            ("fixed", "item!: U;", "number", "", "const r = c.value; c.value = r;"),
+            ("direct", "item!: U;", "number", "", "c.value = c.value;"),
+            ("explicit", "item!: U;", "T", "<number>", "c.value = c.value;"),
+            ("compatible", "item!: U;", "string", "", "c.value = c.value;"),
+            ("unused", "id!: number;", "T", "", "c.value = c.value;"),
+            ("any", "item!: U;", "any", "", "c.value = c.value;"),
+            ("unknown", "item!: U;", "unknown", "", "c.value = c.value;"),
+            ("field", "item!: U;", "number", "", "c.data = new Box<string>();"),
+            ("constructed", "item!: U;", "string", "", "c.value = new Box<number>();"),
+            ("annotated", "item!: U;", "number", "", "const x: Box<string> = c.value;"),
+        )
+    },
+    **{
         f"mapped_tag_handler_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

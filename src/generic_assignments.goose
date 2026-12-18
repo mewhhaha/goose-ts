@@ -9367,6 +9367,12 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
     if value >= 0 && check_this_type_input(checker, source, path, first, last, actual, offset, false) { return true; }
+    if checker.has_class_binding && value >= 0 && actual == TYPE_UNKNOWN && first + 2 == last &&
+       checker.expressions[ungroup(checker.expressions, value)].kind == ExpressionKind.Property {
+        let parent = class_this_owner(checker, source, checker.expressions, owner);
+        let target = member_instance(checker, source, Span { start: first, end: last }, parent, Span { start: 0, end: 0 }, true);
+        if check_member_instance_write(checker, source, path, owner, target, value, offset) { return true; }
+    }
     if value >= 0 && first + 1 == last && check_symbol_assignment(checker, source, path, owner, first,
                                                                    value, actual, offset, constant) { return true; }
     if check_literal_target(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
@@ -9694,6 +9700,132 @@ fn check_constructor_literal_write(checker: Checker&, source: const u8[:], path:
     return false;
 }
 
+struct MemberInstance {
+    origin: i64 = -1,
+    argument: const u8[:] = "",
+    parameter: bool = false,
+}
+
+fn member_instance(checker: Checker&, source: const u8[:], annotation: Span, parent: i64,
+                   arguments: Span, on_this: bool) -> MemberInstance {
+    let nodes = checker.type_members;
+    if annotation.start < 0 || annotation.start + 2 != annotation.end ||
+       nodes[annotation.start].kind != TypeSyntaxKind.Generic { return MemberInstance {}; }
+    let origin, args = class_annotation_origin(checker, source, annotation.start, annotation.end);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || args.start + 1 != args.end { return MemberInstance {}; }
+    let class .= checker.declarations[local];
+    if !class.class_declaration || class.generic_count != 1 || class.initializer >= 0 ||
+       !instance_exposes_parameter(checker, source, local) { return MemberInstance {}; }
+    var argument = args;
+    if parent >= 0 {
+        let container .= checker.declarations[parent];
+        let generics = Span { start: container.generic_start, end: container.generic_end };
+        if container.generic_count == 1 && type_parameter_index(source, nodes, generics, args) == 0 {
+            // Inside the class the parameter is still universally quantified.
+            // Only a concrete receiver substitutes its argument.
+            if on_this {
+                if nodes[generics.start].base_end != generics.start + 1 { return MemberInstance {}; }
+                return MemberInstance { origin: origin, argument: object_member_name(source, nodes[args.start].token),
+                                        parameter: true };
+            }
+            argument = arguments;
+            if arguments.start == arguments.end {
+                let ctor, known = class_constructor_signature(checker, source, parent);
+                if !known || ctor.declared || generics.start + 1 != generics.end { return MemberInstance {}; }
+                return MemberInstance { origin: origin, argument: "unknown" };
+            }
+        }
+    }
+    if argument.start + 1 != argument.end || nodes[argument.start].keyof ||
+       nodes[argument.start].kind != TypeSyntaxKind.Name { return MemberInstance {}; }
+    let name = object_member_name(source, nodes[argument.start].token);
+    if !contains_sorted_name("bigint boolean number string unknown", name) { return MemberInstance {}; }
+    return MemberInstance { origin: origin, argument: name };
+}
+
+// Getter reads and setter writes can expose different instantiations of
+// the same class. Resolve each access in its own receiver's context.
+fn property_instance(checker: Checker&, source: const u8[:], owner: i64, index: i64, writing: bool) -> MemberInstance {
+    let expressions = checker.expressions;
+    let access .= expressions[index];
+    if access.kind != ExpressionKind.Property { return MemberInstance {}; }
+    let receiver = ungroup(expressions, access.left);
+    let shape = class_property_receiver(checker, source, expressions, owner, receiver);
+    let parent = shape.origin - checker.declaration_base;
+    if shape.static || parent < 0 || parent >= checker.declarations.len { return MemberInstance {}; }
+    let class .= checker.declarations[parent];
+    let name = object_member_name(source, access.token);
+    let on_this = spells(source, expressions[receiver].token, "this");
+    for &field in checker.declarations[parent + 1..parent + 1 + class.class_member_count] {
+        if field.static_member || field.computed_key >= 0 || field.static_block ||
+           object_member_name(source, field.name) != name { continue; }
+        var annotation = Span { start: field.type_start, end: field.type_end };
+        if field.accessor == 's' {
+            if !writing || field.parameter_start >= field.parameter_end { continue; }
+            let input .= checker.parameters[field.parameter_end - 1];
+            annotation = Span { start: input.type_start, end: input.type_end };
+        } else if field.function_declaration && (writing || field.accessor != 'g') { continue; }
+        return member_instance(checker, source, annotation, parent, shape.arguments, on_this);
+    }
+    return MemberInstance {};
+}
+
+fn check_member_instance_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               target: MemberInstance, value: i64, offset: i64) -> bool {
+    if target.origin < 0 || target.argument == "unknown" { return false; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, value);
+    var supplied = MemberInstance {};
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let start, end, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if start < end {
+            let parent = class_this_owner(checker, source, expressions, owner);
+            supplied = member_instance(checker, source, Span { start: start, end: end }, parent, Span { start: 0, end: 0 }, true);
+        } else {
+            let prior = if initial >= 0 { initial } else {
+                prior_variable_initializer(checker, source, expressions, owner, index, expressions[index].token.start, false)
+            };
+            if prior < 0 { return false; }
+            index = ungroup(expressions, prior);
+        }
+    }
+    let node .= expressions[index];
+    if node.kind == ExpressionKind.Property {
+        supplied = property_instance(checker, source, owner, index, false);
+    } else if node.construct && node.type_arguments == 1 {
+        let origin = class_value_origin(checker, source, expressions, owner, node.left);
+        if origin != target.origin { return false; }
+        let actual = instance_primitive_argument(checker, source, Span { start: node.type_start, end: node.type_end });
+        if actual == TYPE_UNKNOWN || actual == TYPE_NEVER { return false; }
+        supplied = MemberInstance { origin: origin, argument: primitive_name(actual) };
+    }
+    if supplied.origin != target.origin || supplied.argument == target.argument { return false; }
+    let class .= checker.all_declarations[target.origin];
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2322: Type '");
+    append_token(source, class.name, message.text);
+    message.text.push('<');
+    message.text.append(supplied.argument);
+    message.text.append(">' is not assignable to type '");
+    append_token(source, class.name, message.text);
+    message.text.push('<');
+    message.text.append(target.argument);
+    message.text.append(">'.\n  Type '");
+    message.text.append(supplied.argument);
+    message.text.append("' is not assignable to type '");
+    message.text.append(target.argument);
+    message.text.append("'.\n");
+    if target.parameter {
+        message.text.append("  ");
+        append_parameter_mismatch(message, supplied.argument, target.argument, "");
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_nullish_class_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              target: i64, actual: u8, offset: i64) -> bool {
     if !checker.strict_null_checks || (actual != TYPE_NULL && actual != TYPE_UNDEFINED) { return false; }
@@ -9722,6 +9854,9 @@ fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const 
     if expected_type == TYPE_UNKNOWN && check_nullish_class_write(checker, source, path, owner, target, actual, offset) {
         return true;
     }
+    if checker.has_class_binding && expected_type == TYPE_UNKNOWN && actual == TYPE_UNKNOWN &&
+       check_member_instance_write(checker, source, path, owner, property_instance(checker, source, owner, target, true),
+                                   value, offset) { return true; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
     if first <= 0 || first >= last {
         return check_constructor_literal_write(checker, source, path, owner, target, value, actual, offset);
