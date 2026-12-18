@@ -4515,6 +4515,34 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"instance_argument_contract_{name}": (
+            f"class X{{{expected}}}class Y{{{actual}}}\nfunction f(x:X){{}}\nlet y=new Y();\nf(y);\n"
+        )
+        for name, expected, actual in [
+            ("separate_private", "private n=1;", "private n=1;"),
+            ("private_public", "private n=1;", "n=1;"),
+            ("protected", "protected n=1;", "n=1;"),
+            ("same", "n=1;", "n=1;"),
+            ("missing", "n=1;", "m=1;"),
+            ("multiple", "n=1;m=2;", ""),
+        ]
+    },
+    **{
+        f"instance_argument_contract_index_{name}": (
+            f"interface H{{(e:any):boolean}}interface I{{[k:{key}]:{value}}}class C{{{member}}}\n"
+            "declare function f(o:I):void;\nlet c=new C();\nf(new C());f(c);\nlet i:I=new C();\ni=c;\n"
+        )
+        for name, key, value, member in [
+            ("handler", "string", "H", "foo(){}"),
+            ("number", "number", "number", "x=1;"),
+            ("empty", "string", "unknown", ""),
+            ("string_any", "string", "any", "x=1;"),
+            ("number_any", "number", "any", "x=1;"),
+            ("existing", "number", "number", "[s:string]:number;"),
+            ("narrower", "string", "number", "[n:number]:number;"),
+        ]
+    },
+    **{
         f"class_assignment_chain_{name}": (
             "class X{a=1}class Y{a=1;b=\"\"}class Z{z=false}\n"
             f"{bindings}\n{statement}\n"

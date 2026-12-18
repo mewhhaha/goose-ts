@@ -3785,6 +3785,15 @@ fn check_symbol_field_assignment(checker: Checker&, source: const u8[:], path: c
     let interface_name = source[parent.name.start..parent.name.end];
     let from = if to_class { interface_name } else { class_name };
     let to = if to_class { class_name } else { interface_name };
+    if !to_class && class.class_declaration {
+        let shape = declaration_type_shape(checker.type_members, parent);
+        if shape.start < shape.end && checker.type_members[shape.start].kind == TypeSyntaxKind.IndexSignature &&
+           checker.type_members[shape.start].end == shape.end {
+            collect_class_members(checker, instance);
+            if checker.class_members_complete &&
+               check_instance_index(checker, source, path, instance, contract, shape.start, offset, argument, report) { return true; }
+        }
+    }
     if report && !argument && class.class_declaration &&
        missing_interface_fields(checker, source, path, offset, instance, contract, to_class, from, to) { return true; }
     let inherited = inherited_assignment_class(checker, source, contract);
@@ -3882,9 +3891,15 @@ fn check_symbol_input(checker: Checker&, source: const u8[:], path: const u8[:],
         class_value_origin(checker, source, checker.expressions, owner, node.left)
     } else {
         let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
-        if start < 0 || start + 1 != end { return false; }
-        let origin, _ = class_annotation_origin(checker, source, start, end);
-        origin
+        if start == end {
+            var annotation = Span { start: start, end: end };
+            let instance, _ = class_instance_origin(checker, source, checker.expressions, owner, value, annotation, false, true);
+            instance
+        } else {
+            if start < 0 || start + 1 != end { return false; }
+            let origin, _ = class_annotation_origin(checker, source, start, end);
+            origin
+        }
     };
     if checker.all_declarations[expected].interface_type {
         return check_symbol_field_assignment(checker, source, path, offset, actual, expected, false, argument, report);
@@ -4044,7 +4059,7 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         let call .= expressions[origin];
         if call.construct && !array {
             instance = class_value_origin(checker, source, expressions, owner, call.left);
-        } else if !array && !argument && initializer < 0 && node.kind == ExpressionKind.Leaf {
+        } else if !array && initializer < 0 && node.kind == ExpressionKind.Leaf {
             var annotation = supplied;
             let resolved, _ = class_instance_origin(checker, source, expressions, owner, index, annotation, false, true);
             if resolved >= 0 && checker.all_declarations[resolved].class_declaration { instance = resolved; }
@@ -4064,15 +4079,24 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     if array { return false; }
     if check_class_method_assignment(checker, source, path, offset, instance, target, empty, empty, argument) { return true; }
     let required = checker.all_declarations[target].class_index_start;
-    if required < 0 || instance == target || !checker.class_members_complete { return false; }
+    if required < 0 || instance == target || !checker.class_members_complete ||
+       checker.type_members[required].argument_end >= 0 { return false; }
+    return check_instance_index(checker, source, path, instance, target, required, offset, argument, true);
+}
+
+// A class instance needs a declared index signature even if every named
+// property fits the index value type. A string index of any is the exception.
+fn check_instance_index(checker: Checker&, source: const u8[:], path: const u8[:], instance: i64, target: i64,
+                        required: i64, offset: i64, argument: bool, report: bool) -> bool {
     let field .= checker.type_members[required];
-    if field.static_index || field.argument_end >= 0 || field.invalid_index_parameter ||
+    if field.static_index || field.invalid_index_parameter ||
        field.arguments != 1 || field.base_end + 1 != field.end { return false; }
     let key = broad_index_keys(source, checker.type_members, required + 1, field.base_end);
     if key != TYPE_NUMBER && key != TYPE_STRING { return false; }
     if key == TYPE_STRING && spells(source, checker.type_members[field.base_end].token, "any") { return false; }
     let _, found, _ = class_index_signature(checker, source, instance, false, key, "", false);
     if found { return false; }
+    if !report { return true; }
     let from = object_member_name(source, checker.all_declarations[instance].name);
     let to = object_member_name(source, checker.all_declarations[target].name);
     report_assignment_difference(checker, source, path, offset, from, to, argument);
