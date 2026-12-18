@@ -10246,6 +10246,30 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"sole_record_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": "interface P { x?:string; nested?:{y?:number}; cb?:(x:string)=>string }\n"
+                           "interface Q { q:number }\n"
+                           f"const v: {target} = {value};\n",
+            },
+        )
+        for name, target, value in [
+            ("excess", "P | number", "{other:1,x:'ok'}"),
+            ("nested", "string | P", "{nested:{other:1}}"),
+            ("member", "P | undefined", "{x:1}"),
+            ("callback", "P | number | null", "{cb:v=>v.wrong}"),
+            ("method_conflict", "string | {charAt:(s:string)=>void}", "{charAt:s=>s.trim()}"),
+            ("after_callback", "P | number", "{cb:v=>v.wrong,extra:1}"),
+            ("inline", "{x:string} | number", "{x:'ok',extra:1}"),
+            ("other_record", "P | Q | number", "{q:1}"),
+            ("open", "P | object", "{other:1}"),
+            ("asserted", "P | number", "{x:'ok',extra:1} as P | number"),
+        ]
+    },
+    **{
         f"sibling_callback_{kind}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

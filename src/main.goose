@@ -31349,6 +31349,32 @@ fn contextual_presence_branch(checker: Checker&, source: const u8[:], owner: i64
     return selected;
 }
 
+// A fresh object literal can only match the record in a union such as
+// Props | number. Preserve uncertainty if another branch may admit objects.
+fn sole_record_branch(checker: Checker&, source: const u8[:], union: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    var record = empty;
+    var at = union.start;
+    while at < union.end {
+        let part .= checker.type_members[at];
+        if part.intersection || part.keyof || part.end <= at || part.end > union.end ||
+           part.base_end != part.end { return empty; }
+        let token = part.token;
+        if part.kind == TypeSyntaxKind.Name && at + 1 == part.end &&
+           (primitive_type(source, token) != TYPE_UNKNOWN || literal_type(source, token) != TYPE_UNKNOWN ||
+            spells(source, token, "symbol")) {
+            at = part.end;
+            continue;
+        }
+        if record.start < record.end { return empty; }
+        let first, last = object_member_span(checker, source, checker.declarations, at, part.end);
+        if first >= last { return empty; }
+        record = Span { start: at, end: part.end };
+        at = part.end;
+    }
+    return record;
+}
+
 // Resolve the complete object before checking its callbacks. A discriminant
 // may appear after the callback, or be absent on the optional branch.
 fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, first: i64, union: Span) -> Span {
@@ -31795,6 +31821,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     var unresolved_union = Span { start: 0, end: 0 };
     var class_fields = Span { start: 0, end: 0 };
     var union_record = Span { start: 0, end: 0 };
+    var sole_record = Span { start: 0, end: 0 };
     var selected_union = Span { start: 0, end: 0 };
     let site = checker.union_site;
     if report && expression.kind == ExpressionKind.Object && context.start < context.end {
@@ -31810,8 +31837,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         }
         else if span.start < span.end && checker.type_members[span.start].end < span.end &&
                 (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
-            unresolved_union = span;
-            union_record = record_or_array_context(checker, source, span);
+            sole_record = sole_record_branch(checker, source, span);
+            if sole_record.start >= sole_record.end {
+                unresolved_union = span;
+                union_record = record_or_array_context(checker, source, span);
+            }
         }
         var operand = partial_operand(checker, source, span);
         for level in 16 {
@@ -31940,6 +31970,19 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         first, last = property_annotation_named(checker, source, declarations, name,
                                                                 object_annotation.start, object_annotation.end);
                     }
+                    // Primitive methods can contribute competing callback signatures.
+                    // Use the record for key membership even when the full union
+                    // supplies the contextual signature.
+                    var known_key = false;
+                    if named && first == last && sole_record.start < sole_record.end {
+                        let start, end = property_annotation_named(checker, source, declarations, name,
+                                                                   sole_record.start, sole_record.end);
+                        known_key = start < end;
+                        if value.kind != ExpressionKind.Arrow && value.kind != ExpressionKind.ObjectMethod {
+                            first = start;
+                            last = end;
+                        }
+                    }
                     if named && first == last && class_fields.start < class_fields.end {
                         for &field in checker.all_declarations[class_fields.start..class_fields.end] {
                             if field.static_member || field.static_block || !spells(source, field.name, name) { continue; }
@@ -31978,7 +32021,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                 property_context = Span { start: signature.base_end, end: signature.end };
                             }
                         }
-                        if simple && !indexed && excess < 0 && property_context.start == property_context.end &&
+                        if simple && !indexed && !known_key && excess < 0 && property_context.start == property_context.end &&
                            (!partial || builtin_record(checker, source, checker.type_members[object_annotation.start])) {
                             excess = next;
                         }
@@ -32232,7 +32275,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
     if excess >= 0 && !incompatible && context != contextual_types.constraint &&
        (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
-        check_excess_property(checker, source, path, owner, if partial { context } else { object_annotation }, expressions[excess].token, class_fields);
+        let target = if partial { context } else if sole_record.start < sole_record.end { sole_record } else { object_annotation };
+        check_excess_property(checker, source, path, owner, target, expressions[excess].token, class_fields);
     }
 }
 
