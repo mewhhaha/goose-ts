@@ -4515,6 +4515,29 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"constructor_union_{name}": (
+            "class A {prop!:number} class B extends A {other!:string}\n"
+            f"declare let x:{union}; if({test}){{x.prop;}}else{{x.prop;}}\n"
+        )
+        for name, union, test in (
+            ("equal", "A|number", "x.constructor===A"),
+            ("loose", "A|number", "x.constructor==A"),
+            ("negative", "A|number", "x.constructor!==A"),
+            ("reverse", "number|A", "A!=x.constructor"),
+            ("bracket", "A|number", 'x["constructor"]===A'),
+            ("reverse_bracket", "A|number", 'A!==x["constructor"]'),
+            ("base", "B|string", "x.constructor===A"),
+            ("derived", "A|string", "x.constructor===B"),
+            ("boolean", "boolean|A", "x.constructor===A"),
+        )
+    },
+    "constructor_union_param": "class A {prop!:number} function f(x:A|string){if(x.constructor===A){x.prop;}else{x.prop;}}\n",
+    "constructor_union_join": (
+        "class A {prop!:number} declare let x:A|number;\n"
+        "if(x.constructor===A){x.prop;} if(x.constructor!==A){x.prop;}\n"
+    ),
+    "constructor_union_initial": "class A {prop!:number} let x:A|number=new A(); if(x.constructor!==A){x.prop;}\n",
+    **{
         f"reverse_mapped_callbacks_{shape}_{name}": (
             "type Results<T>={[K in keyof T]:{data:T[K]; onData:(x:T[K])=>void}};\n"
             "type Errors<E>={[P in keyof E]:{error:E[P]; onError:(x:E[P])=>void}};\n"

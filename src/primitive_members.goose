@@ -497,12 +497,87 @@ fn check_narrowed_instance_member(checker: Checker&, source: const u8[:], path: 
     return true;
 }
 
+fn class_primitive_pair(checker: Checker&, source: const u8[:], annotation: Span) -> i64, u8 {
+    if !checker.has_class_binding || annotation.start < 0 || annotation.start + 2 != annotation.end { return -1, TYPE_UNKNOWN; }
+    var member = -1;
+    var scalar = TYPE_UNKNOWN;
+    for index in annotation.start..annotation.end {
+        let part .= checker.type_members[index];
+        if part.kind != TypeSyntaxKind.Name || part.token.kind != TokenKind.Identifier ||
+           part.end != index + 1 || part.keyof || part.intersection { return -1, TYPE_UNKNOWN; }
+        let types = primitive_type(source, part.token);
+        if types == TYPE_STRING || types == TYPE_NUMBER || types == TYPE_BOOLEAN { scalar = types; }
+        else { member = index; }
+    }
+    if member < 0 || scalar == TYPE_UNKNOWN { return -1, TYPE_UNKNOWN; }
+    let origin, _ = class_annotation_origin(checker, source, member, member + 1);
+    if origin < 0 || !checker.all_declarations[origin].class_declaration ||
+       checker.all_declarations[origin].generic_count != 0 { return -1, TYPE_UNKNOWN; }
+    return member, scalar;
+}
+
+fn check_class_primitive_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               receiver: i64, annotation: Span, token: Token) -> bool {
+    let member, scalar = class_primitive_pair(checker, source, annotation);
+    if member < 0 { return false; }
+    let root = ungroup(checker.expressions, receiver);
+    if checker.expressions[root].kind != ExpressionKind.Leaf { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+    if slot < 0 { return false; }
+    if is_module_flow_slot(checker, slot) {
+        let binding = module_value_reference(checker, source, checker.expressions, owner, root);
+        if binding < 0 || checker.declarations[binding].initializer >= 0 { return false; }
+    }
+    let fact = flow_at(checker, slot, root);
+    let name = object_member_name(source, token);
+    // Joining a narrowed branch with its input restores the original union.
+    var current = fact.value;
+    while current >= 0 {
+        let join .= checker.flow_values[current];
+        if join.kind != FlowValueKind.Join { break; }
+        if join.left < 0 || join.right < 0 { current = -1; break; }
+        let left .= checker.flow_values[join.left];
+        let right .= checker.flow_values[join.right];
+        if left.kind == FlowValueKind.Narrow && left.left == join.right { current = join.right; }
+        else if right.kind == FlowValueKind.Narrow && right.left == join.left { current = join.left; }
+        else { return false; }
+    }
+    if current >= 0 {
+        let flow .= checker.flow_values[current];
+        if flow.kind != FlowValueKind.Narrow || flow.mask != TYPE_NEVER || flow.instance_constructor < 0 { return false; }
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, "never");
+        checker.failed = true;
+        return true;
+    }
+    if fact.discriminant >= 0 || fact.array ||
+       object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, root) >= 0 ||
+       contains_sorted_name(primitive_members(scalar), name) { return false; }
+    let presence, _, indexed = named_union_property(checker, source, Span { start: member, end: member + 1 }, name);
+    if presence != PropertyPresence.Present || indexed { return false; }
+    var display = Diagnostics {};
+    append_type(display, scalar);
+    display.text.append(" | ");
+    append_token(source, checker.type_members[member].token, display.text);
+    seek_diagnostic(checker, source, token.start);
+    let message = checker.diagnostics;
+    report_missing_property(message, path, checker.position, name, display.text);
+    message.text.append("  Property '");
+    message.text.append(name);
+    message.text.append("' does not exist on type '");
+    if scalar == TYPE_BOOLEAN { message.text.append("false"); } else { append_type(message, scalar); }
+    message.text.append("'.\n");
+    checker.failed = true;
+    return true;
+}
+
 // For a union, identify the first constituent without the member. Leave
 // unresolved or augmented declarations to their own member lookup.
 fn check_structural_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            receiver: i64, annotation: Span, token: Token) -> bool {
     let name = source[token.start..token.end];
     if object_prototype_property(name) { return false; }
+    if check_class_primitive_member(checker, source, path, owner, receiver, annotation, token) { return true; }
     if annotation.start + 1 == annotation.end {
         let declared = checker.type_members[annotation.start].token;
         if spells(source, declared, "any") || spells(source, declared, "unknown") {

@@ -14807,6 +14807,22 @@ fn narrow_constructor_guard(checker: Checker&, source: const u8[:], function: co
     else if name == "Boolean" { mask = TYPE_BOOLEAN; }
     else if name == "BigInt" { mask = TYPE_BIGINT; }
     else if name == "Array" || name == "Symbol" { mask = TYPE_NEVER; }
+    if mask == TYPE_UNKNOWN && checker.has_class_binding && owner >= 0 && local_reference(checker, other) < 0 &&
+       find_parameter(checker, source, function, name) < 0 {
+        let binding = flow_value_binding(checker, source, function, name);
+        if binding < 0 || !checker.declarations[binding].class_declaration { return; }
+        let root = ungroup(expressions, expressions[access].left);
+        if expressions[root].kind != ExpressionKind.Leaf { return; }
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, root);
+        let member, _ = class_primitive_pair(checker, source, Span { start: first, end: last });
+        if member < 0 { return; }
+        let origin, _ = class_annotation_origin(checker, source, member, member + 1);
+        // Unlike instanceof, constructor equality selects only the exact class.
+        let matches = origin == checker.declaration_base + binding;
+        narrow_reference(checker, source, function, expressions, root, if matches { TYPE_ALL } else { TYPE_NEVER },
+                         true, -1, false, if matches { origin as i32 } else { -1 }, -1, -1, other as i32);
+        return;
+    }
     if mask == TYPE_UNKNOWN || !unshadowed_standard_value(checker, source, function, expressions, owner, other, name) { return; }
     narrow_reference(checker, source, function, expressions, expressions[access].left, mask);
 }
@@ -67325,7 +67341,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         // Structural types and Object can intersect a primitive in a typeof
         // guard. A function guard also narrows nonprimitive object types.
         if parsed.has_flow {
-            for &test in expressions {
+            for &test, test_index in expressions {
                 // A top-level class reference needs a slot even with strict
                 // null checks off. Only a more specific class changes its type.
                 if test.kind == ExpressionKind.Call && checker.has_class_binding && checker.published_predicates.count > 0 &&
@@ -67355,7 +67371,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let spread = test.kind == ExpressionKind.ObjectMember && spells(source, test.token, "...");
                 let presence = test.kind == ExpressionKind.Binary && spells(source, test.token, "in");
                 let instance = test.kind == ExpressionKind.Binary && spells(source, test.token, "instanceof");
-                if !spread && !presence && !instance &&
+                var constructor = false;
+                if checker.has_class_binding && (test.kind == ExpressionKind.Property || test.kind == ExpressionKind.Element) {
+                    let key = member_key(expressions, test_index);
+                    constructor = key.kind != TokenKind.End && object_member_name(source, key) == "constructor";
+                }
+                if !spread && !presence && !instance && !constructor &&
                    (test.kind != ExpressionKind.Unary || !spells(source, test.token, "typeof")) { continue; }
                 let operand = if presence { test.right } else { test.left };
                 if operand < 0 { continue; }
@@ -67366,7 +67387,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
-                if instance {
+                if constructor {
+                    if declaration.initializer >= 0 { continue; }
+                    let member, _ = class_primitive_pair(checker, source, annotation);
+                    if member < 0 { continue; }
+                } else if instance {
                     if annotation.start + 1 != annotation.end { continue; }
                     let type_token = type_members[annotation.start].token;
                     if spells(source, type_token, "any") || spells(source, type_token, "unknown") {
