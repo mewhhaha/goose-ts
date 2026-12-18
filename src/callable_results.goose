@@ -34,6 +34,7 @@ fn append_signature_generics(checker: Checker&, source: const u8[:], generics: S
 struct SignatureScope {
     bindings: const TypeViewBinding[:] = [],
     outer: Span = Span { start: 0, end: 0 },
+    uninferred: Span = Span { start: 0, end: 0 },
 }
 
 // Signature parameters shadow interface parameters. Keep the declaration
@@ -118,7 +119,19 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         let end = if param.rest { param.end - 1 } else { param.end };
         let atom = Span { start: index + 1, end: end };
         if !signature_atom(checker, atom) { return -1, -1; }
-        let bound = signature_binding(checker, source, signature, atom.start, scope);
+        var bound = signature_binding(checker, source, signature, atom.start, scope);
+        if type_parameter_index(source, nodes, scope.uninferred, atom) >= 0 {
+            let formal .= nodes[scope.uninferred.start];
+            if formal.base_end != formal.end { return -1, -1; }
+            if formal.end == scope.uninferred.start + 1 {
+                display.text.append("unknown");
+                count += 1;
+                index = param.end;
+                continue;
+            }
+            if formal.end != scope.uninferred.start + 2 { return -1, -1; }
+            bound = scope.uninferred.start + 1;
+        }
         if !append_bound_atom(checker, source, bound, display) { return -1, -1; }
         if param.rest { display.text.append("[]"); }
         let types = annotation_member_type(source, nodes[bound].token);
@@ -2475,6 +2488,76 @@ fn check_named_callback_count(checker: Checker&, source: const u8[:], path: cons
         return false;
     }
     report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
+// A generic callback must accept every call in the target overload set. Its
+// own type parameters provide no concrete candidate for an outer parameter.
+fn check_overloaded_callback_count(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   target: Span, generics: Span, input: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let first = target.start + 1;
+    if first >= target.end || nodes[target.start].kind != TypeSyntaxKind.Object ||
+       nodes[target.start].base_end != target.end || nodes[first].end >= target.end ||
+       nodes[first].kind != TypeSyntaxKind.Function { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let node .= expressions[index];
+    var annotation = Span { start: 0, end: 0 };
+    if node.kind == ExpressionKind.Leaf {
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if start >= end || nodes[start].kind == TypeSyntaxKind.Name { return false; }
+        annotation = Span { start: start, end: end };
+    }
+    var supplied = Diagnostics {};
+    var minimum = 0;
+    var construct = false;
+    if node.kind == ExpressionKind.Arrow {
+        let params = Span { start: node.generic_start, end: node.generic_end };
+        var at = node.right;
+        while at >= 0 {
+            let param .= expressions[at];
+            if type_parameter_index(source, nodes, params, Span { start: param.left, end: param.alternate }) < 0 { return false; }
+            minimum += 1;
+            at = param.right;
+        }
+        if !append_function_value(checker, source, owner, index, supplied, null, true) { return false; }
+    } else if node.kind == ExpressionKind.Leaf {
+        let signature, creates, abstract_source = assignment_signature(checker, source, annotation);
+        if abstract_source || signature.generic_count == 0 { return false; }
+        construct = creates;
+        if construct { supplied.text.append("new "); }
+        var at = signature.parameters.start;
+        while at < signature.parameters.end {
+            let param .= nodes[at];
+            if type_parameter_index(source, nodes, signature.generics, Span { start: at + 1, end: param.end }) < 0 { return false; }
+            at = param.end;
+        }
+        let required, _ = append_simple_signature(checker, source, signature, supplied);
+        minimum = required;
+    } else { return false; }
+    if minimum <= 0 { return false; }
+    var wanted = Diagnostics {};
+    var detail = Diagnostics {};
+    wanted.text.append("{ ");
+    var at = first;
+    while at < target.end {
+        let member .= nodes[at];
+        if member.kind != TypeSyntaxKind.Function || member.end <= at || member.end > target.end { return false; }
+        let expected, creates, _ = assignment_signature(checker, source, Span { start: at, end: member.end });
+        if creates != construct || expected.returns.start >= expected.returns.end ||
+           type_parameter_index(source, nodes, generics, expected.returns) >= 0 { return false; }
+        if construct { wanted.text.append("new "); }
+        let _, count = append_simple_signature(checker, source, expected, wanted, true, false, SignatureScope { uninferred: generics });
+        if count < 0 { return false; }
+        if detail.text.len == 0 { signature_count_difference(checker, expected, minimum, count, detail); }
+        wanted.text.append("; ");
+        at = member.end;
+    }
+    if detail.text.len == 0 { return false; }
+    wanted.text.push('}');
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
     checker.diagnostics.text.append(detail.text);
     return true;
 }

@@ -23004,17 +23004,28 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     generator = imported.member.generator;
                 }
             } else {
-                let local = get(checker.symbols, name);
-                let scoped = if report && call.construct { lexical_namespace_member(checker, source, name, false) } else { -1 };
-                if scoped >= 0 && declarations[scoped].class_declaration {
+                let symbol = get(checker.symbols, name);
+                let scoped = if declarations[owner].namespace_owner >= 0 { lexical_namespace_member(checker, source, name, false) } else { -1 };
+                var local = if scoped >= 0 { scoped } else if symbol != null { symbol } else { -1 };
+                // Namespace lookup returns the first declaration. Overload resolution
+                // starts at the implementation or the last ambient signature.
+                if scoped >= 0 && declarations[scoped].function_declaration {
+                    while local + 1 < declarations.len && (declarations[local].ambient || declarations[local].overload_signature) {
+                        let next .= declarations[local + 1];
+                        if !next.function_declaration || next.namespace_owner != declarations[scoped].namespace_owner ||
+                           !spells(source, next.name, name) { break; }
+                        local += 1;
+                    }
+                }
+                if report && call.construct && scoped >= 0 && declarations[scoped].class_declaration {
                     constructed_class = scoped;
                     handled_callee = true;
                     let class .= declarations[scoped];
                     generic_count = class.generic_count;
                     local_generics = Span { start: class.generic_start, end: class.generic_end };
-                } else if local != null {
+                } else if local >= 0 && (scoped < 0 || (declarations[local].function_declaration && !declarations[local].overload_signature)) {
                     let paired = checker.values[local].paired_class_function;
-                    let callee_declaration = if paired >= 0 && !call.construct { paired as i64 } else { local as i64 };
+                    let callee_declaration = if paired >= 0 && !call.construct { paired as i64 } else { local };
                     let target, mismatch = resolve_local_overload(checker, source, declarations, expressions, owner, call, callee_declaration);
                     let first = checker.values[callee_declaration].first_overload;
                     local_overload = first >= 0 && target > first;
@@ -24681,8 +24692,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     let mismatch = check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true,
                                                          contextual_types.inferred_element);
                     if mismatch && actual != TYPE_UNKNOWN { rejected_argument = true; }
-                    let signature_error = check_signature_assignment(checker, source, path, owner, context, argument.left,
-                                                                     actual, argument.token.start, true);
+                    let overloaded = actual == TYPE_UNKNOWN && local_generic && generic_count == 1 &&
+                        call.type_arguments == 0 && call.alternate == 1 &&
+                        check_overloaded_callback_count(checker, source, path, owner, context, local_generics, argument.left, offset);
+                    let signature_error = overloaded || check_signature_assignment(checker, source, path, owner, context,
+                                                                                   argument.left, actual, argument.token.start, true);
                     if actual == TYPE_UNKNOWN && local_signature {
                         let parameter .= checker.parameters[parameter_start + index];
                         let nullable = check_nullable_object_assignment(checker, source, path, owner, context, argument.left,
@@ -65107,6 +65121,7 @@ fn bind_namespace_value_pair(checker: Checker&, source: const u8[:], first: i64,
     if spells(source, earlier.keyword, "var") && spells(source, current.keyword, "var") {
         checker.values[index].redeclared_from = first as i32;
     } else if earlier.function_declaration && current.function_declaration {
+        if current.ambient && earlier.ambient { checker.values[index].first_overload = first; }
         if !current.ambient && !earlier.ambient {
             checker.alias_states[first].merge_error = 2393;
             checker.alias_states[index].merge_error = 2393;

@@ -4515,6 +4515,28 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"callback_overload_count_{name}": (
+            f"function f<T>(fn:{{{signatures}}}){{return fn;}}\n"
+            f"f({value});\n"
+        )
+        for name, signatures, value in [
+            ("call", "(x:T):string;(x:T,y?:T):string", "<U>(a:U,b:U)=>''"),
+            ("shadow", "(x:T):string;(x:T,y?:T):string", "<T>(x:T,y:T)=>''"),
+            ("reverse", "(x:T,y:T):string;(x:T):string", "<T>(x:T,y:T)=>''"),
+            ("empty", "():string;(x:T):string", "<T>(x:T)=>''"),
+            ("valid", "(x:T):string;(x:T,y:T):string", "<T>(x:T)=>''"),
+            ("wider", "(x:T,y:T):string;(x:T,y:T,z:T):string", "<T>(x:T,y:T)=>''"),
+        ]
+    },
+    "callback_overload_count_construct": "function f<T>(cb:{new(x:T):string;new(x:T,y?:T):string}){} declare const c:{new<U>(a:U,b:U):string}; f(c);\n",
+    "callback_overload_count_construct_valid": "function f<T>(cb:{new(x:T):string;new(x:T,y?:T):string}){} declare const c:{new<U>(a:U):string}; f(c);\n",
+    "callback_overload_count_bound": "function f<T extends number>(cb:{(x:T):string;(x:T,y?:T):string}){} f(<U>(a:U,b:U)=>'');\n",
+    "callback_overload_count_namespace": "namespace N{function f<T>(cb:{(x:T):string;(x:T,y?:T):string}){return cb;} var t=f(<U>(a:U,b:U)=>'');}\n",
+    "callback_overload_count_namespace_new": "namespace N{function f<T>(cb:{new(x:T):string;new(x:T,y?:T):string}){} declare const c:{new<U>(a:U,b:U):string}; f(c);}\n",
+    "callback_overload_count_namespace_call": "namespace N{function f(x:number):string{return ''} const n:number=f(1);}\n",
+    "callback_overload_count_namespace_ambient": "namespace N{declare function f(x:string):number;declare function f(x:number):string;const s:string=f(1);}\n",
+    "callback_overload_count_namespace_implemented": "namespace N{function f(x:string):number;function f(x:number):string;function f(x:any):any{return x} const n:number=f(1);}\n",
+    **{
         f"method_overload_generic_impl_{name}": (
             "class E { f(x:string,y?:any):void; f<T>(x:T):void{} } declare let e:E;\n"
             f"e.f({args});\n"
