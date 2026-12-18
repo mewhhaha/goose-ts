@@ -27888,6 +27888,10 @@ fn append_local_function_signature(checker: Checker&, source: const u8[:], decla
         let trailing = initialized && i - declaration.parameter_start >= declaration.minimum_arguments;
         display.text.append(if parameter.optional || trailing { "?: " } else { ": " });
         let annotation = Span { start: parameter.type_start, end: parameter.type_end };
+        if callback && !initialized && annotation.start == annotation.end {
+            display.text.append(if parameter.rest { "any[]" } else { "any" });
+            continue;
+        }
         if callback && (initialized || annotation.start + 1 < annotation.end) {
             var types = callback_parameter_types(checker, source, annotation.start, annotation.end);
             if initialized && annotation.start == annotation.end {

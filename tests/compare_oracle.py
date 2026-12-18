@@ -4515,6 +4515,20 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"implemented_method_count_{name}": f"interface I {{ m{expected} }}\nclass C implements I {{ {method} }}\n"
+        for name, expected, method in [
+            ("required", "():void", "m(a=0,b:string){}"),
+            ("implicit", "()", "m(a=0,b){}"),
+            ("optional", "(n?:number):void", "m(a:number,b:string){}"),
+            ("result", "(n:number):number", "m(a:number,b:string){return a}"),
+            ("empty", "():void", "m(a:number){}"),
+            ("default", "(n:number):void", "m(a:number,b=''){}"),
+            ("void", "(n:number):void", "m(a:number,b:void){}"),
+            ("rest", "(...args:any[]):void", "m(a:number,b:string){}"),
+            ("overload", "(n:number):void", "m(a:number):void; m(a:number,b:string):void; m(a:number,b?:string){}"),
+        ]
+    },
+    **{
         f"named_callback_count_{name}": source + ";\n"
         for name, source in [
             ("optional", "function f(n:number|undefined,m:string){} function take(cb:(n?:number)=>void){} take(f)"),

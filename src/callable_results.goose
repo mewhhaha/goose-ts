@@ -2396,6 +2396,18 @@ fn callback_parameter_types(checker: Checker&, source: const u8[:], first: i64, 
     return types;
 }
 
+fn minimum_callback_arguments(checker: Checker&, source: const u8[:], declaration: const Declaration&) -> i64 {
+    var minimum = declaration.minimum_arguments;
+    // Trailing parameters accepting void can be omitted by the caller.
+    while minimum > 0 {
+        let parameter .= checker.parameters[declaration.parameter_start + minimum - 1];
+        let span = contextual_type_span(checker, source, parameter.type_start, parameter.type_end);
+        if (callback_parameter_types(checker, source, span.start, span.end) & TYPE_VOID) == 0 { break; }
+        minimum -= 1;
+    }
+    return minimum;
+}
+
 fn check_named_callback_count(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               value: i64, initializer: i64, expected: CallableAnnotation, offset: i64,
                               argument: bool) -> bool {
@@ -2410,14 +2422,7 @@ fn check_named_callback_count(checker: Checker&, source: const u8[:], path: cons
         if declaration.generic_count != 0 || checker.values[fn_index].first_overload >= 0 ||
            declaration.parameter_start >= declaration.parameter_end ||
            spells(source, checker.parameters[declaration.parameter_start].name, "this") { return false; }
-        minimum = declaration.minimum_arguments;
-        // Trailing parameters accepting void can be omitted by the caller.
-        while minimum > 0 {
-            let parameter .= checker.parameters[declaration.parameter_start + minimum - 1];
-            let span = contextual_type_span(checker, source, parameter.type_start, parameter.type_end);
-            if (callback_parameter_types(checker, source, span.start, span.end) & TYPE_VOID) == 0 { break; }
-            minimum -= 1;
-        }
+        minimum = minimum_callback_arguments(checker, source, declaration);
     } else if initializer >= 0 {
         arrow = ungroup(expressions, initializer);
         if expressions[arrow].kind != ExpressionKind.Arrow { return false; }

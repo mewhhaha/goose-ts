@@ -319,6 +319,48 @@ fn interface_symbol_key(checker: Checker&, source: const u8[:], item: const Type
     return key, SymbolSource.Widened;
 }
 
+fn check_implemented_method_count(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  owner: i64, base: i64, property: i64, supplied: i64,
+                                  expected: CallableAnnotation) -> bool {
+    let method .= checker.all_declarations[supplied];
+    if !method.function_declaration || method.body < 0 || method.accessor != 0 || method.generic_count != 0 ||
+       method.minimum_arguments == 0 || method.computed_key >= 0 ||
+       spells(source, checker.parameters[method.parameter_start].name, "this") ||
+       expected.generic_count != 0 || expected.returns.start >= expected.returns.end { return false; }
+    let minimum = minimum_callback_arguments(checker, source, method);
+    if minimum == 0 { return false; }
+    var wanted = Diagnostics {};
+    let _, count = append_simple_signature(checker, source, expected, wanted, false, true);
+    var detail = Diagnostics {};
+    if count < 0 || !signature_count_difference(checker, expected, minimum, count, detail) { return false; }
+    // An overload set must be compared as a whole.
+    let class .= checker.declarations[owner];
+    let parent .= checker.declarations[base];
+    let name = source[method.name.start..method.name.end];
+    for i in owner + 1..owner + 1 + class.class_member_count {
+        let other .= checker.declarations[i];
+        if checker.declaration_base + i != supplied && !other.static_member && spells(source, other.name, name) { return false; }
+    }
+    let shape = declaration_type_shape(checker.type_members, parent);
+    var i = interface_heritage_end(checker.type_members, shape.start, shape.end);
+    while i < shape.end {
+        let other .= checker.type_members[i];
+        if i != property && other.kind == TypeSyntaxKind.ObjectProperty &&
+           object_member_name(source, other.token) == name { return false; }
+        i = other.end;
+    }
+    var actual = Diagnostics {};
+    if !append_local_function_signature(checker, source, method, false, actual, true) { return false; }
+    begin_contract_error(checker, source, path, method.name, class.name, parent.name);
+    let message = checker.diagnostics;
+    message.text.append(actual.text);
+    message.text.append("' is not assignable to type '");
+    message.text.append(wanted.text);
+    message.text.append("'.\n  ");
+    message.text.append(detail.text);
+    return true;
+}
+
 fn check_implemented_interface(checker: Checker&, source: const u8[:], path: const u8[:],
                                owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
@@ -397,6 +439,12 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
             let method = item.base_end < item.end && members[item.base_end].kind == TypeSyntaxKind.Function;
             if method {
                 let signature = callable_annotation(checker, source, item.base_end, item.end);
+                if !computed && restricted < 0 &&
+                   check_implemented_method_count(checker, source, path, owner, base, property, supplied, signature) {
+                    incompatible = true;
+                    common = true;
+                    continue;
+                }
                 if signature.parameters.start == signature.parameters.end {
                     expected = ambient_primitive_type(source, members, signature.returns.start, signature.returns.end);
                     if expected == TYPE_UNKNOWN && check_object_result(checker, source, path, declaration.name,
