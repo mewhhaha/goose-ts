@@ -4515,6 +4515,22 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"literal_callback_parameter_{name}": (
+            f"declare function f(callback:(arg:{expected})=>number):void;\nf((x:{actual})=>1);\n"
+        )
+        for name, expected, actual in [
+            ("same", "'hi'", "'hi'"), ("wider", "'hi'", "string"),
+            ("distinct", "'hi'", "'bye'"), ("quotes", "'hi'", '"bye"'),
+            ("primitive", "'hi'", "number"), ("narrow", "string", "'a'"),
+            ("boolean", "true", "false"), ("number", "0", "1"),
+            ("boolean_wider", "true", "boolean"), ("any", "'hi'", "any"),
+        ]
+    },
+    "literal_callback_parameter_method": (
+        "class C { x1(a:number, cb:(x:'hi')=>number):void; x1(a:number, cb:any){} }\n"
+        "declare const c:C; c.x1(1,(x:'bye')=>{return 1;});\n"
+    ),
+    **{
         f"constrained_overload_{name}": (
             "declare function f<T extends string, U extends number>(x:T, y:U): string;\n"
             "declare function f<T extends number, U extends string>(x:T, y:U): number;\n" + call + ";\n"

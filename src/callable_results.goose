@@ -1209,8 +1209,8 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
             } else { formal.end != at + 2 }) { return; }
             if item.left < item.alternate {
                 if !item.rest && item.left + 1 != item.alternate { return; }
-                let supplied = primitive_type(source, nodes[item.left].token);
-                let required = primitive_type(source, nodes[at + 1].token);
+                let supplied = annotation_member_type(source, nodes[item.left].token);
+                let required = annotation_member_type(source, nodes[at + 1].token);
                 if supplied == TYPE_UNKNOWN || required == TYPE_UNKNOWN { return; }
                 if conflict.text.len == 0 {
                     signature_atom_difference(checker, source, at + 1, item.left, formal.optional, item.optional,
@@ -1297,7 +1297,9 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
         supplied.text.append(": ");
         if item.left < item.alternate {
             let end = if item.rest { item.alternate - 1 } else { item.alternate };
-            if !append_signature_atom(checker, source, Span { start: item.left, end: end }, supplied) { return; }
+            if item.left + 1 == end && nodes[item.left].token.kind == TokenKind.String {
+                append_token(source, nodes[item.left].token, supplied.text);
+            } else if !append_signature_atom(checker, source, Span { start: item.left, end: end }, supplied) { return; }
             if item.rest { supplied.text.append("[]"); }
         } else if arity { supplied.text.append("any"); }
         else if at < expected.parameters.end { append_token(source, nodes[at + 1].token, supplied.text); }
