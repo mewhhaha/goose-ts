@@ -1859,6 +1859,13 @@ fn report_name_error(message: Diagnostics&, path: const u8[:], position: Diagnos
         return;
     }
     else if code == 2567 { message.text.append(": Enum declarations can only merge with namespace or other enum declarations.\n"); return; }
+    else if code == 2661 {
+        message.text.append(": Cannot export '");
+        message.text.append(name);
+        message.text.append("'. Only local declarations can be exported from a module.\n");
+        return;
+    }
+    else if code == 2666 { message.text.append(": Exports and export assignments are not permitted in module augmentations.\n"); return; }
     else if code == 2813 { message.text.append(": Class declaration cannot implement overload list for '"); }
     else if code == 2814 { message.text.append(": Function with bodies can only merge with classes that are ambient.\n"); return; }
     else { message.text.append(": Export declaration conflicts with exported declaration of '"); }

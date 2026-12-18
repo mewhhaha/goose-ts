@@ -49106,11 +49106,152 @@ fn check_declared_export(checker: Checker&, source: const u8[:], path: const u8[
     }
 }
 
+fn global_export_source(checker: Checker&, name: const u8[:]) -> bool {
+    let binding = global_binding(checker, name);
+    return binding.has_type || binding.has_value || binding.namespace_head >= 0 || name == "undefined" ||
+           name == "string" || name == "number" || name == "boolean" || name == "any" || name == "unknown" || name == "never" ||
+           standard_value(checker.libraries, name) || standard_type(checker.libraries, name);
+}
+
+fn outer_export_source(checker: Checker&, name: const u8[:]) -> bool {
+    return contains(checker.symbols, name) || contains(checker.aliases, name) || contains(checker.imports, name) ||
+           contains(checker.namespace_declarations, name) || global_export_source(checker, name);
+}
+
+// Export lists can precede the declarations and imports they reference.
+fn ambient_export_local(checker: Checker&, source: const u8[:], body: const Declaration&,
+                        specifiers: const ExportSpecifier[:], name: const u8[:]) -> bool {
+    var at = body.type_start;
+    while at < body.type_end {
+        let item .= checker.type_members[at];
+        at = item.end;
+        if item.kind == TypeSyntaxKind.AmbientModuleImport {
+            for &spec in specifiers[item.base_end..item.argument_end] {
+                if spells(source, spec.public_name, name) { return true; }
+            }
+        } else if item.kind != TypeSyntaxKind.AmbientExportList && item.kind != TypeSyntaxKind.AmbientExportAssignment &&
+                  item.kind != TypeSyntaxKind.AmbientStarExport && item.kind != TypeSyntaxKind.AmbientNamedReexport &&
+                  spells(source, item.token, name) { return true; }
+    }
+    return false;
+}
+
+fn duplicate_ambient_export(checker: Checker&, source: const u8[:], body: const Declaration&,
+                            specifiers: const ExportSpecifier[:], token: Token) -> bool {
+    var at = body.type_start;
+    while at < body.type_end {
+        let item .= checker.type_members[at];
+        at = item.end;
+        if item.kind != TypeSyntaxKind.AmbientExportList { continue; }
+        for &other in specifiers[item.base_end..item.argument_end] {
+            if other.public_name.start != token.start &&
+               spells(source, other.public_name, source[token.start..token.end]) { return true; }
+        }
+    }
+    return false;
+}
+
+fn check_ambient_export_list(checker: Checker&, source: const u8[:], path: const u8[:], body: const Declaration&,
+                             specifiers: const ExportSpecifier[:], item: TypeSyntax) {
+    if scan_spells(source, item.token.end, "default") { return; }
+    for &spec in specifiers[item.base_end..item.argument_end] {
+        let token = spec.local;
+        if token.kind != TokenKind.Identifier { continue; }
+        let name = source[token.start..token.end];
+        let offset = spec.public_name.start;
+        let public_name = source[offset..spec.public_name.end];
+        let duplicate = duplicate_ambient_export(checker, source, body, specifiers, spec.public_name);
+        if duplicate && offset == token.start { export_error(checker, source, path, offset, public_name, 2300); }
+        if !ambient_export_local(checker, source, body, specifiers, name) {
+            var merged = false;
+            for &other in checker.declarations {
+                if other.ambient_module_body && other.name.start != body.name.start &&
+                   object_member_name(source, other.name) == object_member_name(source, body.name) &&
+                   ambient_export_local(checker, source, other, specifiers, name) {
+                    merged = true;
+                    break;
+                }
+            }
+            if merged {
+                if spells(source, spec.public_name, name) { export_error(checker, source, path, token.start, name, 2484); }
+            } else if outer_export_source(checker, name) {
+                export_error(checker, source, path, token.start, name, 2661);
+            } else {
+                check_missing_export(checker, source, path, token, "");
+            }
+        }
+        if duplicate && offset != token.start { export_error(checker, source, path, offset, public_name, 2300); }
+    }
+}
+
+fn global_export_alias(checker: Checker&, source: const u8[:], name: const u8[:]) -> i64, bool {
+    var first: i64 = -1;
+    for &decl in checker.declarations {
+        if !decl.global_augmentation || !decl.export_list || decl.reexport { continue; }
+        for i in decl.export_start..decl.export_end {
+            if !spells(source, checker.namespace_specifiers[i].public_name, name) { continue; }
+            if first >= 0 { return first, true; }
+            first = i;
+        }
+    }
+    return first, false;
+}
+
+fn check_global_export_name(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                            public_name: const u8[:], first: i64, is_module: bool) {
+    let name = source[token.start..token.end];
+    for &other in checker.declarations {
+        if other.global_augmentation && other.namespace_owner < 0 && !other.export_list && !other.class_member &&
+           !other.executable_statement && spells(source, other.name, name) { return; }
+    }
+    if !is_module || !global_export_source(checker, name) {
+        // Only the first binding for a duplicate export participates in alias resolution.
+        var current = name;
+        for _ in checker.namespace_specifiers.len {
+            if current == public_name {
+                if first >= 0 && checker.namespace_specifiers[first].local.start == token.start {
+                    seek_diagnostic(checker, source, token.start);
+                    report_circular_module_alias(checker.diagnostics, path, checker.position, public_name);
+                    checker.failed = true;
+                }
+                return;
+            }
+            let alias, _ = global_export_alias(checker, source, current);
+            if alias < 0 { break; }
+            let target = checker.namespace_specifiers[alias].local;
+            current = source[target.start..target.end];
+        }
+    } else if public_name == name {
+        export_error(checker, source, path, token.start, name, 2484);
+    }
+    if global_export_source(checker, name) || (!is_module && outer_export_source(checker, name)) {
+        export_error(checker, source, path, token.start, name, 2661);
+    } else if !outer_export_source(checker, name) {
+        check_missing_export(checker, source, path, token, "");
+    }
+}
+
+fn check_global_export_list(checker: Checker&, source: const u8[:], path: const u8[:], declaration: const Declaration&,
+                            specifiers: const ExportSpecifier[:], is_module: bool) {
+    if is_module { export_error(checker, source, path, declaration.statement_start, "", 2666); }
+    for &spec in specifiers {
+        if spec.local.kind != TokenKind.Identifier { continue; }
+        let offset = spec.public_name.start;
+        let public_name = source[offset..spec.public_name.end];
+        let first, duplicate = global_export_alias(checker, source, public_name);
+        if duplicate && offset == spec.local.start { export_error(checker, source, path, offset, public_name, 2300); }
+        check_global_export_name(checker, source, path, spec.local, public_name, first, is_module);
+        if duplicate && offset != spec.local.start { export_error(checker, source, path, offset, public_name, 2300); }
+    }
+}
+
 fn check_missing_export(checker: Checker&, source: const u8[:], path: const u8[:],
                         token: Token, remote_module: const u8[:], suggest_default: bool = false) {
     seek_diagnostic(checker, source, token.start);
     let name = source[token.start..token.end];
-    if remote_module.len == 0 {
+    if remote_module.len == 0 && global_export_source(checker, name) {
+        report_name_error(checker.diagnostics, path, checker.position, name, 2661);
+    } else if remote_module.len == 0 {
         report_unknown_name(checker.diagnostics, path, checker.position, name);
     } else {
         report_missing_export(checker.diagnostics, path, checker.position, remote_module, name, suggest_default);
@@ -50881,7 +51022,7 @@ fn collect_global_bindings(program: Program&) {
                                           local, false, false, global_namespace_declares_value(declarations, local));
             }
             if declaration.class_member || declaration.namespace_owner >= 0 || declaration.namespace_declaration ||
-               declaration.global_augmentation_marker ||
+               declaration.global_augmentation_marker || declaration.export_list ||
                !(declaration.global_augmentation || (global_script && !declaration.ambient_module &&
                  (declaration.alias || declaration.ambient || declaration.function_declaration))) { continue; }
             var types = TYPE_UNKNOWN;
@@ -54228,9 +54369,12 @@ recursive fn ambient_namespace_has_value(checker: Checker&, source: const u8[:],
             if child.qualified_import && child.exported && !child.type_only_reference { return true; }
             if explicit && child.export_list && !child.reexport {
                 for &specifier in checker.namespace_specifiers[child.export_start..child.export_end] {
-                    let name = specifier.local;
-                    if !specifier.type_only &&
-                       scoped_namespace_member(checker, source, parent, source[name.start..name.end], false) >= 0 { return true; }
+                    if specifier.type_only { continue; }
+                    let name = source[specifier.local.start..specifier.local.end];
+                    if scoped_namespace_member(checker, source, parent, name, false) >= 0 { return true; }
+                    if checker.declarations[parent].ambient && scoped_namespace_member(checker, source, parent, name, true) < 0 &&
+                       (contains(checker.symbols, name) || standard_value(checker.libraries, name) ||
+                        global_binding(checker, name).has_value) { return true; }
                 }
             } else if (!explicit || child.exported) &&
                       !child.alias && !child.export_list && !child.module_import && !child.class_member { return true; }
@@ -68964,7 +69108,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 }
                 if parsed.check_diagnostics && !declaration.reexport {
                     for &spec in export_specifiers[declaration.export_start..declaration.export_end] {
-                        resolve_namespace_import(checker, source, input_path, index, source[spec.local.start..spec.local.end]);
+                        let name = source[spec.local.start..spec.local.end];
+                        let parent = declaration.namespace_owner;
+                        if !resolve_namespace_import(checker, source, input_path, index, name) &&
+                           declarations[parent].ambient &&
+                           (if is_module { global_export_source(checker, name) } else { outer_export_source(checker, name) }) &&
+                           scoped_namespace_member(checker, source, parent, name, true) < 0 &&
+                           scoped_namespace_member(checker, source, parent, name, false) < 0 &&
+                           scoped_namespace_member(checker, source, parent, name, false, true) < 0 {
+                            export_error(checker, source, input_path, spec.local.start, name, 2661);
+                        }
                     }
                 }
                 continue;
@@ -69117,7 +69270,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                                 declaration.export_start + position, member);
                 }
             }
-            check_export_list(checker, source, input_path, specifiers, declaration.export_trailing_comma, false, output);
+            if declaration.global_augmentation && !declaration.reexport {
+                check_global_export_list(checker, source, input_path, declaration, specifiers, is_module);
+            } else {
+                check_export_list(checker, source, input_path, specifiers, declaration.export_trailing_comma, false, output);
+            }
             continue;
         }
         if declaration.executable_statement {
@@ -69382,7 +69539,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                          GrammarIssue { start: item.token.start, code: 2435 });
                     checker.failed = true;
                 }
-                if item.kind == TypeSyntaxKind.AmbientQualifiedImport || item.kind == TypeSyntaxKind.AmbientExportAssignment {
+                if item.kind == TypeSyntaxKind.AmbientExportList && !is_module && parsed.check_diagnostics {
+                    check_ambient_export_list(checker, source, input_path, declaration, export_specifiers, item);
+                } else if item.kind == TypeSyntaxKind.AmbientQualifiedImport || item.kind == TypeSyntaxKind.AmbientExportAssignment {
                     if item.kind == TypeSyntaxKind.AmbientExportAssignment {
                         check_ambient_assignment(program, checker, source, input_path, parsed, declaration, at, exported_declaration);
                     }

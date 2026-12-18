@@ -10246,6 +10246,50 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"ambient_export_scope_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in (
+            ("namespace", 'declare namespace X { interface T {} } declare module "m" { export { X }; }'),
+            ("alias", 'type X = number; declare module "m" { export { X as Y }; }'),
+            ("type_only", 'interface X {} declare module "m" { export type { X }; }'),
+            ("local", 'interface X {} declare module "m" { interface X {} export { X }; }'),
+            ("later", 'declare const X: string; declare module "m" { export { X }; const X: number; }'),
+            ("missing", 'declare module "m" { export { X }; }'),
+            ("default", 'declare class X {} declare module "m" { export default X; }'),
+            ("builtin", 'export { Object };'),
+            ("primitive", 'export { string }; export type { number };'),
+            ("private", 'const cat = 12; export class Foo {} declare namespace Foo { export { cat }; }'),
+            ("private_local", 'export {}; const cat = 12; class Foo {} declare namespace Foo { export { cat }; }'),
+            ("private_type", 'interface X {} export class Foo {} declare namespace Foo { export type { X }; }'),
+            ("shadow", 'const cat = 12; export class Foo {} declare namespace Foo { interface cat {} export { cat }; }'),
+            ("module_local", 'export {}; interface X {} declare namespace Foo { export { X }; }'),
+            ("module_global", 'export {}; declare namespace Foo { export { Object }; }'),
+            ("global_unknown", 'export {}; declare global { export { missing as Y }; }'),
+            ("global_cycle", 'export {}; declare global { export { X }; }'),
+            ("duplicate_cycle", 'export {}; declare global { export { X, X }; }'),
+            ("module_duplicate", 'interface X {} declare module "m" { export { X, X }; }'),
+            ("module_duplicate_alias", 'interface X {} declare module "m" { export { X as A, X as A }; }'),
+            ("module_duplicate_local", 'declare module "m" { interface X {} export { X }; export { X }; }'),
+            ("duplicate_alias", 'interface X {} declare global { export { X as A, X as A }; }'),
+            ("alias_cycle", 'interface X {} declare global { export { X as Y, Y as X }; }'),
+            ("duplicate_local", 'export {}; declare global { interface X {} export { X }; export { X }; }'),
+            ("nested", 'interface X {} declare namespace N { export { X }; }'),
+            ("global", 'declare global { export { globalThis as global }; }'),
+            ("augmentation", 'export {}; declare global { export { globalThis as global }; }'),
+            ("circular", 'declare global { export { X }; }'),
+            ("global_local", 'declare global { interface X {} export { X }; }'),
+        )
+    },
+    **{
         f"callable_object_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
