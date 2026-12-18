@@ -5785,6 +5785,7 @@ fn append_assignment_tuple(checker: Checker&, source: const u8[:], shape: Assign
     }
     if shape.fixed == 0 && shape.unbounded {
         if shape.rest == TYPE_UNKNOWN {
+            if shape.syntax.start == shape.syntax.end { display.text.append("any[]"); return true; }
             return append_jsx_prop_annotation(checker, source, checker.declarations, shape.syntax, false, display);
         }
         append_assignment_array(checker, source, display, AssignmentArray { types: shape.rest, array: true, frozen: shape.frozen });
@@ -5890,6 +5891,25 @@ fn tuple_assignment_difference(checker: Checker&, source: const u8[:], from: Ass
     return false;
 }
 
+// A variable initialized by an array has no fixed length, even when the
+// initializer is empty. Evolving arrays use the writes visible at this read.
+fn inferred_tuple_source(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> AssignmentTuple {
+    let elements = if input < checker.saved_facts.len { checker.saved_facts[input].fact.evolving_elements } else { TYPE_UNKNOWN };
+    if elements != TYPE_UNKNOWN {
+        let types = elements & TYPE_ALL;
+        if types == TYPE_ALL { return AssignmentTuple {}; }
+        return AssignmentTuple { unbounded: true, rest: types };
+    }
+    let inferred = primitive_array_input(checker, source, owner, input);
+    if !inferred.array { return AssignmentTuple {}; }
+    if inferred.types == TYPE_UNKNOWN {
+        let initial = prior_variable_initializer(checker, source, checker.expressions, owner,
+                                                 input, checker.expressions[input].token.start, false);
+        if checker.no_implicit_any || !empty_array_initializer(checker.expressions, initial) { return AssignmentTuple {}; }
+    }
+    return AssignmentTuple { unbounded: true, rest: inferred.types };
+}
+
 fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, context: Span,
                           array: AssignmentArray, input: i64, offset: i64, argument: bool) -> bool {
     let to = assignment_tuple(checker, source, context, array);
@@ -5900,16 +5920,21 @@ fn check_tuple_assignment(checker: Checker&, source: const u8[:], path: const u8
     if first >= last {
         if !tuple_target { return false; }
         let _, frozen = asserted_tuple(checker, source, owner, input);
-        if frozen < 0 { return false; }
-        from.literal = frozen;
-        from.frozen = true;
-        var item = checker.expressions[frozen].left;
-        while item >= 0 {
-            if const_tuple_literal(source, checker.expressions, item).kind == TokenKind.End { return false; }
-            from.fixed += 1;
-            item = checker.expressions[item].right;
+        if frozen < 0 {
+            if to.unbounded { return false; }
+            from = inferred_tuple_source(checker, source, owner, input);
+            if !from.unbounded { return false; }
+        } else {
+            from.literal = frozen;
+            from.frozen = true;
+            var item = checker.expressions[frozen].left;
+            while item >= 0 {
+                if const_tuple_literal(source, checker.expressions, item).kind == TokenKind.End { return false; }
+                from.fixed += 1;
+                item = checker.expressions[item].right;
+            }
+            from.required = from.fixed;
         }
-        from.required = from.fixed;
     } else {
         from = assignment_tuple(checker, source, Span { start: first, end: last }, assignment_array_type(checker, source, first, last));
         if from.syntax.start >= from.syntax.end ||

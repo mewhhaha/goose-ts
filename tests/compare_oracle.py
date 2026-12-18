@@ -10246,6 +10246,33 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"inferred_array_tuple_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2017", "skipLibCheck": True, **options},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body, options in (
+            ("async", "export async function f(): Promise<[]> { let a = []; return a; }", {"strict": False}),
+            ("strict", "function f(): [] { let a = []; return a; }", {"strict": True}),
+            ("never", "function f(): [] { const a = []; return a; }", {"strict": True, "noImplicitAny": False}),
+            ("push", "function f(): [] { let a = []; a.push(1); return a; }", {"strict": True}),
+            ("populated", "function f(): [number] { const a = [1]; return a; }", {"strict": True}),
+            ("optional", "const a = [1]; const b: [number?] = a;", {"strict": True}),
+            ("argument", "declare function f(x: []): void; const a = [1]; f(a);", {"strict": True}),
+            ("readonly", "const a = [1]; const b: readonly [] = a;", {"strict": False}),
+            ("tuple", "function f(): [] { let a: [] = []; return a; }", {"strict": True}),
+            ("frozen", "const a = [] as const; const b: readonly [] = a;", {"strict": True}),
+            ("inline", "async function f(): Promise<[]> { return []; }", {"strict": True}),
+            ("unbounded", "const a = [1]; const b: [...number[]] = a;", {"strict": True}),
+        )
+    },
+    **{
         f"computed_binding_excess_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
