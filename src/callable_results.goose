@@ -654,12 +654,20 @@ fn check_group_types(checker: Checker&, source: const u8[:], path: const u8[:], 
     report_assignment_difference(checker, source, path, expression_start(checker.expressions, input),
                                  supplied.text, wanted.text, true);
     message.text.append("  The types returned by '[Symbol.iterator]().next(...)' are incompatible between these types.\n");
+    append_iterator_yield_difference(message, element, expected, "undefined");
+    return true;
+}
+
+fn append_iterator_yield_difference(message: Diagnostics&, element: u8, expected: u8, returned: const u8[:]) {
     for level in 3 {
         message.text.append("    ");
         for i in level { message.text.append("  "); }
         message.text.append(if level == 0 { "Type 'IteratorResult<" } else { "Type 'IteratorYieldResult<" });
         append_type(message, element);
-        if level == 0 { message.text.append(", undefined"); }
+        if level == 0 {
+            message.text.append(", ");
+            message.text.append(returned);
+        }
         message.text.append(">' is not assignable to type '");
         message.text.append(if level == 2 { "IteratorYieldResult<" } else { "IteratorResult<" });
         append_type(message, expected);
@@ -671,7 +679,6 @@ fn check_group_types(checker: Checker&, source: const u8[:], path: const u8[:], 
     message.text.append("' is not assignable to type '");
     append_type(message, expected);
     message.text.append("'.\n");
-    return true;
 }
 
 fn check_group_key(checker: Checker&, source: const u8[:], path: const u8[:], arrow: const Expression&,

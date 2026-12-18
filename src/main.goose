@@ -27486,11 +27486,97 @@ fn contextual_generator_result(checker: Checker&, source: const u8[:], context: 
     return selected;
 }
 
+// A named return interface can require members the generator does not
+// provide. For separate Iterable and Iterator bases the iterable supplies
+// the yield type, which must also be accepted by the declared next method.
+fn check_generator_interface(checker: Checker&, source: const u8[:], path: const u8[:],
+                             annotation: Span, asynchronous: bool) {
+    if !signature_atom(checker, annotation) { return; }
+    let nodes = checker.type_members;
+    let target = nodes[annotation.start].token;
+    let first, end = object_member_span(checker, source, checker.declarations, annotation.start, annotation.end);
+    if first >= end || nodes[first].kind != TypeSyntaxKind.Generic { return; }
+    var iterable = -1;
+    var iterator = -1;
+    var base = -1;
+    var at = first;
+    while at < end && nodes[at].kind == TypeSyntaxKind.Generic {
+        let part .= nodes[at];
+        let name = object_member_name(source, part.token);
+        if starts_with(name, "Async") != asynchronous || part.arguments < 1 || part.arguments > 3 { return; }
+        if name == "Iterator" || name == "AsyncIterator" {
+            if iterator >= 0 { return; }
+            iterator = at;
+        } else if name == "Iterable" || name == "AsyncIterable" {
+            if iterable >= 0 { return; }
+            iterable = at;
+        } else if name == "Generator" || name == "AsyncGenerator" ||
+                  name == "IterableIterator" || name == "AsyncIterableIterator" {
+            if at != first { return; }
+            base = at;
+        } else { return; }
+        at = part.end;
+    }
+    let split = iterator >= 0 && iterable >= 0;
+    if base >= 0 && (iterator >= 0 || iterable >= 0) { return; }
+    if base < 0 { base = if iterable >= 0 { iterable } else { iterator }; }
+    let channels = generator_channels(checker, source, Span { start: base, end: nodes[base].end });
+    if !signature_atom(checker, channels.yielded) { return; }
+    var other = TYPE_UNKNOWN;
+    if split {
+        if asynchronous || nodes[iterator].arguments != 1 || nodes[iterable].arguments != 1 { return; }
+        let next = generator_channels(checker, source, Span { start: iterator, end: nodes[iterator].end });
+        if !signature_atom(checker, next.yielded) { return; }
+        other = primitive_type(source, nodes[next.yielded.start].token);
+    }
+    var missing: Span[>..<] = [];
+    while at < end {
+        let member .= nodes[at];
+        if member.kind != TypeSyntaxKind.ObjectProperty || member.token.kind != TokenKind.Identifier { return; }
+        at = member.end;
+        if member.optional { continue; }
+        let key = object_member_name(source, member.token);
+        if key == "next" || key == "throw" || key == "return" || object_prototype_property(key) { return; }
+        if !asynchronous && (checker.libraries & LIB_ITERATOR_HELPERS) != 0 &&
+           (key == "map" || key == "filter" || key == "take" || key == "drop" || key == "flatMap" ||
+            key == "reduce" || key == "toArray" || key == "forEach" || key == "some" || key == "every" || key == "find") { return; }
+        missing.push(Span { start: member.token.start, end: member.token.end });
+    }
+    let element = primitive_type(source, nodes[channels.yielded.start].token);
+    let supported = TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT;
+    if missing.len == 0 && ((element & supported) == 0 || (other & supported) == 0 || element == other) { return; }
+    var supplied = Diagnostics {};
+    supplied.text.append(if asynchronous { "AsyncGenerator<" } else { "Generator<" });
+    append_signature_atom(checker, source, channels.yielded, supplied);
+    for i in 2 {
+        let span = if i == 0 { channels.returned } else { channels.next };
+        supplied.text.append(", ");
+        if span.start >= span.end { supplied.text.append("any"); }
+        else if !append_signature_atom(checker, source, span, supplied) { return; }
+    }
+    supplied.text.push('>');
+    let expected = object_member_name(source, target);
+    if missing.len > 0 {
+        let shown = if missing.len > 5 { 4 } else { missing.len };
+        seek_diagnostic(checker, source, target.start);
+        report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, expected,
+                                           source, missing[..shown], missing.len - shown);
+        checker.failed = true;
+        return;
+    }
+    report_assignment_difference(checker, source, path, target.start, supplied.text, expected, false);
+    checker.diagnostics.text.append("  The types returned by 'next(...)' are incompatible between these types.\n");
+    append_iterator_yield_difference(checker.diagnostics, element, other, "any");
+}
+
 fn check_generator_annotation(checker: Checker&, source: const u8[:], path: const u8[:],
                               declarations: const Declaration[:], annotation: Span, asynchronous: bool) {
     if annotation.start >= annotation.end { return; }
     let expected = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
-    if expected == TYPE_UNKNOWN { return; }
+    if expected == TYPE_UNKNOWN {
+        check_generator_interface(checker, source, path, annotation, asynchronous);
+        return;
+    }
     seek_diagnostic(checker, source, checker.type_members[annotation.start].token.start);
     report_generator_annotation(checker.diagnostics, path, checker.position, expected, asynchronous);
     checker.failed = true;

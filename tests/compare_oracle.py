@@ -10246,6 +10246,37 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"generator_return_interface_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2018", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    f"interface Custom extends {bases} {{ {members} }}\n"
+                    f"{'async ' if bases.startswith('Async') else ''}function* items(): Custom {{}}\n"
+                ),
+            },
+        )
+        for name, bases, members in (
+            ("required", "IterableIterator<number>", "hello: string"),
+            ("optional", "IterableIterator<number>", "hello?: string"),
+            ("method", "Iterator<number>", "foo(): void"),
+            ("multiple", "Iterable<string>", "x: number; y: string"),
+            ("abbreviated", "Generator<number>", "a: number; b: number; c: number; d: string; e: string; f: string"),
+            ("channels", "IterableIterator<string, void, unknown>", "field: string"),
+            ("async", "AsyncIterableIterator<string>", "field: string"),
+            ("next", "IterableIterator<string>", "next: any"),
+            ("object", "IterableIterator<number>", "toString(): string"),
+            ("split", "Iterator<number>, Iterable<string>", ""),
+            ("reverse", "Iterable<number>, Iterator<string>", ""),
+            ("consistent", "Iterator<number>, Iterable<number>", ""),
+            ("precedence", "Iterator<number>, Iterable<string>", "hello: string"),
+        )
+    },
+    **{
         f"widening_return_array_method_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
