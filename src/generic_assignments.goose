@@ -488,6 +488,16 @@ fn all_branches_require_fields(checker: Checker&, source: const u8[:], owner: i6
     return true;
 }
 
+// A script-level interface merges with the library wrapper. In a module
+// the same spelling can instead name an unrelated local interface.
+fn augmented_wrapper(checker: Checker&, source: const u8[:], index: i64) -> const u8[:] {
+    if index < 0 || checker.is_module || (checker.libraries & LIB_ES5) == 0 { return ""; }
+    let part .= checker.declarations[index];
+    if !part.interface_type || part.namespace_owner >= 0 || part.generic_count > 0 { return ""; }
+    let name = object_member_name(source, part.name);
+    return if name == "Number" || name == "Boolean" || name == "String" { name } else { "" };
+}
+
 fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: const u8[:],
                                supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
@@ -508,6 +518,7 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
                   !(indexed && member.kind == TypeSyntaxKind.IndexSignature) { return false; }
         at = member.end;
     }
+    let wrapper = augmented_wrapper(checker, source, supplied.interface_index);
     var missing: Span[5] = default<Span[5]>();
     var count = 0;
     var item = if wanted.literal >= 0 { wanted.literal } else { wanted.fields.start };
@@ -557,6 +568,11 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         let token = if wanted.literal >= 0 { checker.expressions[current].token } else { members[current].token };
         let name = object_member_name(source, token);
         if object_prototype_property(name) || (signature >= 0 && function_object_property(name)) { continue; }
+        if wrapper == "Number" && contains_sorted_name(NUMBER_MEMBERS, name) { continue; }
+        if wrapper == "String" && contains_sorted_name(STRING_MEMBERS, name) {
+            let library, _ = string_member_library(name);
+            if library == 0 || (checker.libraries & library) != 0 { continue; }
+        }
         if base {
             let first, last = own_property_annotation(checker, source, name, wanted.fields.start + 1, wanted.fields.end);
             if first < last { continue; }
@@ -1279,6 +1295,18 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         report_assignment_difference(checker, source, path, offset, right.text, left.text, argument);
         append_record_field_difference(checker.diagnostics, key, actual, expected, undefined_part);
         return true;
+    }
+    if supplied.interface_index >= 0 && augmented_wrapper(checker, source, wanted.interface_index) == "Boolean" &&
+       supplied.interface_index != wanted.interface_index && supplied.parameters.start == supplied.parameters.end {
+        // Without an explicit valueOf, an ordinary record inherits Object.valueOf.
+        let part .= checker.declarations[supplied.interface_index];
+        let name = object_member_name(source, part.name);
+        let start, end = own_property_annotation(checker, source, "valueOf", supplied.fields.start, supplied.fields.end);
+        if start == end && !standard_type(checker.libraries, name) &&
+           interface_heritage_end(members, supplied.fields.start, supplied.fields.end) == supplied.fields.start {
+            report_boolean_value_mismatch(checker, source, path, offset, name, argument);
+            return true;
+        }
     }
     return signature >= 0 && check_implicit_index(checker, source, path, owner, supplied, wanted, signature, offset);
 }
@@ -6901,6 +6929,16 @@ fn standard_constructed_type(checker: Checker&, source: const u8[:], owner: i64,
     return name;
 }
 
+fn report_boolean_value_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                 supplied: const u8[:], argument: bool) {
+    let result = boxed_primitive(supplied);
+    report_assignment_difference(checker, source, path, offset, supplied, "Boolean", argument);
+    checker.diagnostics.text.append("  The types returned by 'valueOf()' are incompatible between these types.\n");
+    checker.diagnostics.text.append("    Type '");
+    checker.diagnostics.text.append(if supplied == "Date" { "number" } else if result.len > 0 { result } else { "Object" });
+    checker.diagnostics.text.append("' is not assignable to type 'boolean'.\n");
+}
+
 fn check_standard_object_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 expected: const u8[:], value: i64, actual: u8, offset: i64, argument: bool) -> bool {
     if expected.len == 0 || actual == TYPE_NEVER || (actual & TYPE_NULLISH) != 0 { return false; }
@@ -6940,12 +6978,7 @@ fn check_standard_object_target(checker: Checker&, source: const u8[:], path: co
             missing_wrapper_members(checker, path, supplied, expected);
             return true;
         }
-        let result = boxed_primitive(supplied);
-        report_assignment_difference(checker, source, path, offset, supplied, expected, argument);
-        checker.diagnostics.text.append("  The types returned by 'valueOf()' are incompatible between these types.\n");
-        checker.diagnostics.text.append("    Type '");
-        checker.diagnostics.text.append(if supplied == "Date" { "number" } else if result.len > 0 { result } else { "Object" });
-        checker.diagnostics.text.append("' is not assignable to type 'boolean'.\n");
+        report_boolean_value_mismatch(checker, source, path, offset, supplied, argument);
         return true;
     }
     if primitive_name(actual) == primitive { return false; }
@@ -7351,12 +7384,26 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
     let input = ungroup(checker.expressions, value);
     let object = declared_object_source(checker, source, owner, input);
     var annotation = Span { start: 0, end: 0 };
-    let standard = assignment_source_annotation(checker, source, owner, input, annotation);
+    var standard = assignment_source_annotation(checker, source, owner, input, annotation);
     let expression .= checker.expressions[input];
+    var named = source[..0];
+    if standard.len == 0 && !argument && target.start == target.end &&
+       (types == TYPE_STRING || types == TYPE_BOOLEAN || types == TYPE_NUMBER) &&
+       expression.kind == ExpressionKind.Leaf && signature_atom(checker, annotation) {
+        let binding = assignment_origin(checker, source, owner, input);
+        let origin = local_record_declaration(checker, source, annotation, owner);
+        if origin >= 0 && checker.declarations[origin].interface_type && checker.declarations[origin].generic_count == 0 &&
+           direct_record_assignment(checker, source, owner, binding, expression.token.start) &&
+           unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, input) {
+            named = object_member_name(source, checker.declarations[origin].name);
+            standard = augmented_wrapper(checker, source, origin);
+        }
+    }
     let instance, element = library_instance_input(checker, source, owner, input, annotation);
     let resolved_name = resolved_argument_name(checker, source, owner, instance, element);
     var supplied = Diagnostics {};
     if standard.len > 0 { supplied.text.append(standard); }
+    else if named.len > 0 { supplied.text.append(named); }
     else if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.RegExp {
         supplied.text.append("RegExp");
     } else if expression.kind == ExpressionKind.Class {

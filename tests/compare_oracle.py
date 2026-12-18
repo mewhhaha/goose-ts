@@ -10246,6 +10246,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"wrapper_interface_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    f"interface {wrapper} {{ foo(): string }} interface I {{ foo(): string; {methods} }}\n"
+                    f"var x = {literal}; declare var a: {wrapper}, b: I; {source}\n"
+                ),
+            },
+        )
+        for name, wrapper, literal, methods, source in (
+            ("number", "Number", "1", "", "x = a;"),
+            ("boolean", "Boolean", "true", "", "x = a;"),
+            ("string", "String", '"x"', "", "x = a;"),
+            ("ordinary", "Number", "1", "", "x = b;"),
+            ("number_methods", "Number", "1", "toFixed(n?: number): string; toPrecision(): string;", "b = a;"),
+            ("string_methods", "String", '"x"', "length: number; charAt(n: number): string;", "b = a;"),
+            ("boolean_default", "Boolean", "true", "", "a = b;"),
+            ("boolean_explicit", "Boolean", "true", "valueOf(): boolean;", "a = b;"),
+            ("primitive", "Number", "1", "", "a = x;"),
+            ("missing", "Number", "1", "extra(): number;", "b = a;"),
+        )
+    },
+    **{
         f"contextual_interface_field_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
