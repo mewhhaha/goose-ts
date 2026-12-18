@@ -31800,18 +31800,62 @@ fn sole_record_branch(checker: Checker&, source: const u8[:], union: Span, named
     return record, callable && record.start < record.end;
 }
 
+// Braced JSX values use the same flow and literal checks as object fields.
+// Shorthand attributes stand for true and quoted values are stored after
+// the attribute name in the source.
+fn jsx_tag_matches(checker: Checker&, source: const u8[:], owner: i64, first: i64,
+                   name: const u8[:], tags: Span, optional: bool, end: i64) -> bool, bool {
+    var found = -1;
+    var next = first;
+    while next >= 0 {
+        let part .= checker.expressions[next];
+        let start = part.alternate;
+        if part.token.end >= end { break; }
+        if start >= 0 && source[start..jsx_name_end(source, start)] == name {
+            if found >= 0 { return true, false; }
+            found = next;
+        }
+        next = part.right;
+    }
+    if found < 0 { return optional, optional; }
+    let attribute .= checker.expressions[found];
+    if attribute.kind != ExpressionKind.JsxAttribute {
+        if attribute.left < 0 { return true, false; }
+        return contextual_tag_matches(checker, source, owner, attribute.left, tags, optional);
+    }
+    if attribute.token.kind == TokenKind.String {
+        let equals = scan(source, attribute.token.end);
+        if !spells(source, equals, "=") { return true, false; }
+        let token = scan(source, equals.end);
+        if token.kind != TokenKind.String || token.end < token.start + 2 { return true, false; }
+        for byte in source[token.start + 1..token.end - 1] {
+            if byte == '&' || byte == '\\' { return true, false; }
+        }
+        return literal_target_accepts(checker, source, tags, token), true;
+    }
+    for &tag in checker.type_members[tags.start..tags.end] {
+        if spells(source, tag.token, "true") { return true, true; }
+    }
+    return false, false;
+}
+
 // Resolve the complete object before checking its callbacks. A discriminant
 // may appear after the callback, or be absent on the optional branch.
-fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, first: i64, union: Span) -> Span {
+fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, first: i64, union: Span,
+                            jsx_end: i64 = -1) -> Span {
     let empty = Span { start: 0, end: 0 };
     if union.start >= union.end || checker.type_members[union.start].end >= union.end { return empty; }
     var child = first;
     while child >= 0 {
         let field .= checker.expressions[child];
-        if field.alternate >= 0 || spells(source, field.token, "...") { return empty; }
+        if jsx_end >= 0 {
+            if field.token.end >= jsx_end { break; }
+            // Text fragments have no value. A spread can change any tag.
+            if field.alternate < 0 && field.left >= 0 { return empty; }
+        } else if field.alternate >= 0 || spells(source, field.token, "...") { return empty; }
         child = field.right;
     }
-    let presence = contextual_presence_branch(checker, source, owner, first, union);
+    let presence = if jsx_end >= 0 { -1 } else { contextual_presence_branch(checker, source, owner, first, union) };
     var selected = empty;
     var start = union.start;
     while start < union.end {
@@ -31827,8 +31871,14 @@ fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, 
             i = field.end;
             if field.kind != TypeSyntaxKind.ObjectProperty || !discriminant_literals(checker, source, tags) { continue; }
             let name = object_member_name(source, field.token);
-            let value = object_literal_property(source, checker.expressions, first, name);
-            let accepted, known = contextual_tag_matches(checker, source, owner, value, tags, field.optional);
+            var accepted = false;
+            var known = false;
+            if jsx_end >= 0 {
+                accepted, known = jsx_tag_matches(checker, source, owner, first, name, tags, field.optional, jsx_end);
+            } else {
+                let value = object_literal_property(source, checker.expressions, first, name);
+                accepted, known = contextual_tag_matches(checker, source, owner, value, tags, field.optional);
+            }
             if !accepted { possible = false; break; }
             matched = matched || known;
         }
@@ -34823,7 +34873,14 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
                 let name = if contextual_child { "children" }
                            else { source[part.alternate..jsx_name_end(source, part.alternate)] };
                 if props.start < props.end {
-                    let first, last = property_annotation_named(checker, source, declarations, name, props.start, props.end);
+                    var target = props;
+                    if !contextual_child && part.left >= 0 && expressions[ungroup(expressions, part.left)].kind == ExpressionKind.Arrow {
+                        let union = contextual_type_span(checker, source, props.start, props.end);
+                        let end = if jsx.body >= 0 { jsx.body } else { source.len };
+                        let branch = contextual_object_branch(checker, source, owner, expressions[jsx.left].right, union, end);
+                        if branch.start < branch.end { target = branch; }
+                    }
+                    let first, last = property_annotation_named(checker, source, declarations, name, target.start, target.end);
                     context = Span { start: first, end: last };
                     if first < last {
                         expected = primitive_property_type(checker, source, declarations, context);

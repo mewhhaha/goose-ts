@@ -23303,6 +23303,31 @@ function read(flag: boolean): number {
                 "plain.ts": 'export const value = 1;\n',
             },
         ),
+    **{
+        f"jsx_union_callback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"ES2015","strict":true},"files":["index.tsx"]}',
+                "index.tsx": "namespace JSX { export interface Element {} }"
+                             "type A={d:true;cb:(x:string)=>void};type B={d?:false;cb:(x:number)=>void};"
+                             "type P=A|B;declare const flag:boolean;declare function Comp(p:" + props + "):JSX.Element;"
+                             "void (<Comp " + attributes + "/>);",
+            },
+        )
+        for name, props, attributes in [
+            ("shorthand", "A|B", "d cb={x=>x.toUpperCase()}"),
+            ("true", "A|B", "d={true} cb={x=>x.toUpperCase()}"),
+            ("false", "A|B", "d={false} cb={x=>x.toFixed()}"),
+            ("undefined", "A|B", "d={undefined} cb={x=>x.toFixed()}"),
+            ("omitted", "A|B", "cb={x=>x.toFixed()}"),
+            ("alias", "P", "cb={x=>x.toUpperCase()} d"),
+            ("reversed", "B|A", "cb={x=>x.toFixed()} d={false}"),
+            ("wrong_number", "P", "cb={x=>{const wrong:string=x}}"),
+            ("wrong_string", "A|B", "d cb={x=>{const wrong:number=x}}"),
+            ("ambiguous", "A|B", "d={flag} cb={x=>x}"),
+        ]
+    },
     "jsx_callback_props": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
