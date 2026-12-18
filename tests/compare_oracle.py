@@ -10246,6 +10246,36 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"mapped_symbol_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": target, "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    'const A = Symbol("A"), B = Symbol("B");\n'
+                    'type Action = {kind: typeof A} | {kind: typeof B};\n'
+                    'declare const ab: Action;\n'
+                    'declare function f<T extends {kind: symbol}>(a: T, '
+                    f'h: {{[K in {domain}]: (p: {param}) => void}}): void;\n'
+                    f'f(ab, {{[A]: p => {{p.{key}}}, [B]: q => {{}}}});\n'
+                ),
+            },
+        )
+        for name, target, domain, param, key in (
+            ("indexed", "ESNext", 'T["kind"]', "K", "description"),
+            ("missing", "ESNext", 'T["kind"]', "K", "missing"),
+            ("primitive", "ESNext", 'T["kind"]', "string", "toFixed()"),
+            ("query", "ESNext", "typeof A | typeof B", "K", "missing"),
+            ("symbol", "ESNext", "symbol", "K", "missing"),
+            ("string", "ESNext", "string", "K", "description"),
+            ("before", "ES2018", 'T["kind"]', "K", "description"),
+            ("after", "ES2019", 'T["kind"]', "K", "description"),
+        )
+    },
+    **{
         f"handler_factory_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -2438,9 +2438,36 @@ fn check_callback_interface_property(checker: Checker&, source: const u8[:], pat
     let view = resolve_declared_type(checker, declared_callback_type(checker, formal));
     if view.file < 0 || view.syntax.start >= view.syntax.end { return; }
     if !view.nominal {
-        if view.file != checker.file_id || view.bindings >= 0 { return; }
+        if view.file != checker.file_id { return; }
         let part .= checker.type_members[view.syntax.start];
-        if part.kind != TypeSyntaxKind.Object && part.base_end == part.end { return; }
+        if view.syntax.start + 1 == view.syntax.end && !part.keyof &&
+           (part.kind == TypeSyntaxKind.Query || (part.kind == TypeSyntaxKind.Name && spells(source, part.token, "symbol"))) {
+            if part.kind == TypeSyntaxKind.Query {
+                let local = get(checker.symbols, object_member_name(source, part.token));
+                if local == null { return; }
+                let declaration .= checker.declarations[local];
+                if !declared_symbol_key(checker, checker.declaration_base + local) &&
+                   (declaration.initializer < 0 || !spells(source, declaration.keyword, "const") ||
+                    !symbol_factory(checker, source, local, declaration.initializer)) { return; }
+            }
+            let name = source[token.start..token.end];
+            if object_prototype_property(name) || contains(checker.interface_heads, "Symbol") ||
+               global_binding(checker, "Symbol").has_type { return; }
+            let unique = part.kind == TypeSyntaxKind.Query || part.unique_symbol;
+            let label = if unique { "unique symbol" } else { "symbol" };
+            let description = (checker.libraries & LIB_SYMBOL_DESCRIPTION) != 0;
+            if name == "description" && description { return; }
+            seek_diagnostic(checker, source, token.start);
+            if name == "description" {
+                report_library_member(checker.diagnostics, path, checker.position, name, label, "es2019");
+            } else {
+                let members = if description { "description toString valueOf" } else { "toString valueOf" };
+                report_missing_property(checker.diagnostics, path, checker.position, name, label, primitive_suggestion(name, members));
+            }
+            checker.failed = true;
+            return;
+        }
+        if view.bindings >= 0 || (part.kind != TypeSyntaxKind.Object && part.base_end == part.end) { return; }
         let named = view.owner >= 0 && checker.all_declarations[view.owner].alias &&
                     checker.all_declarations[view.owner].type_start == view.syntax.start &&
                     checker.all_declarations[view.owner].type_end == view.syntax.end;

@@ -30922,6 +30922,67 @@ fn contextual_object_argument(checker: Checker&, source: const u8[:], owner: i64
     return view;
 }
 
+// Resolve a computed key against a symbol domain or a discriminant such
+// as T["kind"]. A string key with the same spelling is a different member.
+fn mapped_symbol_callback(checker: Checker&, source: const u8[:], input: DeclaredType,
+                          name: const u8[:]) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    let view = resolve_declared_type(checker, input);
+    let nodes = checker.type_members;
+    let start = view.syntax.start;
+    let end = view.syntax.end;
+    if view.file != checker.file_id || view.nominal || start + 3 >= end ||
+       nodes[start].kind != TypeSyntaxKind.Mapped || nodes[start].base_end != end ||
+       nodes[start + 1].kind != TypeSyntaxKind.MappedKey { return empty; }
+    let domain = start + 2;
+    let first .= nodes[domain];
+    var at = domain;
+    var matched = DeclaredType {};
+    if first.kind == TypeSyntaxKind.Name && first.end == domain + 3 && first.base_end == domain + 1 &&
+       nodes[domain + 1].kind == TypeSyntaxKind.IndexSuffix && nodes[domain + 2].token.kind == TokenKind.String {
+        let argument, known = declared_generic_argument(checker, view, object_member_name(source, first.token));
+        if !known { return empty; }
+        let union = resolve_declared_type(checker, argument);
+        if union.file != checker.file_id || union.nominal { return empty; }
+        let key = object_member_name(source, nodes[domain + 2].token);
+        var part = union.syntax.start;
+        while part < union.syntax.end {
+            let item .= nodes[part];
+            if item.kind != TypeSyntaxKind.Object || item.base_end != item.end || item.intersection { return empty; }
+            let i, j = own_property_annotation(checker, source, key, part + 1, item.end);
+            if i + 1 != j || nodes[i].kind != TypeSyntaxKind.Query || nodes[i - 1].optional { return empty; }
+            if spells(source, nodes[i].token, name) { matched = declared_type_slice(union, i, j); }
+            part = item.end;
+        }
+        if !scan_spells(source, scan(source, nodes[domain + 2].token.end).end, "]") { return empty; }
+        at = first.end;
+    } else {
+        while at < end {
+            let key .= nodes[at];
+            if key.end != at + 1 || key.keyof || key.intersection { return empty; }
+            if key.kind == TypeSyntaxKind.Name && spells(source, key.token, "symbol") {
+                matched = declared_type_slice(view, at, at + 1);
+            } else if key.kind == TypeSyntaxKind.Query {
+                if spells(source, key.token, name) { matched = declared_type_slice(view, at, at + 1); }
+            } else { return empty; }
+            at += 1;
+            if scan_spells(source, key.token.end, "]") { break; }
+            if !scan_spells(source, key.token.end, "|") { return empty; }
+        }
+    }
+    if matched.file < 0 || at >= end || nodes[at].kind != TypeSyntaxKind.Function { return empty; }
+    let signature = callable_annotation(checker, source, at, end);
+    let slot = signature.parameters.start;
+    if slot + 2 != signature.parameters.end || nodes[slot].rest || nodes[slot].optional { return empty; }
+    let param = nodes[start + 1].token;
+    if !spells(source, nodes[slot + 1].token, source[param.start..param.end]) {
+        return contextual_declared_callback(checker, declared_type_slice(view, at, end));
+    }
+    let offset = checker.imported_context_types.len;
+    push_declared_callback_parameter(checker, matched, false, false);
+    return Span { start: offset, end: offset + 1 };
+}
+
 // A symbol property can supply a contextual signature without sharing a
 // string name with the other members of the object.
 recursive fn contextual_symbol_member(checker: Checker&, input: DeclaredType, symbol: SymbolSource,
@@ -31209,6 +31270,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         property_context = property.syntax;
                     } else if property.file >= 0 {
                         callback_context = contextual_declared_callback(checker, property);
+                    } else if symbol == SymbolSource.Unique && callback_context.start < 0 {
+                        callback_context = mapped_symbol_callback(checker, source, view, object_member_name(source, expressions[key].token));
                     }
                 }
             }
@@ -34948,7 +35011,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         var callback_context = if !arity && contextual_start < 0 && imported_context.start < 0 && context.start < context.end {
             materialize_annotated_callback(checker, source, context)
         } else { imported_context };
-        var declared_context = array_context.declared_element >= 0 || contextual_types.declared_callback;
+        var declared_context = array_context.declared_element >= 0 || contextual_types.declared_callback ||
+                               (callback_context.start >= 0 && contains(checker.declared_callback_parameters, callback_context.start));
         if !arity && callback_context.start < 0 && contextual_start < 0 && context.start < context.end {
             callback_context = annotated_declared_callback(checker, owner, context, declared_context);
         }
