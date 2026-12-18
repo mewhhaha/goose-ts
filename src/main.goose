@@ -13093,7 +13093,15 @@ recursive fn declare_function_variables(checker: Checker&, source: const u8[:], 
     while index >= 0 {
         let statement .= checker.statements[index];
         let kind = statement.kind;
-        if kind == StatementKind.Local {
+        if statement.namespace_binding >= 0 {
+            let local = statement.namespace_binding as i64;
+            let name = module_export_name(checker, source, checker.locals[local].name);
+            let previous = visible_local(checker, name);
+            checker.local_states[local].scope = scope;
+            checker.local_states[local].function_expression = checker.binding_function_expression;
+            insert(checker.scope_names, name, local);
+            checker.scope_entries.push(ScopedLocal { index: local, previous: previous });
+        } else if kind == StatementKind.Local {
             for local in statement.child..statement.alternate {
                 let binding .= checker.locals[local];
                 if !binding.function_scoped || binding.binding_owner != statement.token.start { continue; }
@@ -17885,6 +17893,41 @@ fn local_namespace_value(checker: Checker&, source: const u8[:], index: i64) -> 
     });
     insert(checker.namespace_value_slots, index, slot);
     return checker.namespace_members[slot];
+}
+
+fn check_block_namespace_read(checker: Checker&, source: const u8[:], path: const u8[:], local: i64,
+                              root: Token, property: Token) {
+    let binding .= checker.locals[local];
+    let name = source[root.start..root.end];
+    let key = object_member_name(source, property);
+    var child = checker.statements[binding.namespace_block].child;
+    var instantiated = false;
+    while child >= 0 {
+        let statement .= checker.statements[child];
+        if statement.kind == StatementKind.Local || statement.kind == StatementKind.Function ||
+           statement.kind == StatementKind.Class || statement.kind == StatementKind.Enum {
+            instantiated = true;
+            if statement.namespace_export {
+                for index in statement.child..statement.alternate {
+                    if spells(source, checker.locals[index].name, key) { return; }
+                }
+            }
+        } else if statement.kind != StatementKind.TypeAlias && statement.kind != StatementKind.Empty {
+            instantiated = true;
+        }
+        child = statement.next;
+    }
+    if !instantiated {
+        seek_diagnostic(checker, source, root.start);
+        report_namespace_as_value(checker.diagnostics, path, checker.position, name);
+    } else if property.start != root.start {
+        var display: u8[>..] = [];
+        display.append("typeof ");
+        display.append(name);
+        seek_diagnostic(checker, source, property.start);
+        report_missing_property(checker.diagnostics, path, checker.position, key, display);
+    } else { return; }
+    checker.failed = true;
 }
 
 inline fn may_access_namespace(checker: Checker&) -> bool {
@@ -33726,6 +33769,10 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     if local >= 0 {
         let binding .= checker.locals[local];
         if report && checker.track_reads { record_local_read(checker, local); }
+        if binding.namespace_block >= 0 {
+            if report { check_block_namespace_read(checker, source, path, local, token, token); }
+            return TYPE_UNKNOWN;
+        }
         if binding.enum_binding >= 0 {
             if report {
                 check_early_local_enum(checker, source, path, local, token);
@@ -33775,8 +33822,12 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             let object_iteration = pending && !asserted && checker.strict_null_checks && assignment_type == TYPE_UNKNOWN &&
                                    binding.iteration_source >= 0 && binding.binding_root < 0 && !binding.property_iteration &&
                                    class_iterator_result(checker, source, expressions, owner, binding.iteration_source).instance >= 0;
+            let inferred_object = checker.strict_null_checks && binding.type_start == binding.type_end &&
+                                  binding.initializer >= 0 && token.start < binding.name.start &&
+                                  expressions[ungroup(expressions, binding.initializer)].kind == ExpressionKind.Object;
             let unassigned = !asserted && !fact.unreachable && (before || pending) &&
-                             (object_iteration || requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type)) &&
+                             (object_iteration || inferred_object ||
+                              requires_assignment(checker, source, binding.type_start, binding.type_end, assignment_type)) &&
                              !has_query_cycle(checker, source, binding.name, binding.type_start, binding.type_end, owner, local);
             if before || unassigned {
                 seek_diagnostic(checker, source, token.start);
@@ -34278,6 +34329,16 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     }
     if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         let receiver .= expressions[ungroup(expressions, expression.left)];
+        if receiver.kind == ExpressionKind.Leaf && expression.kind == ExpressionKind.Property {
+            let local = local_reference(checker, ungroup(expressions, expression.left));
+            if local >= 0 && checker.locals[local].namespace_block >= 0 {
+                if report {
+                    if checker.track_reads { record_local_read(checker, local); }
+                    check_block_namespace_read(checker, source, path, local, receiver.token, expression.token);
+                }
+                return TYPE_UNKNOWN;
+            }
+        }
         let script_this = receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this") &&
                           checker.class_key_scope < 0 && !declarations[owner].enum_declaration &&
                           !checker.is_module && declarations[owner].namespace_owner < 0 && !declarations[owner].class_member &&

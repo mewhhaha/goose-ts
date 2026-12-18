@@ -348,6 +348,7 @@ struct LocalDeclaration {
     class_binding: bool = false,
     function_binding: bool = false,
     enum_binding: i32 = -1,
+    namespace_block: i32 = -1,
     binding_pattern: i64 = -1,
     binding_source: i64 = -1,
     binding_root: i64 = -1,
@@ -400,6 +401,8 @@ struct Statement {
     has_function_variables: bool = false,
     ambient_function: bool = false,
     misplaced_modifier: bool = false,
+    namespace_export: bool = false,
+    namespace_binding: i32 = -1,
     resource: ResourceKind = ResourceKind.None,
     token: Token,
     jump_label: i64 = -1,
@@ -5134,9 +5137,11 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
             advance(parser, source);
             continue;
         }
-        if namespace_block && spells(source, parser.current, "export") { advance(parser, source); }
+        let exported = namespace_block && spells(source, parser.current, "export");
+        if exported { advance(parser, source); }
         let child = parse_statement(parser, source, false, false, false, true);
         if child < 0 { return -1; }
+        if exported { parser.statements[child].namespace_export = true; }
         if head < 0 { head = child; }
         else { parser.statements[tail].next = child; }
         tail = child;
@@ -5245,6 +5250,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             start: token.start, code: if quoted { 1234 } else { 1235 },
             first_name: if quoted && parser.file_statement { name.start } else { -1 },
         });
+        let simple = !quoted && !spells(source, parser.current, ".");
         while spells(source, parser.current, ".") {
             advance(parser, source);
             if advance(parser, source).kind != TokenKind.Identifier { return -1; }
@@ -5255,6 +5261,15 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         if !spells(source, parser.current, "{") { return -1; }
         let body = parse_statement(parser, source, false, false, true);
         if body >= 0 { parser.statements[body].token = token; }
+        // Despite TS1235 the name binds in the enclosing function, even
+        // when the namespace occurs inside a nested block.
+        if body >= 0 && simple {
+            parser.has_function_variables = true;
+            parser.statements[body].namespace_binding = parser.locals.len as i32;
+            parser.locals.push(LocalDeclaration {
+                name: name, type_start: 0, type_end: 0, mutable: false, namespace_block: body as i32,
+            });
+        }
         return body;
     }
     if spells(source, token, "import") {

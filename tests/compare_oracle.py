@@ -4515,6 +4515,26 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"early_local_read_{name}": f"function outer(){{\n{before}\n{decl}\n{after}\n}}\n"
+        for name, before, decl, after in [
+            ("const", "z.x;", "const z={x:1};", ""),
+            ("let", "z.x; return;", "let z={x:1};", ""),
+            ("var", "z.x;", "var z={x:1};", ""),
+            ("deferred", "function inner(){z.x;}", "const z={x:1};", "inner();"),
+            ("assigned", "", "const z={x:1};", "z.x;"),
+            ("namespace", "Z.x; return;", "namespace Z {export const x=1;}", ""),
+            ("function", "", "namespace Z {export function x(){}}", "Z.x;"),
+            ("private", "", "namespace Z {const x=1;}", "Z.x;"),
+            ("missing", "Z.y;", "namespace Z {export const x=1;}", ""),
+            ("type", "Z.x;", "namespace Z {export interface I{}}", ""),
+            ("class", "", "namespace Z {export class X{}}", "Z.X;"),
+            ("closure", "function inner(){Z.x;}", "namespace Z {export const x=1;}", "inner();"),
+            ("scoped", "", "{namespace Z {export const x=1;}}", "Z.x;"),
+            ("conditional", "Z.x;", "if(true){namespace Z {export const x=1;}}", ""),
+            ("inner_only", "", "function inner(){namespace Z {export const x=1;}}", "Z.x;"),
+        ]
+    },
+    **{
         f"signature_function_properties_{name}": (
             f"interface Base {{{body}}}\ninterface Derived extends Base {{tag:string}}\n"
             f"declare var item:{receiver};\n"
