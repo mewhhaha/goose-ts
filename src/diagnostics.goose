@@ -2070,14 +2070,15 @@ fn argument_target(actual: u8, expected: u8) -> u8 {
 
 fn report_argument_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                         actual: u8, expected: u8, literal: const u8[:] = "", preserve_nullish: bool = false,
-                        fallback: u8 = TYPE_UNKNOWN) {
+                        fallback: u8 = TYPE_UNKNOWN, named_target: const u8[:] = "") {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2345: Argument of type '");
     append_source_type(message, actual, literal, fallback);
     message.text.append("' is not assignable to parameter of type '");
-    append_type(message, if preserve_nullish { expected } else { argument_target(actual, expected) });
+    if named_target.len > 0 { message.text.append(named_target); }
+    else { append_type(message, if preserve_nullish { expected } else { argument_target(actual, expected) }); }
     message.text.append("'.\n");
-    append_union_mismatch(message, actual, expected, false, "", "", fallback, literal);
+    append_union_mismatch(message, actual, expected, false, named_target, "", fallback, literal);
 }
 
 enum InvocationKind { Call, Getter, Construct, Tag, ArrayTag }

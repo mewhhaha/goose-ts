@@ -23304,6 +23304,34 @@ function read(flag: boolean): number {
             },
         ),
     **{
+        f"parameter_default_flow_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": "type Opt = string | undefined; declare const flag:boolean;\n" + code,
+            },
+        )
+        for name, code in [
+            ("required_after", 'function f(x:Opt="x", y:number){ x.length; } f(undefined, 1);'),
+            ("typed_read", 'function f(x:string|undefined="x"){ const v:string=x; } f();'),
+            ("number", "function f(x:number|undefined=1){ const v:number=x; }"),
+            ("null_retained", 'function f(x:string|null|undefined="x"){ x.length; } f(null);'),
+            ("reassigned", 'function f(x:Opt="x"){ x.length; x=undefined; x.length; }'),
+            ("branch", 'function f(x:Opt="x"){ if(flag) x=undefined; x.length; }'),
+            ("later_write", 'function f(x:Opt="x", y=(x=undefined)){ x.length; }'),
+            ("maybe", 'function f(x:Opt=flag?"x":undefined){ x.length; }'),
+            ("undefined", "function f(x:Opt=undefined){ x.length; }"),
+            ("method", 'class C { f(x:Opt="x"){ x.length; } }'),
+            ("constructor", 'class C { constructor(public x:Opt="x"){ x.length; } }'),
+            ("wrong_call", 'function f(x:Opt="x"){ x.length; } f(1);'),
+            ("alias_chain", 'type Next=Opt; function f(x:Next="x"){} f(true);'),
+            ("alias_union", 'declare const arg:string|number; function f(x:Opt="x"){} f(arg);'),
+            ("plain_union", 'declare const arg:string|number; function f(x:string="x"){} f(arg);'),
+            ("plain_literal", 'function f(x:string|undefined="x"){} f(1);'),
+        ]
+    },
+    **{
         f"jsx_class_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

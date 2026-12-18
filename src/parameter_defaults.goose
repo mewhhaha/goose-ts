@@ -164,3 +164,48 @@ fn check_default_reference(checker: Checker&, source: const u8[:], path: const u
     }
     return local;
 }
+
+// A union that already includes undefined retains its alias at a call.
+// Follow simple renames to the declaration that introduced the union.
+fn default_parameter_alias(checker: Checker&, source: const u8[:], slot: i64) -> const u8[:] {
+    if !checker.strict_null_checks || (checker.parameter_types[slot] & TYPE_UNDEFINED) == 0 { return ""; }
+    let parameter .= checker.parameters[slot];
+    var start = parameter.type_start;
+    var end = parameter.type_end;
+    var remaining = checker.declarations.len;
+    while start + 1 == end && remaining > 0 {
+        let node .= checker.type_members[start];
+        if node.kind != TypeSyntaxKind.Name || node.keyof { break; }
+        let name = source[node.token.start..node.token.end];
+        let alias = get(checker.aliases, name);
+        if alias == null { break; }
+        let declaration .= checker.declarations[alias];
+        if !declaration.alias || declaration.generic_count != 0 { break; }
+        start = declaration.type_start;
+        end = declaration.type_end;
+        if start < end && checker.type_members[start].end < end { return name; }
+        remaining -= 1;
+    }
+    return "";
+}
+
+// Keep the declared union for calls and assignments. A defined default
+// excludes undefined only from the value reaching the function body.
+fn prepare_parameter_defaults(checker: Checker&, source: const u8[:], function: const Declaration&) {
+    var index = function.parameter_end;
+    while index > function.parameter_start {
+        index -= 1;
+        let parameter .= checker.parameters[index];
+        // A later initializer or binding pattern can write an earlier parameter.
+        if parameter.binding >= 0 { break; }
+        if parameter.default_value < 0 { continue; }
+        let initial = iteration_expression(checker.expressions, parameter.default_value);
+        if initial.kind != ExpressionKind.Leaf { break; }
+        let fallback = literal_type(source, initial.token);
+        let declared = checker.parameter_types[index];
+        if (declared & TYPE_UNDEFINED) == 0 || (declared & fallback) == 0 { continue; }
+        let value = checker.flow_values.len;
+        checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: -1, mask: TYPE_ALL & ~TYPE_UNDEFINED });
+        write_flow(checker, checker.locals.len + index, FlowFact { value: value, assigned: true });
+    }
+}

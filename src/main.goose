@@ -2830,7 +2830,7 @@ fn binding_literal_display(checker: Checker&, source: const u8[:], owner: i64, v
 }
 
 fn argument_literal_display(checker: Checker&, source: const u8[:], owner: i64, value: i64,
-                            actual: u8, expected: u8, display: Diagnostics&) -> u8 {
+                            actual: u8, expected: u8, display: Diagnostics&, named_union: bool = false) -> u8 {
     let fallback = binding_literal_display(checker, source, owner, value, actual, expected, display);
     if fallback != TYPE_UNKNOWN { return fallback; }
     // A fresh literal joined with a different broad primitive stays a
@@ -2856,7 +2856,7 @@ fn argument_literal_display(checker: Checker&, source: const u8[:], owner: i64, 
     }
     // Keep literals for unit types and unions containing unit types.
     // Boolean itself widens, but contributes true and false to a union.
-    let target = argument_target(actual, expected);
+    let target = if named_union { expected } else { argument_target(actual, expected) };
     if value >= 0 && target != TYPE_BOOLEAN && (target & (TYPE_NULLISH | TYPE_BOOLEAN | TYPE_NEVER)) != 0 {
         append_argument_literal(checker, source, owner, value, actual, display);
     }
@@ -26384,8 +26384,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 } else {
                     seek_diagnostic(checker, source, argument.token.start);
                     var display = Diagnostics {};
-                    let fallback = argument_literal_display(checker, source, owner, argument.left, actual, expected, display);
-                    report_argument_type(checker.diagnostics, path, checker.position, actual, expected, display.text[..], false, fallback);
+                    let defaulted = local_signature && !rest_argument && checker.parameters[slot].default_value >= 0;
+                    let alias = if defaulted { default_parameter_alias(checker, source, slot) } else { "" };
+                    let fallback = argument_literal_display(checker, source, owner, argument.left, actual, expected, display, alias.len > 0);
+                    // A union argument is compared to the full optional primitive
+                    // parameter before its incompatible constituent is reported.
+                    let preserve = defaulted && checker.strict_null_checks && (actual & (actual - 1)) != 0 &&
+                                   checker.parameters[slot].type_start < checker.parameters[slot].type_end &&
+                                   primitive_type(source, checker.type_members[checker.parameters[slot].type_start].token) != TYPE_UNKNOWN;
+                    report_argument_type(checker.diagnostics, path, checker.position, actual, expected, display.text[..], preserve, fallback, alias);
                     rejected_argument = true;
                     checker.failed = true;
                 }
@@ -69752,6 +69759,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var pending_object_types: i64[>..<] = [];
     var pending_properties: ObjectCallback[>..<] = [];
     let predicate_shapes_start = program.predicate_shapes.len;
+    var has_default_flow = false;
     for index in declarations.len {
         let declaration .= declarations[index];
         checker.type_owner = index;
@@ -69794,6 +69802,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             if types != TYPE_UNKNOWN && parameter.optional { types |= TYPE_UNDEFINED; }
             checker.parameter_types[parameter_index] = types;
+            if checker.strict_null_checks && parameter.default_value >= 0 && (types & TYPE_UNDEFINED) != 0 {
+                has_default_flow = true;
+            }
             if types == TYPE_UNKNOWN && parameter.binding < 0 {
                 checker.parameter_unknown[parameter_index] = annotation_is_unknown(checker, source,
                     Span { start: parameter.type_start, end: parameter.type_end });
@@ -70050,7 +70061,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var flow_slots = bindings;
     // Even straight-line code needs flow slots to check nullable module
     // bindings. Resolve aliases after the file's type declarations are bound.
-    var prepare_slots = parsed.has_flow || checker.has_assertion_signatures || checker.has_literal_predicates ||
+    var prepare_slots = parsed.has_flow || has_default_flow || checker.has_assertion_signatures || checker.has_literal_predicates ||
                         variable_groups.count > 0;
     if !prepare_slots && checker.no_implicit_any {
         for &binding in checker.locals {
@@ -70347,6 +70358,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
            (declaration.executable_statement && (!prepare_module || declaration.ambient)) ||
            (!prepare_module && !declaration.ambient && declaration.static_block) {
             checker.type_owner = index;
+            if has_default_flow && declaration.function_declaration { prepare_parameter_defaults(checker, source, declaration); }
             prepare_statement(checker, source, declaration, expressions, declaration.body, true);
             restore_flow(checker, 0);
         }
