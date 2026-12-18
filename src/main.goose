@@ -38771,19 +38771,24 @@ fn computed_class_write(checker: Checker&, source: const u8[:], owner: i64, targ
 
 // A writable constituent supplies the write side even if the read type
 // came from a readonly property or getter in another constituent.
-fn writable_intersection_field(checker: Checker&, source: const u8[:], receiver: Span, name: const u8[:]) -> bool {
+fn intersection_write_modifiers(checker: Checker&, source: const u8[:], receiver: Span, name: const u8[:]) -> bool, bool {
     let nodes = checker.type_members;
+    if receiver.start >= receiver.end || nodes[receiver.start].end >= receiver.end { return false, false; }
     var at = receiver.start;
     var writable = false;
+    var all_readonly = true;
     while at < receiver.end {
         let part .= nodes[at];
-        if part.end <= at || part.end > receiver.end || (at != receiver.start && !part.intersection) { return false; }
+        if part.end <= at || part.end > receiver.end || (at != receiver.start && !part.intersection) { return false, false; }
         let first, last = object_member_span(checker, source, checker.declarations, at, part.end);
         let start, end = own_property_annotation(checker, source, name, first, last);
         if start < end && !nodes[start - 1].readonly_property { writable = true; }
+        // Incompatible primitive properties can have no common read type.
+        // Avoid literal discriminants, which can reduce the entire receiver to never.
+        if start >= end || !primitive_constraint(source, nodes, start, end) { all_readonly = false; }
         at = part.end;
     }
-    return writable;
+    return writable, all_readonly && !writable;
 }
 
 fn inferred_getter_only(checker: Checker&, source: const u8[:], owner: i64, receiver: i64, key: const u8[:]) -> bool {
@@ -38891,11 +38896,12 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                     if checker.exact_optional_property_types { exact_optional = (types & TYPE_UNDEFINED) == 0; }
                     else { types = union_types(types, TYPE_UNDEFINED); }
                 }
-                if entry.readonly_property && receiver.start < receiver.end &&
-                   checker.type_members[receiver.start].end < receiver.end &&
-                   writable_intersection_field(checker, source, receiver, property_name) { return types, 0; }
-                return types, if entry.readonly_property { 2540 } else { 0 };
+                if !entry.readonly_property { return types, 0; }
+                let writable, _ = intersection_write_modifiers(checker, source, receiver, property_name);
+                return types, if writable { 0 } else { 2540 };
             }
+            let _, readonly = intersection_write_modifiers(checker, source, receiver, property_name);
+            if readonly { return TYPE_UNKNOWN, 2540; }
         }
         let types = check_expression(checker, source, "", declarations, expressions, owner, target, false);
         if expression.kind == ExpressionKind.Property && (types & TYPE_NUMBER) != 0 &&

@@ -10258,6 +10258,12 @@ batch(new Sized(), new Sized());
             },
         )
         for name, body in {
+            "conflict": "interface L { readonly a: number } interface R { readonly a: string } declare let x: L & R; x.a = 1;",
+            "conflict_index": "declare let x: { readonly a: string } & { readonly a: number }; x['a'] = 1;",
+            "conflict_get": "declare let x: { get a(): number } & { readonly a: string }; x.a = 2;",
+            "conflict_optional": "declare let x: { readonly a?: number } & { readonly a: string }; x.a = 1;",
+            "conflict_writable": "declare let x: { a: number } & { readonly a: string }; declare let n: never; x.a = n;",
+            "conflict_union": "declare let x: { a: number } | { a: string }; x.a = 1;",
             "mixed": "declare let x: { readonly a: number } & { a: number }; x.a = 1;",
             "accessor": "declare let x: { get a(): number } & { set a(v: number) }; x.a = 1;",
             "both": "declare let x: { readonly a: number } & { get a(): number }; x.a = 1;",
