@@ -4515,6 +4515,24 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"generic_interface_property_{name}": (
+            f"interface A<T>{{{fields}}}\ninterface B{{m:string}}\n{decl}\n{read}\n"
+        )
+        for name, fields, decl, read in [
+            ("direct", "x:T", "declare var y:A<B>;", "var z=y.m;"),
+            ("array", "x:T", "declare var y:A<B>[];", "var z=y[0].m;"),
+            ("assertion", "x:T", "var x:any;var y=x as A<B>[];", "var z=y[0].m;"),
+            ("constructor", "x:T", "declare var y:Array<A<B>>;", "var z=y[0].m;"),
+            ("valid", "x:T", "declare var y:A<B>[];", "var z=y[0].x.m;"),
+            ("guard", "x:T", "declare var y:A<B>;", "if ('m' in y) y.m;"),
+            ("other_key", "x:T", "declare var y:A<B>;", "if ('m' in y) y.q;"),
+            ("negative", "x:T", "declare var y:A<B>;", "if (!('m' in y)) y.m;"),
+            ("suggest", "food:T", "declare var y:A<string>;", "var z=y.foo;"),
+            ("merged", "x:T", "interface A<T>{m:T}declare var y:A<B>;", "var z=y.m;"),
+            ("indexed", "[x:string]:T", "declare var y:A<string>;", "var z=y.foo;"),
+        ]
+    },
+    **{
         f"namespace_interface_property_{name}": (
             f"{prefix}namespace M {{ export interface {decl}{{{fields}}}\n"
             f"declare var b:{ty};\nvar r=b.foo; }}{suffix}\n"

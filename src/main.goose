@@ -4375,6 +4375,22 @@ recursive fn expression_annotation(checker: Checker&, source: const u8[:], decla
                 }
             }
         }
+        if left == right && expression.kind == ExpressionKind.Element {
+            // A mutable binding does not preserve its initial value, but a
+            // type assertion on an array initializer fixes the element type.
+            let base = ungroup(expressions, receiver);
+            let initial = prior_variable_initializer(checker, source, expressions, owner, base, expressions[base].token.start, false);
+            if initial >= 0 {
+                let assertion .= expressions[ungroup(expressions, initial)];
+                if assertion.kind == ExpressionKind.TypeAssertion {
+                    let element = array_element_annotation(checker, source, assertion.type_start, assertion.type_end);
+                    if element.start < element.end && checker.type_members[element.start].kind == TypeSyntaxKind.Generic {
+                        left = assertion.type_start;
+                        right = assertion.type_end;
+                    }
+                }
+            }
+        }
         if left >= right {
             let field = delegated_property_annotation(checker, source, expressions, owner, expression.left, member_key(expressions, index));
             if field.start < field.end { return field.start, field.end, -1; }
@@ -7373,20 +7389,24 @@ fn check_key_projection_access(checker: Checker&, source: const u8[:], path: con
 
 // An interface with the same spelling in a sibling or enclosing namespace
 // cannot contribute properties to the declaration selected at this site.
-fn check_namespace_interface_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                                       receiver: i64, annotation: Span, token: Token) -> bool {
+fn check_scoped_interface_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  receiver: i64, annotation: Span, token: Token) -> bool {
     let nodes = checker.type_members;
     let head .= nodes[annotation.start];
+    // Projecting A<T>[] retains the original node's array suffix outside
+    // the element span. Display just the generic reference in that case.
     if (head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic) ||
-       head.keyof || head.base_end != annotation.end || head.end != annotation.end { return false; }
+       head.keyof || head.base_end != annotation.end || head.end < annotation.end ||
+       (head.end > annotation.end && nodes[annotation.end].kind != TypeSyntaxKind.ArraySuffix) { return false; }
     let scope = annotation_scope(checker, head.token);
-    if scope < 0 { return false; }
+    if scope < 0 && head.kind != TypeSyntaxKind.Generic { return false; }
     let name = source[head.token.start..head.token.end];
     let target = type_view_target(checker, source, scope, name);
     if target < 0 || declared_type_parameter(checker, source, name) ||
        local_type_alias(checker, name, head.token.start) >= 0 { return false; }
     let declaration .= checker.declarations[target];
-    if !declaration.interface_type || declaration.namespace_owner < 0 ||
+    if !declaration.interface_type || (declaration.namespace_owner < 0 &&
+       (head.kind != TypeSyntaxKind.Generic || global_binding(checker, name).has_type || standard_type(checker.libraries, name))) ||
        declaration.generic_count != head.arguments || declaration.global_augmentation ||
        contains(checker.augmentation_heads, checker.declaration_base + target) { return false; }
     let first = get(checker.interface_heads, name);
@@ -7406,6 +7426,20 @@ fn check_namespace_interface_property(checker: Checker&, source: const u8[:], pa
     display.text.append(name);
     if head.arguments > 0 && !append_jsx_type_arguments(checker, source, checker.declarations, annotation.start + 1,
                                                         annotation.end, display, 8) { return false; }
+    if checker.module_property_guard_count > 0 {
+        let symbol = module_value_reference(checker, source, checker.expressions, owner, receiver);
+        for entry in checker.module_property_guards[..checker.module_property_guard_count] {
+            if entry.symbol != symbol { continue; }
+            let guarded = object_member_name(source, entry.key);
+            if guarded == key { return false; }
+            if inherited_property_may_exist(checker, source, checker.declarations, guarded, fields) { continue; }
+            display.text.append(" & Record<");
+            if entry.key.kind == TokenKind.String {
+                if !append_jsx_string_literal(source, entry.key, display) { return false; }
+            } else { append_token(source, entry.key, display.text); }
+            display.text.append(", unknown>");
+        }
+    }
     let closest = field_suggestion(checker, source, fields, key);
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, key, display.text,
@@ -7420,8 +7454,8 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
     if start >= end { return; }
     let syntax .= checker.type_members[start];
     if check_structural_member(checker, source, path, owner, receiver, Span { start: start, end: end }, token) { return; }
-    if checker.namespace_declarations.count > 0 &&
-       check_namespace_interface_property(checker, source, path, owner, receiver, Span { start: start, end: end }, token) { return; }
+    if (checker.namespace_declarations.count > 0 || syntax.kind == TypeSyntaxKind.Generic) &&
+       check_scoped_interface_property(checker, source, path, owner, receiver, Span { start: start, end: end }, token) { return; }
     if syntax.kind == TypeSyntaxKind.Generic || syntax.end < end {
         let annotation = Span { start: start, end: end };
         let branch = if syntax.end == end { annotation } else { nonnull_union_constituent(checker, source, annotation) };
@@ -42057,7 +42091,8 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             test_condition_reference(checker, source, path, expressions, owner, statement.expression);
         }
         let guards = checker.module_property_guard_count;
-        let guarded = report && (checker.has_generic_object_result || checker.no_implicit_any) && statement.kind == StatementKind.If;
+        let guarded = report && statement.kind == StatementKind.If &&
+                      (checker.has_generic_object_result || checker.no_implicit_any || checker.interface_heads.count > 0);
         if guarded { push_module_property_guard(checker, source, expressions, owner, statement.expression, true); }
         let array_targets = checker.for_in_array_slots.len;
         if statement.kind == StatementKind.ForIn && statement.iteration_target >= 0 {
