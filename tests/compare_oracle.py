@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"type_alias_line_break_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in {
+            "declare": "declare type\nT = null;",
+            "export_declare": "export declare type\nT = null;",
+            "generic": "declare type /* comment */\n  F<T> = T;",
+            "block_comment": "declare type /* one\ntwo */ T = string;",
+            "crlf": "declare type // comment\r\n\tT = number;",
+            "twice": "declare type\nT = string; declare type\nU = number;",
+            "missing_type": "declare type\nT = ;",
+            "missing_name": "declare type\n= null;",
+            "missing_equal": "declare type\nT",
+            "export": "export type\nT = null;",
+            "export_generic": "export type\nK<T> = T;",
+            "export_declare_split": "export declare\ntype T = number;",
+            "list": "export type\n{ T }; interface T {}",
+            "same_line": "declare type /* comment */ T = string; let x: T = 1;",
+            "separate": "declare var declare: string; declare var type: number; let T: null = null; declare\ntype\nT = null;",
+        }.items()
+    },
+    **{
         f"generator_call_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

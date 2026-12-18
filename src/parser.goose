@@ -8398,13 +8398,26 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     let statement_start = if leading >= 0 { parser.expressions[leading].token.start } else { parser.current.start };
     let starts_statement = !parser.continuing_list;
     var decorators = leading;
+    var missing_alias = false;
     if starts_statement && leading == -1 && !parser.declaration_file && spells(source, parser.current, "export") {
         let next = scan(source, parser.current.end);
-        if statement_keyword(source, next) && !spells(source, next, "default") && !spells(source, next, "export") &&
-           !spells(source, next, "const") && !spells(source, next, "var") {
-            // Recover at the modifier so that the statement keeps its own diagnostics.
+        var split_modifier = false;
+        var generic_alias = false;
+        if spells(source, next, "type") || spells(source, next, "declare") {
+            let after = scan(source, next.end);
+            // A type-only export list or star can start on the next line.
+            split_modifier = after.line_break && (after.kind == TokenKind.Identifier || spells(source, after, "="));
+            if split_modifier {
+                let name = if spells(source, next, "declare") && spells(source, after, "type") { scan(source, after.end) } else { after };
+                generic_alias = name.kind == TokenKind.Identifier && scan_spells(source, name.end, "<");
+            }
+        }
+        if split_modifier || (statement_keyword(source, next) && !spells(source, next, "default") && !spells(source, next, "export") &&
+           !spells(source, next, "const") && !spells(source, next, "var")) {
+            // Keep a generic alias together during recovery so that its
+            // angle brackets are not parsed as comparison operators.
             recover_syntax(parser, "TS1128: Declaration or statement expected.");
-            advance(parser, source);
+            if !generic_alias { advance(parser, source); }
         }
     }
     let first = parser.current;
@@ -8546,6 +8559,12 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         }
         if parser.current.escaped { recover_syntax(parser, "TS1260: Keywords cannot contain escape characters."); }
         parser.list_keyword = advance(parser, source);
+        // An explicit declare modifier commits the parser to the type alias.
+        // Recover at its name while keeping the rest of the declaration.
+        if explicit_declare && !parser.list_keyword.line_break && spells(source, parser.list_keyword, "type") && parser.current.line_break {
+            recover_syntax(parser, "TS1142: Line break not permitted here.");
+            missing_alias = spells(source, parser.current, "=");
+        }
     }
     if parser.list_resource != ResourceKind.None && parser.current.kind == TokenKind.Identifier {
         parser.has_resource_syntax = true;
@@ -8587,7 +8606,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         let start = if parser.current.kind == TokenKind.End { parser.previous_end } else { parser.current.start };
         parser.recovered.push(ParseIssue { start: start, message: "TS1003: Identifier expected." });
     }
-    var name = if unnamed_class || unnamed_function { keyword } else { advance(parser, source) };
+    var name = if unnamed_class || unnamed_function || missing_alias { keyword } else { advance(parser, source) };
     if spells(source, keyword, "module") && spells(source, name, "`") {
         parser.recovered.push(ParseIssue { start: name.start,
             message: "TS1443: Module declaration names may only use ' or \" quoted strings." });
@@ -9024,7 +9043,11 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
         let missing_equal = !spells(source, parser.current, "=");
         if !missing_equal { advance(parser, source); }
         if parser.current.kind == TokenKind.End {
-            parser.recovered.push(ParseIssue { start: parser.previous_end, message: "TS1110: Type expected." });
+            // When the two missing tokens share a position, the missing
+            // equals sign is the first parse error. Trivia separates them.
+            if !missing_equal || parser.previous_end != parser.current.start {
+                parser.recovered.push(ParseIssue { start: parser.previous_end, message: "TS1110: Type expected." });
+            }
             if missing_equal { recover_syntax(parser, "TS1005: '=' expected."); }
         } else {
             if missing_equal { recover_syntax(parser, "TS1005: '=' expected."); }
