@@ -12799,6 +12799,27 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_rest_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": f"interface A {{ <T>(x:T,...xs:{left}):void }}\n"
+                            f"interface B {{ <S>(n:S,...ys:{right}):void }}\n"
+                            f"declare let a:A,b:B;\n{body}\n",
+            },
+        )
+        for name, (left, right, body) in {
+            "both_directions": ("T[][]", "S[]", "a=b; b=a;"),
+            "argument": ("T[][]", "S[]", "declare function f(x:A):void; f(b);"),
+            "initializer": ("T[]", "S[][]", "const g:A=b;"),
+            "nested": ("T[][][]", "S[][]", "a=b; b=a;"),
+            "multiple_levels": ("T[][][]", "S[]", "a=b; b=a;"),
+            "same": ("T[]", "S[]", "a=b; b=a;"),
+            "nested_same": ("T[][]", "S[][]", "a=b; b=a;"),
+        }.items()
+    },
+    **{
         f"generic_function_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

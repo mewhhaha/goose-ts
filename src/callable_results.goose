@@ -3161,6 +3161,81 @@ fn check_callable_parameter_write(checker: Checker&, source: const u8[:], path: 
     return true;
 }
 
+fn parameter_array_depth(checker: Checker&, source: const u8[:], index: i64, name: const u8[:]) -> i64 {
+    let nodes = checker.type_members;
+    let param .= nodes[index];
+    if param.optional || param.initialized || param.end <= index + 1 || spells(source, param.token, "this") { return -1; }
+    let base .= nodes[index + 1];
+    if base.kind != TypeSyntaxKind.Name || base.keyof || base.readonly_start >= 0 ||
+       base.base_end != index + 2 || base.end != param.end || !spells(source, base.token, name) { return -1; }
+    for at in index + 2..param.end {
+        if nodes[at].kind != TypeSyntaxKind.ArraySuffix { return -1; }
+    }
+    return param.end - index - 2;
+}
+
+// A matching fixed input instantiates the source variable with the target
+// variable. Compare the rest elements after consuming the outer array.
+fn check_generic_rest_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                 argument: bool, input: Span, target: Span, signature: CallableAnnotation,
+                                 expected: CallableAnnotation) -> bool {
+    if !signature_atom(checker, input) || !signature_atom(checker, target) ||
+       signature.generics.end != signature.generics.start + 1 ||
+       expected.generics.end != expected.generics.start + 1 { return false; }
+    let nodes = checker.type_members;
+    let a = nodes[signature.generics.start].token;
+    let b = nodes[expected.generics.start].token;
+    let supplied = source[a.start..a.end];
+    let required = source[b.start..b.end];
+    var left = signature.parameters.start;
+    var right = expected.parameters.start;
+    while left < signature.parameters.end && right < expected.parameters.end {
+        let x .= nodes[left];
+        let y .= nodes[right];
+        var to = parameter_array_depth(checker, source, left, supplied);
+        var from = parameter_array_depth(checker, source, right, required);
+        if to < 0 || from < 0 || x.rest != y.rest { return false; }
+        if !x.rest {
+            if from != to { return false; }
+            left = x.end;
+            right = y.end;
+            continue;
+        }
+        if left == signature.parameters.start || x.end != signature.parameters.end ||
+           y.end != expected.parameters.end || to == 0 || from == 0 || from == to { return false; }
+        let actual = nodes[input.start].token;
+        let wanted = nodes[target.start].token;
+        report_assignment_difference(checker, source, path, offset, source[actual.start..actual.end],
+                                     source[wanted.start..wanted.end], argument);
+        let message = checker.diagnostics;
+        append_parameter_conflict(source, x.token, y.token, message);
+        var indent = 4;
+        while from > 0 && to > 0 {
+            from -= 1;
+            to -= 1;
+            for _ in indent { message.text.push(' '); }
+            message.text.append("Type '");
+            let start = message.text.len;
+            message.text.append(required);
+            for _ in from { message.text.append("[]"); }
+            let end = message.text.len;
+            message.text.append("' is not assignable to type '");
+            message.text.append(required);
+            for _ in to { message.text.append("[]"); }
+            message.text.append("'.\n");
+            if to == 0 {
+                for _ in indent { message.text.push(' '); }
+                var element = Diagnostics {};
+                element.text.append(message.text[start..end]);
+                append_parameter_mismatch(message, element.text, required, "");
+            }
+            indent += 2;
+        }
+        return true;
+    }
+    return false;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -3219,6 +3294,10 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         signature = resolved;
         constructor = creates;
         abstract_source = abstract_input;
+        if !construct && !constructor && signature.generic_count == 1 && expected.generic_count == 1 &&
+           check_generic_rest_assignment(checker, source, path, offset, argument, input, target, signature, expected) {
+            return true;
+        }
     }
     if checker.has_enum_bindings && value >= 0 && (actual == TYPE_NUMBER || actual == TYPE_STRING) {
         let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
