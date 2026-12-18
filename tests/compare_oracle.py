@@ -4515,6 +4515,21 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"array_rest_record_{name}": f"{decl}\n{pattern}={value};\n"
+        for name, decl, pattern, value in [
+            ("inferred", "var c={bogus:0};", "[...c]", "['',0]"),
+            ("several", "let c={a:'',b:0};", "[...c]", "[1,2]"),
+            ("annotated", "declare var c:{x:number};", "[...c]", "[true]"),
+            ("interface", "interface I{x:number}declare var c:I;", "[...c]", "[]"),
+            ("tail", "let c={x:0};", "[,...c]", "[1,true]"),
+            ("empty_tail", "let c={x:0};", "[,,...c]", "[1,2]"),
+            ("prefix", "var x:string;let c={x:0};", "[x,...c]", "['',0]"),
+            ("length", "var c={length:0};", "[...c]", "[1]"),
+            ("empty", "var c={};", "[...c]", "[1]"),
+            ("const", "const c={x:1};", "[...c]", "[1]"),
+        ]
+    },
+    **{
         f"array_string_index_argument_{name}": (
             f"declare function f{generic}(x:{target}):void;\nvar a={value};\nf({arg});\n"
         )

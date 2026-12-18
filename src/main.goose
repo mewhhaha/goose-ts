@@ -37980,6 +37980,7 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                     check_computed_binding(checker, source, path, owner, member, annotation, initializer);
                 }
             }
+            let remaining = element;
             let projected, following = assignment_member_source(source, expressions, target.kind, member, literal, element);
             element = following;
             if member.left >= 0 {
@@ -38028,6 +38029,13 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                                          -1, iterable, pattern, if rest { TYPE_UNKNOWN } else if numeric { rest_element } else { element_type },
                                          frozen, array_element);
                 // Check the projected instance only after validating the write (e.g. const).
+                if rest && member.right < 0 && target.kind == ExpressionKind.Array && target.trailing_comma_offset < 0 &&
+                   literal.kind == ExpressionKind.Array && !frozen && checker.diagnostics.text.len == before {
+                    var tail = literal;
+                    tail.left = remaining;
+                    check_array_rest_record(checker, source, path, owner, assignment_operand(expressions, member.left),
+                                            tail, position > 0);
+                }
                 if element_instance >= 0 && (!rest || member.right < 0) && checker.diagnostics.text.len == before {
                     check_iterator_instance_target(checker, source, path, owner, assignment_operand(expressions, member.left),
                                                    element_instance, rest);

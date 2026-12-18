@@ -5032,18 +5032,54 @@ fn nested_record_element(checker: Checker&, source: const u8[:], path: const u8[
                                    offset, tuple, false, true);
 }
 
+// The sole rest binding receives an array. After a positional binding the
+// rest is the widened suffix of the contextually typed tuple.
+fn check_array_rest_record(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           index: i64, tail: const Expression&, tuple: bool) {
+    let expressions = checker.expressions;
+    let target .= expressions[index];
+    if target.kind != ExpressionKind.Leaf || target.token.kind != TokenKind.Identifier { return; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    var record = AssignmentRecord {};
+    if start < end {
+        record = annotated_record(checker, source, owner, start, end);
+    } else {
+        let initial = prior_variable_initializer(checker, source, expressions, owner, index, target.token.start, false);
+        if initial < 0 { return; }
+        let literal .= expressions[ungroup(expressions, initial)];
+        if literal.kind != ExpressionKind.Object || literal.left < 0 { return; }
+        record.literal = literal.left;
+    }
+    array_literal_to_record(checker, source, path, tail, record, target.token.start, tuple, false, false, true);
+}
+
 fn array_literal_to_record(checker: Checker&, source: const u8[:], path: const u8[:], value: const Expression&,
-                           record: AssignmentRecord, offset: i64, tuple: bool, argument: bool, nested: bool) -> bool {
+                           record: AssignmentRecord, offset: i64, tuple: bool, argument: bool, nested: bool,
+                           widened: bool = false) -> bool {
     let nodes = checker.type_members;
     let fields = if record.interface_index >= 0 { declaration_type_shape(nodes, checker.declarations[record.interface_index]) }
                  else { record.fields };
-    if fields.start >= fields.end || augmented_array(checker) { return false; }
+    if (fields.start >= fields.end && record.literal < 0) || augmented_array(checker) { return false; }
     var missing: Span[5] = default<Span[5]>();
     var required = 0;
     var shared = false;
     var length_type = -1;
     var missing_index = false;
     var tuple_context = tuple;
+    var entry = record.literal;
+    while entry >= 0 {
+        let property .= checker.expressions[entry];
+        let token = property.token;
+        if property.left < 0 || property.alternate >= 0 || spells(source, token, "...") ||
+           numeric_index_property(source, token) { return false; }
+        let name = object_member_name(source, token);
+        if object_prototype_property(name) || contains_sorted_name(ARRAY_MEMBERS, name) { shared = true; }
+        else {
+            if required < missing.len { missing[required] = Span { start: token.start, end: token.end }; }
+            required += 1;
+        }
+        entry = property.right;
+    }
     var index = fields.start;
     while index < fields.end {
         let field .= nodes[index];
@@ -5093,7 +5129,7 @@ fn array_literal_to_record(checker: Checker&, source: const u8[:], path: const u
     if required == 0 && shared && length_type < 0 { return false; }
     var given = Diagnostics {};
     var target = Diagnostics {};
-    if !append_nested_array(checker, source, value.left, tuple_context, given) { return false; }
+    if !append_nested_array(checker, source, value.left, tuple_context, given, widened) { return false; }
     if missing_index && nodes[record.site].kind == TypeSyntaxKind.Object {
         if !append_index_target(checker, source, nodes[fields.start], TYPE_STRING, target) { return false; }
     } else if !append_assignment_record(checker, source, record, target) { return false; }
