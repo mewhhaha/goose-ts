@@ -10246,6 +10246,31 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"object_member_modifier_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": f'const key="x"; const obj={{ {member} }};',
+            },
+        )
+        for name, member in [
+            ("public", "public foo(){}"),
+            ("private", "private foo<T>(){}"),
+            ("getter", "protected get foo(){return 1}"),
+            ("setter", "static set foo(x:number){}"),
+            ("field", "public foo:1"),
+            ("readonly", "readonly [key](){}"),
+            ("abstract", "abstract foo(){}"),
+            ("multiple", "public static foo(){}"),
+            ("async", "async foo(){}"),
+            ("duplicate_async", "async async foo(){}"),
+            ("ambient_async", "declare async foo(){}"),
+            ("async_name", "async async(){}"),
+            ("names", "static(){}, public:1, readonly(){}"),
+        ]
+    },
+    **{
         f"postfix_property_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

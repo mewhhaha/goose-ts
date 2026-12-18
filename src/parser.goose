@@ -2432,14 +2432,28 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if spells(source, parser.current, "`") || spells(source, parser.current, ";") { break; }
             var name = advance(parser, source);
             let line_break = name.line_break;
-            let visibility = spells(source, name, "public") || spells(source, name, "private") || spells(source, name, "protected");
-            let computed_modifier = spells(source, parser.current, "[") &&
-                (visibility || spells(source, name, "readonly") || spells(source, name, "static"));
-            let modifier_start = name.start;
-            if (computed_modifier || (visibility && parser.current.kind == TokenKind.Identifier)) && !parser.current.line_break {
-                parser.grammar.push(GrammarIssue { start: name.start, code: 1042 });
+            let first_modifier = name;
+            var async_conflict = false;
+            while !parser.current.line_break && (class_modifier(source, name) || spells(source, name, "declare")) &&
+                  (parser.current.kind == TokenKind.Identifier || spells(source, parser.current, "[")) {
+                // An async method is legal. Leave its prefix to the method parser.
+                if spells(source, name, "async") && (spells(source, parser.current, "[") ||
+                   scan_spells(source, parser.current.end, "(") || scan_spells(source, parser.current.end, "<")) {
+                    if spells(source, first_modifier, "declare") {
+                        parser.grammar.push(GrammarIssue { start: name.start, first_name: name.start, code: 1040 });
+                        async_conflict = true;
+                    }
+                    break;
+                }
+                if spells(source, name, "async") && spells(source, parser.current, "async") {
+                    parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1030 });
+                    async_conflict = true;
+                } else {
+                    parser.grammar.push(GrammarIssue { start: name.start, code: 1042 });
+                }
                 name = advance(parser, source);
             }
+            let modified = !async_conflict && first_modifier.start != name.start;
             var missing_bracket = false;
             var key = -1;
             var value = -1;
@@ -2487,7 +2501,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                     advance(parser, source);
                 }
                 if spells(source, parser.current, "(") || spells(source, parser.current, "<") {
-                    if computed_modifier { parser.grammar.push(GrammarIssue { start: modifier_start, code: 1184 }); }
+                    if modified {
+                        let code = if spells(source, first_modifier, "readonly") { 1024 }
+                                   else if spells(source, first_modifier, "abstract") { 1244 }
+                                   else if accessor == 0 { 1184 } else { 0 };
+                        if code != 0 { parser.grammar.push(GrammarIssue { start: first_modifier.start, code: code }); }
+                    }
                     let start = parser.type_members.len;
                     var method = Declaration {
                         keyword: name, name: name, type_start: start, type_end: start,

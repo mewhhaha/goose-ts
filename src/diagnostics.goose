@@ -561,6 +561,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             message.text.append("' modifier cannot appear on a module or namespace element.\n");
         },
         1024 => { message.text.append("TS1024: 'readonly' modifier can only appear on a property declaration or index signature.\n"); },
+        1244 => { message.text.append("TS1244: Abstract methods can only appear within an abstract class.\n"); },
         1028 => { message.text.append("TS1028: Accessibility modifier already seen.\n"); },
         1049 => { message.text.append("TS1049: A 'set' accessor must have exactly one parameter.\n"); },
         1051 => { message.text.append("TS1051: A 'set' accessor cannot have an optional parameter.\n"); },
