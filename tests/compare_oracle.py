@@ -10246,6 +10246,25 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"nonprimitive_typeof_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": source,
+            },
+        )
+        for name, source in [
+            ("number", 'declare var x:object; if(typeof x==="number") x.toFixed();'),
+            ("string", 'function f(x:object){if(typeof x==="string") x.toUpperCase();}'),
+            ("nullable", 'declare var x:object|null; if(typeof x==="object") x.toString(); else x.toString();'),
+            ("negative", 'function f(x:object){if(typeof x!=="object") x.toString();}'),
+            ("boxed", 'function f(x:Object){if(typeof x==="number") x.toFixed();}'),
+            ("mixed", 'function f(x:object|string){if(typeof x==="string") x.toUpperCase();}'),
+            ("callable", 'function f(x:object){if(typeof x==="function" && typeof x!=="object") x.toString();}'),
+        ]
+    },
+    **{
         f"dom_string_replacer_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

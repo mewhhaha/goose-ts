@@ -961,6 +961,16 @@ fn empty_receiver_type(checker: Checker&, source: const u8[:], owner: i64, recei
     if leaf.kind == ExpressionKind.Leaf && (spells(source, leaf.token, "null") || spells(source, leaf.token, "undefined")) {
         return TYPE_NEVER;
     }
+    if leaf.kind == ExpressionKind.Leaf && owner >= 0 && checker.flow_facts.len > 0 {
+        let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+        if slot >= 0 {
+            let value = flow_at(checker, slot, index).value;
+            if value >= 0 {
+                let flow .= checker.flow_values[value];
+                if flow.kind == FlowValueKind.Narrow && flow.asserts_type && flow.mask == TYPE_NEVER { return TYPE_NEVER; }
+            }
+        }
+    }
     if leaf.kind == ExpressionKind.Leaf && spells(source, leaf.token, "this") {
         let types = check_this_expression(checker, source, "", checker.declarations, expressions, owner, leaf.token, false);
         if types != TYPE_UNKNOWN && (types & ~TYPE_NULLISH) == 0 { return TYPE_NEVER; }

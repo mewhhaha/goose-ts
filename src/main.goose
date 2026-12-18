@@ -14225,6 +14225,44 @@ fn singleton_nullish_guard(checker: Checker&, source: const u8[:], function: con
     return if types == TYPE_UNDEFINED { TYPE_UNDEFINED | TYPE_VOID } else { TYPE_UNKNOWN };
 }
 
+// Unlike Object and {}, the lowercase object type excludes primitives.
+// Both object and null pass a typeof comparison with "object".
+fn object_or_null_annotation(checker: Checker&, source: const u8[:], span: Span) -> bool {
+    if span.start >= span.end || span.end > span.start + 2 { return false; }
+    var object = false;
+    for i in span.start..span.end {
+        let item .= checker.type_members[i];
+        if item.kind != TypeSyntaxKind.Name || item.end != i + 1 || item.keyof || item.intersection { return false; }
+        if spells(source, item.token, "object") { object = true; }
+        else if !spells(source, item.token, "null") { return false; }
+    }
+    return object;
+}
+
+fn impossible_object_guard(checker: Checker&, source: const u8[:], function: const Declaration&,
+                           expressions: const Expression[:], target: i64, excludes_object: bool) -> bool {
+    if checker.flow_facts.len == 0 { return false; }
+    let index = ungroup(expressions, target);
+    let slot = flow_slot(checker, source, function, expressions, index);
+    if slot < 0 || slot >= checker.module_flow_slots.end { return false; }
+    // A prior guard can narrow an object to a callable.
+    if excludes_object && checker.flow_facts[slot].value >= 0 { return false; }
+    if slot < checker.locals.len {
+        let local .= checker.locals[slot];
+        return object_or_null_annotation(checker, source, Span { start: local.type_start, end: local.type_end });
+    }
+    if is_module_flow_slot(checker, slot) {
+        let token = expressions[index].token;
+        let symbol = flow_value_binding(checker, source, function, source[token.start..token.end]);
+        if symbol < 0 { return false; }
+        let declaration .= checker.declarations[symbol];
+        return object_or_null_annotation(checker, source, Span { start: declaration.type_start, end: declaration.type_end });
+    }
+    let parameter .= checker.parameters[slot - checker.locals.len];
+    return !parameter.optional && object_or_null_annotation(checker, source,
+        Span { start: parameter.type_start, end: parameter.type_end });
+}
+
 fn typeof_mask(source: const u8[:], token: const Token&) -> u8 {
     if token.kind != TokenKind.String { return TYPE_UNKNOWN; }
     let name = source[token.start + 1..token.end - 1];
@@ -15350,7 +15388,11 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 if equal != truthy { mask = TYPE_ALL & ~mask; }
                 let primitive = operand.kind == ExpressionKind.Unary && equal == truthy &&
                                 (mask == TYPE_STRING || mask == TYPE_NUMBER || mask == TYPE_BOOLEAN || mask == TYPE_BIGINT);
-                narrow_reference(checker, source, function, expressions, target, mask, structural, -1, primitive,
+                let excludes_object = operand.kind == ExpressionKind.Unary && equal != truthy && mask == (TYPE_ALL & ~TYPE_NULL);
+                let impossible = (primitive || excludes_object) && spells(source, operand.token, "typeof") &&
+                                 impossible_object_guard(checker, source, function, expressions, target, excludes_object);
+                if impossible { mask = TYPE_NEVER; }
+                narrow_reference(checker, source, function, expressions, target, mask, structural, -1, primitive || impossible,
                                  -1, -1, -1, -1, -1, function_guard);
                 if (operand.kind != ExpressionKind.Unary || equal == truthy) && (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
                     narrow_optional_chain(checker, source, function, expressions, target);
@@ -69475,7 +69517,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 } else if annotation.start >= annotation.end {
                     if declaration.initializer < 0 ||
                        expressions[ungroup(expressions, declaration.initializer)].kind != ExpressionKind.Array { continue; }
-                } else if !object_operand_annotation(checker, source, symbol, annotation, false) &&
+                } else if !object_or_null_annotation(checker, source, annotation) &&
+                          !object_operand_annotation(checker, source, symbol, annotation, false) &&
                           standard_signature_input(checker, source, -1, -1, annotation).len == 0 { continue; }
                 checker.values[symbol].guarded_receiver = true;
                 receiver_flow = true;
