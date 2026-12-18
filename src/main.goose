@@ -32732,7 +32732,8 @@ recursive fn flat_jsx_type_width(checker: Checker&, rendered: const u8[:]) -> i6
 }
 
 recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                                           fields: Span, display: Diagnostics&, depth: i64, signatures: bool = false) -> bool {
+                                           fields: Span, display: Diagnostics&, depth: i64, signatures: bool = false,
+                                           spread: bool = false) -> bool {
     if depth == 0 { return false; }
     if signatures && fields.start < fields.end && checker.type_members[fields.start].kind == TypeSyntaxKind.Function &&
        checker.type_members[fields.start].end == fields.end {
@@ -32776,7 +32777,7 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
         let async_iterator = iterator_member(checker, source, member, true);
         if member.kind != TypeSyntaxKind.ObjectProperty && !iterator && !async_iterator { return false; }
         display.text.push(' ');
-        if member.readonly_property { display.text.append("readonly "); }
+        if member.readonly_property && !spread { display.text.append("readonly "); }
         var key_end = member.token.end;
         if iterator || async_iterator {
             display.text.append(if iterator { "[Symbol.iterator]" } else { "[Symbol.asyncIterator]" });

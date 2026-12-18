@@ -608,6 +608,63 @@ fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8
     }
 }
 
+// A single spread distributes over a union. The binding must be present
+// on every branch, and the diagnostic displays the copied object types.
+fn check_union_spread_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              input: i64, key: Token) -> bool {
+    let expressions = checker.expressions;
+    let object .= expressions[input];
+    if object.kind != ExpressionKind.Object || object.left < 0 { return false; }
+    let spread .= expressions[object.left];
+    if spread.right >= 0 || spread.left < 0 || !spells(source, spread.token, "...") { return false; }
+    let receiver = ungroup(expressions, spread.left);
+    if expressions[receiver].kind != ExpressionKind.Leaf ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, receiver) { return false; }
+    let first, last, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
+    if first < 0 || first >= last || initial >= 0 { return false; }
+    let union = contextual_type_span(checker, source, first, last);
+    let nodes = checker.type_members;
+    if union.start >= union.end || nodes[union.start].end >= union.end { return false; }
+    let name = object_member_name(source, key);
+    var missing = false;
+    var branches: i64[>..<] = [];
+    var index = union.start;
+    while index < union.end {
+        let branch .= nodes[index];
+        if branch.intersection || branch.end <= index || branch.end > union.end ||
+           (branch.kind != TypeSyntaxKind.Object && branch.kind != TypeSyntaxKind.Name) { return false; }
+        branches.push(index);
+        index = branch.end;
+    }
+    // Named constituents precede anonymous objects in the displayed union.
+    // The latter retain their source order after the spread.
+    sort(branches) { a, b =>
+        if nodes[a].kind != nodes[b].kind { nodes[a].kind == TypeSyntaxKind.Name }
+        else if nodes[a].kind == TypeSyntaxKind.Object { a < b }
+        else { compare(object_member_name(source, nodes[a].token), object_member_name(source, nodes[b].token)) < 0 }
+    }
+    var display = Diagnostics {};
+    for at in branches {
+        let branch .= nodes[at];
+        let start, end = object_member_span(checker, source, checker.declarations, at, branch.end);
+        if start >= end { return false; }
+        var found = false;
+        var next = start;
+        while next < end {
+            let field .= nodes[next];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= next || field.end > end { return false; }
+            if object_member_name(source, field.token) == name { found = true; }
+            next = field.end;
+        }
+        if !found { missing = true; }
+        if display.text.len > 0 { display.text.append(" | "); }
+        if !append_jsx_object_annotation(checker, source, checker.declarations, Span { start: start, end: end },
+                                         display, 8, false, true) { return false; }
+    }
+    if missing { missing_binding_member(checker, source, path, key, display.text); }
+    return true;
+}
+
 recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                    pattern: i64, input: i64, fresh: bool, frozen: bool, excess: bool, remaining: i64) {
     if remaining == 0 { return; }
@@ -637,7 +694,9 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
         let field = binding_source_property(checker, source, owner, input, name);
         let binding .= expressions[item.left];
         if field < 0 {
-            if (fresh && assignment_default(source, binding)) || object_prototype_property(name) { continue; }
+            if object_prototype_property(name) { continue; }
+            if !frozen && check_union_spread_binding(checker, source, path, owner, input, key) { continue; }
+            if fresh && assignment_default(source, binding) { continue; }
             var display = Diagnostics {};
             if !append_binding_source(checker, source, owner, input, frozen, display) { return; }
             missing_binding_member(checker, source, path, key, display.text);

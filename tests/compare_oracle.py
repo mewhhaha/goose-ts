@@ -10246,6 +10246,32 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"union_spread_binding_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"interface A {{ a: string }} interface B {{ b: number }} declare const u: {union}; {body}\n",
+            },
+        )
+        for name, union, body, strict in (
+            ("missing", "A | B", "const {a} = {...u};", False),
+            ("reverse", "B | A", "const {a} = {...u};", True),
+            ("mixed", "B | {c: true} | A", "const {c} = {...u};", True),
+            ("renamed", "A | B", "const {b: item} = {...u};", True),
+            ("both", "A | B", "const {a, b} = {...u};", True),
+            ("default", "A | B", "const {a = ''} = {...u};", True),
+            ("shared", "A | {a: number}", "const {a} = {...u};", True),
+            ("readonly", "{readonly a: string} | B", "const {a} = {...u};", True),
+            ("optional", "{a?: string} | B", "const {a} = {...u};", True),
+            ("override", "A | B", "const {a} = {...u, a: 1};", True),
+            ("guard", "A | B", "if ('a' in u) { const {a} = {...u}; }", True),
+        )
+    },
+    **{
         f"query_record_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
