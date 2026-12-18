@@ -921,6 +921,82 @@ fn check_record_method(checker: Checker&, source: const u8[:], path: const u8[:]
     return true;
 }
 
+// Enum values become property names in Record<E, V>. Sort the names
+// before formatting and merge duplicate values, including 0 and "0".
+fn check_empty_enum_record(checker: Checker&, source: const u8[:], path: const u8[:], target: Span, offset: i64,
+                           overload: bool = false, report: bool = true) -> bool {
+    let record = record_annotation_span(checker, source, target.start, target.end);
+    if record.start >= record.end { return false; }
+    let key = record.start + 1;
+    let reference = enum_annotation_reference(checker, source, Span { start: key, end: checker.type_members[key].argument_end });
+    if reference.origin < 0 || reference.choices.start < reference.choices.end { return false; }
+    let definition = get(checker.enum_definitions, reference.origin);
+    if definition == null { return false; }
+    let members = if reference.member >= 0 { Span { start: reference.member, end: reference.member + 1 } }
+                  else { definition.members };
+    var text: u8[>..] = [];
+    var keys: Span[>..<] = [];
+    for item in checker.enum_values[members.start..members.end] {
+        let value = item.value;
+        if !value.known { return false; }
+        let start = text.len;
+        if value.types == TYPE_NUMBER { emit_enum_number(value.number, text); }
+        else if value.types == TYPE_STRING { text.append(checker.enum_text[value.text.start..value.text.end]); }
+        else { return false; }
+        if !object_prototype_property(text[start..]) { keys.push(Span { start: start, end: text.len }); }
+    }
+    if keys.len == 0 { return false; }
+    sort(keys) { a, b => compare(text[a.start..a.end], text[b.start..b.end]) < 0 }
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var display = Diagnostics {};
+    for i in keys.len {
+        let name = text[keys[i].start..keys[i].end];
+        if i > 0 && name == text[keys[i - 1].start..keys[i - 1].end] { continue; }
+        if count < missing.len {
+            let start = display.text.len;
+            let token = scan(name, 0);
+            if token.kind == TokenKind.Identifier && token.end == name.len { display.text.append(name); }
+            else if decimal_index_name(name) {
+                if name[0] == '-' { display.text.push('['); }
+                display.text.append(name);
+                if name[0] == '-' { display.text.push(']'); }
+            } else { json::format_string(display.text, name); }
+            missing[count] = Span { start: start, end: display.text.len };
+        }
+        count += 1;
+    }
+    let start = display.text.len;
+    let resolved = contextual_type_span(checker, source, target.start, target.end);
+    var outer = if resolved.start == record.start { target } else { resolved };
+    var wrappers = 0;
+    while outer.start < outer.end && readonly_wrapper(checker, source, checker.type_members[outer.start], outer.end) {
+        display.text.append("Readonly<");
+        wrappers += 1;
+        outer.start += 1;
+    }
+    if !append_signature_atom(checker, source, outer, display) {
+        if outer.start != record.start || outer.end != record.end { return false; }
+        display.text.append("Record<");
+        let value = checker.type_members[key].argument_end;
+        if reference.member >= 0 { append_enum_choice(checker, definition, reference.member, display.text); }
+        else { append_enum_display(checker, definition, true, display.text, reference.origin); }
+        display.text.append(", ");
+        if !append_jsx_prop_annotation(checker, source, checker.declarations,
+                                       Span { start: value, end: record.end }, false, display) { return false; }
+        display.text.push('>');
+    }
+    for _ in wrappers { display.text.push('>'); }
+    if !report { return true; }
+    let shown = if count > missing.len { 4 } else { count };
+    if overload { begin_last_overload_error(checker, source, path, offset); }
+    else { seek_diagnostic(checker, source, offset); }
+    report_missing_required_properties(checker.diagnostics, path, checker.position, "{}", display.text[start..],
+                                       display.text[..start], missing[..shown], count - shown, false, overload);
+    checker.failed = true;
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -941,6 +1017,12 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
                  else { assignment_record(checker, source, target) };
     let expression .= checker.expressions[ungroup(checker.expressions, value)];
     var union = Span { start: 0, end: 0 };
+    if expression.kind == ExpressionKind.Object && expression.left < 0 && checker.enum_definitions.count > 0 &&
+       (first < last || target >= 0) {
+        let annotation = if first < last { Span { start: first, end: last } }
+                         else { Span { start: checker.declarations[target].type_start, end: checker.declarations[target].type_end } };
+        if check_empty_enum_record(checker, source, path, annotation, offset) { return true; }
+    }
     if first < last && wanted.fields.start >= wanted.fields.end && expression.kind == ExpressionKind.Object {
         let span = contextual_type_span(checker, source, first, last);
         if expression.left < 0 {

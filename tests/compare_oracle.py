@@ -4515,6 +4515,28 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"enum_record_empty_{name}": source + "\n"
+        for name, source in (
+            ("implicit", "enum E { A } const x: Record<E, any> = {};"),
+            ("order", "enum E { A=2, B=10, C=1 } const x: Record<E, number> = {};"),
+            ("many", "enum E { A, B, C, D, E, F } const x: Record<E, string> = {};"),
+            ("duplicate", "enum E { A=1, B=1 } const x: Record<E, string> = {};"),
+            ("quoted", "enum E { A='one-key' } const x: Record<E, any> = {};"),
+            ("negative", "enum E { A=-1, B=-2 } const x: Record<E, any> = {};"),
+            ("alias", "enum E { A='a', B='b' } type Row = Record<E, string>; const x: Row = {};"),
+            ("readonly", "enum E { A, B } type Row = Readonly<Record<E, string>>; const x: Row = {};"),
+            ("member", "enum E { A, B } const x: Record<E.B, any> = {};"),
+            ("argument", "enum E { A } declare function f(x: Record<E, any>): void; f({});"),
+            ("alternative", "enum E { A } declare function f(x: Record<E, any>): void; declare function f(x: {}): void; f({});"),
+            ("overload", "enum E { A } declare function f(x: string): void; declare function f(x: Record<E, any>): void; f({});"),
+            ("const", "const enum E { A, B } const x: Record<E, any> = {};"),
+            ("empty", "enum E {} const x: Record<E, number> = {};"),
+            ("inherited", "enum E { A='toString' } const x: Record<E, any> = {};"),
+            ("valid", "enum E { A } const x: Record<E, number> = { 0: 1 };"),
+            ("partial", "enum E { A } const x: Partial<Record<E, string>> = {};"),
+        )
+    },
+    **{
         f"never_rest_{name}": source + "\n"
         for name, source in (
             ("empty", "declare let f: (...args: never) => void; f();"),

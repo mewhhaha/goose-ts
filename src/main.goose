@@ -18035,6 +18035,7 @@ struct OverloadMismatch {
     literal_array: i64 = -1,
     array_context: Span = Span { start: 0, end: 0 },
     record_fields: Span = Span { start: 0, end: 0 },
+    empty_object: bool = false,
     excess_field: i64 = -1,
     weak: bool = false,
 }
@@ -18108,6 +18109,17 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
     }
     let array = value.kind == ExpressionKind.Array;
     if !array && value.kind != ExpressionKind.Object { return OverloadMismatch {}; }
+    if !array && value.left < 0 && depth == 0 {
+        if checker.enum_definitions.count > 0 && check_empty_enum_record(checker, source, "", context, offset, true, false) {
+            return OverloadMismatch { offset: offset, binding_type: context, empty_object: true };
+        }
+        if signature_atom(checker, context) {
+            let expected = primitive_type(source, head.token);
+            if expected == TYPE_STRING || expected == TYPE_NUMBER || expected == TYPE_BOOLEAN {
+                return OverloadMismatch { offset: offset, expected: expected, empty_object: true };
+            }
+        }
+    }
     var child = Span { start: 0, end: 0 };
     if array {
         child = array_element_annotation(checker, source, context.start, context.end);
@@ -18282,6 +18294,10 @@ recursive fn report_overload_mismatch(checker: Checker&, source: const u8[:], pa
 }
 
 fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], mismatch: OverloadMismatch) {
+    if mismatch.empty_object && mismatch.binding_type.start < mismatch.binding_type.end {
+        check_empty_enum_record(checker, source, path, mismatch.binding_type, mismatch.offset, true);
+        return;
+    }
     if mismatch.missing_raw >= 0 {
         report_missing_template_raw(checker, source, path, checker.expressions[mismatch.missing_raw], mismatch.offset, true);
         return;
@@ -18344,7 +18360,9 @@ fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u
             checker.diagnostics.text.append(if mismatch.nested { "' is not assignable to type '" }
                                              else { "' is not assignable to parameter of type '" });
         }
-        if side == 0 && mismatch.array_owner >= 0 && mismatch.actual == TYPE_UNKNOWN {
+        if side == 0 && mismatch.empty_object {
+            checker.diagnostics.text.append("{}");
+        } else if side == 0 && mismatch.array_owner >= 0 && mismatch.actual == TYPE_UNKNOWN {
             checker.diagnostics.text.append("unknown");
         } else if side == 0 && mismatch.class_origin >= 0 {
             if mismatch.constructor { checker.diagnostics.text.append("typeof "); }
