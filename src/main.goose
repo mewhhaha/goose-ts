@@ -3163,14 +3163,14 @@ fn callable_annotation(checker: Checker&, source: const u8[:], start: i64, end: 
     };
 }
 
-fn single_object_call_signature(checker: Checker&, source: const u8[:], fields: Span) -> Span {
+fn single_object_call_signature(checker: Checker&, source: const u8[:], fields: Span, construct: bool = false) -> Span {
     let empty = Span { start: 0, end: 0 };
     var signature = empty;
     var index = fields.start;
     while index < fields.end {
         let item .= checker.type_members[index];
         if (item.kind == TypeSyntaxKind.Function || item.kind == TypeSyntaxKind.GenericFunction) &&
-           !spells(source, item.token, "new") {
+           spells(source, item.token, "new") == construct {
             if signature.start < signature.end { return empty; }
             signature = Span { start: index, end: item.end };
         } else if item.kind != TypeSyntaxKind.ObjectProperty && item.kind != TypeSyntaxKind.IndexSignature {
@@ -3183,7 +3183,8 @@ fn single_object_call_signature(checker: Checker&, source: const u8[:], fields: 
 
 // Resolve the call before inspecting the interface's properties: a recursive
 // field can instantiate the same interface with completely different arguments.
-fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotation: Span) -> Span, Span, Span {
+fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotation: Span,
+                                construct: bool = false) -> Span, Span, Span {
     let empty = Span { start: 0, end: 0 };
     if annotation.start >= annotation.end { return empty, empty, empty; }
     let head .= checker.type_members[annotation.start];
@@ -3198,24 +3199,34 @@ fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotati
         return empty, empty, empty;
     }
     let declaration .= checker.declarations[target];
-    if !declaration.interface_type || declaration.generic_count != 1 { return empty, empty, empty; }
-    let argument = type_argument_view(checker, TypeView { syntax: annotation, owner: -1 }, 0).syntax;
-    if argument.start + 1 != argument.end ||
-       !primitive_constraint(source, checker.type_members, argument.start, argument.end) {
+    if (!declaration.interface_type && !(construct && declaration.alias)) || declaration.generic_count != 1 {
         return empty, empty, empty;
     }
-    let signature = single_object_call_signature(checker, source, declaration_type_shape(checker.type_members, declaration));
+    let argument = type_argument_view(checker, TypeView { syntax: annotation, owner: -1 }, 0).syntax;
+    // A constructor can take a concrete argument even if its result is
+    // an enclosing type parameter, as in new (name: string) => T.
+    if argument.start + 1 != argument.end || checker.type_members[argument.start].kind != TypeSyntaxKind.Name ||
+       (!construct && !primitive_constraint(source, checker.type_members, argument.start, argument.end)) {
+        return empty, empty, empty;
+    }
+    var fields = declaration_type_shape(checker.type_members, declaration);
+    if !declaration.interface_type {
+        if fields.start >= fields.end || checker.type_members[fields.start].kind != TypeSyntaxKind.Object ||
+           checker.type_members[fields.start].base_end != fields.end { return empty, empty, empty; }
+        fields.start += 1;
+    }
+    let signature = single_object_call_signature(checker, source, fields, construct);
     if signature.start >= signature.end || checker.type_members[signature.start].kind != TypeSyntaxKind.Function {
         return empty, empty, empty;
     }
-    let callable = callable_annotation(checker, source, signature.start, signature.end);
-    if callable.parameters.start >= callable.parameters.end ||
-       first_contextual_parameter(checker, source, callable.parameters.start) != callable.parameters.start {
+    let inputs = if construct { construct_signature_at(checker, source, signature.start).parameters }
+                 else { callable_annotation(checker, source, signature.start, signature.end).parameters };
+    if inputs.start >= inputs.end || first_contextual_parameter(checker, source, inputs.start) != inputs.start {
         return empty, empty, empty;
     }
     let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
-    var parameter = callable.parameters.start;
-    while parameter < callable.parameters.end {
+    var parameter = inputs.start;
+    while parameter < inputs.end {
         let item .= checker.type_members[parameter];
         let input = Span { start: parameter + 1, end: item.end };
         if item.rest || (type_parameter_index(source, checker.type_members, generics, input) < 0 &&
@@ -23971,6 +23982,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     if parameter_start < 0 && !handled_callee && call.construct {
         let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);
         construct_type = annotated_constructor(checker, source, declarations, first, last, call.alternate, owner, call.right);
+        if construct_type.marker < 0 && first < last && callee.kind == ExpressionKind.Leaf &&
+           call.type_arguments == 0 && !call.spread_arguments && !checker.javascript {
+            var signature = Span { start: 0, end: 0 };
+            signature, interface_generics, interface_argument =
+                local_generic_interface_call(checker, source, Span { start: first, end: last }, true);
+            if signature.start < signature.end { construct_type = construct_signature_at(checker, source, signature.start); }
+        }
         // Check direct statements and initializers only. A conditional around
         // the call can narrow a class instance to a constructor.
         let context .= declarations[owner];
@@ -24024,7 +24042,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                     parameter = item.end;
                 }
-                let returned = construct_type.returned;
+                let returned = specialized_interface_call_span(checker, source, construct_type.returned,
+                                                               interface_generics, interface_argument);
                 result = constructor_call_type(checker, source, declarations, arrow_generic, call, returned);
                 if call.type_arguments == 0 && !call.spread_arguments {
                     return_argument = construct_return_argument(checker, source, construct_type);
@@ -25510,12 +25529,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             } else if annotation_parameter >= 0 {
                 let parameter = checker.type_members[annotation_parameter];
+                let input = specialized_interface_call_span(checker, source,
+                    Span { start: annotation_parameter + 1, end: parameter.end }, interface_generics, interface_argument);
                 if construct_type.marker >= 0 {
-                    let annotation = Span { start: annotation_parameter + 1, end: parameter.end };
-                    expected = constructor_call_type(checker, source, declarations, arrow_generic, call, annotation, true);
+                    expected = constructor_call_type(checker, source, declarations, arrow_generic, call, input, true);
                 } else {
-                    let input = specialized_interface_call_span(checker, source,
-                        Span { start: annotation_parameter + 1, end: parameter.end }, interface_generics, interface_argument);
                     expected = resolve_annotation(checker, source, declarations, checker.type_members, input.start, input.end);
                 }
                 allows_undefined = parameter.optional;

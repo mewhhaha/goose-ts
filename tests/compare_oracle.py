@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"generic_constructor_input_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"{declaration}\n{source}\n",
+            },
+        )
+        for name, declaration, source in (
+            ("outer", "interface C<T> { new (s: string): T }", "function f<T>(ctor: C<T>): T { return new ctor(42); }"),
+            ("alias", "type C<T> = { new (s: string): T }", "function f<T>(ctor: C<T>): T { return new ctor(false); }"),
+            ("valid", "interface C<T> { new (s: string): T }", 'function f<T>(ctor: C<T>): T { return new ctor("ok"); }'),
+            ("fields", "interface C<T> { new (s: string): T; id: T }", "declare const ctor: C<number>; new ctor(1);"),
+            ("arity", "interface C<T> { new (s: string): T }", "declare const ctor: C<number>; new ctor();"),
+            ("substituted", "interface C<T> { new (s: T): T }", "declare const ctor: C<string>; new ctor(42);"),
+            ("result", "interface C<T> { new (s: string): T }", 'declare const ctor: C<number>; const n: string = new ctor("ok");'),
+            ("overload", "interface C<T> { new (s: string): T; new (n: number): T }", "declare const ctor: C<string>; new ctor(1);"),
+        )
+    },
+    **{
         f"generic_object_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
