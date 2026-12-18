@@ -4515,6 +4515,29 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"enum_object_assignment_{name}": source + ";\n"
+        for name, source in [
+            ("number", "enum E{a,b} const n:number=E"),
+            ("value", "enum E{a,b} const e:E=E"),
+            ("identity", "enum E{a,b} const e:typeof E=E"),
+            ("member", "enum E{a,b} const e:typeof E=E.a"),
+            ("literal", "enum E{a,b} const e:typeof E=3"),
+            ("named", "enum E{a,b} declare const x:E; const e:typeof E=x"),
+            ("query", "enum E{a,b} const e:typeof E.a=4"),
+            ("same", "enum E{a,b} const e:typeof E.a=0"),
+            ("other", "enum E{a,b} const e:typeof E.a=E.b"),
+            ("shadow", "enum E{a,b} function f(E:{a:number}){const v:typeof E.a=4}"),
+            ("local", "enum E{a,b} function f(){const E={a:0}; let v:typeof E.a=4}"),
+            ("local_number", "enum E{a,b} function f(){let E=3; let v:typeof E=4}"),
+            ("erased", "namespace E{export interface D{}} enum E{a,b} let d:E.D"),
+            ("reverse", "enum E{a,b} namespace E{export class D{}} let d:E.D"),
+            ("class", "namespace E{export class D{}} enum E{a,b} let d:E.D"),
+            ("interface", "enum E{a,b} namespace E{export interface D{}} let d:E.D"),
+            ("private", "enum E{a,b} namespace E{class D{}} let d:E.D"),
+            ("export", "enum E{a,b} namespace E{export const D=1} let d:E.D"),
+        ]
+    },
+    **{
         f"function_object_assignment_{name}": source + ";\n"
         for name, source in [
             ("empty", "const x:Function={}"),
