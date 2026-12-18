@@ -68578,6 +68578,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                         checker.alias_states[index].merge_error = 2451;
                         continue;
                     }
+                    // A class can share its value symbol with a function.
+                    // A conflicting variable also conflicts with that function.
+                    if module_variable_declaration(source, declaration) && earlier.class_declaration {
+                        let function = checker.values[previous_index].paired_class_function;
+                        if function >= 0 { checker.alias_states[function].duplicate_name = true; }
+                    }
                     checker.alias_states[previous_index].duplicate_name = true;
                     checker.alias_states[index].duplicate_name = true;
                     continue;

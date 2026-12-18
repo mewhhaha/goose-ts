@@ -10246,6 +10246,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"file_var_duplicate_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in {
+            "catch": "function k() {} try {} catch (e) { var k; }",
+            "reverse": "try {} catch (e) { var k; } function k() {}",
+            "repeat": "{ var k; var k; } function k() {}",
+            "class": "class k {} if (true) { var k; }",
+            "ambient": "declare function k(): void; { var k; }",
+            "merged": "class k {} function k() {} var k = () => {};",
+            "reverse_merge": "function k() {} class k {} var k;",
+            "merged_block": "class k {} function k() {} { var k; }",
+            "merged_lexical": "class k {} function k() {} let k;",
+            "pair": "class k {} function k() {}",
+            "nested": "function k() {} function f() { var k; }",
+            "lexical": "function k() {} { let k; }",
+            "block_function": "function k() {} { function k() {} }",
+        }.items()
+    },
+    **{
         f"exact_object_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

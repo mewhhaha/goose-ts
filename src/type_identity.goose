@@ -836,11 +836,23 @@ fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], 
 // Link them to ordinary file declarations before resolving identifier reads.
 fn merge_file_variables(checker: Checker&, source: const u8[:]) {
     for &declaration, index in checker.declarations {
-        if declaration.namespace_owner >= 0 || declaration.class_member || declaration.executable_statement ||
-           !spells(source, declaration.keyword, "var") { continue; }
+        if declaration.namespace_owner >= 0 || declaration.class_member || declaration.executable_statement { continue; }
+        let callable = !checker.javascript && (declaration.function_declaration || declaration.class_declaration);
+        if !callable && !spells(source, declaration.keyword, "var") { continue; }
         let name = module_export_name(checker, source, declaration.name);
         var local = visible_local(checker, name);
-        if local < 0 || !checker.local_states[local].file_variable || checker.local_states[local].merged_module >= 0 { continue; }
+        if local < 0 || !checker.local_states[local].file_variable { continue; }
+        // A var inside a top-level block shares the file's value scope.
+        // Mark each declaration, including repeated vars and overloads.
+        if callable {
+            checker.values[index].variable_conflicts |= VARIABLE_DUPLICATE;
+            while local >= 0 {
+                checker.local_states[local].conflict = LocalConflict.Duplicate;
+                local = checker.local_states[local].next_variable;
+            }
+            continue;
+        }
+        if checker.local_states[local].merged_module >= 0 { continue; }
         if checker.locals[local].name.start < declaration.name.start {
             checker.values[index].earlier_file_local = local as i32;
         } else {
