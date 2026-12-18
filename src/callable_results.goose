@@ -2648,6 +2648,72 @@ fn check_overloaded_callback_count(checker: Checker&, source: const u8[:], path:
     return true;
 }
 
+// A class expression lives in local_classes, even when assigned to a
+// top-level variable. Compare its instance members to the construct result.
+fn check_class_expression_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                target: Span, value: i64, expected: CallableAnnotation, abstract: bool,
+                                offset: i64, argument: bool) -> bool {
+    let node .= checker.expressions[ungroup(checker.expressions, value)];
+    if node.kind != ExpressionKind.Class || expected.generic_count != 0 || !signature_atom(checker, expected.returns) { return false; }
+    let parent .= checker.local_classes[node.alternate];
+    if parent.initializer >= 0 || parent.generic_count != 0 { return false; }
+    let first, last = object_member_span(checker, source, checker.declarations, expected.returns.start, expected.returns.end);
+    if first >= last { return false; }
+    let members = local_class_members(checker, node.alternate);
+    for &member in members {
+        if is_constructor(source, member) || member.computed_key >= 0 { return false; }
+    }
+    var missing: Span[5] = default<Span[5]>();
+    var total = 0;
+    var next = first;
+    while next < last {
+        let index = next;
+        let field .= checker.type_members[index];
+        next = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier { return false; }
+        let name = object_member_name(source, field.token);
+        if field.optional || object_prototype_property(name) { continue; }
+        let prior, _ = own_property_annotation(checker, source, name, first, index);
+        var found = prior > 0;
+        for &member in members {
+            if !member.static_member && object_member_name(source, member.name) == name { found = true; break; }
+        }
+        if found { continue; }
+        if total < missing.len {
+            missing[total] = Span { start: field.token.start, end: field.token.end };
+        }
+        total += 1;
+    }
+    if total == 0 { return false; }
+    var name = static_constructor_name(checker, source, owner, parent);
+    if parent.anonymous {
+        if checker.expressions[value].kind != ExpressionKind.Class { name = "(Anonymous class)"; }
+        else if !argument && offset < node.token.start {
+            let binding = scan(source, offset);
+            let op = scan(source, binding.end);
+            if binding.kind == TokenKind.Identifier && spells(source, op, "=") && scan(source, op.end).start == node.token.start {
+                name = source[binding.start..binding.end];
+            }
+        }
+    }
+    var supplied = Diagnostics {};
+    supplied.text.append("typeof ");
+    supplied.text.append(name);
+    var wanted = Diagnostics {};
+    if !append_signature_atom(checker, source, target, wanted) {
+        wanted.text.append(if abstract { "abstract new " } else { "new " });
+        let _, count = append_simple_signature(checker, source, expected, wanted);
+        if count < 0 { return false; }
+    }
+    let position = if !argument { offset } else if parent.anonymous { node.token.start } else { parent.name.start };
+    report_assignment_difference(checker, source, path, position, supplied.text, wanted.text, argument);
+    let result = checker.type_members[expected.returns.start].token;
+    let shown = if total > 5 { 4 } else { total };
+    report_missing_required_properties(checker.diagnostics, path, checker.position, name, source[result.start..result.end],
+                                       source, missing[..shown], total - shown, true);
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -2655,6 +2721,9 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
     if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && element.start == element.end &&
        check_record_signature_target(checker, source, path, owner, target, value, offset, argument) { return true; }
     let expected, construct, abstract_target = assignment_signature(checker, source, target);
+    if construct && actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 &&
+       check_class_expression_result(checker, source, path, owner, target, value, expected,
+                                     abstract_target, offset, argument) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && checker.has_class_binding &&
        (construct || checker.type_members[target.start].kind == TypeSyntaxKind.Query) &&
        check_constructor_assignment(checker, source, path, owner, target, value, expected, !construct,

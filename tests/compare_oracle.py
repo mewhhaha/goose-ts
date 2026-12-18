@@ -10246,6 +10246,37 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"class_expression_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"interface A {{ {fields} }} {body}\n",
+            },
+        )
+        for name, fields, body in (
+            ("same_name", "p: string", "const A: {new(): A} = class {};"),
+            ("named", "p: string", "const C: new () => A = class B {};"),
+            ("grouped", "p: string", "const C: new () => A = (class {});"),
+            ("assigned", "p: string", "let C: new () => A; C = class {};"),
+            ("call", "p: string", "declare function f(c: new () => A): void; f(class B {});"),
+            ("abstract", "p: string", "const C: abstract new () => A = class {};"),
+            ("argument", "p: string", "const C: new (x: number) => A = class {};"),
+            ("alias", "p: string", "type Ctor = new () => A; const C: Ctor = class {};"),
+            ("static", "p: string", "const C: new () => A = class { static p = ''; };"),
+            ("multiple", "p: string; q: number", "const C: new () => A = class {};"),
+            ("partial", "p: string; q: number", "const C: new () => A = class { p = ''; };"),
+            ("method", "f(): void", "const C: new () => A = class {};"),
+            ("optional", "p?: string", "const C: new () => A = class {};"),
+            ("instance", "p: string", "const C: new () => A = class { p = ''; };"),
+            ("base", "p: string", "class B { p = ''; } const C: new () => A = class extends B {};"),
+            ("parameter", "p: string", "const C: new () => A = class { constructor(public p = '') {} };"),
+        )
+    },
+    **{
         f"inferred_array_tuple_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
