@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"record_key_intersection_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","noUncheckedIndexedAccess":true,"strict":true},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in {
+            "alias": 'type K = (string & {}) | "left"; type R = Record<K, string>; const a: R = { left: "", other: "" }; a.left.length; a.other.length;',
+            "reversed": 'declare const a: Record<"left" | ({} & string), string>; a.other.length;',
+            "explicit": 'declare const a: Record<"left" | (string & {}), string>; a.left.length;',
+            "element": 'declare const a: Record<string & {} | "left", string>; a["other"].length;',
+            "number": 'declare const a: Record<(number & {}) | 1, string>; a[1].length; a[2].length;',
+            "number_presence": 'function f(a: Record<(number & {}) | 1, string>) { if (2 in a) a[2].length; }',
+            "number_explicit": 'function f(a: Record<(number & {}) | 1, string>) { if (1 in a) a[1].length; }',
+            "number_ordinary": 'function f(a: Record<number, string>) { if (2 in a) a[2].length; }',
+            "guard": 'declare const a: Record<string & {}, string>; if (a.other) a.other.length;',
+            "presence": 'function f(a: Record<string & {}, string>) { if ("other" in a) a.other.length; }',
+            "presence_other": 'function f(a: Record<string & {}, string>) { if ("left" in a) a.other.length; }',
+            "presence_undefined": 'function f(a: Record<string & {}, string | undefined>) { if ("other" in a) a.other.length; }',
+            "dynamic_guard": 'function f(a: Record<string & {}, string>, k: string) { if (a[k]) a[k].length; }',
+            "optional": 'declare const a: Record<string & {}, string>; a.other?.length;',
+            "assignment": 'declare const a: Record<string & {}, string>; let v: string = a.other;',
+            "plain": 'declare const a: Record<string, string>; a.other.length;',
+        }.items()
+    },
+    **{
         f"type_alias_line_break_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

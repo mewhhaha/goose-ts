@@ -6204,6 +6204,7 @@ fn expression_has_unknown_type(checker: Checker&, source: const u8[:], declarati
     if expression.kind != ExpressionKind.Call && expression.kind != ExpressionKind.Element &&
        expression.kind != ExpressionKind.TypeAssertion &&
        !(expression.kind == ExpressionKind.Unary && spells(source, expression.token, "await")) { return false; }
+    if expression.kind == ExpressionKind.Element && record_presence_unknown(checker, source, owner, index) { return true; }
     let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, index);
     if first < last { return annotation_is_unknown(checker, source, Span { start: first, end: last }); }
     return unknown_array_selection(checker, source, declarations, expressions, owner, index);
@@ -14232,7 +14233,10 @@ fn narrow_property_presence(checker: Checker&, source: const u8[:], function: co
                             aliased: bool = false) {
     let call = expression.kind == ExpressionKind.Call;
     let argument = if call { expressions[expression.right].left } else { expression.left };
-    let key = presence_key(expressions[ungroup(expressions, argument)]);
+    let operand .= expressions[ungroup(expressions, argument)];
+    let key = if !call && operand.kind == ExpressionKind.Leaf && operand.token.kind == TokenKind.Number {
+        operand.token
+    } else { presence_key(operand) };
     if key.kind == TokenKind.End || !plain_discriminant_literal(source, key) ||
        object_prototype_property(object_member_name(source, key)) { return; }
     let receiver = ungroup(expressions, if call { expressions[expression.left].left } else { expression.right });
@@ -38014,7 +38018,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 (unknown_result && (root_kind != ExpressionKind.Leaf || checker.flow_facts.len == 0)) ||
                 (binding == UnknownBindingType.Other && left == TYPE_UNKNOWN &&
                                    expression_has_unknown_type(checker, source, declarations, expressions, owner, root))
-            } else { result_nullish != TYPE_NULLISH };
+            } else { result_nullish != TYPE_NULLISH ||
+                     (left == TYPE_UNKNOWN && root_kind == ExpressionKind.Element &&
+                      record_presence_unknown(checker, source, owner, root) &&
+                      narrowed_member_mask(checker, source, expressions, owner, root, TYPE_NULLISH, true) == 0) };
             if checker.strict_null_checks && result_nullish != TYPE_NULLISH && result_nullish != 0 {
                 report_nullish_access(checker, source, path, expressions, expression.left, result_nullish);
             }
@@ -38151,11 +38158,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     check_global_receiver(checker, source, path, receiver_annotation, index.token, access, true);
                 }
                 let name = if literal { object_member_name(source, index.token) } else { "" };
+                if literal && record_presence_unknown(checker, source, owner, access) { return TYPE_UNKNOWN; }
                 let types, record, indexed = record_property(checker, source, declarations,
                                                              start, end, key, literal, name);
                 if record {
                     let result = if indexed && types != TYPE_UNKNOWN && checker.no_unchecked_indexed_access {
-                        union_types(types, TYPE_UNDEFINED)
+                        optional_member_types(checker, source, owner, access, types, true)
                     } else { types };
                     return member_value_after_narrowing(checker, source, expressions, owner, access, result, true);
                 }
@@ -38383,7 +38391,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                         checker.failed = true;
                     }
                     let result = if indexed && types != TYPE_UNKNOWN && checker.no_unchecked_indexed_access {
-                        union_types(types, TYPE_UNDEFINED)
+                        optional_member_types(checker, source, owner, index, types, true)
                     } else { types };
                     return member_value_after_narrowing(checker, source, expressions, owner, index, result, true);
                 }
@@ -40741,8 +40749,9 @@ recursive fn recover_member_annotation(checker: Checker&, source: const u8[:], d
 
 // A presence check removes the implicit absence of an optional property.
 // An explicit undefined in the declared value type still survives.
-fn optional_member_types(checker: Checker&, source: const u8[:], owner: i64, index: i64, types: u8) -> u8 {
-    if checker.exact_optional_property_types && checker.flow_discriminants.len > 0 {
+fn optional_member_types(checker: Checker&, source: const u8[:], owner: i64, index: i64, types: u8,
+                         indexed: bool = false) -> u8 {
+    if (indexed || checker.exact_optional_property_types) && checker.flow_discriminants.len > 0 {
         let expressions = checker.expressions;
         let filter = flow_discriminant_for_expression(checker, source, checker.declarations[owner],
                                                         expressions, expressions[index].left);
@@ -40754,7 +40763,7 @@ fn optional_member_types(checker: Checker&, source: const u8[:], owner: i64, ind
             }
         }
     }
-    return types | TYPE_UNDEFINED;
+    return if indexed { union_types(types, TYPE_UNDEFINED) } else { types | TYPE_UNDEFINED };
 }
 
 fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
@@ -41133,6 +41142,17 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
                   (spells(source, root.token, "null") || spells(source, root.token, "undefined") ||
                    (known != TYPE_UNKNOWN && spells(source, root.token, "this")));
     let types = if index == receiver && (root.kind == ExpressionKind.Property || root.kind == ExpressionKind.Element) {
+        // An unchecked Record read adds undefined to the flow type, even
+        // when the declared value annotation itself is non-nullable.
+        if checker.no_unchecked_indexed_access && (known & TYPE_UNDEFINED) != 0 &&
+           member_key(expressions, index, true).kind != TokenKind.End {
+            let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, root.left);
+            let record = record_annotation_span(checker, source, first, last);
+            if record.start < record.end {
+                check_nullish_operand(checker, source, path, expressions, receiver, known & TYPE_NULLISH);
+                return;
+            }
+        }
         property_nullish_type(checker, source, declarations, expressions, owner, index, annotation)
     } else if root.kind == ExpressionKind.Call && (known & TYPE_NULLISH) != 0 && (known & ~TYPE_NULLISH) == 0 {
         known
@@ -46952,6 +46972,51 @@ fn keyof_record_keys(checker: Checker&, source: const u8[:], declarations: const
     return contextual_type_span(checker, source, key_start, checker.type_members[key_start].argument_end);
 }
 
+// The in operator tests a property name. If only a numeric index accepts
+// the key, the guard contributes a new property of type unknown.
+fn record_presence_unknown(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+    if checker.flow_discriminants.len == 0 || owner < 0 { return false; }
+    let expressions = checker.expressions;
+    let token = member_key(expressions, index, true);
+    if token.kind == TokenKind.End { return false; }
+    let name = object_member_name(source, token);
+    if !decimal_index_name(name) { return false; }
+    let receiver = expressions[index].left;
+    let filter = flow_discriminant_for_expression(checker, source, checker.declarations[owner], expressions, receiver);
+    if filter < 0 { return false; }
+    let test .= checker.flow_discriminants[filter];
+    if !test.property_presence || test.exclude || object_member_name(source, test.key) != name { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
+    let record = record_annotation_span(checker, source, first, last);
+    if record.start >= record.end { return false; }
+    let start = record.start + 1;
+    let keys = contextual_type_span(checker, source, start, checker.type_members[start].argument_end);
+    let string_key, _ = record_key_access(checker, source, keys, TYPE_STRING, true, name);
+    if string_key { return false; }
+    let _, numeric = record_key_access(checker, source, keys, TYPE_NUMBER, true, name);
+    return numeric;
+}
+
+// A primitive intersected with {} admits indexed reads while preserving
+// explicit literal keys in a union. Branded object types do not qualify.
+fn record_intersection_key(checker: Checker&, source: const u8[:], start: i64, end: i64) -> u8 {
+    let nodes = checker.type_members;
+    var first = start;
+    while first < end && nodes[first].kind == TypeSyntaxKind.Group && nodes[first].base_end == end &&
+          nodes[first].end == end && !nodes[first].keyof { first += 1; }
+    if first + 2 != end { return TYPE_UNKNOWN; }
+    let left .= nodes[first];
+    let right .= nodes[first + 1];
+    if left.keyof || right.keyof || left.intersection || !right.intersection ||
+       left.end != first + 1 || right.end != end { return TYPE_UNKNOWN; }
+    let primitive = if left.kind == TypeSyntaxKind.Object { first + 1 } else { first };
+    let empty = if primitive == first { first + 1 } else { first };
+    if nodes[empty].kind != TypeSyntaxKind.Object || nodes[primitive].kind != TypeSyntaxKind.Name { return TYPE_UNKNOWN; }
+    if spells(source, nodes[primitive].token, "string") { return TYPE_STRING; }
+    if spells(source, nodes[primitive].token, "number") { return TYPE_NUMBER; }
+    return TYPE_UNKNOWN;
+}
+
 fn record_key_access(checker: Checker&, source: const u8[:], keys: Span,
                      key: u8, literal: bool, name: const u8[:]) -> bool, bool {
     let numeric = key == TYPE_NUMBER || (literal && key == TYPE_STRING && decimal_index_name(name));
@@ -46962,6 +47027,18 @@ fn record_key_access(checker: Checker&, source: const u8[:], keys: Span,
         let member = checker.type_members[index];
         if member.end <= index || member.end > keys.end || member.intersection || member.keyof {
             return false, false;
+        }
+        let pair = member.end < keys.end && checker.type_members[member.end].intersection;
+        if pair || member.kind == TypeSyntaxKind.Group {
+            let end = if pair { checker.type_members[member.end].end } else { member.end };
+            if end > keys.end { return false, false; }
+            let kind = record_intersection_key(checker, source, index, end);
+            if kind != TYPE_UNKNOWN {
+                indexed = indexed || key == kind;
+                index = end;
+                continue;
+            }
+            if pair { return false, false; }
         }
         let token = member.token;
         let bare = member.kind == TypeSyntaxKind.Name && member.end == index + 1;
