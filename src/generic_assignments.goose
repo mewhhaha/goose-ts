@@ -5704,7 +5704,8 @@ fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const
         }
     } else if head.kind == TypeSyntaxKind.Qualified {
         if !append_assignment_reference(checker, source, TypeView { syntax: target, owner: owner }, expected) { return false; }
-    } else if !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, expected) { return false; }
+    } else if !(array && nullish && append_nullish_array_target(checker, source, owner, target, expected)) &&
+              !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, expected) { return false; }
     if optional && nullish && (allowed & TYPE_UNDEFINED) == 0 { expected.text.append(" | undefined"); }
     var supplied = Diagnostics {};
     if checker.has_enum_bindings && (actual == TYPE_NUMBER || actual == TYPE_STRING) {
@@ -9173,9 +9174,34 @@ fn check_constructor_literal_write(checker: Checker&, source: const u8[:], path:
     return false;
 }
 
+fn check_nullish_class_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             target: i64, actual: u8, offset: i64) -> bool {
+    if !checker.strict_null_checks || (actual != TYPE_NULL && actual != TYPE_UNDEFINED) { return false; }
+    let expressions = checker.expressions;
+    let access .= expressions[target];
+    let receiver .= expressions[ungroup(expressions, access.left)];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "this") { return false; }
+    let parent, static = method_this_receiver(checker, source, expressions, owner);
+    if parent < 0 { return false; }
+    let name = object_member_name(source, access.token);
+    for i in parent + 1..parent + 1 + checker.declarations[parent].class_member_count {
+        let field .= checker.declarations[i];
+        if field.static_member != static || field.static_block || field.function_declaration || field.computed_key >= 0 ||
+           field.type_start >= field.type_end || object_member_name(source, field.name) != name { continue; }
+        let optional = scan_spells(source, field.name.end, "?");
+        if optional && checker.exact_optional_property_types { return false; }
+        return check_nullish_structure(checker, source, path, i, Span { start: field.type_start, end: field.type_end },
+                                       actual, offset, optional);
+    }
+    return false;
+}
+
 fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: i64, value: i64, actual: u8, offset: i64, expected_type: u8) -> bool {
     let expressions = checker.expressions;
+    if expected_type == TYPE_UNKNOWN && check_nullish_class_write(checker, source, path, owner, target, actual, offset) {
+        return true;
+    }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
     if first <= 0 || first >= last {
         return check_constructor_literal_write(checker, source, path, owner, target, value, actual, offset);
@@ -9291,6 +9317,26 @@ fn check_nullable_object_assignment(checker: Checker&, source: const u8[:], path
     return true;
 }
 
+// Array<T> displays the same element name as T[], including namespace-local
+// references whose spelling is shorter than their qualified annotation.
+fn append_nullish_array_target(checker: Checker&, source: const u8[:], owner: i64, span: Span, display: Diagnostics&) -> bool {
+    let head .= checker.type_members[span.start];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 1 || head.base_end != span.end ||
+       (!spells(source, head.token, "Array") && !spells(source, head.token, "ReadonlyArray")) ||
+       !unshadowed_standard_type(checker, source, head.token) { return false; }
+    let element = Span { start: span.start + 1, end: span.end };
+    let part .= checker.type_members[element.start];
+    if part.kind != TypeSyntaxKind.Qualified && part.kind != TypeSyntaxKind.Generic { return false; }
+    let saved = display.text.len;
+    if spells(source, head.token, "ReadonlyArray") { display.text.append("readonly "); }
+    if !append_assignment_reference(checker, source, TypeView { syntax: element, owner: owner }, display) {
+        display.text.resize(saved);
+        return false;
+    }
+    display.text.append("[]");
+    return true;
+}
+
 fn check_nullish_structure(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            span: Span, actual: u8, offset: i64, optional: bool = false) -> bool {
     if !checker.strict_null_checks || (actual != TYPE_NULL && actual != TYPE_UNDEFINED) ||
@@ -9299,7 +9345,8 @@ fn check_nullish_structure(checker: Checker&, source: const u8[:], path: const u
     let view = TypeView { syntax: span, owner: owner };
     if checker.type_members[span.start].kind == TypeSyntaxKind.GenericFunction {
         if !append_identity_type(checker, source, view, display) { return false; }
-    } else if !append_assertion_target(checker, source, owner, span, display) &&
+    } else if !append_nullish_array_target(checker, source, owner, span, display) &&
+              !append_assertion_target(checker, source, owner, span, display) &&
               !append_assignment_reference(checker, source, view, display) &&
               !append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) { return false; }
     if optional { display.text.append(" | undefined"); }

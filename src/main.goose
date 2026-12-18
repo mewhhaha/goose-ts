@@ -32818,7 +32818,9 @@ recursive fn append_jsx_prop_annotation(checker: Checker&, source: const u8[:], 
         let element = if generic { Span { start: first + 1, end: last } }
                       else { Span { start: first, end: syntax.base_end } };
         let shape .= checker.type_members[element.start];
-        let wrapped = shape.kind == TypeSyntaxKind.Function || shape.end < element.end;
+        let wrapped = shape.kind == TypeSyntaxKind.Function || shape.end < element.end ||
+                      (generic && (shape.readonly_start >= 0 || (shape.kind == TypeSyntaxKind.Generic &&
+                       spells(source, shape.token, "ReadonlyArray") && unshadowed_standard_type(checker, source, shape.token))));
         if (generic && name == "ReadonlyArray") || (syntax.readonly_start >= 0 && syntax.end == last) {
             display.text.append("readonly ");
         }
@@ -32880,8 +32882,14 @@ recursive fn append_jsx_array_base(checker: Checker&, source: const u8[:], decla
         let token = syntax.token;
         let name = source[token.start..token.end];
         let reference = jsx_type_reference(checker, source, base, true);
+        let target = if reference.name.kind == TokenKind.End && checker.namespace_declarations.count > 0 {
+            lexical_namespace_member(checker, source, name, true)
+        } else { -1 };
         if reference.name.kind != TokenKind.End {
             append_token(source, reference.name, display.text);
+        } else if token.kind == TokenKind.Identifier && (declared_type_parameter(checker, source, name) ||
+                  (target >= 0 && (declarations[target].interface_type || declarations[target].class_declaration))) {
+            append_token(source, token, display.text);
         } else if append_jsx_plain_string(checker, source, declarations, base, false, display) {
             return true;
         } else if annotation_member_type(source, token) != TYPE_UNKNOWN || name == "any" || name == "unknown" ||

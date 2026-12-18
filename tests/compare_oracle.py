@@ -10246,6 +10246,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"nullish_structure_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in (
+            ("ctor", "class A {} class B {a:A; constructor(){this.a=null;}}"),
+            ("field", "class A {} class B {a!:A; m(){this.a=undefined;}}"),
+            ("optional", "class A {} class B {a?:A; m(){this.a=undefined;}}"),
+            ("optional_null", "class A {} class B {a?:A; m(){this.a=null;}}"),
+            ("union", "class A {} class B {a:A|null; constructor(){this.a=null;}}"),
+            ("parameter", "class C<T> {m():Array<T> {return null;}}"),
+            ("index", "class C {m<T>():{[k:string]:T[]} {return null;}}"),
+            ("index_number", "function f<T>():{[k:number]:Array<T>} {return undefined;}"),
+            ("namespaced", "namespace N {class P {} export var v:{l:{p:P},r:{p:P}}=null;}"),
+            ("qualified", "namespace N {export class A {} export class B<T> {} export function f():Array<N.B<N.A>>{return null;}}"),
+            ("readonly", "namespace N {export class A {} export class B<T> {} export function f():ReadonlyArray<N.B<N.A>>{return null;}}"),
+            ("nested_readonly", "function f<T>():Array<ReadonlyArray<T>> {return null;}"),
+            ("array", "class A{} class C {a!:A[]; m(){this.a=null;}}"),
+        )
+    },
+    **{
         f"member_this_type_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
