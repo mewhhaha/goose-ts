@@ -2926,6 +2926,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             let operator = advance(parser, source);
             if parser.expressions[left].kind == ExpressionKind.Update { recover_update_operator(parser, source, operator, terminator); }
             left = add_expression(parser, Expression { kind: ExpressionKind.Update, token: operator, left: left });
+            if recover_postfix_property(parser, source, terminator) { return left; }
             continue;
         }
         let candidate = expression_operator(source, parser.current);
@@ -5827,6 +5828,33 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         } else { return -1; }
     }
     return statement;
+}
+
+// A property access requires a parenthesized update. In a variable list
+// each following identifier starts another binding after a missing comma.
+fn recover_postfix_property(parser: Parser&, source: const u8[:], terminator: ExpressionEnd) -> bool {
+    var binding = false;
+    while spells(source, parser.current, ".") || spells(source, parser.current, "?.") {
+        if terminator == ExpressionEnd.Argument {
+            recover_syntax(parser, "TS1005: ',' expected.");
+            break;
+        }
+        if terminator != ExpressionEnd.Statement && terminator != ExpressionEnd.Variable { break; }
+        if parser.current.line_break {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            break;
+        }
+        if terminator == ExpressionEnd.Statement {
+            recover_syntax(parser, "TS1005: ';' expected.");
+            break;
+        }
+        recover_syntax(parser, "TS1005: ',' expected.");
+        if scan(source, parser.current.end).kind != TokenKind.Identifier { break; }
+        advance(parser, source);
+        advance(parser, source);
+        binding = true;
+    }
+    return binding;
 }
 
 // A second update starts a new expression. A parenthesized inner

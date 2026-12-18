@@ -10246,6 +10246,28 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"postfix_property_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": "let a=1;\n" + statement,
+            },
+        )
+        for name, statement in [
+            ("method", "a--.toString();"),
+            ("property", "a++.x;"),
+            ("argument", "foo(a--.x);"),
+            ("optional", "a++?.toString();"),
+            ("newline", "a--\n.toString();"),
+            ("variable", "let x=a--.x;"),
+            ("chain", "let x=a++.x.y;"),
+            ("optional_chain", "let x=a++?.x.y;"),
+            ("grouped", "(a--).toString();"),
+            ("binary", "a++ + 1;"),
+        ]
+    },
+    **{
         f"binary_statement_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
