@@ -4515,6 +4515,27 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"intersection_call_{name}": (
+            f"interface Foo{{prop:{expected}}}\ninterface Bar{{extra:string}}\n"
+            f"interface Both extends Foo,Bar {{}}\ndeclare function mix<T>(arg:T):{result};\n"
+            f"let combined:Both=mix({{prop:{value}}});\n"
+        )
+        for name, expected, value, result in [
+            ("widen", "boolean", '"bad"', "T & Bar"),
+            ("reverse", "boolean", '"bad"', "Bar & T"),
+            ("string_union", '"hello" | "world"', "'other'", "T & Bar"),
+            ("string_match", '"hello" | "world"', "'hello'", "T & Bar"),
+            ("number_union", "1 | 2", "3", "T & Bar"),
+            ("number_match", "1 | 2", "1", "Bar & T"),
+            ("single", '"hello"', "'other'", "Bar & T"),
+            ("boolean_literal", "true", "false", "T & Bar"),
+            ("boolean", "number", "false", "T & Bar"),
+            ("boolean_match", "boolean", "true", "T & Bar"),
+            ("different_kind", '"hello" | "world"', "1", "T & Bar"),
+            ("number", "string", "3", "Bar & T"),
+        ]
+    },
+    **{
         f"intersection_source_{name}": (
             "interface A {a:number} interface B {b:string} interface C {c:boolean}\n"
             f"function f<T,U extends A,V extends U>(s:{source_type}){{let x:{target}; x=s;}}\n"

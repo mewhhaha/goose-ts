@@ -394,14 +394,18 @@ fn check_shared_union_field(checker: Checker&, source: const u8[:], path: const 
     var display = Diagnostics {};
     if !append_assignment_record(checker, source, supplied, display, record.fields, if nested { member.left } else { -1 }, value.text) ||
        !report_union_assignment(checker, source, path, site.offset, display.text, target, site.argument) { return false; }
+    append_assignment_property_detail(checker, name, value.text, wanted.text);
+    return true;
+}
+
+fn append_assignment_property_detail(checker: Checker&, name: const u8[:], value: const u8[:], wanted: const u8[:]) {
     checker.diagnostics.text.append("  Types of property '");
     checker.diagnostics.text.append(name);
     checker.diagnostics.text.append("' are incompatible.\n    Type '");
-    checker.diagnostics.text.append(value.text);
+    checker.diagnostics.text.append(value);
     checker.diagnostics.text.append("' is not assignable to type '");
-    checker.diagnostics.text.append(wanted.text);
+    checker.diagnostics.text.append(wanted);
     checker.diagnostics.text.append("'.\n");
-    return true;
 }
 
 fn report_union_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
@@ -7801,6 +7805,87 @@ fn check_unknown_assignment(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// For a call returning T & Base, properties supplied by Base are already
+// accounted for. Contextually type the remaining property of the argument.
+fn check_intersection_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           first: i64, call: const Expression&, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    if call.optional || call.construct || call.type_arguments != 0 || call.spread_arguments ||
+       call.alternate != 1 || expressions[call.right].left < 0 { return false; }
+    let object .= expressions[ungroup(expressions, expressions[call.right].left)];
+    if object.kind != ExpressionKind.Object || object.left < 0 { return false; }
+    let member .= expressions[object.left];
+    if member.right >= 0 || member.left < 0 || member.alternate >= 0 || member.token.kind != TokenKind.Identifier { return false; }
+    let literal .= expressions[ungroup(expressions, member.left)];
+    let actual = literal_type(source, literal.token);
+    if literal.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, literal.token) ||
+       (actual != TYPE_STRING && actual != TYPE_BOOLEAN && actual != TYPE_NUMBER) { return false; }
+    let index = result_function_target(checker, source, expressions, owner, call.left);
+    if index < 0 || checker.values[index].first_overload >= 0 { return false; }
+    let function .= checker.declarations[index];
+    let nodes = checker.type_members;
+    let start = function.type_start;
+    if function.generic_count != 1 || function.generic_start + 1 != function.generic_end ||
+       nodes[function.generic_start].const_parameter || function.parameter_start + 1 != function.parameter_end ||
+       start + 2 != function.type_end || !nodes[start + 1].intersection { return false; }
+    let parameter .= checker.parameters[function.parameter_start];
+    let token = nodes[function.generic_start].token;
+    let name = source[token.start..token.end];
+    if parameter.rest || parameter.optional || parameter.type_start + 1 != parameter.type_end ||
+       !spells(source, nodes[parameter.type_start].token, name) { return false; }
+    let leading = spells(source, nodes[start].token, name);
+    if leading == spells(source, nodes[start + 1].token, name) { return false; }
+    let base = if leading { start + 1 } else { start };
+    let fixed = assertion_interface(checker, source, index, base);
+    let target = assertion_interface(checker, source, owner, first);
+    if fixed.interface_index < 0 || target.interface_index < 0 { return false; }
+    let key = object_member_name(source, member.token);
+    var fields: i64[>..<] = [];
+    if !constraint_interface_fields(checker, source, checker.declaration_base + target.interface_index, fields) ||
+       inherited_property_may_exist(checker, source, checker.declarations, key, fixed.fields) { return false; }
+    var property = -1;
+    for field in fields {
+        let label = object_member_name(source, nodes[field].token);
+        if label == key { property = field; }
+        else if !nodes[field].optional && !inherited_property_may_exist(checker, source, checker.declarations, label, fixed.fields) {
+            return false;
+        }
+    }
+    if property < 0 || nodes[property].optional || nodes[property].end <= property + 1 { return false; }
+    let annotation = Span { start: property + 1, end: nodes[property].end };
+    let expected = nodes[annotation.start].token;
+    var wanted = Diagnostics {};
+    var value = Diagnostics {};
+    if discriminant_literals(checker, source, annotation) {
+        if literal_target_accepts(checker, source, annotation, literal.token) { return false; }
+        if literal_type(source, expected) == actual && !append_assignment_literal(source, literal.token, value) { return false; }
+        if annotation.start + 1 == annotation.end { append_signature_atom(checker, source, annotation, wanted); }
+        else { property_literal_union(checker, source, annotation, wanted); }
+        if wanted.text.len == 0 { return false; }
+    } else {
+        let primitive = primitive_type(source, expected);
+        if !signature_atom(checker, annotation) || primitive == actual ||
+           (primitive != TYPE_STRING && primitive != TYPE_NUMBER && primitive != TYPE_BOOLEAN) { return false; }
+        append_type(wanted, primitive);
+    }
+    if value.text.len == 0 { append_type(value, actual); }
+    var supplied = Diagnostics {};
+    if !leading {
+        append_token(source, nodes[base].token, supplied.text);
+        supplied.text.append(" & ");
+    }
+    if !append_assignment_record(checker, source, AssignmentRecord { literal: object.left }, supplied,
+                                 target.fields, member.left, value.text) { return false; }
+    if leading {
+        supplied.text.append(" & ");
+        append_token(source, nodes[base].token, supplied.text);
+    }
+    let label = nodes[first].token;
+    report_assignment_difference(checker, source, path, offset, supplied.text, source[label.start..label.end], false);
+    append_assignment_property_detail(checker, key, value.text, wanted.text);
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
@@ -7814,6 +7899,8 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
         if check_unknown_assignment(checker, source, path, owner, first, last, value, offset) { return true; }
         let expression .= checker.expressions[ungroup(checker.expressions, value)];
         if first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name {
+            if expression.kind == ExpressionKind.Call &&
+               check_intersection_call(checker, source, path, owner, first, expression, offset) { return true; }
             let target = checker.type_members[first].token;
             let primitive = primitive_type(source, target);
             if checker.has_request_context && check_request_assignment(checker, source, path, owner, value, offset,
