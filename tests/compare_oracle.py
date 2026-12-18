@@ -10246,6 +10246,27 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"unknown_object_guard_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "declare function obj(x:object):void; function f(x:unknown){"
+                           + prior + 'if(typeof x==="object"){' + use + "}}",
+            },
+        )
+        for name, prior, use in [
+            ("argument", "", "obj(x);"),
+            ("assignment", "", "const y:object=x;"),
+            ("access", "", "x.toString();"),
+            ("truthy", "if(!x)return;", "obj(x);"),
+            ("nonnull", "if(x===null)return;", "obj(x);"),
+            ("loose", "if(x==undefined)return;", "x.toString();"),
+            ("defined", "if(x===undefined)return;", "obj(x);"),
+            ("joined", "if(x===null){}else{}", "obj(x);"),
+        ]
+    },
+    **{
         f"indexed_object_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -3482,11 +3482,16 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
 }
 
 fn check_object_requirement(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, last: i64,
-                            actual: u8, offset: i64, argument: bool = false) -> bool {
-    if first < 0 || last != first + 1 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER { return false; }
+                            actual: u8, offset: i64, argument: bool = false, owner: i64 = -1, value: i64 = -1) -> bool {
+    if first < 0 || last != first + 1 || actual == TYPE_NEVER { return false; }
     let node .= checker.type_members[first];
     let empty = node.kind == TypeSyntaxKind.Object && node.end == last && !node.keyof;
     if !empty && (node.kind != TypeSyntaxKind.Name || node.keyof || !spells(source, node.token, "object")) { return false; }
+    if actual == TYPE_UNKNOWN && !empty && nullable_unknown_object(checker, source, owner, value) {
+        report_assignment_difference(checker, source, path, offset, "object | null", "object", argument);
+        checker.diagnostics.text.append("  Type 'null' is not assignable to type 'object'.\n");
+        return true;
+    }
     let types = if checker.strict_null_checks { actual } else { actual & ~TYPE_NULLISH };
     if types == TYPE_UNKNOWN || (empty && (types & (TYPE_NULLISH | TYPE_VOID)) == 0) { return false; }
     let target = if empty { "{}" } else { "object" };
@@ -9095,7 +9100,7 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
             return true;
         }
     }
-    if check_object_requirement(checker, source, path, first, last, actual, offset) { return true; }
+    if check_object_requirement(checker, source, path, first, last, actual, offset, false, owner, value) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 {
         if check_unknown_assignment(checker, source, path, owner, first, last, value, offset) { return true; }
         let expression .= checker.expressions[ungroup(checker.expressions, value)];

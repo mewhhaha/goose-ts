@@ -26043,7 +26043,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     });
                 }
             } else if expected == TYPE_UNKNOWN && !rest_argument && actual != TYPE_UNDEFINED {
-                rejected_argument = check_object_requirement(checker, source, path, context.start, context.end, actual, argument.token.start, true);
+                rejected_argument = check_object_requirement(checker, source, path, context.start, context.end, actual,
+                                                             argument.token.start, true, owner, argument.left);
             } else if expected == TYPE_UNKNOWN && actual == TYPE_UNDEFINED && !rest_argument &&
                       ((local_signature && !checker.parameters[slot].optional && checker.parameters[slot].default_value < 0) ||
                        (arrow_signature_known && !allows_undefined)) {
@@ -39861,6 +39862,23 @@ recursive fn append_nullish_path(source: const u8[:], expressions: const Express
     return true;
 }
 
+// A typeof object test keeps null unless a preceding guard excluded it.
+fn nullable_unknown_object(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    if !checker.strict_null_checks || owner < 0 || input < 0 || checker.flow_facts.len == 0 { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    if expressions[index].kind != ExpressionKind.Leaf { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    if slot < 0 { return false; }
+    let value = flow_at(checker, slot, index).value;
+    if value < 0 { return false; }
+    let flow .= checker.flow_values[value];
+    if flow.kind != FlowValueKind.Narrow || !flow.structural || flow.mask != TYPE_NULL { return false; }
+    let annotation = declared_collection_receiver(checker, source, expressions, owner, index);
+    return annotation_is_unknown(checker, source, annotation) &&
+           narrow_nullish_type(checker, source, owner, flow.left, TYPE_NULL) != 0;
+}
+
 fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, receiver: i64, index: i64, known: u8, annotation: Span&) {
@@ -39893,6 +39911,8 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
             known & TYPE_NULLISH
         }
         else { expression_nullish_type(checker, source, declarations, expressions, owner, index) }
+    } else if known == TYPE_UNKNOWN && nullable_unknown_object(checker, source, owner, index) {
+        TYPE_NULL
     } else { expression_nullish_type(checker, source, declarations, expressions, owner, index) };
     if types == 0 { return; }
     check_nullish_operand(checker, source, path, expressions, receiver, types);
