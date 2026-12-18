@@ -2971,8 +2971,9 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         if logical_operator(source, operator) != LogicalOperator.None { parser.has_flow = true; }
         if precedence == PRECEDENCE_EXPONENT { parser.has_exponent = true; }
         let right_minimum = if precedence == PRECEDENCE_EXPONENT { precedence } else { precedence + 1 };
-        // Leave delimiters and switch labels for their enclosing production.
-        if spells(source, parser.current, "case") || spells(source, parser.current, "default") ||
+        // A statement keyword cannot supply the missing operand. Leave it
+        // for the next statement, just as we leave delimiters for the caller.
+        if statement_keyword(source, parser.current) ||
            spells(source, parser.current, ",") || spells(source, parser.current, ";") ||
            spells(source, parser.current, ")") || spells(source, parser.current, "]") || spells(source, parser.current, "}") {
             recover_syntax(parser, "TS1109: Expression expected.");
@@ -5045,6 +5046,13 @@ fn recover_unmatched_delimiter(parser: Parser&, source: const u8[:]) {
     advance(parser, source);
 }
 
+// A missing operand already produced a diagnostic at this keyword. Let
+// the statement list consume it even without an intervening line break.
+fn recovered_statement_start(parser: Parser&, source: const u8[:]) -> bool {
+    return parser.recovered.len > 0 && parser.recovered[parser.recovered.len - 1].start == parser.current.start &&
+           statement_keyword(source, parser.current);
+}
+
 fn finish_statement(parser: Parser&, source: const u8[:]) -> bool {
     let before = parser.current.start;
     recover_unmatched_delimiter(parser, source);
@@ -5054,7 +5062,7 @@ fn finish_statement(parser: Parser&, source: const u8[:]) -> bool {
         return true;
     }
     return parser.current.kind == TokenKind.End || parser.current.line_break ||
-           spells(source, parser.current, "}");
+           spells(source, parser.current, "}") || recovered_statement_start(parser, source);
 }
 
 recursive fn parse_function_body(parser: Parser&, source: const u8[:], class_body: bool = false,
@@ -5589,7 +5597,10 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         var cleanup = -1;
         if spells(source, parser.current, "finally") {
             advance(parser, source);
-            if !spells(source, parser.current, "{") { return -1; }
+            if !spells(source, parser.current, "{") {
+                recover_syntax(parser, "TS1005: '{' expected.");
+                return body;
+            }
             cleanup = parse_statement(parser, source);
             if cleanup < 0 { return -1; }
         }
@@ -8843,6 +8854,7 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     if spells(source, parser.current, ";") {
         advance(parser, source);
     } else if parser.current.kind != TokenKind.End && !parser.current.line_break &&
+              !recovered_statement_start(parser, source) &&
               !((parser.global_augmentation || parser.namespace_body || parser.recovered.len > 0) && spells(source, parser.current, "}")) {
         if !declaration.qualified_import && !declaration.alias { return declaration, false; }
         recover_syntax(parser, "TS1005: ';' expected.");

@@ -10246,6 +10246,27 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"binary_statement_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": statement,
+            },
+        )
+        for name, statement in [
+            ("return", "function f() { 1 +\n return; }"),
+            ("throw", "function f() { 1 + throw new Error(); }"),
+            ("finally", "a / finally"),
+            ("finally_block", "a / finally {}"),
+            ("initializer", "const n = 1 + finally"),
+            ("local", "function f() { const n = 1 + return; }"),
+            ("declaration", "function f() { 1 + const x = 1; }"),
+            ("valid", "const obj={return:2}; const x=1+obj.return;"),
+            ("valid_new", "const x=1+new Date().getTime();"),
+        ]
+    },
+    **{
         f"parameter_list_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
