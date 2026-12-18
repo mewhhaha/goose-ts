@@ -115,3 +115,67 @@ fn other_union_members_noncallable(checker: Checker&, source: const u8[:], union
     }
     return true;
 }
+
+fn union_call_part(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) -> bool, CallableAnnotation {
+    let node .= checker.type_members[span.start];
+    if node.keyof || node.intersection || node.base_end != span.end { return false, CallableAnnotation {}; }
+    if node.kind == TypeSyntaxKind.Object {
+        let fields = Span { start: span.start + 1, end: span.end };
+        let ok = object_members_without_call_signature(checker.type_members, fields) &&
+                 append_jsx_object_annotation(checker, source, checker.declarations, fields, display, 12);
+        return ok, CallableAnnotation {};
+    }
+    if node.kind != TypeSyntaxKind.Group { return false, CallableAnnotation {}; }
+    let signature = callable_annotation(checker, source, span.start, span.end);
+    if signature.returns.start >= signature.returns.end { return false, signature; }
+    display.text.push('(');
+    let _, count = append_simple_signature(checker, source, signature, display);
+    display.text.push(')');
+    return count >= 0, signature;
+}
+
+fn union_call_constraint(checker: Checker&, source: const u8[:], signature: CallableAnnotation) -> i64 {
+    if signature.generic_count != 1 { return -1; }
+    let bound = parameter_constraint(checker, signature.generics.start);
+    if bound.start == bound.end { return 0; }
+    if !signature_atom(checker, bound) { return -1; }
+    let token = checker.type_members[bound.start].token;
+    if spells(source, token, "unknown") || spells(source, token, "any") { return 0; }
+    let kind = primitive_type(source, token);
+    return if kind == TYPE_UNKNOWN { -1 } else { kind as i64 };
+}
+
+fn check_declared_union_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             call: const Expression&, binding: const Declaration&, offset: i64) {
+    if !binding.ambient || !spells(source, binding.keyword, "const") || binding.type_start >= binding.type_end { return; }
+    let middle = checker.type_members[binding.type_start].end;
+    if middle <= binding.type_start || middle >= binding.type_end || checker.type_members[middle].end != binding.type_end { return; }
+    // Inside a conditional the callee can already be narrowed to one constituent.
+    let context .= checker.declarations[owner];
+    let root = if context.executable_statement && context.body >= 0 &&
+                  checker.statements[context.body].kind == StatementKind.Expression {
+        checker.statements[context.body].expression
+    } else { context.initializer };
+    if root < 0 || checker.expressions[ungroup(checker.expressions, root)].token.start != call.token.start { return; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    let ok, a = union_call_part(checker, source, Span { start: binding.type_start, end: middle }, left);
+    if !ok { return; }
+    let valid, b = union_call_part(checker, source, Span { start: middle, end: binding.type_end }, right);
+    if !valid { return; }
+    let first = a.returns.start < a.returns.end;
+    let second = b.returns.start < b.returns.end;
+    if first && second {
+        // Two generic signatures need matching type parameter lists.
+        // A single generic signature can still combine with a non-generic one.
+        if a.generic_count == 0 || b.generic_count == 0 { return; }
+        if a.generic_count == b.generic_count {
+            let x = union_call_constraint(checker, source, a);
+            let y = union_call_constraint(checker, source, b);
+            if x < 0 || y < 0 || x == y { return; }
+        }
+    }
+    seek_diagnostic(checker, source, offset);
+    report_union_call(checker.diagnostics, path, checker.position, left.text, right.text, first, second);
+    checker.failed = true;
+}

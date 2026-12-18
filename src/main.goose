@@ -24744,6 +24744,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         local += 1;
                     }
                 }
+                if report && !call.construct && local >= 0 && !checker.javascript {
+                    check_declared_union_call(checker, source, path, owner, call, declarations[local], token.start);
+                }
                 if report && call.construct && scoped >= 0 && declarations[scoped].class_declaration {
                     constructed_class = scoped;
                     handled_callee = true;

@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"union_call_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": "declare const f: " + annotation + "; " + use + "\n",
+            },
+        )
+        for name, (annotation, use) in {
+            "neither": ("{ a: string } | { b: number }", 'f("");'),
+            "first": ("((x: string) => void) | { a: string }", 'f("");'),
+            "second": ("{ a: string } | ((x: string) => void)", 'f("");'),
+            "generic": ("(<T extends number>(x: T) => void) | (<U>(x: string) => void)", 'f("");'),
+            "bounds": ("(<T extends number>(x: T) => void) | (<U extends string>(x: U) => void)", 'f("");'),
+            "any_bound": ("(<T extends any>(x: any) => any) | (<X extends number>(x: X) => void)", 'f("");'),
+            "generic_count": ("(<T extends any, U extends any>(x: T) => U) | (<R extends any>(y: R) => void)", 'f("");'),
+            "compatible": ("(<T>(x: string) => void) | ((x: string) => void)", 'f("");'),
+            "optional": ("{ a: number } | ((x: string) => void)", 'f?.("");'),
+            "argument": ("{ a: string } | { b: number }", "f(missing);"),
+            "typeof": ("{ a: number } | ((x: string) => void)", 'if (typeof f === "function") f("");'),
+            "short_circuit": ("{ a: number } | ((x: string) => void)", 'typeof f === "function" && f("");'),
+            "discriminant": ("{ a: number } | ((x: string) => void)", 'if ("a" in f) {} else f("");'),
+        }.items()
+    },
+    **{
         f"method_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

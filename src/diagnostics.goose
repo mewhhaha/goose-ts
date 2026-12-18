@@ -2166,6 +2166,25 @@ fn report_object_not_callable(message: Diagnostics&, path: const u8[:], position
     message.text.append("' has no call signatures.\n");
 }
 
+fn report_union_call(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                     left: const u8[:], right: const u8[:], first: bool, second: bool) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2349: This expression is not callable.\n  ");
+    if first && second { message.text.append("Each member of the union type '"); }
+    else if first || second { message.text.append("Not all constituents of type '"); }
+    else { message.text.append("No constituent of type '"); }
+    message.text.append(left);
+    message.text.append(" | ");
+    message.text.append(right);
+    if first && second {
+        message.text.append("' has signatures, but none of those signatures are compatible with each other.\n");
+    } else if first || second {
+        message.text.append("' are callable.\n    Type '");
+        message.text.append(if first { right } else { left });
+        message.text.append("' has no call signatures.\n");
+    } else { message.text.append("' is callable.\n"); }
+}
+
 fn report_not_constructable(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, actual: const u8[:]) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2351: This expression is not constructable.\n  Type '");

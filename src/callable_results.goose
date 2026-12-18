@@ -25,6 +25,7 @@ fn append_signature_generics(checker: Checker&, source: const u8[:], generics: S
         if at + 1 < item.base_end {
             display.text.append(" extends ");
             if item.end == generics.end && last_constraint.len > 0 { display.text.append(last_constraint); }
+            else if at + 2 == item.base_end && spells(source, nodes[at + 1].token, "any") { display.text.append("unknown"); }
             else if !append_signature_atom(checker, source, Span { start: at + 1, end: item.base_end }, display) { return false; }
         }
         at = item.end;
