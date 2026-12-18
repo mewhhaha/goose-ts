@@ -459,6 +459,8 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2660 => { message.text.append("TS2660: 'super' can only be referenced in members of derived classes or object literal expressions.\n"); },
         2754 => { message.text.append("TS2754: 'super' may not use type arguments.\n"); },
         2816 => { message.text.append("TS2816: Cannot use 'this' in a static property initializer of a decorated class.\n"); },
+        17000 => { message.text.append("TS17000: JSX attributes must only be assigned a non-empty 'expression'.\n"); },
+        17001 => { message.text.append("TS17001: JSX elements cannot have multiple attributes with the same name.\n"); },
         17005 => { message.text.append("TS17005: A constructor cannot contain a 'super' call when its class extends 'null'.\n"); },
         17009 => { message.text.append("TS17009: 'super' must be called before accessing 'this' in the constructor of a derived class.\n"); },
         17011 => { message.text.append("TS17011: 'super' must be called before accessing a property of 'super' in the constructor of a derived class.\n"); },

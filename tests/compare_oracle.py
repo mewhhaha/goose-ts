@@ -23304,6 +23304,34 @@ function read(flag: boolean): number {
             },
         ),
     **{
+        f"jsx_attribute_grammar_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"ES2015"},"files":["index.tsx"]}',
+                "index.tsx": "declare namespace JSX {interface IntrinsicElements { div:any }}"
+                             "declare function Comp(p:any):any; declare const p:any;"
+                             "const view=" + tag + ";const wrong:string=1;",
+            },
+        )
+        for name, tag in [
+            ("empty", "<div a={}/>"),
+            ("comment", "<Comp a={/* note */}/>"),
+            ("several", "<div a={} b={}/>"),
+            ("nested", "<Comp a={<Comp a={}/>}/>"),
+            ("separate", "<Comp a={}><Comp a={}/></Comp>"),
+            ("children", "<div>{}{/* note */}</div>"),
+            ("valid", '<Comp a="" b={undefined}/>'),
+            ("duplicate", "<Comp a={1} a={2}/>"),
+            ("shorthand", "<div a a/>"),
+            ("case_sensitive", "<div a A/>"),
+            ("spread", "<Comp a={1} {...p} a={2}/>"),
+            ("namespace", '<div ns:a="" ns:a=""/>'),
+            ("empty_first", "<Comp a={} a={1}/>"),
+            ("duplicate_first", "<Comp a={1} a={}/>"),
+        ]
+    },
+    **{
         f"jsx_template_index_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

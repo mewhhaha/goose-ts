@@ -1393,6 +1393,7 @@ fn insert_last_parse_issue(parser: Parser&, first_issue: i64) {
 
 recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nested: bool,
                        parent: const u8[:] = "") -> i64 {
+    var attribute_error = false;
     let name_start = jsx_name_start(source, opening.end);
     let name_end = jsx_tag_name_end(parser, source, name_start);
     let fragment = name_end == name_start;
@@ -1462,15 +1463,33 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
             let end = jsx_name_end(source, at);
             if byte == ':' { jsx_namespace_suffix(parser, source, end); }
             else { jsx_name_prefix(parser, source, at, end, false); }
+            // Only check earlier attributes of this opening tag. Nested
+            // elements and spread expressions have their own parts.
+            if !attribute_error {
+                var previous = first;
+                while previous >= 0 {
+                    let name = parser.expressions[previous].alternate;
+                    if name >= 0 && source[name..jsx_name_end(source, name)] == source[at..end] {
+                        parser.grammar.push(GrammarIssue { start: at, code: 17001 });
+                        attribute_error = true;
+                        break;
+                    }
+                    previous = parser.expressions[previous].right;
+                }
+            }
             let following = scan(source, end);
             if spells(source, following, "=") && byte != ':' {
                 // JSX strings may span lines. Leave their contents to the tag scanner.
                 let trivia = skip_trivia(source, following.end);
                 let delimiter = byte_at(source, trivia.end);
+                if !attribute_error && delimiter == '{' && scan_spells(source, trivia.end + 1, "}") {
+                    parser.grammar.push(GrammarIssue { start: trivia.end, code: 17000 });
+                    attribute_error = true;
+                }
                 if !trivia.unterminated_comment && delimiter != '"' && delimiter != 39 && delimiter != '{' && delimiter != '<' {
                     parser.recovered.push(ParseIssue { start: trivia.end, message: "TS1145: '{' or JSX element expected." });
                 }
-            } else if component && !spells(source, following, "=") {
+            } else if !spells(source, following, "=") {
                 add_jsx_literal_attribute(parser, first, last, at, end, TokenKind.Identifier);
             }
             at = end;
