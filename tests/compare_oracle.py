@@ -10246,6 +10246,30 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"standard_object_call_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": source,
+            },
+        )
+        for name, source in [
+            ("regexp", 'declare var x:Object; var y:RegExp; y=x;'),
+            ("error", 'var y:Error=new Object();'),
+            ("date", 'declare function f(x:Date):void; f(new Object());'),
+            ("primitive", 'declare const x:Object; var y:string=x;'),
+            ("create", 'Object.create<string>("");'),
+            ("create_multiple", 'Object.create<string,number>({});'),
+            ("prototype", 'Object.create(1);'),
+            ("valid", 'Object.create(null);'),
+            ("call", 'Object<string>();'),
+            ("construct", 'new Object<string>();'),
+            ("call_arity", 'Object(1,2);'),
+            ("construct_arity", 'new Object(1,2);'),
+        ]
+    },
+    **{
         f"object_constructor_primitive_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

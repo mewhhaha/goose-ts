@@ -7816,6 +7816,21 @@ fn report_boolean_value_mismatch(checker: Checker&, source: const u8[:], path: c
     checker.diagnostics.text.append("' is not assignable to type 'boolean'.\n");
 }
 
+fn standard_object_input(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    let expressions = checker.expressions;
+    let node .= expressions[input];
+    if node.kind == ExpressionKind.Call {
+        return node.construct && !contains(checker.interface_heads, "ObjectConstructor") &&
+               unshadowed_standard_value(checker, source, checker.declarations[owner], expressions, owner, node.left, "Object");
+    }
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+    if first + 1 != last || !signature_atom(checker, Span { start: first, end: last }) { return false; }
+    let name = checker.type_members[first].token;
+    return spells(source, name, "Object") && unshadowed_standard_type(checker, source, name) &&
+           unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, input);
+}
+
 fn check_standard_object_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 expected: const u8[:], value: i64, actual: u8, offset: i64, argument: bool) -> bool {
     if expected.len == 0 || actual == TYPE_NEVER || (actual & TYPE_NULLISH) != 0 { return false; }
@@ -7825,11 +7840,18 @@ fn check_standard_object_target(checker: Checker&, source: const u8[:], path: co
            expected != "Date" && expected != "RegExp" && expected != "Error" { return false; }
         let input = ungroup(checker.expressions, value);
         let node .= checker.expressions[input];
-        let supplied = if node.kind == ExpressionKind.Object && node.left < 0 { "{}" }
+        let nested = (expected == "Error" || expected == "Date" || expected == "RegExp") &&
+                     standard_object_input(checker, source, owner, input);
+        let supplied = if nested { "Object" }
+                       else if node.kind == ExpressionKind.Object && node.left < 0 { "{}" }
                        else { standard_assignment_source(checker, source, owner, input) };
         if supplied.len == 0 || supplied == expected { return false; }
+        if nested {
+            report_assignment_difference(checker, source, path, offset, supplied, expected, argument);
+            checker.diagnostics.text.append("  The 'Object' type is assignable to very few other types. Did you mean to use the 'any' type instead?\n  ");
+        }
         if expected == "Error" {
-            return missing_library_members(checker, source, path, offset, supplied, expected, "name message");
+            return missing_library_members(checker, source, path, offset, supplied, expected, "name message", nested);
         }
         if expected == "Date" {
             // ES5 adds forty methods beyond Object. Later libraries add
@@ -7839,7 +7861,7 @@ fn check_standard_object_target(checker: Checker&, source: const u8[:], path: co
                 if (checker.libraries & flag) != 0 { total += 1; }
             }
             return missing_library_members(checker, source, path, offset, supplied, expected,
-                                           "toDateString toTimeString toLocaleDateString toLocaleTimeString", false, total);
+                                           "toDateString toTimeString toLocaleDateString toLocaleTimeString", nested, total);
         }
         if expected == "RegExp" {
             var total = 8;
@@ -7848,7 +7870,7 @@ fn check_standard_object_target(checker: Checker&, source: const u8[:], path: co
             for flag in [LIB_REGEXP_GROUPS, LIB_SYMBOL_MATCH_ALL, LIB_REGEXP_INDICES, LIB_REGEXP_UNICODE_SETS] {
                 if (checker.libraries & flag) != 0 { total += 1; }
             }
-            return missing_library_members(checker, source, path, offset, supplied, expected, "exec test source global", false, total);
+            return missing_library_members(checker, source, path, offset, supplied, expected, "exec test source global", nested, total);
         }
         if expected != "Boolean" {
             seek_diagnostic(checker, source, offset);
@@ -8923,20 +8945,14 @@ fn class_primitive_source(checker: Checker&, source: const u8[:], owner: i64,
 fn check_class_primitive_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                value: i64, primitive: u8, offset: i64, argument: bool = false) -> bool {
     let origin, static = class_primitive_source(checker, source, owner, value, primitive);
-    var display = Diagnostics {};
-    if origin >= 0 {
-        if static { display.text.append("typeof "); }
-        display.text.append(class_display_name(checker, origin));
-    } else {
-        // The global Object constructor returns Object. Its call signature returns any.
+    if origin < 0 {
         if value < 0 || owner < 0 || (primitive != TYPE_STRING && primitive != TYPE_NUMBER &&
            primitive != TYPE_BOOLEAN && primitive != TYPE_BIGINT) { return false; }
-        let call .= checker.expressions[ungroup(checker.expressions, value)];
-        if call.kind != ExpressionKind.Call || !call.construct ||
-           !unshadowed_standard_value(checker, source, checker.declarations[owner], checker.expressions,
-                                      owner, call.left, "Object") { return false; }
-        display.text.append("Object");
+        if !standard_object_input(checker, source, owner, ungroup(checker.expressions, value)) { return false; }
     }
+    var display = Diagnostics {};
+    if static { display.text.append("typeof "); }
+    display.text.append(if origin < 0 { "Object" } else { class_display_name(checker, origin) });
     seek_diagnostic(checker, source, offset);
     if argument {
         report_argument_type(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, primitive, display.text);
