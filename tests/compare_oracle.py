@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"circular_constraint_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": "function f<" + parameters + ">(x:T)" + body,
+            },
+        )
+        for name, parameters, body in [
+            ("return", "T extends T", ":number{return x;}"),
+            ("indirect", "T extends U,U extends T", ":string{return x;}"),
+            ("source", "T extends T", "{let y:number=x;}"),
+            ("target", "T extends T", "{let y:T=3;}"),
+            ("mutual_target", "T extends U,U extends T", "{let y:T=true;}"),
+            ("unconstrained", "T extends U,U", "{let y:T={};}"),
+            ("compatible_bound", "T extends U,U extends number", "{let y:T=3;}"),
+            ("incompatible_bound", "T extends U,U extends number", '{let y:T="s";}'),
+            ("identity", "T extends T", ":T{return x;}"),
+            ("valid", "T extends U,U extends number", ":number{return x;}"),
+            ("ancestor", "T extends U,U", ":U{return x;}"),
+        ]
+    },
+    **{
         f"generic_base_method_override_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

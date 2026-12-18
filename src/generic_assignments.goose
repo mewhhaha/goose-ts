@@ -9653,6 +9653,9 @@ fn assignment_constraint(checker: Checker&, source: const u8[:], start: i64, tar
             let name = source[node.token.start..node.token.end];
             return if name == "any" { "unknown" } else { name }, false, true;
         }
+        // A circular constraint already has TS2313. The parameter still
+        // participates in assignments, with no usable upper bound.
+        if next == start { return "", false, true; }
         index = next;
     }
     return "", false, false;
@@ -10127,6 +10130,12 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
                    boxed_primitive(source[bound.token.start..bound.token.end]) == primitive_name(actual)) &&
                   unshadowed_standard_type(checker, source, bound.token) {
             if (actual & (TYPE_NULLISH | TYPE_VOID)) == 0 { append_token(source, bound.token, constraint.text); }
+        } else if bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end &&
+                  assignment_type_parameter(checker, source, start, formal.base_end) >= 0 {
+            let terminal, _, known = assignment_constraint(checker, source, parameter, -1);
+            if !known || (terminal.len > 0 && terminal != "number" && terminal != "string" &&
+               terminal != "boolean" && terminal != "bigint") { return false; }
+            if !empty && terminal == primitive_name(actual) { constraint.text.append(terminal); }
         } else if argument && bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end &&
                   primitive_missing_class_field(checker, source, Span { start: start, end: formal.base_end }, actual) {
             // A missing class member also rules out assignment to its subtype.
