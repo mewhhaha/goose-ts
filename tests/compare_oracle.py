@@ -10246,6 +10246,30 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"missing_class_override_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    f"class A {{ {base} }}\nclass B extends A {{ {derived} }}\nclass C {{ {supplied} }}\n"
+                    "declare let b: B, c: C; b = c;\n"
+                ),
+            },
+        )
+        for name, base, derived, supplied in (
+            ("method", "foo() { return 1 }", "foo() { return 2 }", ""),
+            ("field", "foo = 1", "foo = 2", ""),
+            ("order", "foo = 1; bar = 2", "foo = 3; baz = 2", ""),
+            ("inherited", "foo = 1; bar = 2", "baz = 2", ""),
+            ("provided", "foo = 1", "foo = 2", "foo = 3"),
+            ("static", "static foo = 1", "foo = 2", ""),
+        )
+    },
+    **{
         f"empty_record_fields_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

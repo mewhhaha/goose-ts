@@ -26494,6 +26494,28 @@ fn compare_class_fields(checker: Checker&, source: const u8[:], actual: i64, tar
     return compare_instance_members(checker, source, actual, target, checker.class_members_range, static_side, overrides, input, output);
 }
 
+// Missing keys are reported in derived-to-base order. An override has
+// already contributed the key by the time we reach its base declaration.
+fn class_key_redeclared(checker: Checker&, source: const u8[:], target: i64, base: i64,
+                        static_side: bool, required: const ClassPropertyName&) -> bool {
+    var current = target;
+    for _ in checker.declarations.len {
+        if current == base || current < checker.declaration_base ||
+           current >= checker.declaration_base + checker.declarations.len { break; }
+        let declaration .= checker.all_declarations[current];
+        for index in current + 1..current + 1 + declaration.class_member_count {
+            let field .= checker.all_declarations[index];
+            if field.static_member != static_side || field.computed_key >= 0 || field.static_block { continue; }
+            let key = ClassPropertyName { name: object_member_name(source, field.name), declaration: index };
+            if same_class_key(checker, key, required) { return true; }
+        }
+        let heritage = get(checker.class_heritage, current);
+        if heritage == null { break; }
+        current = heritage.base;
+    }
+    return false;
+}
+
 fn compare_instance_members(checker: Checker&, source: const u8[:], actual: i64, target: i64, members: Span,
                             static_side: bool, overrides: ContractOverrides,
                             input: u8 = TYPE_UNKNOWN, output: u8 = TYPE_UNKNOWN) -> ClassFieldComparison {
@@ -26532,6 +26554,9 @@ fn compare_instance_members(checker: Checker&, source: const u8[:], actual: i64,
                 break;
             }
             if !found {
+                if current != target && class_key_redeclared(checker, source, target, current, static_side, required) {
+                    continue;
+                }
                 if result.count < result.missing.len {
                     result.missing[result.count] = Span { start: field.name.start, end: field.name.end };
                 }
