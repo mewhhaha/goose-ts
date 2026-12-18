@@ -33359,22 +33359,30 @@ fn imported_this_context(checker: Checker&, source: const u8[:], context: Span) 
     return imported_named_type(checker, source, resolved, true).this_context;
 }
 
+fn string_array_call(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                     owner: i64, index: i64, match_only: bool) -> bool {
+    let call .= expressions[ungroup(expressions, index)];
+    if call.kind != ExpressionKind.Call || call.construct { return false; }
+    let callee .= expressions[ungroup(expressions, call.left)];
+    if callee.kind != ExpressionKind.Property { return false; }
+    if spells(source, callee.token, "exec") {
+        return builtin_instance_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "RegExp");
+    }
+    return (spells(source, callee.token, "match") || (!match_only && spells(source, callee.token, "split"))) &&
+           string_receiver(checker, source, checker.declarations, expressions, owner, callee.left);
+}
+
 recursive fn fixed_element_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                owner: i64, receiver: i64, token: Token, remaining: i64 = 8) -> u8 {
     if remaining == 0 { return TYPE_UNKNOWN; }
-    // RegExpExecArray declares the full match at 0. Only the captures
+    // RegExpExecArray and RegExpMatchArray declare the full match at 0. Only the captures
     // use the numeric index signature under noUncheckedIndexedAccess.
     if checker.no_unchecked_indexed_access && tuple_index_position(source, token) == 0 {
         let target = ungroup(expressions, receiver);
         let initial = prior_variable_initializer(checker, source, expressions, owner, target,
                                                   expressions[target].token.start, false);
-        let call .= expressions[if initial < 0 { target } else { initial }];
-        if call.kind == ExpressionKind.Call && !call.construct {
-            let callee .= expressions[ungroup(expressions, call.left)];
-            if callee.kind == ExpressionKind.Property && spells(source, callee.token, "exec") &&
-               builtin_instance_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "RegExp") {
-                return TYPE_STRING;
-            }
+        if string_array_call(checker, source, expressions, owner, if initial < 0 { target } else { initial }, true) {
+            return TYPE_STRING;
         }
     }
     let array, _, frozen = const_literal_source(checker, source, expressions, owner, receiver);
@@ -42620,6 +42628,14 @@ fn inferred_binding_type(checker: Checker&, source: const u8[:], expressions: co
                          owner: i64, pattern: i64, initializer: i64, token: Token, local: i64 = -1) -> u8 {
     if initializer < 0 { return TYPE_UNKNOWN; }
     let input = ungroup(expressions, initializer);
+    let value .= expressions[input];
+    if expressions[pattern].kind == ExpressionKind.Array && value.kind == ExpressionKind.Binary &&
+       (spells(source, value.token, "||") || spells(source, value.token, "??")) &&
+       empty_array_initializer(expressions, value.right) &&
+       string_array_call(checker, source, expressions, owner, value.left, false) {
+        return array_binding_element_type(checker, source, expressions, expressions[pattern].left,
+                                          source[token.start..token.end], TYPE_STRING);
+    }
     if expressions[input].kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
     if start >= end { return TYPE_UNKNOWN; }

@@ -10246,6 +10246,33 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"regex_match_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True,
+                                        "noUncheckedIndexedAccess": unchecked},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": source + "\n",
+            },
+        )
+        for name, strict, unchecked, source in (
+            ("full", True, True, 'const m = "".match(/a/); if (m !== null) { const x: string = m[0]; }'),
+            ("capture", True, True, 'const m = "".match(/(a)/); if (m !== null) { const x: string = m[1]; }'),
+            ("key", True, True, 'declare const s: string; const m = s.match("a"); if (m !== null) { const x: string = m["0"]; }'),
+            ("exec", True, True, 'const m = /a/.exec(""); if (m !== null) { const x: string = m[0]; }'),
+            ("split", True, True, 'const m = "".split("a"); const x: string = m[0];'),
+            ("custom", True, True, 'declare const o: {match(s: string): string[] | null}; const m = o.match(""); if (m !== null) { const x: string = m[0]; }'),
+            ("default", False, False, 'const [, x = ""] = "".match("") || []; x.toFixed();'),
+            ("nullish", True, True, 'const [, x = ""] = "".match(/a/) ?? []; x.toFixed();'),
+            ("exec_default", True, False, 'const [x = ""] = /a/.exec("") || []; x.toFixed();'),
+            ("split_default", True, False, 'declare const s: string; const [x] = s.split("a") || []; x.toFixed();'),
+            ("local", True, False, 'function f(s: string) { const [, x] = s.match(/a/) ?? []; x.toFixed(); }'),
+        )
+    },
+    **{
         f"parameter_property_contract_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
