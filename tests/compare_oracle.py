@@ -4515,6 +4515,23 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"literal_flow_{name}": "declare function need(x: never): void;\n" + source + "\n"
+        for name, source in (
+            ("boolean", "function f(x: boolean) { switch(x) { case true: return; case false: return; } need(x); }"),
+            ("numeric", "type N=0|1; function f(x:N) { switch(x) { case 0: throw 0; case 1: return; } need(x); }"),
+            ("string", "function f(x: 'a'|'b') { switch(x) { case 'a': return; case 'b': return; } need(x); }"),
+            ("open", "function f(x: number) { switch(x) { case 0: return; case 1: return; } need(x); }"),
+            ("break", "function f(x: boolean) { switch(x) { case true: break; case false: break; } need(x); }"),
+            ("default", "function f(x: boolean) { switch(x) { case true: return; default: return; } need(x); }"),
+            ("bool_overload", "declare function g(x:true):1; declare function g(x:boolean):2; function f(b:boolean){return g(b);}"),
+            ("number_overload", "declare function g(x:0):1; declare function g(x:1):2; function f(n:1){return g(n);}"),
+            ("bad_boolean", "declare function g(x:true):1; declare function g(x:false):2; function f(b:boolean){return g(b);}"),
+            ("excluded", "declare function g(x:true):1; declare function g(x:false):2; function f(b:boolean){if(b!==true) return g(b);}"),
+            ("member", "function f(b:boolean){switch(b){case true:return; case false:return;} b.toString();}"),
+            ("bad_number", "declare function g(x:0):1; declare function g(x:1):2; function f(n:number){return g(n);}"),
+        )
+    },
+    **{
         f"enum_record_empty_{name}": source + "\n"
         for name, source in (
             ("implicit", "enum E { A } const x: Record<E, any> = {};"),

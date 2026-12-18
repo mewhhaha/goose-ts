@@ -14956,6 +14956,16 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                     narrow_equal_reference(checker, source, function, expressions, target, compared, strict);
                     narrow_equal_reference(checker, source, function, expressions, compared, target, strict);
                 }
+            } else if strict && operand.kind == ExpressionKind.Leaf && other.kind == ExpressionKind.Leaf &&
+                      literal_type(source, other.token) == TYPE_BOOLEAN {
+                // The unequal branch admits only the opposite boolean,
+                // but may still contain non-boolean union constituents.
+                let slot = flow_slot(checker, source, function, expressions, target);
+                if slot >= 0 {
+                    var fact = checker.flow_facts[slot];
+                    fact.boolean_values = if spells(source, other.token, "true") { BOOLEAN_FALSE } else { BOOLEAN_TRUE };
+                    write_flow(checker, slot, fact);
+                }
             } else if strict || other.token.kind == TokenKind.Number || other.token.kind == TokenKind.String {
                 exclude_index_literal(checker, source, function, expressions, target, compared);
             }
@@ -18700,7 +18710,9 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                     }
                 }
                 if expressions[item].kind == ExpressionKind.Leaf && expressions[item].token.kind == TokenKind.Identifier &&
-                   actual == TYPE_STRING && discriminant_literals(checker, source, target) {
+                   (actual == TYPE_STRING || ((actual == TYPE_NUMBER || actual == TYPE_BOOLEAN) &&
+                    target.start + 1 == target.end && literal_type(source, checker.type_members[target.start].token) == actual)) &&
+                   discriminant_literals(checker, source, target) {
                     let a, b, _ = expression_annotation(checker, source, declarations, expressions, owner, item);
                     var supplied = Diagnostics {};
                     var detail = Diagnostics {};
@@ -38874,13 +38886,14 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
     }
     if reachable && fallthrough { record_loop_path(checker, frame_index, false); }
     restore_flow(checker, baseline);
-    if reachable && !default_case && (remaining != 0 || nullish != 0) &&
-       !switch_is_exhaustive(checker, source, function, expressions, statement.expression, statement.child) {
+    let exhaustive = !default_case && ((remaining == 0 && nullish == 0) ||
+        (reachable && switch_is_exhaustive(checker, source, function, expressions, statement.expression, statement.child)));
+    if reachable && !default_case && !exhaustive {
         if remaining >= 0 { narrow_enum_remainder(checker, source, function, expressions, ungroup(expressions, statement.expression), remaining, nullish); }
         record_loop_path(checker, frame_index, false);
     }
     let falls_through = close_exit_frame(checker);
-    if !falls_through && !default_case && remaining == 0 && nullish == 0 {
+    if !falls_through && exhaustive {
         narrow_reference(checker, source, function, expressions, statement.expression, TYPE_NEVER);
     }
     return ControlFlow { falls_through: falls_through, reachable_return: returns };
