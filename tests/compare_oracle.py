@@ -4515,6 +4515,25 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"function_object_assignment_{name}": source + ";\n"
+        for name, source in [
+            ("empty", "const x:Function={}"),
+            ("empty_type", "declare const v:{}; const x:Function=v"),
+            ("array", "const x:Function=[]"),
+            ("unknown", "function f(){} namespace f{export var apply:unknown=0} const x:Function=f"),
+            ("argument", "declare function take(x:Function):void; take({})"),
+            ("callable", "const x:Function=()=>1"),
+            ("apply", "function f(){} namespace f{export var apply=0} const x:Function=f"),
+            ("call", "function f(){} namespace f{export var call='a'} const x:Function=f"),
+            ("bind", "function f(){} namespace f{export const bind=false} const x:Function=f"),
+            ("length", "function f(){} namespace f{export var length='x'} const x:Function=f"),
+            ("name", "function f(){} namespace f{export var name=2} const x:Function=f"),
+            ("private", "function f(){} namespace f{var apply=0} const x:Function=f"),
+            ("method", "function f(){} namespace f{export function apply(x:string){}} const x:Function=f"),
+            ("shadow", "export type Function={}; const x:Function={}"),
+        ]
+    },
+    **{
         f"unknown_assignment_{name}": source + ";\n"
         for name, source in [
             ("class", "class C { x=1 } const c:C = {} as unknown"),

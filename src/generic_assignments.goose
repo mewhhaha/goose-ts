@@ -6916,12 +6916,92 @@ fn check_object_methods(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+fn check_function_object(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         value: i64, offset: i64, argument: bool) -> bool {
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, value);
+    let node .= expressions[input];
+    var empty = node.kind == ExpressionKind.Object && node.left < 0;
+    if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+        empty = first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Object &&
+                checker.type_members[first].end == last && !checker.type_members[first].keyof;
+    }
+    let empty_array = node.kind == ExpressionKind.Array && node.left < 0;
+    if empty || empty_array {
+        // Arrays already supply length.
+        var total = if empty_array { 6 } else { 7 };
+        if (checker.libraries & LIB_ES2015_CORE) != 0 { total += 1; }
+        if (checker.libraries & LIB_WELL_KNOWN_SYMBOLS) != 0 { total += 1; }
+        if (checker.libraries & LIB_SYMBOL_METADATA) != 0 { total += 1; }
+        let display = if empty { "{}" } else if checker.strict_null_checks { "never[]" } else { "undefined[]" };
+        return missing_library_members(checker, source, path, offset, display, "Function",
+                                       "apply call bind prototype", false, total);
+    }
+    // A merged namespace can replace properties inherited from Function.
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier ||
+       checker.namespace_declarations.count == 0 { return false; }
+    let context .= checker.declarations[owner];
+    let scope = local_namespace_receiver(checker, source, context, expressions, owner, input);
+    if scope < 0 { return false; }
+    let name = source[node.token.start..node.token.end];
+    let binding = flow_value_binding(checker, source, context, name);
+    if binding < 0 || !checker.declarations[binding].function_declaration { return false; }
+    for key in ["apply", "call", "bind", "length", "name", "toString"] {
+        if key == "name" && (checker.libraries & LIB_ES2015_CORE) == 0 { continue; }
+        let member = scoped_namespace_member(checker, source, scope, key, false, false, true);
+        if member < 0 { continue; }
+        let field .= checker.declarations[member];
+        if field.function_declaration { continue; }
+        var actual = TYPE_UNKNOWN;
+        if field.type_start < field.type_end {
+            let head .= checker.type_members[field.type_start];
+            if field.type_start + 1 != field.type_end || head.kind != TypeSyntaxKind.Name || head.keyof { continue; }
+            actual = primitive_type(source, head.token);
+            if actual == TYPE_UNKNOWN && !spells(source, head.token, "unknown") { continue; }
+        } else if field.initializer >= 0 {
+            let item .= expressions[ungroup(expressions, field.initializer)];
+            if item.kind != ExpressionKind.Leaf { continue; }
+            actual = literal_type(source, item.token);
+            if spells(source, item.token, "undefined") && checker.values[member].types == TYPE_UNDEFINED {
+                actual = TYPE_UNDEFINED;
+            }
+            if actual == TYPE_UNKNOWN { continue; }
+        } else { continue; }
+        if actual == TYPE_NEVER || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) ||
+           (key == "name" && actual == TYPE_STRING) || (key == "length" && actual == TYPE_NUMBER) { continue; }
+        let expected = if key == "length" { "number" } else if key == "name" { "string" }
+                       else if key == "toString" { "() => string" }
+                       else if key == "apply" { "(this: Function, thisArg: any, argArray?: any) => any" }
+                       else { "(this: Function, thisArg: any, ...argArray: any[]) => any" };
+        var supplied = Diagnostics {};
+        supplied.text.append("typeof ");
+        supplied.text.append(name);
+        report_assignment_difference(checker, source, path, offset, supplied.text, "Function", argument);
+        let message = checker.diagnostics;
+        message.text.append("  Types of property '");
+        message.text.append(key);
+        message.text.append("' are incompatible.\n    Type '");
+        if actual == TYPE_UNKNOWN { message.text.append("unknown"); }
+        else { append_type(message, actual); }
+        message.text.append("' is not assignable to type '");
+        message.text.append(expected);
+        message.text.append("'.\n");
+        return true;
+    }
+    return false;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
     let nodes = checker.type_members;
     if actual == TYPE_UNKNOWN && target.start + 1 == target.end &&
        check_object_methods(checker, source, path, owner, target, value, offset, argument) { return true; }
+    if actual == TYPE_UNKNOWN && target.start + 1 == target.end && nodes[target.start].kind == TypeSyntaxKind.Name &&
+       !nodes[target.start].keyof && spells(source, nodes[target.start].token, "Function") &&
+       unshadowed_standard_type(checker, source, nodes[target.start].token) &&
+       check_function_object(checker, source, path, owner, value, offset, argument) { return true; }
     if actual == TYPE_UNKNOWN && !argument && target.start + 1 == target.end {
         let head = nodes[target.start];
         if undefined_query_target(checker, source, target.start) {
