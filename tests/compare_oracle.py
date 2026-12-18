@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"inherited_callable_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"interface A<X> {{ (value: X): X }}\ninterface B<T> extends A<{base}> {{ {member} }}\n\n{source}\n",
+            },
+        )
+        for name, base, member, source in (
+            ("date", "T[]", "b: T", "declare const x: B<Date>; const result = x(undefined); result.length;"),
+            ("valid", "T[]", "b: T", "declare const x: B<Date>; x([new Date()]);"),
+            ("primitive", "T[]", "", 'function f(x: B<string>) { x("no"); }'),
+            ("arity", "T[]", "", "declare const x: B<Date>; x();"),
+            ("overload", "T[]", "(v: number): T[]", "declare const x: B<Date>; x(42);"),
+            ("direct", "T", "b: T", "function f(x: B<string>) { x(42); }"),
+            ("fixed", "number[]", "", "declare const x: B<string>; x(false);"),
+            ("fixed_string", "string", "", "declare const x: B<number>; x(42);"),
+        )
+    },
+    **{
         f"generic_constructor_input_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

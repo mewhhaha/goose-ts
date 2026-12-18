@@ -4867,7 +4867,7 @@ fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const 
 // records. Compare the outer structure before giving up on an unknown mask.
 fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              context: Span, value: i64, actual: u8, offset: i64, argument: bool, element: bool = false,
-                             optional: bool = false) -> bool {
+                             optional: bool = false, array_element: Span = Span { start: 0, end: 0 }) -> bool {
     if value < 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 { return false; }
     let nullish = (actual & TYPE_NULLISH) != 0;
     if nullish && !checker.strict_null_checks { return false; }
@@ -4939,6 +4939,9 @@ fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const
     } else if tuple {
         if !append_tuple_diagnostic(checker, source, base, expected) { return false; }
         if nullish && allowed != TYPE_UNKNOWN { expected.text.append(" | "); append_type(expected, allowed); }
+    } else if array && array_element.start < array_element.end {
+        if !append_signature_atom(checker, source, array_element, expected) { return false; }
+        expected.text.append("[]");
     } else if array && spells(source, head.token, "*") {
         expected.text.append("any");
         for suffix in nodes[head.base_end..base.end] {

@@ -3181,61 +3181,99 @@ fn single_object_call_signature(checker: Checker&, source: const u8[:], fields: 
     return signature;
 }
 
-// Resolve the call before inspecting the interface's properties: a recursive
-// field can instantiate the same interface with completely different arguments.
-fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotation: Span,
-                                construct: bool = false) -> Span, Span, Span {
-    let empty = Span { start: 0, end: 0 };
-    if annotation.start >= annotation.end { return empty, empty, empty; }
+fn generic_callable_target(checker: Checker&, source: const u8[:], annotation: Span) -> i64 {
+    if annotation.start >= annotation.end { return -1; }
     let head .= checker.type_members[annotation.start];
     if head.kind != TypeSyntaxKind.Generic || head.arguments != 1 || head.end != annotation.end ||
-       head.base_end != annotation.end || head.keyof { return empty, empty, empty; }
+       head.base_end != annotation.end || head.keyof { return -1; }
     let name = source[head.token.start..head.token.end];
     if declared_type_parameter(checker, source, name) || local_type_alias(checker, name, head.token.start) >= 0 {
-        return empty, empty, empty;
+        return -1;
     }
     let target = type_view_target(checker, source, annotation_scope(checker, head.token), name);
     if target < 0 || contains(checker.augmentation_heads, checker.declaration_base + target) {
-        return empty, empty, empty;
+        return -1;
     }
+    return target;
+}
+
+// Resolve the call before inspecting the interface's properties: a recursive
+// field can instantiate the same interface with completely different arguments.
+fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotation: Span,
+                                construct: bool = false) -> Span, Span, Span, Span {
+    let empty = Span { start: 0, end: 0 };
+    let target = generic_callable_target(checker, source, annotation);
+    if target < 0 { return empty, empty, empty, empty; }
     let declaration .= checker.declarations[target];
     if (!declaration.interface_type && !(construct && declaration.alias)) || declaration.generic_count != 1 {
-        return empty, empty, empty;
+        return empty, empty, empty, empty;
     }
-    let argument = type_argument_view(checker, TypeView { syntax: annotation, owner: -1 }, 0).syntax;
-    // A constructor can take a concrete argument even if its result is
-    // an enclosing type parameter, as in new (name: string) => T.
-    if argument.start + 1 != argument.end || checker.type_members[argument.start].kind != TypeSyntaxKind.Name ||
-       (!construct && !primitive_constraint(source, checker.type_members, argument.start, argument.end)) {
-        return empty, empty, empty;
+    let nodes = checker.type_members;
+    var argument = type_argument_view(checker, TypeView { syntax: annotation, owner: -1 }, 0).syntax;
+    if !signature_atom(checker, argument) { return empty, empty, empty, empty; }
+    var fields = declaration_type_shape(nodes, declaration);
+    var generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    var array_element = empty;
+    // Follow a single base only when the derived interface adds no overloads.
+    // Keep both spans for Base<T[]> so diagnostics can print the actual element.
+    if !construct && fields.start < fields.end && nodes[fields.start].kind == TypeSyntaxKind.Generic {
+        let base = Span { start: fields.start, end: nodes[fields.start].end };
+        var index = base.end;
+        while index < fields.end {
+            let member .= nodes[index];
+            if member.kind != TypeSyntaxKind.ObjectProperty && member.kind != TypeSyntaxKind.IndexSignature {
+                return empty, empty, empty, empty;
+            }
+            index = member.end;
+        }
+        let parent = generic_callable_target(checker, source, base);
+        if parent < 0 || parent == target { return empty, empty, empty, empty; }
+        let inherited .= checker.declarations[parent];
+        if !inherited.interface_type || inherited.generic_count != 1 { return empty, empty, empty, empty; }
+        let value = type_argument_view(checker, TypeView { syntax: base, owner: target }, 0).syntax;
+        if value.start + 2 == value.end && nodes[value.start + 1].kind == TypeSyntaxKind.ArraySuffix {
+            let item = Span { start: value.start, end: value.start + 1 };
+            if type_parameter_index(source, nodes, generics, item) == 0 { array_element = argument; }
+            else if signature_atom(checker, item) && primitive_type(source, nodes[item.start].token) != TYPE_UNKNOWN {
+                array_element = item;
+            } else { return empty, empty, empty, empty; }
+            argument = value;
+        } else if type_parameter_index(source, nodes, generics, value) != 0 {
+            if value.start >= value.end || !primitive_constraint(source, nodes, value.start, value.end) {
+                return empty, empty, empty, empty;
+            }
+            argument = value;
+        }
+        fields = declaration_type_shape(nodes, inherited);
+        generics = Span { start: inherited.generic_start, end: inherited.generic_end };
     }
-    var fields = declaration_type_shape(checker.type_members, declaration);
+    if !construct && array_element.start == array_element.end &&
+       !primitive_constraint(source, nodes, argument.start, argument.end) { return empty, empty, empty, empty; }
     if !declaration.interface_type {
         if fields.start >= fields.end || checker.type_members[fields.start].kind != TypeSyntaxKind.Object ||
-           checker.type_members[fields.start].base_end != fields.end { return empty, empty, empty; }
+           checker.type_members[fields.start].base_end != fields.end { return empty, empty, empty, empty; }
         fields.start += 1;
     }
     let signature = single_object_call_signature(checker, source, fields, construct);
     if signature.start >= signature.end || checker.type_members[signature.start].kind != TypeSyntaxKind.Function {
-        return empty, empty, empty;
+        return empty, empty, empty, empty;
     }
     let inputs = if construct { construct_signature_at(checker, source, signature.start).parameters }
                  else { callable_annotation(checker, source, signature.start, signature.end).parameters };
     if inputs.start >= inputs.end || first_contextual_parameter(checker, source, inputs.start) != inputs.start {
-        return empty, empty, empty;
+        return empty, empty, empty, empty;
     }
-    let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
     var parameter = inputs.start;
     while parameter < inputs.end {
         let item .= checker.type_members[parameter];
         let input = Span { start: parameter + 1, end: item.end };
         if item.rest || (type_parameter_index(source, checker.type_members, generics, input) < 0 &&
                          !primitive_constraint(source, checker.type_members, input.start, input.end)) {
-            return empty, empty, empty;
+            return empty, empty, empty, empty;
         }
         parameter = item.end;
     }
-    return signature, generics, argument;
+    return signature, generics, argument, array_element;
 }
 
 fn specialized_interface_call_span(checker: Checker&, source: const u8[:], annotation: Span,
@@ -23949,6 +23987,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var generic_method_start = -1;
     var interface_generics = Span { start: 0, end: 0 };
     var interface_argument = Span { start: 0, end: 0 };
+    var interface_element = Span { start: 0, end: 0 };
     var arrow_parameter_index = -1;
     var arrow_target = -1;
     var arrow_generic = Span { start: 0, end: 0 };
@@ -23985,7 +24024,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         if construct_type.marker < 0 && first < last && callee.kind == ExpressionKind.Leaf &&
            call.type_arguments == 0 && !call.spread_arguments && !checker.javascript {
             var signature = Span { start: 0, end: 0 };
-            signature, interface_generics, interface_argument =
+            signature, interface_generics, interface_argument, interface_element =
                 local_generic_interface_call(checker, source, Span { start: first, end: last }, true);
             if signature.start < signature.end { construct_type = construct_signature_at(checker, source, signature.start); }
         }
@@ -24190,9 +24229,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             } else { signature = selection.signature; }
         } else { signature = contextual_callable_span(checker, source, first, last); }
         if constructor.marker < 0 && signature.start >= signature.end && first < last &&
-           callee.kind == ExpressionKind.Leaf && local_reference(checker, callee_index) >= 0 &&
+           callee.kind == ExpressionKind.Leaf &&
            call.type_arguments == 0 && !call.spread_arguments && !checker.javascript {
-            signature, interface_generics, interface_argument =
+            signature, interface_generics, interface_argument, interface_element =
                 local_generic_interface_call(checker, source, Span { start: first, end: last });
         }
         if constructor.marker < 0 && signature.start >= signature.end && first < last {
@@ -25590,6 +25629,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             }
             var structural_bound = Span { start: 0, end: 0 };
+            if interface_element.start < interface_element.end && context.start == interface_argument.start &&
+               context.end == interface_argument.end { structural_bound = context; }
             var inferred_structure = false;
             let base_argument = super_reference >= 0 && local_signature && !rest_argument;
             if (!rest_argument || generic_rest.start < generic_rest.end) &&
@@ -25669,7 +25710,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 let infer = inferred_structure && (actual & TYPE_NULLISH) == 0 && call.alternate > 1;
                 if !infer || checker.inference_arguments.len == inference_start {
                     rejected_argument = check_primitive_structure(checker, source, path, owner, structural_bound,
-                                          argument.left, actual, argument.token.start, true, false, allows_undefined);
+                                          argument.left, actual, argument.token.start, true, false, allows_undefined, interface_element);
                 }
                 if infer && !rejected_argument {
                     checker.inference_arguments.push(InferenceArgument {
