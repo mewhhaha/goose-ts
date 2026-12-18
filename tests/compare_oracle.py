@@ -23304,6 +23304,34 @@ function read(flag: boolean): number {
             },
         ),
     **{
+        f"jsx_tag_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"ES2015"},"files":["index.tsx"]}',
+                "index.tsx": source,
+            },
+        )
+        for name, source in [
+            ("missing", "const x = <div foo= ></div>;"),
+            ("self_closing", "const x = <Comp a=/>;"),
+            ("line_break", "const x = <div a=\n/>;"),
+            ("comment", "const x = <div a= /* value */ />;"),
+            ("unquoted", "const x = <div a=foo/>;"),
+            ("namespaced", "const x = <div a:b=/>;"),
+            ("quoted", 'const x = <div a=""/>;'),
+            ("multiline_double", 'const x = <input value="\nfoo: 23\n"></input>;'),
+            ("multiline_single", "const x = <input value='\r\nfoo: 23\r\n'/>;"),
+            ("expression", "const x = <div a={false}/>;"),
+            ("element", "const x = <div a=<span/>/>;"),
+            ("private", "class C { #p=()=>null; render(){return <this.#p />;} }"),
+            ("path", "const x = <A.b.#c />;"),
+            ("paired", "const x = <A.#p></A.#p>;"),
+            ("closing", "const x = <A.b></A.#p>;"),
+            ("public", "const x = <A.b />;"),
+        ]
+    },
+    **{
         f"jsx_union_callback_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

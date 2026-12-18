@@ -1328,6 +1328,22 @@ fn jsx_name_start(source: const u8[:], offset: i64) -> i64 {
     return at;
 }
 
+// Consume a private identifier in a tag path for recovery. The diagnostic
+// points just past it, and the full path still participates in tag matching.
+fn jsx_tag_name_end(parser: Parser&, source: const u8[:], start: i64) -> i64 {
+    var end = jsx_name_end(source, start);
+    while end > start && source[end - 1] == '.' {
+        let name = scan(source, end);
+        if name.kind != TokenKind.Identifier || source[name.start] != '#' { break; }
+        if name.end == name.start + 1 {
+            parser.recovered.push(ParseIssue { start: name.start, message: "TS1127: Invalid character." });
+        }
+        parser.recovered.push(ParseIssue { start: name.end, message: "TS1003: Identifier expected." });
+        end = jsx_name_end(source, name.end);
+    }
+    return end;
+}
+
 // A JSX name is either a property path or a namespace and a local name.
 // Return the end of the valid prefix for matching a recovered closing tag.
 fn jsx_name_prefix(parser: Parser&, source: const u8[:], start: i64, end: i64, closing: bool) -> i64 {
@@ -1378,7 +1394,7 @@ fn insert_last_parse_issue(parser: Parser&, first_issue: i64) {
 recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nested: bool,
                        parent: const u8[:] = "") -> i64 {
     let name_start = jsx_name_start(source, opening.end);
-    let name_end = jsx_name_end(source, name_start);
+    let name_end = jsx_tag_name_end(parser, source, name_start);
     let fragment = name_end == name_start;
     if fragment && byte_at(source, name_end) != '>' { return -1; }
     let prefix = jsx_name_prefix(parser, source, name_start, name_end, false);
@@ -1447,7 +1463,14 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
             if byte == ':' { jsx_namespace_suffix(parser, source, end); }
             else { jsx_name_prefix(parser, source, at, end, false); }
             let following = scan(source, end);
-            if component && !spells(source, following, "=") {
+            if spells(source, following, "=") && byte != ':' {
+                // JSX strings may span lines. Leave their contents to the tag scanner.
+                let trivia = skip_trivia(source, following.end);
+                let delimiter = byte_at(source, trivia.end);
+                if !trivia.unterminated_comment && delimiter != '"' && delimiter != 39 && delimiter != '{' && delimiter != '<' {
+                    parser.recovered.push(ParseIssue { start: trivia.end, message: "TS1145: '{' or JSX element expected." });
+                }
+            } else if component && !spells(source, following, "=") {
                 add_jsx_literal_attribute(parser, first, last, at, end, TokenKind.Identifier);
             }
             at = end;
@@ -1524,10 +1547,15 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
         } else if byte == '<' && (!in_tag || jsx_attribute_start(source, start, at) >= 0) {
             if !in_tag && byte_at(source, at + 1) == '/' {
                 let close_start = jsx_name_start(source, at + 2);
-                let close_end = jsx_name_end(source, close_start);
+                let close_issues = parser.recovered.len;
+                let close_end = jsx_tag_name_end(parser, source, close_start);
+                let private_path = parser.recovered.len > close_issues;
                 let close_prefix = jsx_name_prefix(parser, source, close_start, close_end, true);
                 let closing = source[close_start..close_prefix];
-                if closing != tag && nested && closing.len > 0 && closing == parent { break; }
+                if closing != tag && nested && closing.len > 0 && closing == parent {
+                    while parser.recovered.len > close_issues { parser.recovered.pop(); }
+                    break;
+                }
                 let close = scan(source, close_end);
                 if close_prefix < close_end {
                     parser.recovered.push(ParseIssue { start: close_prefix, message: "TS1005: '>' expected." });
@@ -1555,6 +1583,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
                 }
                 if closing != tag && !fragment && (closing.len > 0 || close.kind == TokenKind.End || close_start > at + 2) {
                     parser.recovered.push(ParseIssue { start: at + 2, message: "TS17002: Expected corresponding JSX closing tag for '", jsx_name: tag });
+                    if private_path { insert_last_parse_issue(parser, close_issues); }
                 }
                 if closing.len == 0 && !fragment && close.kind != TokenKind.End {
                     parser.recovered.push(ParseIssue { start: close_start, message: "TS1003: Identifier expected." });
