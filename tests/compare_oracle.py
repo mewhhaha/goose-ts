@@ -10245,6 +10245,35 @@ batch(new Sized(), new Sized());
             ("esnext", {"lib": ["ESNext"]}),
         )
     },
+    "flow_query_straight_line": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2015","declaration":true},"files":["main.ts"]}',
+            "main.ts": "function f<T>(p:T){let g:<T>(x:T)=>typeof p=null as any;return g;}",
+        },
+    ),
+    **{
+        f"flow_query_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strictNullChecks":true},"files":["main.ts"]}',
+                "main.ts": "declare let x:string|number;" + body,
+            },
+        )
+        for name, body in [
+            ("index", 'if(typeof x==="string"){type A={[k:string]:typeof x};const y:A={k:1};}'),
+            ("inline", 'if(typeof x==="number"){const y:{[k:string]:typeof x}={k:"s"};}'),
+            ("property", 'if(typeof x==="number"){type A={k:typeof x};const y:A={k:"s"};}'),
+            ("parameter", 'function f(x:string|number){if(typeof x==="string"){type A={[k:string]:typeof x};x=2;const y:A={k:1};}}'),
+            ("captured", 'if(typeof x==="string"){type A={[k:string]:typeof x};x=2;const y:A={k:"s"};}'),
+            ("before", 'type A={[k:string]:typeof x};if(typeof x==="string"){const y:A={k:1};}'),
+            ("shadow", 'if(typeof x==="string"){const x=1;type A={[k:string]:typeof x};const y:A={k:1};}'),
+            ("union", 'if(typeof x==="string"){type A={[k:string]:typeof x|number};const y:A={k:1};}'),
+            ("unguarded", 'type A={[k:string]:typeof x};const y:A={k:1};'),
+        ]
+    },
     **{
         f"circular_constraint_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],

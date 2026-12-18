@@ -1634,6 +1634,7 @@ root struct Checker {
     tagged_annotations: HashTable<i64, Span>&,
     local_query_properties: HashTable<i64, i64>&,
     local_query_literals: HashTable<i64, Span>&,
+    narrowed_queries: HashTable<i64, u8>&,
     local_query_properties_ready: bool = false,
     has_projected_classes: bool = false,
     checking_member_key: bool = false,
@@ -41876,6 +41877,42 @@ fn jump_frame(checker: Checker&, source: const u8[:], label_start: i64, repeat: 
     return if target < boundary { -1 } else { target };
 }
 
+// A local alias can be resolved after a write to its queried binding. Capture
+// the guard at the type query itself, before preparing later statements.
+fn save_query_guards(checker: Checker&, source: const u8[:], function: const Declaration&,
+                     first: i64, end: i64) {
+    if first >= end || checker.flow_values.len == 0 || checker.arrow_scopes.len > 0 { return; }
+    let members = checker.type_members;
+    for index in first..end {
+        let query .= members[index];
+        if query.kind != TypeSyntaxKind.Query || query.keyof || query.arguments > 0 || query.base_end != index + 1 { continue; }
+        let token = query.token;
+        let name = source[token.start..token.end];
+        if signature_query_parameter(source, members, first, index, name) ||
+           local_value_in_type(checker, source, token, name, function) { continue; }
+        let parameter = find_parameter(checker, source, function, name);
+        var slot = -1;
+        var declared = TYPE_UNKNOWN;
+        if parameter >= 0 {
+            slot = checker.locals.len + parameter;
+            declared = checker.parameter_types[parameter];
+        } else {
+            let symbol = flow_value_binding(checker, source, function, name);
+            if symbol < 0 { continue; }
+            slot = checker.values[symbol].module_flow_slot as i64;
+            if !mutable_module_slot(checker, slot) { continue; }
+            declared = checker.values[symbol].annotation;
+        }
+        if slot >= checker.flow_facts.len { continue; }
+        let value = checker.flow_facts[slot].value;
+        if value < 0 || checker.flow_values[value].kind != FlowValueKind.Narrow { continue; }
+        let narrowed = declared & checker.flow_values[value].mask;
+        if narrowed != declared && (narrowed == TYPE_STRING || narrowed == TYPE_NUMBER || narrowed == TYPE_BOOLEAN) {
+            insert(checker.narrowed_queries, index, narrowed);
+        }
+    }
+}
+
 recursive fn prepare_statement(checker: Checker&, source: const u8[:], function: const Declaration&,
                               expressions: const Expression[:], index: i64, reachable: bool) -> ControlFlow {
     let statement .= checker.statements[index];
@@ -41966,10 +42003,14 @@ recursive fn prepare_statement(checker: Checker&, source: const u8[:], function:
             if reachable { record_loop_path(checker, target, repeat); }
             control.falls_through = false;
         }
+    } else if statement.kind == StatementKind.TypeAlias {
+        let alias .= checker.local_type_aliases[statement.child];
+        save_query_guards(checker, source, function, alias.type_start, alias.type_end);
     } else if statement.kind == StatementKind.Local {
         for local in statement.child..statement.alternate {
             if checker.locals[local].binding_owner != statement.token.start { continue; }
             let binding .= checker.locals[local];
+            save_query_guards(checker, source, function, binding.type_start, binding.type_end);
             save_expression_flow(checker, source, function, expressions, binding.initializer);
             if reachable && binding.function_scoped && binding.initializer >= 0 && !checker.local_states[local].shadowed_initializer {
                 let slot = variable_write_slot(checker, expressions, local);
@@ -45411,6 +45452,8 @@ recursive fn resolve_type_query(checker: Checker&, source: const u8[:],
                                 declarations: const Declaration[:], members: const TypeSyntax[:],
                                 syntax: TypeSyntax, child_start: i64) -> u8 {
     if syntax.arguments > 0 { return TYPE_UNKNOWN; }
+    let narrowed = get(checker.narrowed_queries, child_start - 1);
+    if narrowed != null { return narrowed; }
     let token = syntax.token;
     let name = source[token.start..token.end];
     if name == "this" && !syntax.keyof && child_start + 1 == syntax.base_end {
@@ -68498,6 +68541,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var extracted_values = HashTable<ScopedMemberName, CallbackParameter> {};
     var local_query_properties = HashTable<i64, i64> {};
     var local_query_literals = HashTable<i64, Span> {};
+    var narrowed_queries = HashTable<i64, u8> {};
     var derived_type_slots = HashTable<i64, i64> {};
     var merged_parameters = HashTable<i64, MergedParameter> {};
     var checker_captured_arrow_spans = HashTable<i64, Span> {};
@@ -68581,6 +68625,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         array_result_discriminants: checker_array_result_discriminants, initializer_contexts: initializer_contexts,
         tagged_annotations: tagged_annotations,
         local_query_properties: local_query_properties, local_query_literals: local_query_literals,
+        narrowed_queries: narrowed_queries,
         extracted_values: extracted_values, derived_type_slots: derived_type_slots,
         merged_parameters: merged_parameters,
         captured_arrow_spans: checker_captured_arrow_spans,
