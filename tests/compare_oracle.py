@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"mapped_enum_payload_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "enum Tag { A, B, C }\n"
+                            "interface Base { tag: Tag; data: unknown }\n"
+                            "interface A extends Base { tag: Tag.A; data: string }\n"
+                            "interface B extends Base { tag: Tag.B; data: number }\n"
+                            "type U = A | B | { tag: Tag.C; data: { x: number } };\n"
+                            'type Table = { [K in Tag]?: (u: (U & { tag: K })["data"]) => void };\n'
+                            f"const table: Table = {{ {entry} }};\n",
+            },
+        )
+        for name, entry in (
+            ("string", "[Tag.A]: x => x.toUpperCase()"),
+            ("number", "[Tag.B]: x => x.toFixed()"),
+            ("wrong_number", "[Tag.B]: x => x.toUpperCase()"),
+            ("wrong_string", "[Tag.A]: x => x.toFixed()"),
+            ("assign", "[Tag.B]: x => { const s: string = x; }"),
+            ("member", "[Tag.C]: obj => obj.x"),
+            ("missing", "[Tag.C]: obj => obj.missing"),
+            ("binding", "[Tag.C]: ({ x }) => x.toFixed()"),
+            ("bad_binding", "[Tag.B]: ({ bad }) => {}"),
+        )
+    },
+    **{
         f"default_conditional_callback_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

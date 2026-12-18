@@ -32335,6 +32335,79 @@ fn contextual_object_argument(checker: Checker&, source: const u8[:], owner: i64
     return view;
 }
 
+// For (U & { tag: K })["field"], select the field only if exactly one
+// constituent of U has the computed enum member as its required tag.
+fn enum_indexed_input(checker: Checker&, source: const u8[:], view: DeclaredType, key: EnumReference,
+                      parameter: Token, input: Span) -> DeclaredType {
+    let nodes = checker.type_members;
+    let group .= nodes[input.start];
+    let suffix = group.base_end;
+    if group.kind != TypeSyntaxKind.Group || group.keyof || group.end != input.end ||
+       suffix + 2 != input.end || nodes[suffix].kind != TypeSyntaxKind.IndexSuffix ||
+       nodes[suffix + 1].token.kind != TokenKind.String { return DeclaredType {}; }
+    let left = input.start + 1;
+    let right = nodes[left].end;
+    if right >= suffix || !nodes[right].intersection || nodes[right].end != suffix { return DeclaredType {}; }
+    let record = if nodes[left].kind == TypeSyntaxKind.Object { left } else { right };
+    let alias = if record == left { right } else { left };
+    if nodes[alias].kind != TypeSyntaxKind.Name || nodes[alias].keyof || nodes[alias].end != alias + 1 ||
+       nodes[record].kind != TypeSyntaxKind.Object || nodes[record].base_end != record + 3 ||
+       nodes[record].end != record + 3 || nodes[record].keyof ||
+       nodes[record + 1].kind != TypeSyntaxKind.ObjectProperty || nodes[record + 1].optional ||
+       nodes[record + 2].kind != TypeSyntaxKind.Name || nodes[record + 2].keyof ||
+       !spells(source, nodes[record + 2].token, source[parameter.start..parameter.end]) { return DeclaredType {}; }
+    let union = resolve_declared_type(checker, declared_type_slice(view, alias, alias + 1));
+    if union.file != checker.file_id || union.bindings >= 0 || union.nominal { return DeclaredType {}; }
+    let tag = object_member_name(source, nodes[record + 1].token);
+    let field = object_member_name(source, nodes[suffix + 1].token);
+    var selected = DeclaredType {};
+    var part = union.syntax.start;
+    while part < union.syntax.end {
+        let item .= nodes[part];
+        if item.intersection || item.end <= part || item.end > union.syntax.end { return DeclaredType {}; }
+        let first, last = object_member_span(checker, source, checker.declarations, part, item.end);
+        let i, j = own_property_annotation(checker, source, tag, first, last);
+        if i >= j || nodes[i - 1].optional { return DeclaredType {}; }
+        let member = enum_annotation_reference(checker, source, Span { start: i, end: j });
+        if !member.found || member.origin != key.origin || !member.value.known || !key.value.known { return DeclaredType {}; }
+        if equal_enum_constants(checker, member.value, key.value) {
+            let a, b = own_property_annotation(checker, source, field, first, last);
+            if selected.file >= 0 || a >= b || nodes[a - 1].optional { return DeclaredType {}; }
+            // A qualified enum literal or a union needs its own context
+            // for member access and assignment, beyond a single field.
+            if nodes[a].end != b || nodes[a].kind == TypeSyntaxKind.Qualified { return DeclaredType {}; }
+            selected = declared_type_slice(union, a, b);
+        }
+        part = item.end;
+    }
+    return selected;
+}
+
+fn mapped_enum_callback(checker: Checker&, source: const u8[:], input: DeclaredType, key: EnumReference) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    let view = resolve_declared_type(checker, input);
+    let nodes = checker.type_members;
+    let start = view.syntax.start;
+    let end = view.syntax.end;
+    if view.file != checker.file_id || view.nominal || start + 3 >= end ||
+       nodes[start].kind != TypeSyntaxKind.Mapped || nodes[start].base_end != end ||
+       nodes[start + 1].kind != TypeSyntaxKind.MappedKey || nodes[start + 2].kind != TypeSyntaxKind.Name ||
+       nodes[start + 2].end != start + 3 || nodes[start + 3].kind != TypeSyntaxKind.Function { return empty; }
+    let domain = enum_annotation_reference(checker, source, Span { start: start + 2, end: start + 3 });
+    if domain.origin != key.origin { return empty; }
+    let signature = callable_annotation(checker, source, start + 3, end);
+    let slot = signature.parameters.start;
+    let limit = signature.parameters.end;
+    if slot + 1 >= limit || nodes[slot].end != limit || nodes[slot].rest || nodes[slot].optional { return empty; }
+    let selected = enum_indexed_input(checker, source, view, key, nodes[start + 1].token,
+                                      Span { start: slot + 1, end: limit });
+    if selected.file < 0 { return empty; }
+    let offset = checker.imported_context_types.len;
+    push_declared_callback_parameter(checker, selected, false, false);
+    insert(checker.callback_type_arguments, offset, selected.syntax);
+    return Span { start: offset, end: offset + 1 };
+}
+
 // Resolve a computed key against a symbol domain or a discriminant such
 // as T["kind"]. A string key with the same spelling is a different member.
 fn mapped_symbol_callback(checker: Checker&, source: const u8[:], input: DeclaredType,
@@ -32785,6 +32858,19 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         callback_context = contextual_declared_callback(checker, property);
                     } else if symbol == SymbolSource.Unique && callback_context.start < 0 {
                         callback_context = mapped_symbol_callback(checker, source, view, object_member_name(source, expressions[key].token));
+                    }
+                }
+            }
+            if report && checker.has_enum_bindings && expression.kind == ExpressionKind.Object &&
+               value.kind == ExpressionKind.Arrow && member.alternate >= 0 && callback_context.start < 0 &&
+               property_context.start == property_context.end &&
+               (object_annotation.start < object_annotation.end || contextual_types.declared_object >= 0) {
+                let key = ungroup(expressions, member.alternate);
+                if expressions[key].kind == ExpressionKind.Property || expressions[key].kind == ExpressionKind.Element {
+                    let enum_key = enum_member_reference(checker, source, expressions, owner, key);
+                    if enum_key.found {
+                        let view = contextual_object_argument(checker, source, owner, object_annotation, contextual_types);
+                        callback_context = mapped_enum_callback(checker, source, view, enum_key);
                     }
                 }
             }
