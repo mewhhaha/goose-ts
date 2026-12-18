@@ -4515,6 +4515,33 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"constructor_instance_assignment_{name}": (
+            f"class B{{{member}}}interface I{{{field}}}\n"
+            "declare let i:I;\ni=B;\nlet value:I=B;\n"
+        )
+        for name, member, field in [
+            ("method", "foo(){}", "foo():void;"),
+            ("implicit", "foo(){}", "foo();"),
+            ("implicit_property", "foo(){}", "foo;"),
+            ("any_result", "foo(){return 1}", "foo():any;"),
+            ("unknown_result", "foo(){return 1}", "foo():unknown;"),
+            ("any_property", "foo(x:number){}", "foo:any;"),
+            ("static", "static foo(){}", "foo():void;"),
+            ("method_result", "foo(){}", "foo():number;"),
+            ("method_parameter", "foo(x:number){}", "foo():void;"),
+            ("field", "n=1;", "n:number;"),
+            ("wrong_field", "n=true;", "n:number;"),
+            ("parameter", "constructor(public n:number){}", "n:number;"),
+            ("optional", "n?:number;", "n:number;"),
+            ("private", "private n=1;", "n:number;"),
+            ("multiple", "n=1;m(){}", "n:number;m():void;"),
+            ("missing", "n=1;", "n:number;m():void;"),
+            ("prototype", "", "prototype:object;"),
+        ]
+    },
+    "constructor_instance_assignment_self": "class B{foo(){}}\ndeclare let b:B;\nb=B;\nlet other:B=B;\n",
+    "constructor_instance_assignment_same_static": "class B{foo(){}static foo(){}}\nlet b:B=B;\n",
+    **{
         f"interface_class_base_missing_{name}": (
             f"class C{{{base}}}interface I extends C{{{field}}}\n"
             f"class D{{{member}}}\ndeclare let d:D;declare let i:I;\ni=d;\nd=i;\n"
