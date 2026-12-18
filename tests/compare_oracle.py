@@ -4515,6 +4515,30 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"array_heritage_index_{name}": (
+            f"{base}\ndeclare var c:C<{ty}>;\nvar r=c[0];\nr=0;r='';r=true;\nlet x:number=c[1];\n"
+        )
+        for name, base, ty in [
+            ("mutable", "interface C<T> extends Array<T>{}", "string"),
+            ("readonly", "interface C<T> extends ReadonlyArray<T>{}", "number"),
+            ("class", "class C<T> extends Array<T>{}", "boolean"),
+            ("concrete", "interface C<T> extends Array<string>{}", "number"),
+            ("method", "interface C<T> extends Array<T>{foo():void}", "boolean"),
+        ]
+    },
+    **{
+        f"array_heritage_assign_{name}_{kind}": (
+            f"class A{{a=1}}class B extends A{{b=1}}\n{base}\n"
+            f"declare var c:C<A>;declare var x:{ty};\nx=c;\n"
+        )
+        for name, base in [
+            ("class", "class C<T> extends Array<T>{c=1}"),
+            ("interface", "interface C<T> extends Array<T>{}"),
+            ("concrete", "class C<T> extends Array<A>{}"),
+        ]
+        for kind, ty in [("readonly", "ReadonlyArray<B>"), ("mutable", "B[]"), ("ok", "readonly A[]")]
+    },
+    **{
         f"signature_required_property_{name}": (
             f"declare let x:{{{want}}};declare let y:{{{have}}};\nx=y;\n"
         )

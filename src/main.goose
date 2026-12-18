@@ -32949,6 +32949,54 @@ recursive fn fixed_element_type(checker: Checker&, source: const u8[:], expressi
     return TYPE_UNKNOWN;
 }
 
+// Resolve a direct Array or ReadonlyArray base without losing the derived
+// type's identity. An explicit index signature takes precedence over the base.
+fn inherited_array_element(checker: Checker&, source: const u8[:], span: Span) -> Span, bool {
+    let empty = Span { start: 0, end: 0 };
+    if span.start < 0 || span.start >= span.end { return empty, false; }
+    let members = checker.type_members;
+    let head .= members[span.start];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 1 || head.keyof ||
+       head.base_end != span.end || head.end != span.end { return empty, false; }
+    let name = source[head.token.start..head.token.end];
+    let local = get(checker.aliases, name);
+    if local == null || declared_type_parameter(checker, source, name) ||
+       local_type_alias(checker, name, head.token.start) >= 0 ||
+       local_class_type_scope(checker, name, head.token.start) >= 0 { return empty, false; }
+    let declaration .= checker.declarations[local];
+    if declaration.generic_count != 1 || declaration.namespace_owner >= 0 { return empty, false; }
+    var token = head.token;
+    var element = empty;
+    if declaration.interface_type {
+        let shape = declaration_type_shape(members, declaration);
+        var field = interface_heritage_end(members, shape.start, shape.end);
+        if field == shape.start { return empty, false; }
+        let base .= members[shape.start];
+        if base.kind != TypeSyntaxKind.Generic || base.arguments != 1 || base.base_end != field { return empty, false; }
+        token = base.token;
+        element = Span { start: shape.start + 1, end: field };
+        while field < shape.end {
+            if members[field].kind != TypeSyntaxKind.ObjectProperty { return empty, false; }
+            field = members[field].end;
+        }
+    } else if declaration.class_declaration && declaration.initializer >= 0 && declaration.class_index_start < 0 {
+        let base .= checker.expressions[ungroup(checker.expressions, declaration.initializer)];
+        if base.kind != ExpressionKind.Leaf || base.type_start >= base.type_end ||
+           members[base.type_start].argument_end != base.type_end { return empty, false; }
+        token = base.token;
+        element = Span { start: base.type_start, end: base.type_end };
+    } else { return empty, false; }
+    let frozen = spells(source, token, "ReadonlyArray");
+    if (!frozen && !spells(source, token, "Array")) || !unshadowed_standard_type(checker, source, token) {
+        return empty, false;
+    }
+    let parameters = Span { start: declaration.generic_start, end: declaration.generic_end };
+    if type_parameter_index(source, members, parameters, element) == 0 {
+        element = Span { start: span.start + 1, end: span.end };
+    } else if element.start + 1 != element.end { return empty, false; }
+    return element, frozen;
+}
+
 fn indexed_collection_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                  start: i64, end: i64) -> Span, bool, InferenceShape {
     let span = contextual_type_span(checker, source, start, end);
@@ -34938,6 +34986,16 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                             property = if checker.no_unchecked_indexed_access { union_types(array.types, TYPE_UNDEFINED) }
                                        else { array.types };
                         } else if indexed_collection && named_key && name == "length" { property = TYPE_NUMBER; }
+                    }
+                }
+            }
+            if property == TYPE_UNKNOWN && !indexed_collection && (numeric_index || static_index) {
+                let element, _ = inherited_array_element(checker, source, receiver_annotation);
+                if element.start < element.end {
+                    indexed_collection = true;
+                    property = resolve_annotation(checker, source, declarations, checker.type_members, element.start, element.end);
+                    if property != TYPE_UNKNOWN && checker.no_unchecked_indexed_access {
+                        property = union_types(property, TYPE_UNDEFINED);
                     }
                 }
             }

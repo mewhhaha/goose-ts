@@ -4067,6 +4067,15 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         return check_class_method_assignment(checker, source, path, offset, actual, expected, inputs, outputs, argument);
     }
     var instance, many, readonly = assignment_class(checker, source, supplied);
+    if array && instance < 0 && !node.construct && start >= 0 && start + 2 == end &&
+       checker.type_members[start + 1].kind == TypeSyntaxKind.Name {
+        let item, immutable = inherited_array_element(checker, source, supplied);
+        let element, nested, _ = assignment_class(checker, source, item);
+        if element >= 0 && !nested && (!immutable || frozen) {
+            return check_instance_assignment(checker, source, path, element, target, offset, argument,
+                                             true, immutable, frozen, start);
+        }
+    }
     if instance < 0 && !array && !node.construct && start >= 0 && start + 1 == end {
         let contract, _ = class_annotation_origin(checker, source, start, end);
         return check_symbol_field_assignment(checker, source, path, offset, target, contract, true, argument, true);
@@ -4136,9 +4145,11 @@ fn check_empty_instance(checker: Checker&, source: const u8[:], path: const u8[:
 
 fn check_instance_assignment(checker: Checker&, source: const u8[:], path: const u8[:],
                              instance: i64, target: i64, offset: i64, argument: bool,
-                             array: bool = false, readonly: bool = false, frozen: bool = false) -> bool {
+                             array: bool = false, readonly: bool = false, frozen: bool = false,
+                             derived: i64 = -1) -> bool {
     let comparison = compare_class_fields(checker, source, instance, target);
     let count = comparison.count;
+    if derived >= 0 && count == 0 { return false; }
     let from = checker.all_declarations[instance].name;
     let to = checker.all_declarations[target].name;
     if count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 {
@@ -4156,14 +4167,38 @@ fn check_instance_assignment(checker: Checker&, source: const u8[:], path: const
     if array || count == 0 {
         append_diagnostic_position(message, path, checker.position);
         message.text.append(if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
-        if readonly { message.text.append("readonly "); }
-        append_token(source, from, message.text);
-        if array { message.text.append("[]"); }
+        if derived >= 0 {
+            append_token(source, checker.type_members[derived].token, message.text);
+            message.text.push('<');
+            append_token(source, checker.type_members[derived + 1].token, message.text);
+            message.text.push('>');
+        } else {
+            if readonly { message.text.append("readonly "); }
+            append_token(source, from, message.text);
+            if array { message.text.append("[]"); }
+        }
         message.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
         if frozen { message.text.append("readonly "); }
         append_token(source, to, message.text);
         if array { message.text.append("[]"); }
         message.text.append("'.\n");
+    }
+    if derived >= 0 {
+        // A derived object is compared structurally through the first
+        // incompatible array method, not as a plain array of its element.
+        message.text.append("  The types returned by '");
+        message.text.append(if frozen { "concat(...)" } else { "pop()" });
+        message.text.append("' are incompatible between these types.\n  ");
+        if frozen || checker.strict_null_checks {
+            let suffix = if frozen { "[]" } else { " | undefined" };
+            message.text.append("  Type '");
+            append_token(source, from, message.text);
+            message.text.append(suffix);
+            message.text.append("' is not assignable to type '");
+            append_token(source, to, message.text);
+            message.text.append(suffix);
+            message.text.append("'.\n    ");
+        }
     }
     append_class_field_difference(checker, source, path, comparison, instance, target, array);
     checker.failed = true;
