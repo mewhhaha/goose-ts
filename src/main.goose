@@ -36062,6 +36062,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if invalid_local_type_arity(checker, source, expression.type_start, expression.type_end) { return TYPE_UNKNOWN; }
             let offset = if spells(source, token, "as") { expression_start(expressions, expression.left) } else { token.start };
             let operand .= expressions[ungroup(expressions, expression.left)];
+            if check_this_type_input(checker, source, path, expression.type_start, expression.type_end, left, offset, true) {
+                return expected;
+            }
             let parameter = assignment_type_parameter(checker, source, expression.type_start, expression.type_end);
             if parameter >= 0 {
                 check_parameter_assertion(checker, source, path, owner, expression.left, left, parameter, offset);
@@ -46334,10 +46337,39 @@ fn check_index_member_compatibility(checker: Checker&, source: const u8[:], path
     }
 }
 
+fn check_this_type_input(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, last: i64,
+                         actual: u8, offset: i64, assertion: bool) -> bool {
+    if first < 0 || first + 1 != last || actual == TYPE_UNKNOWN || actual == TYPE_NEVER ||
+       (actual & (actual - 1)) != 0 || (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+    let node .= checker.type_members[first];
+    if node.kind != TypeSyntaxKind.Name || node.keyof || !spells(source, node.token, "this") ||
+       !member_this_type(checker, source, first, first) { return false; }
+    if !assertion && actual == TYPE_UNDEFINED {
+        let owner .= checker.declarations[checker.type_owner];
+        if owner.class_member && !owner.function_declaration && owner.type_start == first &&
+           scan_spells(source, owner.name.end, "?") { return false; }
+    }
+    let name = primitive_name(actual);
+    seek_diagnostic(checker, source, offset);
+    if assertion {
+        report_unrelated_assertion(checker.diagnostics, path, checker.position, actual, TYPE_UNKNOWN, "", "this");
+        append_parameter_mismatch(checker.diagnostics, name, "this", "");
+    } else {
+        report_parameter_assignment(checker.diagnostics, path, checker.position, name, "this", "");
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn member_this_type(checker: Checker&, source: const u8[:], start: i64, index: i64) -> bool {
     if checker.type_owner < 0 { return false; }
     let owner .= checker.declarations[checker.type_owner];
     var available = owner.class_member && !owner.static_member && !owner.static_block;
+    if owner.class_declaration && start < index {
+        let signature .= checker.type_members[start];
+        available = signature.kind == TypeSyntaxKind.IndexSignature && !signature.static_index &&
+                    index >= signature.base_end && index < signature.end;
+    }
     if available {
         if owner.function_declaration && spells(source, owner.name, "constructor") {
             for parameter in checker.parameters[owner.parameter_start..owner.parameter_end] {

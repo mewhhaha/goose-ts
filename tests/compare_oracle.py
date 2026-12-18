@@ -10246,6 +10246,36 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"member_this_type_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in (
+            ("index", "class C { [key:string]:this; }"),
+            ("array_index", "class C { [index:number]:this[]; }"),
+            ("static", "class C { static [index:number]:this; }"),
+            ("nested_object", "class C { [k:string]:{x:this}; }"),
+            ("return", "class C { m():this {return undefined;} }"),
+            ("valid", "class C { m():this {return this;} }"),
+            ("arrow", "class C { m(){ const f = ():this => null; } }"),
+            ("local", "class C { m(){ const a:this = false; } }"),
+            ("optional_field", "class C { x?:this = undefined; }"),
+            ("required_field", "class C { x:this = undefined; }"),
+            ("field", "class C { x:this = null; }"),
+            ("as", "class C { m(){ const a = undefined as this; } }"),
+            ("angle", "class C { m(){ const a = <this>null; } }"),
+            ("primitive", "class C { m(){ const a = 1 as this; } }"),
+            ("union", "class C { m():this | null {return null;} }"),
+        )
+    },
+    **{
         f"base_instance_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -8892,6 +8892,7 @@ fn check_intersection_call(checker: Checker&, source: const u8[:], path: const u
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if value >= 0 && check_this_type_input(checker, source, path, first, last, actual, offset, false) { return true; }
     if value >= 0 && first + 1 == last && check_symbol_assignment(checker, source, path, owner, first,
                                                                    value, actual, offset, constant) { return true; }
     if check_literal_target(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
