@@ -8912,7 +8912,9 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     } else if name.kind != TokenKind.Identifier {
         return declaration, false;
     } else if spells(source, keyword, "enum") {
+        declaration.local_start = parser.locals.len;
         let valid = parse_enum(parser, source, declaration);
+        declaration.local_end = parser.locals.len;
         return declaration, valid;
     } else if spells(source, keyword, "class") {
         let valid = parse_class(parser, source, declaration);

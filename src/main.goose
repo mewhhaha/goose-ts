@@ -13457,6 +13457,16 @@ recursive fn bind_function_body(checker: Checker&, source: const u8[:], function
     restore_scope(checker, source, saved);
 }
 
+recursive fn bind_enum_members(checker: Checker&, source: const u8[:], function: const Declaration&,
+                               expressions: const Expression[:], first: i64) {
+    var member = first;
+    while member >= 0 {
+        bind_expression(checker, source, function, expressions, expressions[member].alternate);
+        bind_expression(checker, source, function, expressions, expressions[member].left);
+        member = expressions[member].right;
+    }
+}
+
 recursive fn bind_statement(checker: Checker&, source: const u8[:], function: const Declaration&,
                             expressions: const Expression[:], index: i64) {
     let statement .= checker.statements[index];
@@ -13465,11 +13475,8 @@ recursive fn bind_statement(checker: Checker&, source: const u8[:], function: co
         return;
     }
     if statement.kind == StatementKind.Enum {
-        var member = checker.local_classes[checker.locals[statement.child].enum_binding].member_start;
-        while member >= 0 {
-            bind_expression(checker, source, function, expressions, expressions[member].left);
-            member = expressions[member].right;
-        }
+        let declaration .= checker.local_classes[checker.locals[statement.child].enum_binding];
+        bind_enum_members(checker, source, function, expressions, declaration.member_start);
         return;
     }
     if statement.kind == StatementKind.With {
@@ -17972,6 +17979,14 @@ fn append_enum_union(checker: Checker&, source: const u8[:], definition: EnumDef
     }
 }
 
+fn bare_enum_reference(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    if checker.enum_initializer_owner != owner || checker.enum_initializer_origin < 0 ||
+       local_reference(checker, index) >= 0 { return -1; }
+    let token = checker.expressions[index].token;
+    if arrow_parameter(checker, source, checker.expressions, owner, source[token.start..token.end]) >= 0 { return -1; }
+    return enum_initializer_member(checker, source, owner, checker.enum_initializer_origin, index);
+}
+
 fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
                                 owner: i64, name: Token, annotation: Span, initializer: i64, expected_type: u8,
                                 supplied_type: u8, assignment: i64 = -1, argument: bool = false, report: bool = true) -> bool {
@@ -18015,7 +18030,10 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
         if inferred >= 0 { index = inferred; }
     }
     let expression .= expressions[index];
-    let actual = if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
+    let bare = if expression.kind == ExpressionKind.Leaf { bare_enum_reference(checker, source, owner, index) } else { -1 };
+    let actual = if bare >= 0 {
+        EnumReference { origin: checker.enum_initializer_origin, member: bare, value: checker.enum_values[bare].value, found: true }
+    } else if expression.kind == ExpressionKind.Property || expression.kind == ExpressionKind.Element {
         enum_member_reference(checker, source, expressions, owner, index)
     } else if (target != null || argument) && expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier {
         assigned_enum_reference(checker, source, owner, index)
@@ -18023,7 +18041,7 @@ fn check_enum_initializer_type(checker: Checker&, source: const u8[:], path: con
     let enum_member = actual.origin >= 0 && !actual.reverse && (actual.found || expression.kind == ExpressionKind.Leaf);
     // The runtime enum object and its individual members are distinct.
     // Member queries use the same literal and flow checks as E.member.
-    let object_source = if !argument && expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier {
+    let object_source = if bare < 0 && !argument && expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier {
         enum_value_origin(checker, source, expressions, owner, index)
     } else { -1 };
     let object_definition = get(checker.enum_definitions, object_source);
@@ -35977,9 +35995,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
     }
     let literal = literal_type(source, token);
     if literal != TYPE_UNKNOWN { return literal; }
-    if checker.enum_initializer_owner == owner && checker.enum_initializer_origin >= 0 &&
-       local_reference(checker, index) < 0 && arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]) < 0 {
-        let member = enum_initializer_member(checker, source, owner, checker.enum_initializer_origin, index);
+    if checker.enum_initializer_owner == owner {
+        let member = bare_enum_reference(checker, source, owner, index);
         if member >= 0 { return checker.enum_values[member].value.types; }
     }
     let enclosing = enclosing_local_class(checker, source, token, index);
@@ -50422,6 +50439,67 @@ fn nonnumeric_enum_initializer(checker: Checker&, source: const u8[:], owner: i6
     return append_closed_index_object(checker, source, expressions, index, false, display, 8, owner);
 }
 
+// The enum's type is still being inferred while checking computed values.
+// Follow only locals contributing to the return, stopping at annotations.
+recursive fn enum_return_dependency(checker: Checker&, source: const u8[:], owner: i64, arrow: i64,
+                                    input: i64, budget: i64&) -> bool {
+    if input < 0 || budget <= 0 { return false; }
+    budget -= 1;
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let item .= expressions[index];
+    if item.kind == ExpressionKind.Leaf && item.token.kind == TokenKind.Identifier {
+        let local = local_reference(checker, index);
+        if local < 0 {
+            return enum_initializer_member(checker, source, owner, checker.enum_initializer_origin, index) >= 0;
+        }
+        let binding .= checker.locals[local];
+        if binding.type_start != binding.type_end || binding.name.start >= item.token.start ||
+           checker.local_states[local].function_expression != arrow { return false; }
+        if !enum_return_dependency(checker, source, owner, arrow, binding.initializer, budget) { return false; }
+        checker.local_states[local].circular = true;
+        return true;
+    }
+    if item.kind == ExpressionKind.Property || item.kind == ExpressionKind.Element {
+        let member = enum_member_reference(checker, source, expressions, owner, index);
+        return member.found && member.origin == checker.enum_initializer_origin;
+    }
+    if item.kind == ExpressionKind.Binary || item.kind == ExpressionKind.Conditional {
+        let left = enum_return_dependency(checker, source, owner, arrow, item.left, budget);
+        let right = enum_return_dependency(checker, source, owner, arrow, item.right, budget);
+        let other = item.kind == ExpressionKind.Conditional &&
+                    enum_return_dependency(checker, source, owner, arrow, item.alternate, budget);
+        return left || right || other;
+    } else if item.kind != ExpressionKind.TypeAssertion && item.kind != ExpressionKind.Unary { return false; }
+    return enum_return_dependency(checker, source, owner, arrow, item.left, budget);
+}
+
+fn check_enum_return(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, input: i64) {
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, input)];
+    if call.kind != ExpressionKind.Call || call.construct { return; }
+    let index = ungroup(expressions, call.left);
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.type_start != arrow.type_end || arrow.right >= 0 ||
+       arrow.async_function || arrow.generator { return; }
+    var returned = arrow.left;
+    if arrow.body >= 0 {
+        var next = checker.statements[arrow.body].child;
+        while next >= 0 {
+            let statement .= checker.statements[next];
+            if statement.kind == StatementKind.Return { returned = statement.expression; break; }
+            next = statement.next;
+        }
+    }
+    var budget = 64;
+    if !enum_return_dependency(checker, source, owner, index, returned, budget) { return; }
+    let name = if arrow.alternate >= 0 { expressions[arrow.alternate].token } else { arrow.token };
+    seek_diagnostic(checker, source, name.start);
+    report_circular_value(checker.diagnostics, path, checker.position,
+                          if arrow.alternate >= 0 { object_member_name(source, name) } else { "" }, true);
+    checker.failed = true;
+}
+
 fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           declaration: const Declaration&, local_origin: i64 = -1) {
     let expressions = checker.expressions;
@@ -50496,6 +50574,9 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
                 var recovered = false;
                 let valid = check_enum_dependencies(checker, source, path, owner, declaration, token, member.left, recovered);
                 recovered_number = valid && recovered;
+                if checker.no_implicit_any && pending {
+                    check_enum_return(checker, source, path, owner, member.left);
+                }
                 types = check_expression(checker, source, path, checker.declarations, expressions, owner, member.left, true);
                 checker.enum_initializer_origin = saved_origin;
                 checker.enum_initializer_owner = saved_owner;
@@ -69476,6 +69557,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if !declaration.binding_leaf { bind_pattern_expressions(checker, source, declaration, expressions, declaration.binding_pattern); }
                 if declaration.executable_statement && declaration.namespace_owner < 0 {
                     bind_statement(checker, source, declaration, expressions, declaration.body);
+                } else if declaration.enum_declaration {
+                    bind_enum_members(checker, source, declaration, expressions, declaration.member_start);
                 } else if declaration.body >= 0 { bind_function_body(checker, source, declaration, expressions, declaration.body); }
                 else { bind_expression(checker, source, declaration, expressions, declaration.initializer); }
                 if namespace_body {

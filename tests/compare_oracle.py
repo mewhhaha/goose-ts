@@ -12648,6 +12648,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"enum_initializer_locals_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in (
+            ("function", "enum E { A=(()=>{function local(){} var x:()=>void; x=local;return 0;})() }"),
+            ("variable", "enum E { A=(function(){const n=1;return n;})() }"),
+            ("namespace", "namespace N { export enum E { A=(()=>{let n=1;return n+n;})() } }"),
+            ("sibling", "enum E { A=(()=>{let x=1;return x;})(), B=(()=>{return x;})() }"),
+            ("outside", "enum E { A=(()=>{const n=1;return n;})() } n;"),
+            ("unknown", "enum E { A=(()=>{let n=1;return absent+n;})() }"),
+            ("wrong_type", "enum E { A=(()=>{const n=1;const bad:string=n;return 0;})() }"),
+            ("shadow", "enum E { A=1,B=(()=>{let A=3;return A;})() }"),
+            ("circular", "enum E { A=1,B=(()=>{const x=A;return x;})() }"),
+            ("qualified", "enum E { A=1,B=(()=>{let x=E.A;return x+1;})() }"),
+            ("resolved", "enum E { A=1,X=A,B=(()=>{let x=A;return x;})() }"),
+            ("string_member", 'enum E { A="a", B=(()=>{let x:number=A;return x;})() }'),
+            ("annotated", "enum E { A=1,B=(():number=>{let x=A;return x;})() }"),
+            ("unused", "enum E { A=1,B=(()=>{let x=A;return 0;})() }"),
+            ("named", "enum E { A=1,B=(function inner(){return A;})() }"),
+            ("local", "function f(){ enum E { A=1,B=(()=>{const x=A;return x;})() } }"),
+        )
+    },
+    **{
         f"enum_initializer_scope_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

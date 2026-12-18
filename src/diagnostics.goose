@@ -1788,13 +1788,16 @@ fn report_early_reference(message: Diagnostics&, path: const u8[:], position: Di
 fn report_circular_value(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                          name: const u8[:], function_declaration: bool) {
     append_diagnostic_position(message, path, position);
-    if function_declaration { message.text.append("TS7023: '"); }
-    else { message.text.append("TS7022: '"); }
-    message.text.append(name);
+    if function_declaration && name.len == 0 { message.text.append("TS7024: Function"); }
+    else {
+        message.text.append(if function_declaration { "TS7023: '" } else { "TS7022: '" });
+        message.text.append(name);
+        message.text.push(39);
+    }
     if function_declaration {
-        message.text.append("' implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.\n");
+        message.text.append(" implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.\n");
     } else {
-        message.text.append("' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.\n");
+        message.text.append(" implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.\n");
     }
 }
 
