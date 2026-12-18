@@ -429,7 +429,7 @@ recursive fn emit_namespace(source: const u8[:], body: BodySyntax, index: i64, i
                 output.append(";\n");
             }
         } else if child.executable_statement {
-            if environment > 0 { for _ in member_indent { output.append("    "); } }
+            for _ in member_indent { output.append("    "); }
             emit_statement(source, body, child.body, member_indent, true, output);
             output.push(10);
         } else if !child.export_list && !child.module_import {

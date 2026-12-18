@@ -25380,7 +25380,12 @@ fn named_annotation_origin(checker: Checker&, source: const u8[:], start: i64, s
     let empty = Span { start: 0, end: 0 };
     let token = syntax.token;
     let name = source[token.start..token.end];
-    let argument_start = start + (if syntax.kind == TypeSyntaxKind.Qualified { 2 } else { 1 });
+    var argument_start = start + 1;
+    if syntax.kind == TypeSyntaxKind.Qualified {
+        while argument_start < syntax.base_end && checker.type_members[argument_start].kind == TypeSyntaxKind.QueryProperty {
+            argument_start += 1;
+        }
+    }
     let arguments = if syntax.arguments > 0 { Span { start: argument_start, end: syntax.base_end } } else { empty };
     if syntax.kind == TypeSyntaxKind.Name || syntax.kind == TypeSyntaxKind.Generic {
         if declared_type_parameter(checker, source, name) ||
@@ -25391,9 +25396,10 @@ fn named_annotation_origin(checker: Checker&, source: const u8[:], start: i64, s
         if local != null { return checker.declaration_base + local, arguments; }
         let imported = get(checker.imports, name);
         if imported != null && imported.member.has_type { return imported.member.alias.origin, arguments; }
-    } else if syntax.kind == TypeSyntaxKind.Qualified && start + 1 < syntax.base_end &&
-              checker.type_members[start + 1].kind == TypeSyntaxKind.QueryProperty &&
-              (argument_start == syntax.base_end || checker.type_members[argument_start].kind != TypeSyntaxKind.QueryProperty) {
+    } else if syntax.kind == TypeSyntaxKind.Qualified && argument_start > start + 1 {
+        let local = local_qualified_member(checker, source, checker.type_members, token, start + 1, argument_start, true);
+        if local >= 0 { return checker.declaration_base + local, arguments; }
+        if argument_start != start + 2 { return -1, empty; }
         let imported = get(checker.imports, name);
         if imported != null {
             let qualifier = checker.type_members[start + 1].token;
@@ -63953,9 +63959,20 @@ fn publish_class_interfaces(program: Program&, checker: Checker&, file_id: i64, 
     let offset = program.parsed[file_id].source.start;
     for &part, index in declarations {
         let factory = part.class_declaration && part.initializer >= 0 && part.type_start < part.type_end;
-        if (!part.interface_type && !factory) || part.namespace_owner >= 0 || part.global_augmentation { continue; }
-        let class = get(checker.aliases, source[part.name.start..part.name.end]);
-        if class == null || !declarations[class].class_declaration { continue; }
+        if (!part.interface_type && !factory) || part.global_augmentation { continue; }
+        let name = source[part.name.start..part.name.end];
+        var class = -1;
+        if part.namespace_owner >= 0 {
+            if !part.interface_type { continue; }
+            class = scoped_namespace_member(checker, source, part.namespace_owner, name, false);
+            if class < 0 || (declarations[class].namespace_owner != part.namespace_owner &&
+               !exported_namespace_child(declarations, part)) { continue; }
+        } else {
+            let local = get(checker.aliases, name);
+            if local == null { continue; }
+            class = local;
+        }
+        if !declarations[class].class_declaration { continue; }
         checker.type_owner = index;
         var annotation = Span { start: part.type_start, end: part.type_end };
         var complete = false;
@@ -66115,6 +66132,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     for index in declarations.len {
         let declaration .= declarations[index];
         if declaration.namespace_owner >= 0 {
+            if declaration.interface_type && checker.has_class_binding { has_class_interfaces = true; }
             bind_namespace_conflicts(checker, source, index);
             continue;
         }

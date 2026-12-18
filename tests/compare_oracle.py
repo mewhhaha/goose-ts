@@ -4514,6 +4514,26 @@ CASES = {
                           'export function identity(value: string | number): string | number { return value; }\n'
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
+    **{
+        f"namespace_class_receiver_{name}": (
+            "namespace M { export class C { x=1; private y=0; static z=0; salt(){} } }\n"
+            f"var c:M.C=new M.C(); {use}\n"
+        )
+        for name, use in {
+            "missing": "c.saltbar();",
+            "method": "c.salt();",
+            "write": "c.x='';",
+            "read": "const s:string=c.x;",
+            "private": "c.y;",
+            "static": "c.z;",
+        }.items()
+    },
+    "namespace_class_receiver_nested": "namespace M.N {export class C{x=1}} declare const c:M.N.C; c.y;\n",
+    "namespace_class_receiver_generic": "namespace M.N {export class C<T>{x!:T}} declare const c:M.N.C<number>; c.x='';\n",
+    "namespace_class_receiver_hidden": "namespace M {class C{x=1}} declare let c:M.C; c.foo;\n",
+    "namespace_class_receiver_shadow": "namespace M {export class C{x=1}} namespace N {export namespace M {export class C{foo=1}} declare let c:M.C; c.foo;}\n",
+    "namespace_class_receiver_merged": "namespace M {export class C{x=1}} namespace M {export interface C{foo:number}} declare let c:M.C; c.foo;\n",
+    "namespace_class_receiver_merged_nested": "namespace M.N {export class C{x=1}} namespace M.N {export interface C{y:string}} declare const c:M.N.C; c.y;\n",
     "prototype_receiver_object": "Object.prototype; new Object().prototype; Object().missing;\n",
     "prototype_receiver_inherited": "Object.prototype.toString(); new Object().hasOwnProperty('k');\n",
     "prototype_receiver_suggestion": "new Object().toStrng();\n",
