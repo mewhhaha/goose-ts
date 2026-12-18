@@ -10246,6 +10246,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"computed_binding_excess_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"declare let o: any, k: {key}; {body}\n",
+            },
+        )
+        for name, key, body in (
+            ("spread", "any", "let {x} = {x: 1, ...o, [k]: 1};"),
+            ("before", "string", "let {x} = {[k]: 1, ...o, x: 1};"),
+            ("spelling", "number", "let {x} = {x: 1, [ k ]: 2};"),
+            ("symbol", "symbol", "let {x} = {x: 1, [k]: 1};"),
+            ("multiple", "string", "let {x} = {x: 1, y: 2, [k]: 1};"),
+            ("literal", "'x'", "let {x} = {[k]: 1};"),
+            ("quoted", "string", "let {x} = {x: 1, ['y']: 1};"),
+            ("duplicate", "'y'", "let {x} = {x: 1, [k]: 2, y: 3};"),
+            ("enum_key", "string", "enum K { X = 'x' } const prop = K.X; let {x} = {[prop]: 1};"),
+            ("expression", "string", "let {x} = {x: 1, [k + '']: 1};"),
+            ("method", "string", "let {x} = {x: 1, [k]() {}};"),
+            ("rest", "number", "let {x, ...rest} = {x: 1, [k]: 1};"),
+            ("named", "string", "let value = {x: 1, [k]: 1}; let {x} = value;"),
+        )
+    },
+    **{
         f"union_spread_binding_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

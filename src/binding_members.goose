@@ -665,6 +665,38 @@ fn check_union_spread_binding(checker: Checker&, source: const u8[:], path: cons
     return true;
 }
 
+// The diagnostic names the property's declaration, preferring a static
+// spelling when the same key also occurs as a computed property.
+fn binding_excess_name(checker: Checker&, source: const u8[:], owner: i64, first: i64,
+                       item: const Expression&) -> const u8[:] {
+    let expressions = checker.expressions;
+    var selected = item.token;
+    let key, symbol, known = literal_binding_key(checker, source, owner, item, "", null);
+    if known && !symbol {
+        var cursor = first;
+        while cursor >= 0 {
+            let other .= expressions[cursor];
+            cursor = other.right;
+            if spells(source, other.token, "...") { continue; }
+            let name, unique, bound = literal_binding_key(checker, source, owner, other, "", null);
+            if !bound || unique || name != key { continue; }
+            if other.alternate < 0 { return source[other.token.start..other.token.end]; }
+            if other.token.start < selected.start { selected = other.token; }
+        }
+    }
+    var depth = 1;
+    var token = selected;
+    let value .= expressions[item.left];
+    while depth > 0 {
+        token = scan(source, token.end);
+        if token.kind == TokenKind.End ||
+           (value.kind != ExpressionKind.ObjectMethod && token.start >= value.token.start) { return ""; }
+        if spells(source, token, "[") { depth += 1; }
+        if spells(source, token, "]") { depth -= 1; }
+    }
+    return source[selected.start..token.end];
+}
+
 recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                    pattern: i64, input: i64, fresh: bool, frozen: bool, excess: bool, remaining: i64) {
     if remaining == 0 { return; }
@@ -698,7 +730,9 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
             if !frozen && check_union_spread_binding(checker, source, path, owner, input, key) { continue; }
             if fresh && assignment_default(source, binding) { continue; }
             var display = Diagnostics {};
-            if !append_binding_source(checker, source, owner, input, frozen, display) { return; }
+            // A spread or computed key can prevent rendering the source type.
+            // Excess properties still have a target supplied by the pattern.
+            if !append_binding_source(checker, source, owner, input, frozen, display) { continue; }
             missing_binding_member(checker, source, path, key, display.text);
         } else if binding.kind == ExpressionKind.Object {
             check_literal_binding(checker, source, path, owner, item.left, ungroup(expressions, field), fresh, frozen, excess, remaining - 1);
@@ -710,9 +744,19 @@ recursive fn check_literal_binding(checker: Checker&, source: const u8[:], path:
     while next >= 0 {
         let item .= expressions[next];
         next = item.right;
-        if item.alternate >= 0 || spells(source, item.token, "...") { continue; }
-        let name = object_member_name(source, item.token);
-        if binding_contains_key(checker, source, owner, pattern, name) { continue; }
+        if item.left < 0 || spells(source, item.token, "...") { continue; }
+        var name = source[item.token.start..item.token.end];
+        if item.alternate >= 0 {
+            var normalized: u8[>..] = [];
+            if append_literal_name(checker, source, owner, item, normalized) {
+                if binding_contains_key(checker, source, owner, pattern, normalized) { continue; }
+            } else {
+                let key, symbol, known = constant_property_key(checker, source, owner, item.alternate);
+                if known && !symbol && binding_contains_key(checker, source, owner, pattern, key) { continue; }
+            }
+            name = binding_excess_name(checker, source, owner, value.left, item);
+            if name.len == 0 { continue; }
+        } else if binding_contains_key(checker, source, owner, pattern, object_member_name(source, item.token)) { continue; }
         if target.text.len == 0 && !append_binding_target(checker, source, owner, pattern, target, remaining) { return; }
         seek_diagnostic(checker, source, item.token.start);
         report_excess_property(checker.diagnostics, path, checker.position, name, target.text, "");
