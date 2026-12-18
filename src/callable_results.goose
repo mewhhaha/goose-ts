@@ -197,6 +197,86 @@ fn append_parameter_conflict(source: const u8[:], supplied: Token, expected: Tok
     detail.text.append("' are incompatible.\n");
 }
 
+// Inferred aliases expose the overload declarations, never the implementation
+// signature. Restrict the comparison to a common result and one string input.
+fn string_overloads(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> Span {
+    let none = Span { start: -1, end: -1 };
+    let binding = module_value_reference(checker, source, checker.expressions, owner, value);
+    if binding < 0 { return none; }
+    let alias .= checker.declarations[binding];
+    if alias.binding_leaf || alias.initializer < 0 || alias.type_start != alias.type_end { return none; }
+    let index = result_function_target(checker, source, checker.expressions, binding, alias.initializer);
+    if index < 0 { return none; }
+    let function .= checker.declarations[index];
+    let first = checker.values[index].first_overload;
+    let end = if function.ambient { index + 1 } else { index };
+    if first < 0 || first >= end { return none; }
+    for i in first..end {
+        let item .= checker.declarations[i];
+        if !item.function_declaration || item.class_member || item.namespace_owner != function.namespace_owner ||
+           !spells(source, item.name, source[function.name.start..function.name.end]) || item.generic_count != 0 ||
+           item.parameter_start + 1 != item.parameter_end ||
+           !signature_atom(checker, Span { start: item.type_start, end: item.type_end }) { return none; }
+        let result = checker.type_members[item.type_start].token;
+        if !discriminant_literal_equal(source, result, checker.type_members[checker.declarations[first].type_start].token) { return none; }
+        let param .= checker.parameters[item.parameter_start];
+        if param.rest || param.optional || param.default_value >= 0 || param.binding >= 0 || spells(source, param.name, "this") ||
+           !signature_atom(checker, Span { start: param.type_start, end: param.type_end }) { return none; }
+        let token = checker.type_members[param.type_start].token;
+        if token.kind != TokenKind.String && !spells(source, token, "string") { return none; }
+    }
+    return Span { start: first, end: end };
+}
+
+fn append_string_overloads(checker: Checker&, source: const u8[:], signatures: Span, display: Diagnostics&) -> bool {
+    let multiple = signatures.start + 1 < signatures.end;
+    if multiple { display.text.append("{ "); }
+    for i in signatures.start..signatures.end {
+        if !append_local_function_signature(checker, source, checker.declarations[i], multiple, display) { return false; }
+        if multiple { display.text.append("; "); }
+    }
+    if multiple { display.text.push('}'); }
+    return true;
+}
+
+fn check_string_overload_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               target: i64, value: i64) -> bool {
+    let wanted = string_overloads(checker, source, owner, target);
+    if wanted.start < 0 { return false; }
+    let supplied = string_overloads(checker, source, owner, value);
+    if supplied.start < 0 { return false; }
+    let nodes = checker.type_members;
+    if !discriminant_literal_equal(source, nodes[checker.declarations[wanted.start].type_start].token,
+                                  nodes[checker.declarations[supplied.start].type_start].token) { return false; }
+    for i in wanted.start..wanted.end {
+        let expected .= checker.parameters[checker.declarations[i].parameter_start];
+        let input = nodes[expected.type_start].token;
+        if !checker.strict_function_types && spells(source, input, "string") { continue; }
+        var accepted = false;
+        for j in supplied.start..supplied.end {
+            let parameter .= checker.parameters[checker.declarations[j].parameter_start];
+            let token = nodes[parameter.type_start].token;
+            if spells(source, token, "string") || discriminant_literal_equal(source, input, token) {
+                accepted = true;
+                break;
+            }
+        }
+        if accepted { continue; }
+        var left = Diagnostics {};
+        var right = Diagnostics {};
+        if !append_string_overloads(checker, source, supplied, left) ||
+           !append_string_overloads(checker, source, wanted, right) { return false; }
+        let actual .= checker.parameters[checker.declarations[supplied.start].parameter_start];
+        report_assignment_difference(checker, source, path, checker.expressions[target].token.start, left.text, right.text, false);
+        append_parameter_conflict(source, actual.name, expected.name, checker.diagnostics);
+        checker.diagnostics.text.append("    ");
+        append_signature_mismatch(checker, source, Span { start: expected.type_start, end: expected.type_end },
+                                  Span { start: actual.type_start, end: actual.type_end }, false, false, checker.diagnostics, false);
+        return true;
+    }
+    return false;
+}
+
 fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, right: i64,
                              optional_left: bool, optional_right: bool, parameter: bool,
                              detail: Diagnostics&, method: bool = false,

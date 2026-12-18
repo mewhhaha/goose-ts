@@ -38537,6 +38537,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                 } else if checker.has_class_binding {
                     annotation_error = check_inferred_constructor_write(checker, source, path, owner, target_index, statement.expression);
                 }
+                if !annotation_error {
+                    annotation_error = check_string_overload_write(checker, source, path, owner, target_index, statement.expression);
+                }
             }
         } else if assigned == TYPE_UNKNOWN && start == end && target != TYPE_UNKNOWN && statement.expression >= 0 {
             annotation_error = check_nonprimitive_source(checker, source, path, owner, statement.expression,

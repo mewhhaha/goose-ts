@@ -4515,6 +4515,26 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"literal_overload_assignment_{name}": (
+            "".join(f"function f(x:{t}):number;\n" for t in wanted)
+            + f"function f(x:{implementation}):number{{return 0;}}\n"
+            + "".join(f"function g(y:{t}):number;\n" for t in supplied)
+            + "function g(y:string):number{return 0;}\nlet a=f;let b=g;\na=b;\n"
+        )
+        for name, wanted, supplied, implementation in [
+            ("disjoint", ['"foo"'], ['"bar"'], "string"),
+            ("literal_body", ['"foo"'], ['"bar"'], '"foo"'),
+            ("same", ['"foo"'], ["'foo'"], "string"),
+            ("broad", ['"foo"'], ["string"], "string"),
+            ("narrow", ["string"], ['"foo"'], "string"),
+            ("missing_broad", ['"foo"', "string"], ['"foo"'], "string"),
+            ("missing_second", ['"foo"', '"bar"'], ['"foo"'], "string"),
+            ("second_matches", ['"foo"'], ['"bar"', '"foo"'], "string"),
+            ("multiple", ['"foo"', '"bar"'], ['"bar"', '"baz"'], "string"),
+            ("reordered", ['"foo"', '"bar"'], ['"bar"', '"foo"'], "string"),
+        ]
+    },
+    **{
         f"fixed_callback_result_{name}": (
             f"interface A{{a:A}} interface B extends A{{{extra}}}\n"
             f"declare var a:A,b:B;\ndeclare function f<T,U>(a:T,b:U,p:{prior},q:(t:T)=>U):void;\n"
