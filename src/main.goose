@@ -30920,6 +30920,57 @@ fn contextual_tag_matches(checker: Checker&, source: const u8[:], owner: i64, va
     return false, false;
 }
 
+// A required primitive can distinguish two object types when the other
+// branch only permits the property to be absent or undefined. Two broad
+// primitive types alone do not provide a contextual discriminant.
+fn contextual_presence_branch(checker: Checker&, source: const u8[:], owner: i64, first: i64, union: Span) -> i64 {
+    let members = checker.type_members;
+    let split = members[union.start].end;
+    if !checker.strict_null_checks || split <= union.start || split >= union.end ||
+       members[split].end != union.end { return -1; }
+    var selected = -1;
+    for branch in [union.start, split] {
+        let other = if branch == split { union.start } else { split };
+        var at, end = object_member_span(checker, source, checker.declarations, branch, members[branch].end);
+        while at < end {
+            let field .= members[at];
+            let tag = Span { start: at + 1, end: field.end };
+            at = field.end;
+            if !field.optional || field.kind != TypeSyntaxKind.ObjectProperty || !signature_atom(checker, tag) { continue; }
+            let absent = primitive_type(source, members[tag.start].token);
+            if absent != TYPE_NEVER && absent != TYPE_UNDEFINED { continue; }
+            let name = object_member_name(source, field.token);
+            let begin, limit = object_member_span(checker, source, checker.declarations, other, members[other].end);
+            let a, b = own_property_annotation(checker, source, name, begin, limit);
+            if !signature_atom(checker, Span { start: a, end: b }) || members[a - 1].optional { continue; }
+            let expected = primitive_type(source, members[a].token);
+            if expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN { continue; }
+            let value = object_literal_property(source, checker.expressions, first, name);
+            var choice = branch;
+            if value >= 0 {
+                let index = ungroup(checker.expressions, value);
+                let node .= checker.expressions[index];
+                if owner < 0 || !undefined_guard(checker, source, checker.declarations[owner], checker.expressions, index) {
+                    var actual = TYPE_UNKNOWN;
+                    if node.kind == ExpressionKind.Template { actual = TYPE_STRING; }
+                    else if node.kind == ExpressionKind.Leaf {
+                        actual = literal_type(source, node.token);
+                        if actual == TYPE_UNKNOWN && owner >= 0 && node.token.kind == TokenKind.Identifier {
+                            let start, stop, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+                            if start >= 0 && start < stop { actual = ambient_primitive_type(source, members, start, stop); }
+                        }
+                    }
+                    if actual != expected { continue; }
+                    choice = other;
+                }
+            }
+            if selected >= 0 && selected != choice { return -1; }
+            selected = choice;
+        }
+    }
+    return selected;
+}
+
 // Resolve the complete object before checking its callbacks. A discriminant
 // may appear after the callback, or be absent on the optional branch.
 fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, first: i64, union: Span) -> Span {
@@ -30931,6 +30982,7 @@ fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, 
         if field.alternate >= 0 || spells(source, field.token, "...") { return empty; }
         child = field.right;
     }
+    let presence = contextual_presence_branch(checker, source, owner, first, union);
     var selected = empty;
     var start = union.start;
     while start < union.end {
@@ -30938,8 +30990,8 @@ fn contextual_object_branch(checker: Checker&, source: const u8[:], owner: i64, 
         if branch.intersection || branch.end <= start || branch.end > union.end { return empty; }
         var i, end = object_member_span(checker, source, checker.declarations, start, branch.end);
         if i >= end { return empty; }
-        var matched = false;
-        var possible = true;
+        var matched = presence == start;
+        var possible = presence < 0 || matched;
         while i < end {
             let field .= checker.type_members[i];
             let tags = Span { start: i + 1, end: field.end };

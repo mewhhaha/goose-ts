@@ -10246,6 +10246,35 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"contextual_presence_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    "declare const key: string;\n"
+                    f"type A = {{ tag: {required}; run?: (v: string) => void }};\n"
+                    f"type B = {{ tag?: {optional}; run?: (v: number) => void }};\n"
+                    f"const x: B | A = {{ run: v => {body}, {tag} }};\n"
+                ),
+            },
+        )
+        for name, required, optional, tag, body in (
+            ("template", "string", "never", "tag: `a${undefined}b`", "{}"),
+            ("dynamic", "string", "undefined", "tag: `a${key}`", "v.toUpperCase()"),
+            ("identifier", "string", "never", "tag: key", "v.toUpperCase()"),
+            ("absent", "string", "never", "", "v.toUpperCase()"),
+            ("undefined", "string", "undefined", "tag: undefined", "v.toFixed()"),
+            ("boolean", "boolean", "never", "tag: false", "v.toUpperCase()"),
+            ("numeric", "number", "never", "tag: 12", "v.toUpperCase()"),
+            ("overlap", "string", "string", "tag: 'x'", "{}"),
+            ("broad", "string", "number", "tag: 'x'", "{}"),
+        )
+    },
+    **{
         f"asserted_record_element_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
