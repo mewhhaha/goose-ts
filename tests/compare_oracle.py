@@ -10246,6 +10246,36 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"readonly_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in {
+            "mixed": "declare let x: { readonly a: number } & { a: number }; x.a = 1;",
+            "accessor": "declare let x: { get a(): number } & { set a(v: number) }; x.a = 1;",
+            "both": "declare let x: { readonly a: number } & { get a(): number }; x.a = 1;",
+            "unrelated": "declare let x: { readonly a: number } & { b: number }; x.a = 1;",
+            "getter": "var o = { get x() { return 1; } }; o.x = 1;",
+            "getter_index": "let o = { get x() { return 1; } }; o['x'] = 1;",
+            "setter": "let o = { get x() { return 1; }, set x(v: number) {} }; o.x = 1;",
+            "immediate": "class C { readonly x: number; constructor() { (() => { this.x = 1; })(); } }",
+            "deferred": "class C { readonly x: number; constructor() { const f = () => { this.x = 1; }; } }",
+            "nested": "class C { readonly x: number; constructor() { const f = () => { (() => { this.x = 1; })(); }; } }",
+            "number": "declare let x: { readonly [n:number]:string; [s:string]:string }; x[0] = '';",
+            "string": "declare let x: { [s:string]:string; readonly [n:number]:string }; x[0] = '';",
+            "global": "globalThis.globalThis = 1 as any;",
+            "global_index": "globalThis['globalThis'] = 1 as any;",
+            "shadow": "function f(globalThis: any) { globalThis.globalThis = 1; }",
+        }.items()
+    },
+    **{
         f"index_method_overloads_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

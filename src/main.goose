@@ -27223,7 +27223,7 @@ fn class_member_type(checker: Checker&, source: const u8[:], expressions: const 
             if member.static_member != static || member.name != name { continue; }
             if writing && member.readonly {
                 readonly = static || origin != member.declaring_class || !spells(source, token, "this") ||
-                           !is_constructor(source, checker.declarations[owner]) || checker.arrow_scopes.len > 0;
+                           !is_constructor(source, checker.declarations[owner]) || !runs_in_current_flow(checker, -1);
             }
             accessor = member.declaration >= 0 && checker.all_declarations[member.declaration].accessor != 0;
             if member.declaring_class >= 0 && (accessor || member.declaration < 0 ||
@@ -38475,6 +38475,14 @@ fn report_declared_index_write(checker: Checker&, source: const u8[:], path: con
         let shape = checker.type_members[index_shape];
         let signature = checker.type_members[index_signature];
         let name = if shape.kind == TypeSyntaxKind.Name { source[shape.token.start..shape.token.end] } else { "" };
+        if shape.kind == TypeSyntaxKind.Object && (index_shape + 1 != index_signature || signature.end != shape.base_end) {
+            var display = Diagnostics {};
+            let fields = Span { start: index_shape + 1, end: shape.base_end };
+            if append_jsx_object_annotation(checker, source, declarations, fields, display, 16, true) {
+                report_readonly_index_signature(checker.diagnostics, path, checker.position, display.text, "", TYPE_UNKNOWN, expected);
+                return;
+            }
+        }
         let key = source[signature.token.start..signature.token.end];
         let key_type = resolve_annotation(checker, source, declarations, checker.type_members,
                                           index_signature + 1, signature.base_end);
@@ -38731,7 +38739,7 @@ fn computed_class_write(checker: Checker&, source: const u8[:], owner: i64, targ
             if !computed || member.function_declaration { return TYPE_UNKNOWN, false; }
             let _, readonly = member_modifiers(source, member.statement_start, member.name.start);
             if readonly && (shape.static || current != shape.origin || !spells(source, expressions[root].token, "this") ||
-               !is_constructor(source, checker.declarations[owner]) || checker.arrow_scopes.len > 0) {
+               !is_constructor(source, checker.declarations[owner]) || !runs_in_current_flow(checker, -1)) {
                 readonly_name = Span { start: member.name.start, end: member.name.end };
             }
             var types = class_field_primitive(checker, source, checker.declaration_base + i);
@@ -38761,6 +38769,47 @@ fn computed_class_write(checker: Checker&, source: const u8[:], owner: i64, targ
     return TYPE_UNKNOWN, false;
 }
 
+// A writable constituent supplies the write side even if the read type
+// came from a readonly property or getter in another constituent.
+fn writable_intersection_field(checker: Checker&, source: const u8[:], receiver: Span, name: const u8[:]) -> bool {
+    let nodes = checker.type_members;
+    var at = receiver.start;
+    var writable = false;
+    while at < receiver.end {
+        let part .= nodes[at];
+        if part.end <= at || part.end > receiver.end || (at != receiver.start && !part.intersection) { return false; }
+        let first, last = object_member_span(checker, source, checker.declarations, at, part.end);
+        let start, end = own_property_annotation(checker, source, name, first, last);
+        if start < end && !nodes[start - 1].readonly_property { writable = true; }
+        at = part.end;
+    }
+    return writable;
+}
+
+fn inferred_getter_only(checker: Checker&, source: const u8[:], owner: i64, receiver: i64, key: const u8[:]) -> bool {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, receiver);
+    let base .= expressions[root];
+    let index = if base.kind == ExpressionKind.Object { root } else {
+        prior_variable_initializer(checker, source, expressions, owner, root, base.token.start, true, false, false, true)
+    };
+    if index < 0 || expressions[index].kind != ExpressionKind.Object { return false; }
+    var at = expressions[index].left;
+    var getter = false;
+    while at >= 0 {
+        let field .= expressions[at];
+        if field.alternate >= 0 || spells(source, field.token, "...") { return false; }
+        if object_member_name(source, field.token) == key {
+            if field.left < 0 { return false; }
+            let value .= expressions[field.left];
+            if value.kind != ExpressionKind.ObjectMethod || checker.local_classes[value.alternate].accessor != 'g' { return false; }
+            getter = true;
+        }
+        at = field.right;
+    }
+    return getter;
+}
+
 fn assignment_target(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                      expressions: const Expression[:], owner: i64, target: i64,
                      accessor_target: bool&, exact_optional: bool&, readonly_name: Span&) -> u8, i64 {
@@ -38776,6 +38825,16 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                       (expressions[ungroup(expressions, expression.right)].kind == ExpressionKind.Leaf &&
                        (key.kind == TokenKind.String || key.kind == TokenKind.Number));
         if literal {
+            let property_name = object_member_name(source, key);
+            if property_name == "globalThis" {
+                var base = ungroup(expressions, expression.left);
+                while expressions[base].kind == ExpressionKind.Property && spells(source, expressions[base].token, "globalThis") {
+                    base = ungroup(expressions, expressions[base].left);
+                }
+                if standard_static_receiver(checker, source, declarations, expressions, owner, base, "globalThis") {
+                    return TYPE_UNKNOWN, 2540;
+                }
+            }
             let frozen = const_object_receiver(checker, source, expressions, owner, expression.left);
             if frozen >= 0 {
                 let name = object_member_name(source, key);
@@ -38810,7 +38869,11 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                 if declared != TYPE_UNKNOWN || accessor_target { return declared, 0; }
             }
             let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
-            let operand = partial_operand(checker, source, contextual_type_span(checker, source, start, end));
+            if start == end && inferred_getter_only(checker, source, owner, expression.left, property_name) {
+                return TYPE_UNKNOWN, 2540;
+            }
+            let receiver = contextual_type_span(checker, source, start, end);
+            let operand = partial_operand(checker, source, receiver);
             let partial = operand.start < operand.end;
             let first, last = property_annotation(checker, source, declarations, key,
                                                    if partial { operand.start } else { start },
@@ -38828,6 +38891,9 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                     if checker.exact_optional_property_types { exact_optional = (types & TYPE_UNDEFINED) == 0; }
                     else { types = union_types(types, TYPE_UNDEFINED); }
                 }
+                if entry.readonly_property && receiver.start < receiver.end &&
+                   checker.type_members[receiver.start].end < receiver.end &&
+                   writable_intersection_field(checker, source, receiver, property_name) { return types, 0; }
                 return types, if entry.readonly_property { 2540 } else { 0 };
             }
         }
