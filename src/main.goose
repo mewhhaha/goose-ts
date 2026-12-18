@@ -34048,6 +34048,31 @@ fn check_jsx_literal_value(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
+// With a single spread and no children the source object supplies all props.
+// Additional attributes and later spreads can replace individual fields.
+fn check_jsx_spread_props(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, jsx: Expression) {
+    if jsx.body >= 0 || jsx.left < 0 || jsx.type_start < jsx.type_end { return; }
+    let start = jsx_name_start(source, jsx.token.start + 1);
+    let tag = source[start..jsx_name_end(source, start)];
+    var next = if jsx_intrinsic_name(tag) { jsx.left } else { checker.expressions[jsx.left].right };
+    if next < 0 { return; }
+    let part .= checker.expressions[next];
+    if part.alternate >= 0 || part.left < 0 || part.token.end < 3 ||
+       source[part.token.end - 3..part.token.end] != "..." { return; }
+    // Whitespace before '/>' can split the trailing text into two parts.
+    next = part.right;
+    while next >= 0 {
+        let tail .= checker.expressions[next];
+        if tail.left >= 0 || tail.alternate >= 0 { return; }
+        next = tail.right;
+    }
+    let value = ungroup(checker.expressions, part.left);
+    if checker.expressions[value].kind != ExpressionKind.Leaf { return; }
+    let props, _, _ = jsx_component_props(checker, source, checker.declarations, checker.expressions, owner, jsx);
+    if props.start >= props.end || checker.type_members[props.start].kind != TypeSyntaxKind.Object { return; }
+    check_record_assignment(checker, source, path, owner, -1, value, start, props.start, props.end);
+}
+
 recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const u8[:],
                              declarations: const Declaration[:], expressions: const Expression[:],
                              owner: i64, jsx: Expression, report: bool) {
@@ -34159,6 +34184,7 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
         }
         next = part.right;
     }
+    if report && !props_checked { check_jsx_spread_props(checker, source, path, owner, jsx); }
     if (extra >= 0 || missing.count > 0) && !prop_mismatch {
         let children = jsx_children_type(checker, source, declarations, expressions, owner, jsx);
         check_jsx_shape(checker, source, path, declarations, expressions, props, fields, remote, jsx_name_start(source, jsx.token.start + 1),

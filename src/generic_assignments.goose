@@ -1594,8 +1594,9 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
             if current + 1 < item && members[current + 1].kind == TypeSyntaxKind.Function &&
                check_record_method(checker, source, path, supplied, wanted, object_member_name(source, members[current].token),
                                    offset, argument) { return true; }
-            if members[current].optional { continue; }
+            if members[current].optional && supplied.literal < 0 { continue; }
         }
+        let optional_target = wanted.literal < 0 && members[current].optional;
         let token = if wanted.literal >= 0 { expressions[current].token } else { members[current].token };
         let key = object_member_name(source, token);
         let expected = assignment_field(checker, source, wanted, current);
@@ -1615,6 +1616,7 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         }
         let actual = assignment_field(checker, source, supplied, index);
         if (actual.types == TYPE_UNKNOWN && !actual.array) || actual.types == TYPE_NEVER { continue; }
+        if optional_target && !actual.array && actual.types == TYPE_UNDEFINED { continue; }
         if !actual.array && !checker.strict_null_checks && (actual.types & TYPE_NULLISH) != 0 { continue; }
         let undefined_part = optional && checker.strict_null_checks && !checker.exact_optional_property_types;
         if actual.array == expected.array {
@@ -1627,7 +1629,9 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         if !append_assignment_record(checker, source, supplied, right) ||
            !append_assignment_record(checker, source, wanted, left) { return false; }
         report_assignment_difference(checker, source, path, offset, right.text, left.text, argument);
-        append_record_field_difference(checker.diagnostics, key, actual, expected, undefined_part);
+        let nullable_target = optional_target && !checker.exact_optional_property_types && checker.strict_null_checks &&
+                              !actual.array && actual.types == TYPE_NULL;
+        append_record_field_difference(checker.diagnostics, key, actual, expected, undefined_part, nullable_target);
         return true;
     }
     if supplied.interface_index >= 0 && augmented_wrapper(checker, source, wanted.interface_index) == "Boolean" &&
@@ -1745,7 +1749,7 @@ fn check_implicit_index(checker: Checker&, source: const u8[:], path: const u8[:
 }
 
 fn append_record_field_difference(message: Diagnostics&, key: const u8[:], actual: AssignmentField,
-                                  expected: AssignmentField, undefined_part: bool) {
+                                  expected: AssignmentField, undefined_part: bool, optional_target: bool = false) {
     message.text.append("  Types of property '");
     message.text.append(key);
     message.text.append("' are incompatible.\n    Type '");
@@ -1753,6 +1757,7 @@ fn append_record_field_difference(message: Diagnostics&, key: const u8[:], actua
     if undefined_part { message.text.append(" | undefined"); }
     message.text.append("' is not assignable to type '");
     append_assignment_field(message, expected);
+    if optional_target { message.text.append(" | undefined"); }
     message.text.append("'.\n");
     if undefined_part {
         message.text.append("      Type 'undefined' is not assignable to type '");

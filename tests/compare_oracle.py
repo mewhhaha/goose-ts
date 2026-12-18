@@ -10246,6 +10246,38 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"spread_record_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "jsx": "preserve", "strict": True},
+                    "files": ["index.tsx"],
+                }),
+                "index.tsx": (
+                    "declare namespace JSX { interface Element {} interface IntrinsicElements {"
+                    "div:{text?:string;width?:number}; } }\n"
+                    "declare function C(p:{text?:string;width?:number}):JSX.Element;\n"
+                    "var p=" + value + ";\n" + body + "\n"
+                ),
+            },
+        )
+        for name, value, body in (
+            ("intrinsic", "{text:1}", "<div {...p}/>;"),
+            ("trailing_space", "{text:1}", "<div {...p} />;"),
+            ("several", "{text:1}", "<div text={42} />; <div {...p} />;"),
+            ("component", "{text:1}", "<C {...p}/>;"),
+            ("valid", "{text:'s'}", "<C {...p}/>;"),
+            ("second", "{width:'s'}", "<div {...p}/>;"),
+            ("both", "{text:true,width:10}", "<div {...p}/>;"),
+            ("override", "{text:1}", '<div {...p} text="ok"/>;'),
+            ("empty", "{}", "<C {...p}/>;"),
+            ("optional", "{text:undefined}", "<C {...p}/>;"),
+            ("ordinary", "{text:1}", "const x:{text?:string}=p;"),
+            ("null", "{text:null}", "const x:{text?:string}=p;"),
+        )
+    },
+    **{
         f"jsx_literal_value_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
