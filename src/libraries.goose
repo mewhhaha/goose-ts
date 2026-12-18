@@ -381,6 +381,17 @@ fn dom_library_type(name: const u8[:]) -> DomLibraryType {
     return DomLibraryType.Unknown;
 }
 
+fn dom_string_property(receiver: const u8[:], name: const u8[:]) -> bool {
+    let kind = dom_library_type(receiver);
+    if kind == DomLibraryType.Document { return name == "title"; }
+    if receiver != "Element" && kind != DomLibraryType.DatasetElement && kind != DomLibraryType.Canvas { return false; }
+    // SVGElement redeclares className as any in lib.dom.
+    if name == "className" { return !starts_with(receiver, "SVG"); }
+    if name == "title" { return starts_with(receiver, "HTML"); }
+    if name == "value" { return receiver == "HTMLInputElement"; }
+    return name == "id" || name == "tagName" || name == "innerHTML" || name == "outerHTML";
+}
+
 fn dom_library_property(receiver: DomLibraryType, name: const u8[:]) -> DomLibraryProperty {
     if receiver == DomLibraryType.Window && name == "console" {
         return DomLibraryProperty { kind: DomLibraryType.Console };

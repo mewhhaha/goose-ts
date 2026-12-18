@@ -10246,6 +10246,27 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"dom_string_replacer_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2021"},"files":["main.ts"]}',
+                "main.ts": source,
+            },
+        )
+        for name, source in [
+            ("captures", "function f(e:HTMLElement){e.className.replace(/a/,function(s,p,x,y){return s;});}"),
+            ("element", "function f(e:Element){e.id.replace(/a/,s=>s.toUpperCase());}"),
+            ("canvas", "function f(e:HTMLCanvasElement){e.innerHTML.replaceAll(/a/g,s=>s);}"),
+            ("input", "function f(e:HTMLInputElement){e.value.replace(/a/,s=>s);}"),
+            ("title", "function f(e:Document){e.title.replace(/a/,s=>s);}"),
+            ("svg", "function f(e:SVGElement){e.className.replace(/a/,s=>s);}"),
+            ("shadow", "export {}; interface HTMLElement {className:any} function f(e:HTMLElement){e.className.replace(/a/,s=>s);}"),
+            ("parameter", "function f<HTMLElement>(e:HTMLElement){e.className.replace(/a/,s=>s);}"),
+            ("any", "function f(e:any){e.className.replace(/a/,s=>s);}"),
+        ]
+    },
+    **{
         f"object_member_block_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

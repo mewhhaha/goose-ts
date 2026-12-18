@@ -9269,6 +9269,13 @@ fn generic_result_input(checker: Checker&, source: const u8[:], expressions: con
 fn common_string_property(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                           expressions: const Expression[:], owner: i64, access: const Expression&) -> bool {
     let span = declared_collection_receiver(checker, source, expressions, owner, access.left);
+    if span.end == span.start + 1 && (checker.libraries & LIB_DOM) != 0 {
+        let item .= checker.type_members[span.start];
+        if item.kind != TypeSyntaxKind.Name || item.keyof { return false; }
+        let name = source[item.token.start..item.token.end];
+        return dom_string_property(name, object_member_name(source, access.token)) &&
+               unshadowed_standard_type(checker, source, item.token) && !global_binding(checker, name).has_type;
+    }
     if span.start >= span.end || checker.type_members[span.start].end >= span.end { return false; }
     var branch = span.start;
     var found = false;
