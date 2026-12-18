@@ -3099,18 +3099,25 @@ fn construct_return_argument(checker: Checker&, source: const u8[:], signature: 
     return constructor_inferred_argument(checker, source, signature.parameters, source[token.start..token.end]);
 }
 
-fn ordinary_call_in_constructor_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                                      start: i64, end: i64) -> Span {
-    let first, last = object_member_span(checker, source, declarations, start, end);
+recursive fn ordinary_call_in_constructor_type(checker: Checker&, source: const u8[:], owner: i64,
+                                               call: const Expression&, start: i64, end: i64) -> MethodSelection {
+    let first, last = object_member_span(checker, source, checker.declarations, start, end);
+    var fallback = MethodSelection {};
     var index = first;
     while index < last {
         let item .= checker.type_members[index];
         if item.kind == TypeSyntaxKind.Function && !spells(source, item.token, "new") {
-            return Span { start: index, end: item.end };
+            if fallback.signature.start < fallback.signature.end {
+                if call.spread_arguments || call.type_arguments > 0 { return fallback; }
+                var selected = select_overloaded_signature(checker, source, owner, call, first, last, false);
+                if selected.signature.start >= selected.signature.end { selected.signature = fallback.signature; }
+                return selected;
+            }
+            fallback.signature = Span { start: index, end: item.end };
         }
         index = item.end;
     }
-    return Span { start: 0, end: 0 };
+    return fallback;
 }
 
 fn callable_annotation(checker: Checker&, source: const u8[:], start: i64, end: i64) -> CallableAnnotation {
@@ -18078,6 +18085,22 @@ fn overload_function_input(checker: Checker&, source: const u8[:], owner: i64, i
 
 // Reject a candidate only when the argument gives us definite evidence.
 // In particular, avoid contextually checking a callback against each overload.
+fn binding_overload_mismatch(checker: Checker&, source: const u8[:], owner: i64, item: i64,
+                             actual: u8, target: Span) -> OverloadMismatch {
+    let expressions = checker.expressions;
+    let empty = OverloadMismatch {};
+    if expressions[item].kind != ExpressionKind.Leaf || expressions[item].token.kind != TokenKind.Identifier ||
+       (actual != TYPE_STRING && ((actual != TYPE_NUMBER && actual != TYPE_BOOLEAN) || target.start + 1 != target.end)) ||
+       !discriminant_literals(checker, source, target) { return empty; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, item);
+    let binding = Span { start: first, end: last };
+    var supplied = Diagnostics {};
+    var detail = Diagnostics {};
+    if !incompatible_literal_source(checker, source, owner, item, actual, binding, target, supplied, detail) { return empty; }
+    return OverloadMismatch { offset: expression_start(expressions, item), actual: actual, literal: target.start,
+        argument: item, binding_owner: owner, binding_type: binding, literal_end: target.end };
+}
+
 recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], input: i64, context: Span,
                                        offset: i64, depth: i64 = 0, report_path: const u8[:] = "") -> OverloadMismatch {
     if context.start >= context.end || depth >= 16 { return OverloadMismatch {}; }
@@ -18709,21 +18732,8 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                         }
                     }
                 }
-                if expressions[item].kind == ExpressionKind.Leaf && expressions[item].token.kind == TokenKind.Identifier &&
-                   (actual == TYPE_STRING || ((actual == TYPE_NUMBER || actual == TYPE_BOOLEAN) &&
-                    target.start + 1 == target.end && literal_type(source, checker.type_members[target.start].token) == actual)) &&
-                   discriminant_literals(checker, source, target) {
-                    let a, b, _ = expression_annotation(checker, source, declarations, expressions, owner, item);
-                    var supplied = Diagnostics {};
-                    var detail = Diagnostics {};
-                    if incompatible_literal_source(checker, source, owner, item, actual, Span { start: a, end: b },
-                                                   target, supplied, detail) {
-                        mismatch = OverloadMismatch { offset: expression_start(expressions, item), actual: actual,
-                            literal: target.start, argument: item, binding_owner: owner,
-                            binding_type: Span { start: a, end: b }, literal_end: target.end };
-                        break;
-                    }
-                }
+                mismatch = binding_overload_mismatch(checker, source, owner, item, actual, target);
+                if mismatch.offset >= 0 { break; }
                 mismatch = literal_overload_mismatch(checker, source, overload_literal_input(checker, source, owner, input),
                     Span { start: param.type_start, end: param.type_end }, expression_start(expressions, input));
                 if mismatch.offset >= 0 {
@@ -21593,6 +21603,8 @@ recursive fn method_argument_mismatch(checker: Checker&, source: const u8[:], ow
         let expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, target.start, target.end);
         if expected == TYPE_UNKNOWN { continue; }
         let actual = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
+        let binding = binding_overload_mismatch(checker, source, owner, item, actual, target);
+        if binding.offset >= 0 { return binding; }
         if actual != TYPE_UNKNOWN && !(parameter.optional && actual == TYPE_UNDEFINED) &&
            !assignable(actual, expected, checker.strict_null_checks) {
             return OverloadMismatch { offset: offset, actual: actual, expected: expected };
@@ -21615,14 +21627,28 @@ recursive fn select_method_annotation(checker: Checker&, source: const u8[:], ow
     let left, right, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, receiver);
     let begin, end = object_member_span(checker, source, checker.declarations, left, right);
     if first <= begin || end <= last { return empty; }
+    return select_overloaded_signature(checker, source, owner, call, first - 1, end, true);
+}
+
+recursive fn select_overloaded_signature(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                                         first: i64, end: i64, method: bool) -> MethodSelection {
+    let nodes = checker.type_members;
+    let empty = MethodSelection {};
     var choice = MethodSelection {};
     var candidates = 0;
-    var at = first - 1;
+    var at = first;
     while at < end {
         let property .= nodes[at];
-        if property.kind != TypeSyntaxKind.ObjectProperty || object_member_name(source, property.token) != name { break; }
-        let span = Span { start: at + 1, end: property.end };
+        let span = Span { start: if method { at + 1 } else { at }, end: property.end };
         at = property.end;
+        if method {
+            if property.kind != TypeSyntaxKind.ObjectProperty ||
+               object_member_name(source, property.token) != object_member_name(source, nodes[first].token) { break; }
+        } else {
+            if spells(source, property.token, "new") { continue; }
+            if property.kind == TypeSyntaxKind.GenericFunction { return empty; }
+            if property.kind != TypeSyntaxKind.Function { continue; }
+        }
         let signature = callable_annotation(checker, source, span.start, span.end);
         let arity = annotated_callable_arity(checker, source, span);
         if signature.generic_count != 0 || arity.minimum < 0 || arity.maximum < 0 { return empty; }
@@ -23044,8 +23070,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         let constructor = if checker.has_constructor_types {
             annotated_constructor(checker, source, declarations, first, last)
         } else { ConstructSignature {} };
-        var signature = if constructor.marker >= 0 { ordinary_call_in_constructor_type(checker, source, declarations, first, last) }
-                        else { contextual_callable_span(checker, source, first, last) };
+        var signature = Span { start: 0, end: 0 };
+        if constructor.marker >= 0 {
+            selection = ordinary_call_in_constructor_type(checker, source, owner, call, first, last);
+            if selection.mismatch.offset >= 0 {
+                if report { report_overload_mismatch(checker, source, path, selection.mismatch); }
+                handled_callee = true;
+            } else { signature = selection.signature; }
+        } else { signature = contextual_callable_span(checker, source, first, last); }
         if constructor.marker < 0 && signature.start >= signature.end && first < last &&
            callee.kind == ExpressionKind.Leaf && local_reference(checker, callee_index) >= 0 &&
            call.type_arguments == 0 && !call.spread_arguments && !checker.javascript {
@@ -23084,7 +23116,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             }
         }
-        if constructor.marker >= 0 && signature.start >= signature.end {
+        if constructor.marker >= 0 && signature.start >= signature.end && selection.mismatch.offset < 0 {
             handled_callee = true;
             if report {
                 if callee.kind == ExpressionKind.Leaf {

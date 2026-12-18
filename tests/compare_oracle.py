@@ -4515,6 +4515,23 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"hybrid_call_{name}": "interface F { " + signatures + " new (b: boolean): Object; } declare const f: F;\n" + call + "\n"
+        for name, signatures, call in (
+            ("specialized", "(x:'a'): number; (x:string): any;", "f('A');"),
+            ("number", "(x:0): number; (x:number): boolean;", "f(1);"),
+            ("result", "(x:'a'): number; (x:string): boolean;", "const n: number = f('b');"),
+            ("mismatch", "(x:string): number; (x:number): string;", "f(true);"),
+            ("literal", "(x:'a'): number; (x:'b'): string;", "f('b');"),
+            ("variable", "(x:'a'): number; (x:string): boolean;", "declare const a: string; f(a);"),
+            ("wrong_variable", "(x:'a'): number; (x:'b'): string;", "declare const n: number; f(n);"),
+            ("empty", "(): number; (x:string): string;", "f();"),
+            ("arity", "(): number; (x:string): string;", "f('s', 1);"),
+            ("two", "(x:string): number; (x:string, n:number): string;", "f('a', 1);"),
+            ("construct", "(x:string): number; (x:number): string;", "new f(true);"),
+            ("only_new", "", "f(true);"),
+        )
+    },
+    **{
         f"literal_flow_{name}": "declare function need(x: never): void;\n" + source + "\n"
         for name, source in (
             ("boolean", "function f(x: boolean) { switch(x) { case true: return; case false: return; } need(x); }"),
