@@ -579,11 +579,30 @@ fn augmented_wrapper(checker: Checker&, source: const u8[:], index: i64) -> cons
     return if name == "Number" || name == "Boolean" || name == "String" { name } else { "" };
 }
 
+struct RecordContainer {
+    array: InferenceShapeKind = InferenceShapeKind.Unknown,
+    generic: i64 = -1,
+}
+
+fn append_record_container(checker: Checker&, source: const u8[:], container: RecordContainer,
+                           element: const u8[:], display: Diagnostics&, target: bool) {
+    if container.generic >= 0 {
+        append_token(source, checker.type_members[container.generic].token, display.text);
+        display.text.push('<');
+        display.text.append(element);
+        display.text.push('>');
+    } else {
+        if target && container.array == InferenceShapeKind.ReadonlyArray { display.text.append("readonly "); }
+        display.text.append(element);
+        display.text.append("[]");
+    }
+}
+
 fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: const u8[:],
                                supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
                                overload: bool = false, report: bool = true, indexed: bool = false,
-                               array: InferenceShapeKind = InferenceShapeKind.Unknown) -> bool {
+                               container: RecordContainer = RecordContainer {}) -> bool {
     let members = checker.type_members;
     // An index signature constrains property values without guaranteeing a
     // named property. Call and construct signatures likewise add no fields.
@@ -689,16 +708,14 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
        !append_assignment_record(checker, source, wanted, left) { return false; }
     if !report { return true; }
     distinguish_record_names(checker, source, path, supplied, wanted, right, left);
-    let nested = union.start < union.end || supplied.object_keyword || array != InferenceShapeKind.Unknown;
+    let wrapped = container.generic >= 0 || container.array != InferenceShapeKind.Unknown;
+    let nested = union.start < union.end || supplied.object_keyword || wrapped;
     let shown = if count > 5 { 4 } else { count };
-    if array != InferenceShapeKind.Unknown {
+    if wrapped {
         var actual = Diagnostics {};
         var expected = Diagnostics {};
-        actual.text.append(right.text);
-        actual.text.append("[]");
-        if array == InferenceShapeKind.ReadonlyArray { expected.text.append("readonly "); }
-        expected.text.append(left.text);
-        expected.text.append("[]");
+        append_record_container(checker, source, container, right.text, actual, false);
+        append_record_container(checker, source, container, left.text, expected, true);
         report_assignment_difference(checker, source, path, offset, actual.text, expected.text, argument);
     } else if supplied.object_keyword {
         report_assignment_difference(checker, source, path, offset, "object", left.text, argument);
@@ -1548,6 +1565,59 @@ fn nested_assignment_difference(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+// A field of type T or a method returning T exposes the container's value.
+// So does a callback receiving T as a method argument (two parameter positions).
+// A method accepting T directly does not establish this relation.
+fn exposes_record_argument(checker: Checker&, source: const u8[:], index: i64) -> bool {
+    let shape .= checker.declarations[index];
+    if !shape.interface_type || shape.generic_count != 1 || shape.type_start >= shape.type_end { return false; }
+    let nodes = checker.type_members;
+    let property .= nodes[shape.type_start];
+    if property.kind != TypeSyntaxKind.ObjectProperty || property.end != shape.type_end || property.optional { return false; }
+    let parameter = nodes[shape.generic_start].token;
+    let name = source[parameter.start..parameter.end];
+    let field = Span { start: shape.type_start + 1, end: property.end };
+    if signature_atom(checker, field) { return spells(source, nodes[field.start].token, name); }
+    if type_parameter_uses(checker, source, field, parameter) != 1 { return false; }
+    let method = callable_annotation(checker, source, field.start, field.end);
+    for &node in nodes[method.generics.start..method.generics.end] {
+        if node.kind == TypeSyntaxKind.TypeParameter && spells(source, node.token, name) { return false; }
+    }
+    if signature_atom(checker, method.returns) && spells(source, nodes[method.returns.start].token, name) { return true; }
+    let formal = method.parameters;
+    if formal.start >= formal.end || nodes[formal.start].end != formal.end || nodes[formal.start].rest { return false; }
+    let callback = callable_annotation(checker, source, formal.start + 1, formal.end);
+    let input = callback.parameters;
+    return callback.generic_count == 0 && input.start + 2 == input.end && !nodes[input.start].rest &&
+           signature_atom(checker, Span { start: input.start + 1, end: input.end }) &&
+           spells(source, nodes[input.start + 1].token, name);
+}
+
+fn check_container_records(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          target: Span, value: i64, offset: i64, argument: bool) -> bool {
+    if target.start + 2 != target.end { return false; }
+    let nodes = checker.type_members;
+    let to .= nodes[target.start];
+    if to.kind != TypeSyntaxKind.Generic || to.arguments != 1 || to.keyof || to.base_end != target.end { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+    if first + 2 != last { return false; }
+    let from .= nodes[first];
+    let name = source[to.token.start..to.token.end];
+    if from.kind != TypeSyntaxKind.Generic || from.arguments != 1 || from.keyof || from.base_end != last ||
+       !spells(source, from.token, name) || local_type_alias(checker, name, from.token.start) >= 0 ||
+       local_type_alias(checker, name, to.token.start) >= 0 || declared_type_parameter(checker, source, name) { return false; }
+    let index = local_record_declaration(checker, source, target, owner);
+    if index < 0 {
+        if name != "Promise" || !unshadowed_standard_type(checker, source, to.token) { return false; }
+    } else if !exposes_record_argument(checker, source, index) { return false; }
+    let given = simple_interface_record(checker, source, owner, Span { start: first + 1, end: last });
+    let wanted = simple_interface_record(checker, source, owner, Span { start: target.start + 1, end: target.end });
+    if given.site < 0 || wanted.site < 0 || given.interface_index == wanted.interface_index { return false; }
+    return check_missing_record_fields(checker, source, path, given, wanted, offset,
+                                       Span { start: 0, end: 0 }, argument, false, true, false,
+                                       RecordContainer { generic: target.start });
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -1571,6 +1641,13 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
     }
     let expression .= checker.expressions[ungroup(checker.expressions, value)];
     var union = Span { start: 0, end: 0 };
+    if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier && (first < last || target >= 0) {
+        let annotation = if first < last { Span { start: first, end: last } }
+                         else { Span { start: checker.declarations[target].type_start, end: checker.declarations[target].type_end } };
+        if check_container_records(checker, source, path, owner, annotation, ungroup(checker.expressions, value), offset, argument) {
+            return true;
+        }
+    }
     if expression.kind == ExpressionKind.Object && expression.left < 0 && checker.enum_definitions.count > 0 &&
        (first < last || target >= 0) {
         let annotation = if first < last { Span { start: first, end: last } }
@@ -6783,7 +6860,7 @@ fn check_unassigned_union(checker: Checker&, source: const u8[:], path: const u8
     return true;
 }
 
-fn array_element_record(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> AssignmentRecord {
+fn simple_interface_record(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> AssignmentRecord {
     if span.start + 1 != span.end { return AssignmentRecord {}; }
     let node .= checker.type_members[span.start];
     if node.kind != TypeSyntaxKind.Name || node.keyof || node.base_end != span.end { return AssignmentRecord {}; }
@@ -6811,7 +6888,7 @@ fn check_array_from_records(checker: Checker&, source: const u8[:], path: const 
        !standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Array") { return false; }
     let target = inference_projection(checker, source, checker.type_members, context.start, context.end);
     if target.kind != InferenceShapeKind.Array && target.kind != InferenceShapeKind.ReadonlyArray { return false; }
-    let wanted = array_element_record(checker, source, owner, Span { start: target.start, end: target.end });
+    let wanted = simple_interface_record(checker, source, owner, Span { start: target.start, end: target.end });
     if wanted.site < 0 { return false; }
     let input = ungroup(expressions, expressions[call.right].left);
     let value .= expressions[input];
@@ -6842,10 +6919,11 @@ fn check_array_from_records(checker: Checker&, source: const u8[:], path: const 
         if collection.second.start < collection.second.end { return false; }
         element = collection.first;
     }
-    let given = array_element_record(checker, source, owner, element);
+    let given = simple_interface_record(checker, source, owner, element);
     if given.site < 0 || given.interface_index == wanted.interface_index { return false; }
     return check_missing_record_fields(checker, source, path, given, wanted, offset,
-                                       Span { start: 0, end: 0 }, argument, false, true, false, target.kind);
+                                       Span { start: 0, end: 0 }, argument, false, true, false,
+                                       RecordContainer { array: target.kind });
 }
 
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

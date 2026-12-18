@@ -10246,6 +10246,32 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"generic_record_container_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": "interface A{x:number}interface B{x:number;y:number}"
+                           "interface Box<T extends {x:number}>{" + member + "}"
+                           "declare let a:Box<A>,b:Box<B>;" + test,
+            },
+        )
+        for name, member, test in [
+            ("field", "value:T", "b=a;"),
+            ("readonly", "readonly value:T", "const other:Box<B>=a;"),
+            ("return", "get():T", "b=a;"),
+            ("callback", "use(cb:(x:T)=>void):void", "b=a;"),
+            ("generic", "then<U extends {x:number}>(cb:(x:T)=>Promise<U>):Promise<U>", "b=a;"),
+            ("reverse", "then<U>(cb:(x:T)=>U):U", "a=b;"),
+            ("method", "set(x:T):void", "b=a;"),
+            ("input", "set:(x:T)=>void", "b=a;"),
+            ("shadow", "use<T>(cb:(x:T)=>void):void", "b=a;"),
+            ("inner_shadow", "use(cb:<T>(x:T)=>void):void", "b=a;"),
+            ("unused", "value:number", "b=a;"),
+            ("promise", "", "declare let p:Promise<A>,q:Promise<B>;q=p;"),
+        ]
+    },
+    **{
         f"array_from_record_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
