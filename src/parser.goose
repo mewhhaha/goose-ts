@@ -5262,6 +5262,12 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
         }
     }
+    // A matching if consumes its else before control returns to the statement list.
+    if statement_list && spells(source, token, "else") {
+        recover_syntax(parser, "TS1128: Declaration or statement expected.");
+        advance(parser, source);
+        return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
+    }
     // A switch consumes its own labels before entering parse_statement.
     // A stray case keyword leaves the expression for statement recovery.
     if spells(source, token, "case") {
@@ -5792,6 +5798,11 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         advance(parser, source);
         if parser.current.line_break {
             parser.grammar.push(GrammarIssue { start: token.end, code: 1142 });
+            return add_statement(parser, Statement { kind: StatementKind.Throw, token: token });
+        }
+        if spells(source, parser.current, ";") {
+            recover_syntax(parser, "TS1109: Expression expected.");
+            advance(parser, source);
             return add_statement(parser, Statement { kind: StatementKind.Throw, token: token });
         }
         let expression = parse_sequence(parser, source);
@@ -8239,6 +8250,15 @@ fn parse_declaration(parser: Parser&, source: const u8[:], leading: i64) -> Decl
     let statement_start = if leading >= 0 { parser.expressions[leading].token.start } else { parser.current.start };
     let starts_statement = !parser.continuing_list;
     var decorators = leading;
+    if starts_statement && leading == -1 && !parser.declaration_file && spells(source, parser.current, "export") {
+        let next = scan(source, parser.current.end);
+        if statement_keyword(source, next) && !spells(source, next, "default") && !spells(source, next, "export") &&
+           !spells(source, next, "const") && !spells(source, next, "var") {
+            // Recover at the modifier so that the statement keeps its own diagnostics.
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            advance(parser, source);
+        }
+    }
     let first = parser.current;
     let abstract_declaration = if spells(source, first, "abstract") {
         let next = scan(source, first.end);

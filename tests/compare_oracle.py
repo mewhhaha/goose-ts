@@ -10246,6 +10246,32 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"invalid_statement_export_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","allowUnreachableCode":true},"files":["main.ts"]}',
+                "main.ts": source,
+            },
+        )
+        for name, source in [
+            ("throw", "export throw null;"),
+            ("missing", "export throw;"),
+            ("prior_error", "throw;\nexport throw null;"),
+            ("missing_twice", "if (true) throw; else throw;"),
+            ("stray_else", "export else {}"),
+            ("block_else", "function f(){else {}}"),
+            ("paired_else", "if (true) {} else {}"),
+            ("newline", "export\nreturn 1;"),
+            ("if", "export if (true) {}"),
+            ("break", "export break;"),
+            ("debugger", "export debugger;"),
+            ("try", "export try {} catch {}"),
+            ("valid", "export const x=1; export var y=2; export default x;"),
+            ("duplicate", "export export const x=1;"),
+        ]
+    },
+    **{
         f"object_getter_flow_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
