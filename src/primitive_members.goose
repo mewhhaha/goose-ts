@@ -471,12 +471,44 @@ fn named_variant_presence(checker: Checker&, source: const u8[:], owner: i64, sp
     return if selected != filter.exclude { PropertyPresence.Present } else { PropertyPresence.Missing };
 }
 
+fn check_narrowed_instance_member(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  owner: i64, receiver: i64, token: Token) -> bool {
+    let root = ungroup(checker.expressions, receiver);
+    let instance = narrowed_instance_name(checker, source, owner, root);
+    if instance != "Error" && instance != "Date" && instance != "RegExp" { return false; }
+    if contains(checker.aliases, instance) || global_binding(checker, instance).has_type { return false; }
+    let name = source[token.start..token.end];
+    let members = if instance != "Error" { standard_member_names(instance) }
+                  else if (checker.libraries & LIB_ERROR_OPTIONS) != 0 { "cause message name stack" }
+                  else { "message name stack" };
+    if contains_sorted_name(members, name) { return true; }
+    let filter = object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, root);
+    if filter >= 0 {
+        let fact .= checker.flow_discriminants[filter];
+        if fact.property_presence && !fact.exclude && object_member_name(source, fact.key) == name { return true; }
+    }
+    seek_diagnostic(checker, source, token.start);
+    if instance == "Error" && name == "cause" {
+        report_library_member(checker.diagnostics, path, checker.position, name, instance, "es2022");
+    } else {
+        report_missing_property(checker.diagnostics, path, checker.position, name, instance, primitive_suggestion(name, members));
+    }
+    checker.failed = true;
+    return true;
+}
+
 // For a union, identify the first constituent without the member. Leave
 // unresolved or augmented declarations to their own member lookup.
 fn check_structural_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            receiver: i64, annotation: Span, token: Token) -> bool {
     let name = source[token.start..token.end];
     if object_prototype_property(name) { return false; }
+    if annotation.start + 1 == annotation.end {
+        let declared = checker.type_members[annotation.start].token;
+        if spells(source, declared, "any") || spells(source, declared, "unknown") {
+            return check_narrowed_instance_member(checker, source, path, owner, receiver, token);
+        }
+    }
     var filter_index = -1;
     if !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) {
         if !direct_object_union(checker, source, annotation) { return false; }

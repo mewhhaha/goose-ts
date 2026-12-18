@@ -15796,6 +15796,13 @@ recursive fn flow_type(checker: Checker&, source: const u8[:], declarations: con
     if node.kind == FlowValueKind.ModuleInitializer {
         types = infer_value(checker, source, declarations, expressions, node.right);
     } else if node.kind == FlowValueKind.Assignment {
+        // An assignment ends an instanceof refinement. Explicit any and
+        // unknown bindings do not evolve to the primitive type of the RHS.
+        if node.right >= 0 && expressions[node.right].kind == ExpressionKind.Leaf {
+            let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, node.right);
+            if first + 1 == last && (spells(source, checker.type_members[first].token, "any") ||
+                                    spells(source, checker.type_members[first].token, "unknown")) { return TYPE_UNKNOWN; }
+        }
         if slot < checker.locals.len {
             if checker.local_states[slot].annotation_unknown ||
                (checker.locals[slot].bare_variable && !checker.no_implicit_any) { return TYPE_UNKNOWN; }
@@ -67355,8 +67362,14 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
                 if instance {
-                    if annotation.start + 1 != annotation.end ||
-                       !spells(source, type_members[annotation.start].token, "ArrayBufferLike") { continue; }
+                    if annotation.start + 1 != annotation.end { continue; }
+                    let type_token = type_members[annotation.start].token;
+                    if spells(source, type_token, "any") || spells(source, type_token, "unknown") {
+                        let constructor .= expressions[ungroup(expressions, test.right)];
+                        if constructor.kind != ExpressionKind.Leaf ||
+                           (!spells(source, constructor.token, "Date") && !spells(source, constructor.token, "Error") &&
+                            !spells(source, constructor.token, "RegExp")) { continue; }
+                    } else if !spells(source, type_token, "ArrayBufferLike") { continue; }
                 } else if presence {
                     // A positive in-test adds a key even to a closed property set.
                     if annotation.start >= annotation.end {

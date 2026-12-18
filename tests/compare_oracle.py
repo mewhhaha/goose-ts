@@ -4514,6 +4514,24 @@ CASES = {
                           'export function identity(value: string | number): string | number { return value; }\n'
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
+    **{
+        f"narrow_instance_member_{name}": f"{decl}\nif(x instanceof {kind}){{{read}}}\n"
+        for name, decl, kind, read in [
+            ("error", "declare var x:any;", "Error", "x.message; x.mesage;"),
+            ("date", "declare var x:any;", "Date", "x.getDate(); x.getHuors();"),
+            ("unknown", "let x:unknown;", "Error", "x.stack; x.missing;"),
+            ("regexp", "let x:any;", "RegExp", "x.test(''); x.missing;"),
+            ("function", "let x:any;", "Function", "x(); x.missing;"),
+            ("object", "let x:any;", "Object", "x(); x.missing;"),
+            ("assigned", "let x:any;", "Date", "x=1; x.missing;"),
+            ("assigned_unknown", "declare var x:unknown;", "Error", "x=1; x.missing;"),
+            ("prototype", "let x:any;", "Date", "x.toString(); x.toJSON();"),
+            ("checked", "let x:any;", "Error", 'if("details" in x){x.details;}'),
+        ]
+    },
+    "narrow_instance_member_parameter": 'function f(x:any){if(x instanceof Error){x.mesage;}}\n',
+    "narrow_instance_member_reset": 'function f(x:any){if(x instanceof Error){x=1; x.mesage;}}\n',
+    "narrow_instance_member_shadowed": 'function f(x:any,Date:any){if(x instanceof Date){x.getHuors();}}\n',
     "class_predicate_receiver_tie": (
         "class A {propB!:number; propA!:number} class C extends A {propC!:number}\n"
         "declare function isC(x:any):x is C; let a:A=new A(); if(isC(a)){a.propZ;}\n"
