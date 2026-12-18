@@ -131,7 +131,6 @@ struct ConfigLayer {
 struct ConfigFrame { config: i64, next: i64 }
 
 root struct ProjectConfig {
-    typescript: bool,
     text: u8[>..] = [],
     paths: Span[>..] = [],
     mappings: PathMapping[>..] = [],
@@ -177,14 +176,14 @@ fn dependency_offset(dependency: i64, key: i64) -> i64 {
     return key;
 }
 
-fn append_target_error(message: Diagnostics&, code: i64, typescript: bool) {
+fn append_target_error(message: Diagnostics&, code: i64) {
     if code == 5024 {
         message.text.append("TS5024: Compiler option 'target' requires a value of type enum.\n");
         return;
     }
     message.text.append("TS6046: Argument for '--target' option must be: 'es6', 'es2015', 'es2016', 'es2017', 'es2018', ");
     message.text.append("'es2019', 'es2020', 'es2021', 'es2022', 'es2023', 'es2024', 'es2025', ");
-    if !typescript { message.text.append("'es2026', "); }
+    message.text.append("'es2026', ");
     message.text.append("'esnext'.\n");
 }
 
@@ -266,7 +265,7 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
             append_diagnostic_position(message, config.text[path.start..path.end], position);
         } else { message.text.append("error "); }
         if issue.code == 6046 || issue.code == 5024 {
-            append_target_error(message, issue.code, config.typescript);
+            append_target_error(message, issue.code);
         } else if issue.code == 5091 {
             message.text.append("TS5091: Option 'preserveConstEnums' cannot be disabled when '");
             message.text.append(issue.option);
@@ -646,7 +645,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     var target_error = 0;
     var target_position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
     if valid_target {
-        let latest = if config.typescript { 2025 } else { 2026 };
+        let latest = 2026;
         if target.len == 0 { target_year = -1; }
         else if !ascii_equal_folded(target, "es5") && !ascii_equal_folded(target, "esnext") &&
                 (target_year < 2015 || target_year > latest) {

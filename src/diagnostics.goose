@@ -217,17 +217,16 @@ fn report_generator_annotation(message: Diagnostics&, path: const u8[:], positio
 }
 
 fn report_jsx_excess_attribute(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
-                               name: const u8[:], supplied: const u8[:], expected: const u8[:],
-                               typescript: bool) {
+                               name: const u8[:], supplied: const u8[:], expected: const u8[:]) {
     append_diagnostic_position(message, path, position);
     message.text.append("TS2322: Type '");
-    if typescript { append_diagnostic_type(message, supplied); } else { message.text.append(supplied); }
+    message.text.append(supplied);
     message.text.append("' is not assignable to type '");
-    if typescript { append_diagnostic_type(message, expected); } else { message.text.append(expected); }
+    message.text.append(expected);
     message.text.append("'.\n  Property '");
     message.text.append(name);
     message.text.append("' does not exist on type '");
-    if typescript { append_diagnostic_type(message, expected); } else { message.text.append(expected); }
+    message.text.append(expected);
     message.text.append("'.\n");
 }
 
@@ -639,6 +638,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1018 => { message.text.append("TS1018: An index signature parameter cannot have an accessibility modifier.\n"); },
         1019 => { message.text.append("TS1019: An index signature parameter cannot have a question mark.\n"); },
         1020 => { message.text.append("TS1020: An index signature parameter cannot have an initializer.\n"); },
+        7062 => { message.text.append("TS7062: Index signature, which lacks type annotation, implicitly has an 'any' type.\n"); },
         1021 => { message.text.append("TS1021: An index signature must have a type annotation.\n"); },
         1025 => { message.text.append("TS1025: An index signature cannot have a trailing comma.\n"); },
         1096 => { message.text.append("TS1096: An index signature must have exactly one parameter.\n"); },

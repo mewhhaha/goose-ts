@@ -10246,6 +10246,59 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"ts71_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2022", "strict": True, **options},
+                    "files": ["main.ts"],
+                }),
+                "main.ts": body + "\n",
+            },
+        )
+        for name, body, options in [
+            ("index_inferred", "interface I { [k: string] }", {}),
+            ("index_loose", "interface I { [k: string] }", {"noImplicitAny": False}),
+            ("index_invalid", "interface I { [k: any] }", {}),
+            ("signature", "type X = ({ p: x }) => void;", {}),
+            ("ambient", "declare function f({ p: x }): void;", {}),
+            ("decorated_arrow", "declare function d(x:any):any; const f = @d (x: number) => x;", {}),
+            ("heritage", "interface L { a:number } interface R { b:number } interface C extends R,L { c:string } "
+             "interface E {} type T<U extends C> = U; let a:T<E>;", {}),
+            ("typed_old", "declare let x: Uint8Array; let y: Int16Array = x;", {}),
+            ("typed_new", "declare let x: Uint8Array; let y: Int16Array = x;", {"target": "ES2023"}),
+            ("typed_bigint", "declare let x: BigInt64Array; let y: BigUint64Array = x;", {"target": "ES2023"}),
+            ("typed_direct", "declare let x: Uint8Array<ArrayBuffer>; let y: Int8Array<ArrayBuffer> = x;", {"target": "ES2023"}),
+        ]
+    },
+    **{
+        f"cli_emit_status_{name}_{case}": (
+            args,
+            "dist/main.js" if "incremental" in options else "dist",
+            {
+                **({"tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2022", "outDir": "dist", **options},
+                    "files": ["main.ts"],
+                })} if "-p" in args else {}),
+                "main.ts": f"const a: string = {value};\n",
+            },
+        )
+        for name, args, options in [
+            ("project", ["-p", "tsconfig.json", "--noEmit"], {}),
+            ("file", ["--noEmit", "main.ts"], {}),
+            ("config", ["-p", "tsconfig.json"], {"noEmit": True}),
+            # Incremental metadata is compiler-specific. Check JS absence and the raw CLI result.
+            ("incremental", ["-p", "tsconfig.json", "--noEmit"], {"incremental": True}),
+            ("emit", ["-p", "tsconfig.json"], {}),
+            ("blocked", ["-p", "tsconfig.json", "--noEmitOnError"], {}),
+            ("configured_block", ["-p", "tsconfig.json"], {"noEmitOnError": True}),
+            ("check_and_block", ["-p", "tsconfig.json", "--noEmit"], {"noEmitOnError": True}),
+            ("override", ["-p", "tsconfig.json", "--noEmitOnError", "false"], {"noEmitOnError": True}),
+        ]
+        for case, value in [("error", "1"), ("clean", '"a"')]
+    },
+    **{
         f"field_arguments_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
@@ -24259,7 +24312,7 @@ def run_cli():
     backend.add_argument("--aot", type=Path, metavar="BINARY",
                          help="run a standalone wtime-aot candidate with each fixture directory granted")
     parser.add_argument("--typescript", type=Path, metavar="TSC",
-                        help="compare --typescript mode with a TypeScript 7 compiler")
+                        help="compare the default mode with TypeScript 7.1")
     parser.add_argument("--no-reference-cache", action="store_true",
                         help="run the reference compiler for every case without updating the cache")
     parser.add_argument("--full-lib-check", action="store_true",
@@ -24292,8 +24345,8 @@ def run_cli():
 
         def compare(run):
             def candidate(arguments, directory, artifact):
-                if options.typescript:
-                    arguments = ["--typescript", *arguments]
+                if not options.typescript:
+                    arguments = ["--ts-rust", *arguments]
                 return run(arguments, directory, artifact)
 
             compare_projects(candidate, run_reference, projects, label)

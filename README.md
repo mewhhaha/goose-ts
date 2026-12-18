@@ -2,7 +2,7 @@
 
 ts-goose is a TypeScript compiler project written in idiomatic Goose. We compare
 diagnostics, exit status and emitted files against [ts-rust](https://github.com/pingdotgg/ts-rust)
-and TypeScript 7. Both compatibility modes are works in progress.
+and TypeScript 7.1.2. Both compatibility modes are works in progress.
 
 The scanner probe prints token kinds, UTF-8 byte spans, and whether each
 token follows a line break. It handles trivia, Unicode identifiers and
@@ -25,14 +25,20 @@ build/ts-goose-aot --allow-files "$PWD" -- --outDir build/js input.ts
 build/ts-goose-aot --allow-files "$PWD" -- -p path/to/tsconfig.json --noEmit --pretty false
 ```
 
-The default behavior follows ts-rust. Place `--typescript` first after the
-runtime separator for TypeScript 7 behavior. This selects the TypeScript
-default target, check-only exit status, generic callback inference and
-diagnostic formatting. The TypeScript CLI skips Effect plugin diagnostics.
+The default compatibility target is TypeScript 7.1.2. The existing
+`--typescript` flag remains an alias for the default. To use ts-rust 0.8.0
+behavior, including configured Effect diagnostics, put `--ts-rust` first
+after the runtime separator.
 
 ```sh
-build/ts-goose-aot --allow-files "$PWD" -- --typescript -p tsconfig.json --noEmit --pretty false
+build/ts-goose-aot --allow-files "$PWD" -- --ts-rust -p tsconfig.json --noEmit --pretty false
 ```
+
+A successful check exits 0. A completed `--noEmit` check with type errors
+exits 2, as does a project that emits JavaScript despite errors. If errors
+prevent requested project output under `--noEmitOnError`, the status is 1.
+Incremental projects can be checked, but ts-goose does not produce
+TypeScript's `.tsbuildinfo` files.
 
 Build native `ts-goose` only to measure native runtime after exhausting
 improvements in the WASM/wtime path. See [AGENTS.md](AGENTS.md) for that build.
@@ -366,14 +372,15 @@ After building `ts-goose-aot` and installing the oracle, run
 diagnostic streams, and emitted JavaScript on the current fixtures in
 single-file emit, output-tree emit, check-only, and project modes.
 
-To test the same fixtures against TypeScript 7.0.2, install the reference
-separately. Both comparison scripts accept `--typescript PATH` and select
-the corresponding candidate mode. TypeScript results use a separate cache
+To test the same fixtures against TypeScript 7.1.2, install the reference
+separately. Both comparison scripts use the default compiler mode when
+passed `--typescript PATH`. Without it they pass `--ts-rust` to the candidate
+and use the pinned ts-rust oracle. TypeScript results use a separate cache
 in `build/typescript-reference.sqlite3`.
 
 ```sh
 npm --cache build/npm-cache install --prefix build/compat \
-  --ignore-scripts --no-audit --no-fund --no-save typescript@7.0.2
+  --ignore-scripts --no-audit --no-fund --no-save typescript@7.1.2
 python3 tests/compare_oracle.py --aot build/ts-goose-aot \
   --typescript build/compat/node_modules/.bin/tsc
 ```
@@ -429,7 +436,7 @@ python3 tools/benchmark_callbacks.py --aot build/ts-goose-large --samples 15 \
 ```
 
 Passing `--typescript` measures both ts-goose modes and both references.
-Omit it to compare the default mode with the pinned ts-rust alone.
+Omit it to compare `--ts-rust` mode with the pinned ts-rust alone.
 
 ## Benchmark the five T3 projects
 
@@ -448,7 +455,7 @@ python3 tools/benchmark_t3.py "$T3_ROOT" --aot build/ts-goose-t3 --json build/t3
 ```
 
 Add `--typescript build/compat/node_modules/.bin/tsc` to compare with
-TypeScript 7 in either configuration. The runner resolves the native
+TypeScript 7.1.2 in either configuration. The runner resolves the native
 executable before timing so the npm launcher adds no overhead.
 
 The runner uses the checked-in Effect-enabled configs, fresh processes, one

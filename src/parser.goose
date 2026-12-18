@@ -451,6 +451,7 @@ struct ParseIssue {
 }
 
 root struct Parser {
+    typescript: bool = false,
     recovered: ParseIssue[>..] = [],
     module_await_decorators: i64[>..] = [],
     grammar: GrammarIssue[>..] = [],
@@ -1926,7 +1927,7 @@ fn recover_decorated_expression(parser: Parser&, source: const u8[:], terminator
        spells(source, token, ")") || spells(source, token, ",") || spells(source, token, "]") { return false; }
     let arrow = spells(source, token, "=>");
     let grouped = terminator == ExpressionEnd.Group;
-    if !token.line_break && token.start != end {
+    if !token.line_break && token.start != end && !(parser.typescript && arrow) {
         recover_syntax(parser, if grouped { "TS1005: ')' expected." }
                        else if !arrow && list_expression(terminator) { "TS1005: ',' expected." }
                        else { "TS1005: ';' expected." });

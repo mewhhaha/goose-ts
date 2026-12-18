@@ -49,10 +49,10 @@ def main():
         parser.error("install the pinned ts-rust oracle as described in README.md")
     with TemporaryDirectory() as temporary:
         directory = Path(temporary)
-        commands = {"ts-goose": [args.aot.resolve(strict=True), "--allow-files", directory, "--"],
-                    "ts-rust": [rust]}
+        candidate = [args.aot.resolve(strict=True), "--allow-files", directory, "--"]
+        commands = {"ts-goose": [*candidate, "--ts-rust"], "ts-rust": [rust]}
         if args.typescript:
-            commands["ts-goose-ts"] = [*commands["ts-goose"], "--typescript"]
+            commands["ts-goose-ts"] = candidate
             commands["typescript"] = [native_oracle(args.typescript) or args.typescript.resolve(strict=True)]
         (directory / "tsconfig.json").write_text(
             '{"compilerOptions":{"target":"ES2022","strict":true,"skipLibCheck":true,"noEmit":true},'

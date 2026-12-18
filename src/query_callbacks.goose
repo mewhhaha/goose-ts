@@ -301,7 +301,8 @@ fn check_query_callback_result(checker: Checker&, source: const u8[:], path: con
         if response && result.response {
             seek_diagnostic(checker, source, offset);
             append_diagnostic_position(checker.diagnostics, path, checker.position);
-            checker.diagnostics.text.append("TS2739: Type 'Response' is missing the following properties from type 'Promise<Response>': then, catch, [Symbol.toStringTag], finally\n");
+            checker.diagnostics.text.append("TS2739: Type 'Response' is missing the following properties from type 'Promise<Response>': then, catch, ");
+            checker.diagnostics.text.append(if checker.typescript { "finally, [Symbol.toStringTag]\n" } else { "[Symbol.toStringTag], finally\n" });
             checker.failed = true;
             return;
         }

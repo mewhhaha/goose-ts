@@ -101,7 +101,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=Path, required=True, help="TypeScript tests/cases directory")
     parser.add_argument("--aot", type=Path, required=True)
-    parser.add_argument("--typescript", type=Path, metavar="TSC", help="compare --typescript mode with TypeScript 7")
+    parser.add_argument("--typescript", type=Path, metavar="TSC", help="compare the default mode with TypeScript 7.1")
     parser.add_argument("--report", type=Path, required=True, help="write one JSON record per comparison")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--sample-per-directory", type=int, help="deterministic number of inputs per directory")
@@ -134,7 +134,7 @@ def main():
     exact_matches = 0
     reference = args.typescript.absolute() if args.typescript else ROOT / "build/oracle/node_modules/.bin/tsc-rs"
     cache = ROOT / "build" / ("typescript-reference.sqlite3" if args.typescript else "oracle-reference.sqlite3")
-    flags = ["--typescript"] if args.typescript else []
+    flags = [] if args.typescript else ["--ts-rust"]
     with ThreadPoolExecutor(max_workers=args.jobs) as pool, args.report.open("w") as report:
         for result in pool.map(lambda case: compare(case, binary, reference, cache, flags), cases):
             counts[result["status"]] += 1

@@ -66,7 +66,7 @@ def main():
     parser.add_argument("checkout", type=Path, help="installed T3 Code checkout")
     parser.add_argument("--aot", type=Path, required=True, help="standalone ts-goose wtime executable")
     parser.add_argument("--typescript", type=Path, metavar="TSC",
-                        help="compare --typescript mode with TypeScript 7 instead of ts-rust")
+                        help="compare the default mode with TypeScript 7.1 instead of ts-rust")
     parser.add_argument("--samples", type=int, default=3, help="measured runs after one warmup (default 3)")
     parser.add_argument("--config", choices=("tsconfig.json", "tsconfig.noeffect.json"), default="tsconfig.json",
                         help="per-project config prepared by the T3 benchmark")
@@ -81,10 +81,10 @@ def main():
             parser.error(f"missing {project}/{args.config} in {checkout}")
     candidate = [args.aot.resolve(strict=True), "--allow-files", checkout, "--"]
     if args.typescript:
-        candidate.append("--typescript")
         oracle = native_oracle(args.typescript) or args.typescript.resolve(strict=True)
         reference = "typescript"
     else:
+        candidate.append("--ts-rust")
         oracle = native_oracle(ROOT / "build/oracle/node_modules/.bin/tsc-rs")
         if oracle is None:
             parser.error("install the pinned ts-rust oracle as described in README.md")

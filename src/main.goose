@@ -5274,9 +5274,7 @@ fn receiver_result(checker: Checker&, source: const u8[:], first: i64, index: i6
         let name = object_member_name(source, member.token);
         let target = object_literal_property(source, expressions, first, name);
         if target < 0 {
-            // Printing the receiver for a missing member can itself require
-            // the caller's return type while resolving the callee.
-            return TYPE_UNKNOWN, checker.typescript && depth == 1 && !call && !object_prototype_property(name);
+            return TYPE_UNKNOWN, false;
         }
         let child .= expressions[target];
         if child.kind == ExpressionKind.Leaf && !call { return literal_type(source, child.token), false; }
@@ -20800,6 +20798,7 @@ fn constraint_interface_fields(checker: Checker&, source: const u8[:], root: i64
         if seen { continue; }
         visited.push(index);
         let span = declaration_type_shape(nodes, declaration);
+        let parents = pending.len;
         var at = span.start;
         while at < span.end {
             let field .= nodes[at];
@@ -20815,8 +20814,18 @@ fn constraint_interface_fields(checker: Checker&, source: const u8[:], root: i64
             } else if field.kind != TypeSyntaxKind.IndexSignature { return false; }
             at = field.end;
         }
+        // TypeScript visits each base in heritage order, including its ancestors,
+        // before continuing with the next base. pending is a LIFO stack.
+        if checker.typescript {
+            for i in (pending.len - parents) / 2 {
+                let other = pending.len - 1 - i;
+                let saved = pending[parents + i];
+                pending[parents + i] = pending[other];
+                pending[other] = saved;
+            }
+        }
     }
-    if visited.len > 1 {
+    if !checker.typescript && visited.len > 1 {
         let own = declaration_type_shape(nodes, checker.all_declarations[root]);
         sort(fields) { a, b =>
             let direct = own.start <= a && a < own.end;
@@ -22561,7 +22570,7 @@ fn report_unavailable_insert(checker: Checker&, source: const u8[:], path: const
     if signature.readonly { report_missing_property(checker.diagnostics, path, checker.position, name, display.text); }
     else {
         report_library_member(checker.diagnostics, path, checker.position, name, display.text,
-                              if checker.typescript { "esnext" } else { "es2026" });
+                              "es2026");
     }
     checker.failed = true;
 }
@@ -24012,9 +24021,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                 prepare_mapped_handlers(checker, source, target, local_generics,
                                                         checker.parameters[parameter_start], pipeline_argument(expressions, call, 0));
                             }
-                            // ts-rust fixes T from the first object argument. TypeScript 7
-                            // also infers from the generic callback's return before fixing T.
-                            if !checker.typescript && generic_count == 1 && parameter_count == 2 && call.alternate == 2 {
+                            // Fix T from the first object argument before checking the callback.
+                            if generic_count == 1 && parameter_count == 2 && call.alternate == 2 {
                                 contextual_types.callable_source = target;
                                 contextual_types.callable_seed = call.right;
                             }
@@ -24654,8 +24662,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var lookup = if map_method || insert_method {
         map_lookup_signature(checker, source, declarations, expressions, owner, callee)
     } else { CollectionSignature {} };
-    let insert_libraries = if checker.typescript { LIB_MAP_UPSERT }
-                           else { LIB_MAP_UPSERT | LIB_ES2026_BUNDLE | LIB_COLLECTION_2026 };
+    let insert_libraries = LIB_MAP_UPSERT | LIB_ES2026_BUNDLE | LIB_COLLECTION_2026;
     if insert_method && lookup.kind != CollectionKind.None && (lookup.readonly || (checker.libraries & insert_libraries) == 0) {
         if report { report_unavailable_insert(checker, source, path, callee.token, lookup); }
         lookup = CollectionSignature {};
@@ -25270,7 +25277,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
             if !group {
                 let reviver = array_context.static_callback == StaticCallback.JsonParse &&
-                              !checker.typescript && (checker.libraries & LIB_JSON_CONTEXT) != 0;
+                              (checker.libraries & LIB_JSON_CONTEXT) != 0;
                 array_context.parameters = if reviver { 3 } else { 2 };
                 array_context.element = TYPE_STRING;
                 array_context.second_element = TYPE_UNKNOWN;
@@ -33072,7 +33079,7 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
     display.text.push('{');
     var property = fields.start;
     var width = 0;
-    var exact_width = !checker.typescript;
+    var exact_width = true;
     // Type displays list call, construct and index signatures before named properties.
     while property < fields.end {
         let member .= checker.type_members[property];
@@ -33863,7 +33870,7 @@ fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], de
     var supplied = Diagnostics {};
     supplied.text.push('{');
     var supplied_width = 0;
-    var exact_width = !checker.typescript;
+    var exact_width = true;
     for attribute in checker.jsx_attribute_types[attributes_start..checker.jsx_attribute_count] {
         let part = expressions[attribute.part];
         let start = part.alternate;
@@ -34019,7 +34026,7 @@ fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], de
     seek_diagnostic(checker, source, if extra >= 0 { extra } else { tag });
     if extra >= 0 {
         report_jsx_excess_attribute(checker.diagnostics, path, checker.position, source[extra..jsx_name_end(source, extra)],
-                                    supplied.text, target, checker.typescript);
+                                    supplied.text, target);
     } else {
         let names = if imported { checker.published_sources } else { source };
         let displayed = if missing.count > missing.names.len { 4 } else { missing.count };
@@ -35579,7 +35586,7 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
             check_yield_result(checker, source, path, owner, index, context, contextual_types.assignment_target);
         }
         if expression.invalid_yield_scope {
-            if report && !checker.typescript && expression.left >= 0 {
+            if report && expression.left >= 0 {
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, true);
             }
             return TYPE_UNKNOWN;
@@ -38647,7 +38654,7 @@ fn delete_operand_error(checker: Checker&, source: const u8[:], path: const u8[:
         if property.readonly_property { return 2704; }
         if property.kind != DomLibraryType.Unknown && checker.strict_null_checks &&
            (!property.indexed || dot_index ||
-            (target.kind == ExpressionKind.Property && object_prototype_property(name))) { return 2790; }
+            ((checker.typescript || target.kind == ExpressionKind.Property) && object_prototype_property(name))) { return 2790; }
     }
     if dot_index && checker.strict_null_checks {
         let receiver = ambient_property_receiver(checker, source, expressions, owner, target.left, 12);
@@ -41845,7 +41852,7 @@ recursive fn check_receiver_statements(checker: Checker&, source: const u8[:], p
         // TypeScript resolves a missing property against the inferred receiver.
         // Resolving that receiver can itself request the pending return type.
         let cycle = inferred && (self_call || indirect_call || sibling_cycle || (target == index && method.accessor == 'g') ||
-                    (target < 0 && (checker.typescript || indexed) && call < 0));
+                    (target < 0 && indexed && call < 0));
         if target < 0 {
             if indexed && !checker.no_implicit_any { continue; }
             var display = Diagnostics {};
@@ -46417,6 +46424,9 @@ fn mapped_key_in(source: const u8[:], name: const u8[:], scopes: const MappedKey
 
 fn check_index_signature_key(checker: Checker&, source: const u8[:], path: const u8[:],
                              signature: TypeSyntax, scopes: const MappedKeyScope[:]) {
+    if checker.typescript && signature.base_end == signature.end && checker.no_implicit_any {
+        grammar_error_at(checker, source, path, signature.index_signature_start, 7062);
+    }
     if !signature.invalid_index_parameter { check_index_parameter_type(checker, source, path, signature, scopes); }
     check_duplicate_index_signature(checker, source, path, signature);
 }
@@ -46503,7 +46513,7 @@ fn check_index_parameter_type(checker: Checker&, source: const u8[:], path: cons
         seek_diagnostic(checker, source, signature.token.start);
         report_invalid_index_signature_key(checker.diagnostics, path, checker.position, restricted);
         checker.failed = true;
-    } else if signature.base_end == signature.end {
+    } else if !checker.typescript && signature.base_end == signature.end {
         seek_diagnostic(checker, source, signature.index_signature_start);
         report_grammar_issue(checker.diagnostics, path, checker.position, source,
                              GrammarIssue { start: signature.index_signature_start, code: 1021 });
@@ -49467,7 +49477,7 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
     var index = declaration.member_start;
     while index >= 0 {
         let member .= expressions[index];
-        if member.alternate >= 0 && !checker.typescript {
+        if member.alternate >= 0 {
             check_expression(checker, source, path, checker.declarations, expressions, owner, member.alternate, true);
         }
         let token = member.token;
@@ -51040,7 +51050,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
     }
     let check_diagnostics = !skip_library && check_pragma != 0 && (!javascript || check_pragma == 1 || program.check_js);
     var parser = Parser {
-        current: first, list_keyword: first, declaration_file: is_declaration,
+        typescript: program.typescript, current: first, list_keyword: first, declaration_file: is_declaration,
         top_level_await: true,
         jsx_allowed: has_suffix(path, ".tsx") || has_suffix(path, ".jsx") || has_suffix(path, ".js"),
     };
@@ -54889,9 +54899,7 @@ fn publish_untyped_export(program: Program&, checker: Checker&, file_id: i64, so
             publish_container_callback(program, checker, source, owner, declared_generic_signature(declaration),
                                        true, member.value_origin);
             publish_initializer_signature(program, checker, source, owner, declared_generic_signature(declaration), member.value_origin, true);
-            if !program.typescript {
-                publish_callable_return_templates(program, checker, source, owner, member.value_origin);
-            }
+            publish_callable_return_templates(program, checker, source, owner, member.value_origin);
             publish_selector_factory(program, checker, source, owner, declared_generic_signature(declaration), member.value_origin);
             publish_iterator_object_argument(program, checker, source, owner, declared_generic_signature(declaration), member.value_origin, true);
             if declaration.generic_count == 0 || uninferred_type_parameters(checker, source, declaration) {
@@ -66998,7 +67006,7 @@ fn check_class_override(program: Program&, checker: Checker&, source: const u8[:
     var digits: u8[>..] = [];
     let input = if index < 0 { -1 } else { checker.declarations[index].computed_key };
     let key, symbol = override_key(checker, source, name, index, input, digits);
-    if symbol == SymbolSource.Widened && !(without_base && checker.typescript) {
+    if symbol == SymbolSource.Widened {
         if !modifier { return; }
         seek_diagnostic(checker, source, offset);
         append_diagnostic_position(checker.diagnostics, path, checker.position);
@@ -69586,8 +69594,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             seek_diagnostic(checker, source, issue.start);
             report_grammar_issue(checker.diagnostics, input_path, checker.position, source, issue);
-            // ts-rust also reports unresolved dependencies of misplaced module declarations.
-            if !checker.typescript && (issue.code == 1232 || issue.code == 1233) && issue.first_name >= 0 {
+            if (issue.code == 1232 || issue.code == 1233) && issue.first_name >= 0 {
                 let binding = get(checker.import_types, issue.first_name);
                 if binding != null && binding.missing_module {
                     let specifier = scan(source, issue.first_name);
@@ -70344,7 +70351,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 } else if check_signature && parameter.type_start == parameter.type_end {
                     if paired_setter && parameter_index == setter_value { continue; }
                     if parameter.binding >= 0 {
-                        if declaration.body < 0 && all_unused_renames(source, expressions, parameter.binding, members) { continue; }
+                        if !checker.typescript && declaration.body < 0 && all_unused_renames(source, expressions, parameter.binding, members) { continue; }
                         check_implicit_binding_elements(checker, source, input_path, expressions, parameter.binding);
                     } else {
                         let name = parameter.name;
@@ -71009,6 +71016,7 @@ struct ProjectCommand {
     out_dir: const u8[:] = "",
     has_out_dir: bool = false,
     no_emit: i64 = -1,
+    no_emit_on_error: i64 = -1,
 }
 
 fn project_requested(arguments: u8[:][:]) -> bool {
@@ -71142,15 +71150,14 @@ fn project_command(arguments: u8[:][:]) -> ProjectCommand {
             command.out_dir = arguments[index];
             command.has_out_dir = true;
             index += 1;
-        } else if option == "--noEmit" {
-            command.no_emit = 1;
-            if index < arguments.len {
-                if arguments[index] == "true" { index += 1; }
-                else if arguments[index] == "false" {
-                    command.no_emit = 0;
-                    index += 1;
-                }
+        } else if option == "--noEmit" || option == "--noEmitOnError" {
+            var value = 1;
+            if index < arguments.len && (arguments[index] == "true" || arguments[index] == "false") {
+                if arguments[index] == "false" { value = 0; }
+                index += 1;
             }
+            if option == "--noEmit" { command.no_emit = value; }
+            else { command.no_emit_on_error = value; }
         } else if option == "--pretty" || option == "--incremental" || option == "--composite" {
             if index == arguments.len || arguments[index] != "false" {
                 abort("this project flag currently requires false");
@@ -71388,7 +71395,7 @@ fn enqueue_config_types(program: Program&, resolver: PackageResolver&, config: P
         write_stdout("' specified in compilerOptions\n");
         previous = span;
     }
-    exit(if program.typescript { 1 } else { 2 });
+    exit(2);
 }
 
 fn write_file_reports(program: Program&) {
@@ -71413,9 +71420,7 @@ fn write_file_reports(program: Program&) {
 fn configure_project(program: Program&, resolver: PackageResolver&, command: ProjectCommand, output_path: u8[>..]&,
                      root: u8[>..]&) -> bool, bool {
     var config_loaded = HashTable<const u8[:], i64> {};
-    var config = ProjectConfig {
-        typescript: program.typescript, loaded: config_loaded,
-    };
+    var config = ProjectConfig { loaded: config_loaded };
     if !load_project(config, command.path) { exit(1); }
     let no_emit = if command.no_emit >= 0 { command.no_emit == 1 }
                   else { config.options.no_emit == 1 };
@@ -71427,7 +71432,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
         let path = config.text[layer.path.start..layer.path.end];
         var message = Diagnostics {};
         append_diagnostic_position(message, path, layer.target_position);
-        append_target_error(message, layer.target_error, program.typescript);
+        append_target_error(message, layer.target_error);
         let base = program.paths.len;
         program.paths.append(path);
         let file = SourceFile { start: base, end: program.paths.len };
@@ -71456,7 +71461,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     var sources = ProjectSources {
         seen: sources_seen,
     };
-    if !list_project_sources(config, sources) { exit(if program.typescript { 1 } else { 2 }); }
+    if !list_project_sources(config, sources) { exit(2); }
     for span in sources.files {
         enqueue_file(program, sources.text[span.start..span.end], false);
     }
@@ -71490,8 +71495,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
         program.jsx_runtime.append(if package.start < 0 { "react" } else { config.text[package.start..package.end] });
         program.jsx_runtime.append(if jsx_mode == 3 { "/jsx-dev-runtime" } else { "/jsx-runtime" });
     }
-    let default_target = if program.typescript { 2025 } else { 2026 };
-    let target = if config.options.target_year < 0 { default_target } else { config.options.target_year };
+    let target = if config.options.target_year < 0 { 2026 } else { config.options.target_year };
     program.target_year = target;
     program.no_emit_helpers = config.options.no_emit_helpers == 1;
     program.import_helpers = config.options.import_helpers == 1;
@@ -71535,13 +71539,15 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.libraries = if program.no_lib { 0 }
                         else if config.options.libraries >= 0 { config.options.libraries }
                         else { library_for_target(target) | LIB_DOM | LIB_SCRIPT_HOST };
-    return no_emit, config.options.no_emit_on_error != 1;
+    let block_emit = if command.no_emit_on_error >= 0 { command.no_emit_on_error } else { config.options.no_emit_on_error };
+    return no_emit, block_emit != 1;
 }
 
 fn main() {
     let raw_arguments = args();
-    let typescript = raw_arguments.len > 1 && raw_arguments[1] == "--typescript";
-    let arguments = raw_arguments[if typescript { 1 } else { 0 }..];
+    let typescript = raw_arguments.len < 2 || raw_arguments[1] != "--ts-rust";
+    let explicit_mode = !typescript || (raw_arguments.len > 1 && raw_arguments[1] == "--typescript");
+    let arguments = raw_arguments[if explicit_mode { 1 } else { 0 }..];
     let project = project_requested(arguments);
     var effect_apis = HashTable<i64, EffectApi> {};
     var unstable_exports = HashTable<i64, Span> {};
@@ -71792,7 +71798,7 @@ fn main() {
         if program.syntax_errors.len > 0 && program.reports.len > 0 { write_file_reports(program); }
         else if program.syntax_errors.len > 0 { write_stdout(program.syntax_errors); }
         else { write_stdout(program.option_errors); }
-        if no_emit { exit(if program.typescript { 1 } else { 2 }); }
+        if no_emit { exit(2); }
         if !emit_errors { exit(1); }
         program.failed = true;
     }
@@ -71854,7 +71860,9 @@ fn main() {
         report_generator_global_types(program);
     }
     if program.reports.len > 0 && !early_errors { write_file_reports(program); }
-    if program.failed && no_emit { exit(if program.typescript { 1 } else { 2 }); }
+    // A check-only run completed its requested work even when it found errors.
+    // Exit 1 still distinguishes an emit prevented by noEmitOnError.
+    if program.failed && no_emit { exit(2); }
     if program.failed && !emit_errors { exit(1); }
     if no_emit { return; }
     if emit_tree {

@@ -626,7 +626,7 @@ fn signature_parameter_difference(checker: Checker&, source: const u8[:], signat
 }
 
 fn json_reviver_context(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
-    if checker.typescript || (checker.libraries & LIB_JSON_CONTEXT) == 0 || checker.arrow_scopes.len == 0 { return false; }
+    if (checker.libraries & LIB_JSON_CONTEXT) == 0 || checker.arrow_scopes.len == 0 { return false; }
     let expressions = checker.expressions;
     let leaf .= expressions[input];
     if leaf.kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { return false; }

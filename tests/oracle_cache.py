@@ -20,9 +20,10 @@ def native_oracle(launcher):
     try:
         result = subprocess.run(
             ["node", "--input-type=module", "-e",
-             "import { pathToFileURL } from 'node:url';"
-             "const { default: resolve } = await import(pathToFileURL(process.argv[1]));"
-             "console.log(resolve());", str(resolver)],
+             "import fs from 'node:fs'; import module from 'node:module';"
+             "import path from 'node:path'; import url from 'node:url';"
+             "const { default: resolve } = await import(url.pathToFileURL(process.argv[1]));"
+             "console.log(resolve({ fs, module, path, url }));", str(resolver)],
             capture_output=True, text=True, check=True,
         )
         executable = Path(result.stdout.rstrip("\r\n"))

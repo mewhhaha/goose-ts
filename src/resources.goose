@@ -147,7 +147,7 @@ fn check_resource_initializer(checker: Checker&, source: const u8[:], path: cons
         checker.diagnostics.text.append("Property '[Symbol.dispose]' is missing in type '");
         checker.diagnostics.text.append(display.text);
         checker.diagnostics.text.append("' but required in type 'Disposable'.\n");
-        if !checker.typescript && annotation.start < annotation.end {
+        if annotation.start < annotation.end {
             let node .= checker.type_members[annotation.start];
             if node.base_end == annotation.end && (spells(source, node.token, "AsyncDisposable") ||
                spells(source, node.token, "AsyncIteratorObject") || spells(source, node.token, "AsyncGenerator")) {

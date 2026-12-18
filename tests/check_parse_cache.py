@@ -25,9 +25,9 @@ def check_parse_cache(binary):
         dependency = root / "dependency.ts"
         dependency.write_text("export const value: number = 1;\n")
 
-        def run(use_cache=True, typescript=False):
+        def run(use_cache=True, mode=None):
             args = [binary, "--allow-files", root, "--allow-files", binary.parent,
-                    "--", *(["--typescript"] if typescript else []), "-p", "tsconfig.json", "--noEmit", "--pretty", "false"]
+                    "--", *([mode] if mode else []), "-p", "tsconfig.json", "--noEmit", "--pretty", "false"]
             if use_cache:
                 args.extend(["--parse-cache", cache])
             result = subprocess.run(args, cwd=root, capture_output=True)
@@ -41,7 +41,7 @@ def check_parse_cache(binary):
 
         dependency.write_text('export const value: string = "wrong";\n')
         changed = run()
-        assert changed[0] != 0 and b"TS2322" in changed[1], changed
+        assert changed[0] == 2 and b"TS2322" in changed[1], changed
         assert changed == run(use_cache=False)
         second = snapshot(cache)
         assert first.keys() == second.keys()
@@ -58,7 +58,8 @@ def check_parse_cache(binary):
         # A cached tree is shared by the two modes. A parse with diagnostics
         # must never replace it with an incomplete tree or lose its errors.
         restored = snapshot(cache)
-        assert run(typescript=True) == (1, changed[1], b"")
+        assert run(mode="--typescript") == changed == run(mode="--ts-rust")
+        assert changed[2] == b""
         assert snapshot(cache) == restored
         for source, code in [
             ("export const value = [1 2 3];", b"TS1005"),
@@ -66,13 +67,13 @@ def check_parse_cache(binary):
             ("export const value = { get count() {} };", b"TS2378"),
         ]:
             dependency.write_text(source)
-            for typescript in (False, True):
-                result = run(typescript=typescript)
-                assert result[0] == (1 if typescript else 2) and code in result[1], result
-                assert result == run(use_cache=False, typescript=typescript)
+            for mode in (None, "--typescript", "--ts-rust"):
+                result = run(mode=mode)
+                assert result[0] == 2 and code in result[1], result
+                assert result == run(use_cache=False, mode=mode)
                 assert snapshot(cache) == restored
         dependency.write_text("export const value: number = 1;\n")
-        assert run(typescript=True) == clean
+        assert run(mode="--typescript") == clean == run(mode="--ts-rust")
         assert run() == clean
 
 

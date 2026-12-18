@@ -865,7 +865,7 @@ fn check_signature_pattern(checker: Checker&, source: const u8[:], path: const u
     let scope = if setter { members[annotation.start..annotation.end] } else { members[parameter.end..end] };
     let implicit = checker.no_implicit_any && parameter.kind != TypeSyntaxKind.PairedSetter &&
                    index + 1 < parameter.end && members[index + 1].kind == TypeSyntaxKind.ImplicitAny &&
-                   !all_unused_renames(source, parser.expressions, pattern, scope);
+                   (checker.typescript || !all_unused_renames(source, parser.expressions, pattern, scope));
     check_signature_elements(checker, source, path, parser.expressions, pattern, scope, implicit);
     if annotation.start >= annotation.end { return; }
     if parser.expressions[pattern].kind == ExpressionKind.Array && members[annotation.start].kind == TypeSyntaxKind.Tuple {

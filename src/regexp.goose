@@ -638,9 +638,8 @@ fn check_regexp_literal(checker: Checker&, source: const u8[:], path: const u8[:
             else {
                 let scope = scopes.pop();
                 repeatable = scope.repeatable;
-                // TypeScript 7 checks duplicate names in enclosing alternatives.
-                // ts-rust also retains names from completed sibling groups.
-                for index in scope.first_group..captures.groups.len { captures.groups[index].active = !checker.typescript; }
+                // Retain names from completed sibling groups until an alternative starts.
+                for index in scope.first_group..captures.groups.len { captures.groups[index].active = true; }
             }
         } else if byte == '(' {
             let first = at + 2;
@@ -667,7 +666,7 @@ fn check_regexp_literal(checker: Checker&, source: const u8[:], path: const u8[:
                 var last = first;
                 while last < end && (source[last] == '-' || source[last] >= 128 || ASCII_IDENTIFIER_PART.members[source[last]]) { last += 1; }
                 if last > first {
-                    if !checker.typescript && checker.target_year < 2025 {
+                    if checker.target_year < 2025 {
                         regexp_error(checker, source, path, first, "TS18062: Regular expression pattern modifiers are only available when targeting 'es2025' or later.");
                     }
                     regexp_flags(checker, source, path, first, last, true);

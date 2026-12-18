@@ -9,7 +9,7 @@ fn check_import_syntax(checker: Checker&, source: const u8[:], path: const u8[:]
         start = expressions[expressions[call.right].right].token.start;
     } else if call.alternate < 1 || call.alternate > 2 {
         seek_diagnostic(checker, source, start);
-        append_diagnostic_position(checker.diagnostics, path, checker.position, true, "message");
+        append_diagnostic_position(checker.diagnostics, path, checker.position, true, if checker.typescript { "error" } else { "message" });
         checker.diagnostics.text.append("TS1450: Dynamic imports can only accept a module specifier and an optional set of attributes as arguments\n");
         checker.failed = true;
         return;
@@ -162,8 +162,7 @@ fn check_import_attributes(checker: Checker&, source: const u8[:], path: const u
         if types != TYPE_UNKNOWN && (types != TYPE_NULL || checker.strict_null_checks) {
             var outer = Diagnostics {};
             var inner = Diagnostics {};
-            // ts-rust preserves the literal types in the "with" dictionary.
-            let frozen = if checker.typescript { "" } else { "with" };
+            let frozen = "with";
             if !append_closed_index_object(checker, source, expressions, input, false, outer, 4, owner, frozen) { return; }
             if bad < 0 { append_type(inner, types); }
             else if !append_closed_index_object(checker, source, expressions, child, name == frozen, inner, 3, owner) { return; }

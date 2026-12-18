@@ -5302,6 +5302,44 @@ fn append_typed_array_type(checker: Checker&, source: const u8[:], display: Diag
     display.text.push('>');
 }
 
+fn append_find_last_parameters(message: Diagnostics&, name: const u8[:], element: u8, abbreviated: bool = false) {
+    message.text.append("(value: ");
+    append_type(message, element);
+    message.text.append(", index: number, array: ");
+    message.text.append(name);
+    message.text.append(if abbreviated { "<...>)" } else { "<ArrayBuffer>)" });
+}
+
+fn append_find_last_overloads(message: Diagnostics&, name: const u8[:], element: u8) {
+    message.text.append("{ <S extends ");
+    append_type(message, element);
+    message.text.append(">(predicate: ");
+    append_find_last_parameters(message, name, element);
+    message.text.append(" => value is S, thisArg?: any): S | undefined; (predicate: ");
+    append_find_last_parameters(message, name, element, true);
+    message.text.append(" => unknown, thisArg?: any): ");
+    append_type(message, element);
+    message.text.append(" | undefined; }");
+}
+
+// In 7.1, named members precede symbol keys. ES2023 adds findLast,
+// whose predicate parameter exposes the concrete typed array first.
+fn append_find_last_difference(message: Diagnostics&, from: const u8[:], to: const u8[:], element: u8, direct: bool) {
+    message.text.append(if direct { "  Types of property 'findLast' are incompatible.\n" }
+                        else { "  The types returned by 'filter(...).findLast' are incompatible between these types.\n" });
+    message.text.append("    Type '");
+    append_find_last_overloads(message, from, element);
+    message.text.append("' is not assignable to type '");
+    append_find_last_overloads(message, to, element);
+    message.text.append("'.\n      Types of parameters 'predicate' and 'predicate' are incompatible.\n        Type '");
+    append_find_last_parameters(message, to, element);
+    message.text.append(" => unknown' is not assignable to type '");
+    append_find_last_parameters(message, from, element);
+    message.text.append(" => value is any'.\n          Signature '");
+    append_find_last_parameters(message, to, element);
+    message.text.append(": unknown' must be a type predicate.\n");
+}
+
 fn append_tag_difference(message: Diagnostics&, from: const u8[:], to: const u8[:], indent: i64,
                          method: const u8[:] = "") {
     for _ in indent { message.text.append("  "); }
@@ -5468,9 +5506,8 @@ fn check_typed_array_target(checker: Checker&, source: const u8[:], path: const 
     var expected = Diagnostics {};
     append_typed_array_type(checker, source, supplied, actual);
     append_typed_array_type(checker, source, expected, target);
-    // ts-rust includes the byte encoding methods in ES2026. TS 7 loads them in ESNext.
     let encoded = to == "Uint8Array" && ((checker.libraries & LIB_UINT8_ENCODING) != 0 ||
-                  (!checker.typescript && (checker.libraries & LIB_ES2026_BUNDLE) != 0));
+                  (checker.libraries & LIB_ES2026_BUNDLE) != 0);
     if from == "DataView" && to != from {
         let bigint = typed_array_element(to) == TYPE_BIGINT;
         let names = if bigint { "BYTES_PER_ELEMENT copyWithin entries every" } else { "BYTES_PER_ELEMENT copyWithin every fill" };
@@ -5498,6 +5535,8 @@ fn check_typed_array_target(checker: Checker&, source: const u8[:], path: const 
         append_buffer_difference(checker, buffer, wanted, from != to);
     } else if element != typed_array_element(to) {
         append_array_element_difference(checker.diagnostics, supplied.text, expected.text, element == TYPE_BIGINT);
+    } else if checker.typescript && (checker.libraries & LIB_ARRAY_COPY) != 0 {
+        append_find_last_difference(checker.diagnostics, from, to, element, wanted == "ArrayBuffer");
     } else {
         append_tag_difference(checker.diagnostics, from, to, 1, if wanted == "ArrayBuffer" { "" } else { "filter" });
     }
@@ -5519,7 +5558,8 @@ fn check_typed_array_assignment(checker: Checker&, source: const u8[:], path: co
                                        false, array_member_count(checker.libraries, target.frozen));
     }
     // In addition to the readonly members, typed arrays lack five mutating methods.
-    let names = if target.frozen { "concat [Symbol.unscopables] flatMap flat toSpliced" }
+    let names = if target.frozen && checker.typescript { "concat flatMap flat toSpliced [Symbol.unscopables]" }
+                else if target.frozen { "concat [Symbol.unscopables] flatMap flat toSpliced" }
                 else { "pop push concat shift splice unshift [Symbol.unscopables] flatMap flat toSpliced" };
     return missing_library_members(checker, source, path, offset, supplied.text, expected.text, names);
 }
