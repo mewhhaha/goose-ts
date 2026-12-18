@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"mixed_parameter_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "function f<" + params + ">(x: T) { " + body + " }\n",
+            },
+        )
+        for name, (params, body) in {
+            "object": ("T, U", "let y: U | object = x;"),
+            "reversed": ("T, U", "let y: object | U = x;"),
+            "write": ("T, U", "let y: U | object; y = x;"),
+            "number": ("T, U", "let y: U | number = x;"),
+            "boolean": ("T extends boolean, U", "let y: U | string = x;"),
+            "string": ("T extends string, U", "let y: object | U = x;"),
+            "unknown": ("T extends unknown, U", "let y: U | object = x;"),
+            "parent": ("X, T extends X, U", "let y: U | number = x;"),
+            "same_parameter": ("T, U", "let y: T | object = x;"),
+            "related": ("T extends U, U", "let y: object | U = x;"),
+            "object_bound": ("T extends object, U", "let y: U | object = x;"),
+            "primitive_bound": ("T extends string, U", "let y: string | U = x;"),
+        }.items()
+    },
+    **{
         f"union_call_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -10354,8 +10354,52 @@ recursive fn unmatched_parameter(checker: Checker&, source: const u8[:], from: S
     return mismatch, true;
 }
 
+// A target such as U | object accepts T if its constraint supplies either
+// constituent. Display the intrinsic type first regardless of source order.
+fn check_mixed_parameter_union(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                               from: Span, to: Span) -> bool {
+    if from.start < 0 || from.start + 1 != from.end || to.start < 0 || to.start + 2 != to.end { return false; }
+    let nodes = checker.type_members;
+    for at in to.start..to.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != at + 1 { return false; }
+    }
+    let left = assignment_type_parameter(checker, source, from.start, from.end);
+    if left < 0 { return false; }
+    let first = assignment_type_parameter(checker, source, to.start, to.start + 1);
+    let right = if first >= 0 { first } else { assignment_type_parameter(checker, source, to.start + 1, to.end) };
+    if right < 0 || right == left { return false; }
+    let token = nodes[if first >= 0 { to.start + 1 } else { to.start }].token;
+    let name = source[token.start..token.end];
+    if !contains_sorted_name("bigint boolean number object string", name) { return false; }
+    let bound, related, known = assignment_constraint(checker, source, left, right);
+    if !known || related || bound == name || (name == "object" && bound == "{}") { return false; }
+    if bound.len > 0 && !contains_sorted_name("bigint boolean number object string unknown {}", bound) { return false; }
+    var detail = bound;
+    if nodes[left].base_end == left + 2 && assignment_type_parameter(checker, source, left + 1, left + 2) >= 0 {
+        let parent = nodes[left + 1].token;
+        if bound.len > 0 { return false; }
+        detail = source[parent.start..parent.end];
+    }
+    var expected = Diagnostics {};
+    expected.text.append(name);
+    expected.text.append(" | ");
+    append_token(source, nodes[right].token, expected.text);
+    let input = nodes[left].token;
+    report_assignment_difference(checker, source, path, offset, source[input.start..input.end], expected.text, false);
+    if detail.len > 0 && detail != "unknown" {
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(detail);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_parameter_union(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                          from: Span, to: Span) -> bool {
+    if check_mixed_parameter_union(checker, source, path, offset, from, to) { return true; }
     if !parameter_union(checker, source, to) || !parameter_union(checker, source, from) { return false; }
     let nodes = checker.type_members;
     let left = assignment_type_parameter(checker, source, from.start, from.start + 1);
