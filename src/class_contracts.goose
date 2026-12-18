@@ -724,8 +724,7 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
-fn append_static_difference(checker: Checker&, source: const u8[:], difference: ContractDifference, name: Token) {
-    let message = checker.diagnostics;
+fn append_static_difference(message: Diagnostics&, source: const u8[:], difference: ContractDifference, name: Token) {
     let returned = difference.callable && difference.method;
     message.text.append(if returned { "  The types returned by '" } else { "  Types of property '" });
     let brackets = returned && (name.kind == TokenKind.String || name.kind == TokenKind.Number);
@@ -1986,6 +1985,92 @@ fn check_generic_methods(checker: Checker&, source: const u8[:], path: const u8[
     }
 }
 
+fn missing_static_exports(checker: Checker&, source: const u8[:], child: i64, parent: i64, detail: Diagnostics&) {
+    let declarations = checker.declarations;
+    if !declared_namespace_has_value(checker, source, child) { return; }
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    for index in parent + 1..declarations[parent].namespace_end {
+        let field .= declarations[index];
+        if field.namespace_owner != parent || field.class_member || field.executable_statement || field.module_import ||
+           field.alias || field.export_list || !exported_namespace_child(declarations, field) { continue; }
+        if field.namespace_declaration && !declared_namespace_has_value(checker, source, index) { continue; }
+        let key = source[field.name.start..field.name.end];
+        if own_namespace_member(checker, source, parent, key, false, field.namespace_declaration, true) != index ||
+           scoped_namespace_member(checker, source, child, key, false, false, true) >= 0 { continue; }
+        let nested = scoped_namespace_member(checker, source, child, key, false, true, true);
+        if nested >= 0 && declared_namespace_has_value(checker, source, nested) { continue; }
+        if count < 5 { missing[count] = Span { start: field.name.start, end: field.name.end }; }
+        count += 1;
+    }
+    if count == 0 { return; }
+    let name = declarations[child].name;
+    detail.text.append("  Types of property '");
+    append_token(source, name, detail.text);
+    detail.text.append("' are incompatible.\n    ");
+    var actual = Diagnostics {};
+    var required = Diagnostics {};
+    actual.text.append("typeof ");
+    append_token(source, declarations[declarations[child].namespace_owner].name, actual.text);
+    actual.text.push('.');
+    append_token(source, name, actual.text);
+    required.text.append("typeof ");
+    append_token(source, declarations[declarations[parent].namespace_owner].name, required.text);
+    required.text.push('.');
+    append_token(source, name, required.text);
+    let shown = if count > 5 { 4 } else { count };
+    report_missing_required_properties(detail, "", checker.position, actual.text, required.text, source,
+                                       missing[..shown], count - shown, false, true);
+}
+
+// An exported value in a class's merged namespace can shadow an inherited static member.
+fn merged_static_difference(checker: Checker&, source: const u8[:], owner: i64, base: i64, detail: Diagnostics&) {
+    let derived .= checker.declarations[owner];
+    let parent .= checker.all_declarations[base];
+    if derived.namespace_owner >= 0 || parent.namespace_owner >= 0 { return; }
+    let child = get(checker.namespace_declarations, source[derived.name.start..derived.name.end]);
+    if child == null { return; }
+    let inherited = get(checker.namespace_declarations, source[parent.name.start..parent.name.end]);
+    for index in child + 1..checker.declarations[child].namespace_end {
+        let member .= checker.declarations[index];
+        if member.namespace_owner != child || member.class_member ||
+           !exported_namespace_child(checker.declarations, member) { continue; }
+        let key = source[member.name.start..member.name.end];
+        if member.namespace_declaration && inherited != null {
+            let previous = scoped_namespace_member(checker, source, inherited, key, false, true, true);
+            if previous >= 0 && checker.declarations[previous].namespace_owner >= 0 {
+                missing_static_exports(checker, source, index, previous, detail);
+                if detail.text.len > 0 { return; }
+            }
+        } else if member.function_declaration {
+            if own_namespace_member(checker, source, child, key, false, false, true) != index { continue; }
+            var prior = lookup_class_member_key(checker, source, base, true, key, SymbolSource.None);
+            if prior < 0 && inherited != null {
+                let previous = scoped_namespace_member(checker, source, inherited, key, false, false, true);
+                if previous >= 0 { prior = checker.declaration_base + previous; }
+            }
+            if prior < 0 { continue; }
+            let expected, method = class_contract_type(checker, source, prior);
+            var difference = contract_difference(checker, source, checker.declaration_base + index, expected, method, false);
+            // Any matching public overload satisfies the inherited signature.
+            // The implementation signature is not part of the exported type.
+            if member.body < 0 && difference.index >= 0 {
+                for next in index + 1..checker.declarations[child].namespace_end {
+                    let other .= checker.declarations[next];
+                    if other.namespace_owner != child || !other.function_declaration || other.class_member ||
+                       other.body >= 0 || !spells(source, other.name, key) { break; }
+                    let alternative = contract_difference(checker, source, checker.declaration_base + next, expected, method, false);
+                    if alternative.index < 0 { difference = alternative; break; }
+                }
+            }
+            if difference.index >= 0 {
+                append_static_difference(detail, source, difference, member.name);
+                return;
+            }
+        }
+    }
+}
+
 fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
     var entry = declaration.implements_start;
@@ -2064,7 +2149,12 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
     let key, supplied, required = class_index_difference(checker, source, actual, base);
     let static_side = conflict.supplied < 0 && key.len == 0;
     if static_side { conflict = class_restriction(checker, actual, base, true); }
-    if static_side && conflict.supplied < 0 && difference.index < 0 { return; }
+    var merged = Diagnostics {};
+    if static_side && conflict.supplied < 0 && difference.index < 0 {
+        if checker.namespace_declarations.count == 0 { return; }
+        merged_static_difference(checker, source, owner, base, merged);
+        if merged.text.len == 0 { return; }
+    }
     seek_diagnostic(checker, source, declaration.name.start);
     let message = checker.diagnostics;
     append_diagnostic_position(message, path, checker.position);
@@ -2084,8 +2174,10 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         append_type(message, required);
         message.text.append("'.\n");
         append_union_mismatch(message, supplied, required, false, "", "    ");
+    } else if merged.text.len > 0 {
+        message.text.append(merged.text);
     } else {
-        append_static_difference(checker, source, difference, static_name);
+        append_static_difference(message, source, difference, static_name);
     }
     checker.failed = true;
 }

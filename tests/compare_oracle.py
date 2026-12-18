@@ -4515,6 +4515,36 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"namespace_static_contract_{name}": (
+            f"class C{{{member}}}{parent}\nclass D extends C{{}}\nnamespace D{{{child}}}\n"
+        )
+        for name, member, parent, child in [
+            ("return", 'static foo():string{return ""}', "", "export function foo():number{return 0}"),
+            ("inferred", 'static foo(){return ""}', "", "export function foo(){return 0}"),
+            ("merged", "", 'namespace C{export function foo():string{return ""}}', "export function foo(){return 0}"),
+            ("same", 'static foo(){return ""}', "", 'export function foo(){return ""}'),
+            ("hidden", 'static foo(){return ""}', "", "function foo(){return 0}"),
+            ("overload", 'static foo(){return ""}', "", "export function foo():string;export function foo():number;export function foo():any{return 0}"),
+            ("later", 'static foo(){return ""}', "", "export function foo():number;export function foo():string;export function foo():any{return 0}"),
+            ("signature", 'static foo(){return ""}', "", "export function foo():number;export function foo():any{return 0}"),
+            ("other", 'static foo(){return ""}', "", "export function bar(){return 0}"),
+        ]
+    },
+    **{
+        f"namespace_static_contract_nested_{name}": (
+            f"class C{{}}namespace C.Utils{{{parent}}}\nclass D extends C{{}}namespace D.Utils{{{child}}}\n"
+        )
+        for name, parent, child in [
+            ("missing", "export function convert():C{return new C()}", "export function other():D{return new D()}"),
+            ("present", "export function convert():C{return new C()}", "export function convert():D{return new D()}"),
+            ("multiple", "export const x=1,y=2;", "export const z=3;"),
+            ("partial", "export const x=1,y=2;", "export const x=1;"),
+            ("base_type", "export type T=number;", "export const x=1;"),
+            ("derived_type", "export const x=1;", "export type T=number;"),
+            ("class", "export class Bar{}", "export const x=1;"),
+        ]
+    },
+    **{
         f"callback_overload_count_{name}": (
             f"function f<T>(fn:{{{signatures}}}){{return fn;}}\n"
             f"f({value});\n"
