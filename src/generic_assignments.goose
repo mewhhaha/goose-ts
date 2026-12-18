@@ -1952,6 +1952,151 @@ fn check_interface_assertion(checker: Checker&, source: const u8[:], path: const
     checker.failed = true;
 }
 
+struct InstantiatedSignatures {
+    class_index: i64 = -1,
+    callable: bool = false,
+    call_first: bool = false,
+}
+
+// Follow aliases forwarding one type parameter to a zero-argument call
+// or construct signature. Instantiating a value distributes over its
+// intersection, so a query can contribute both kinds of signature.
+recursive fn collect_instantiated_signatures(checker: Checker&, source: const u8[:], owner: i64,
+                                             signatures: InstantiatedSignatures&, remaining: i64) -> bool {
+    if remaining == 0 { return false; }
+    let nodes = checker.type_members;
+    let declaration .= checker.declarations[owner];
+    let params = Span { start: declaration.generic_start, end: declaration.generic_end };
+    if declaration.alias && (declaration.generic_count != 1 || params.start + 1 != params.end) { return false; }
+    var at = declaration.type_start;
+    if at >= declaration.type_end { return false; }
+    while at < declaration.type_end {
+        let index = at;
+        let node .= nodes[index];
+        at = node.end;
+        if at <= index || node.base_end != at || node.keyof || (index > declaration.type_start && !node.intersection) { return false; }
+        if declaration.alias {
+            if node.arguments != 1 || type_parameter_index(source, nodes, params, Span { start: index + 1, end: at }) != 0 { return false; }
+            if node.kind == TypeSyntaxKind.Generic {
+                let nested = local_record_declaration(checker, source, Span { start: index, end: at }, owner);
+                if nested < 0 || !checker.declarations[nested].alias ||
+                   !collect_instantiated_signatures(checker, source, nested, signatures, remaining - 1) { return false; }
+                continue;
+            }
+        } else if node.kind != TypeSyntaxKind.Query {
+            let call = callable_annotation(checker, source, index, at);
+            if signatures.callable || call.generic_count != 1 || call.generics.start + 1 != call.generics.end ||
+               call.parameters.start != call.parameters.end || type_parameter_index(source, nodes, call.generics, call.returns) != 0 { return false; }
+            signatures.callable = true;
+            signatures.call_first = signatures.class_index < 0;
+            continue;
+        } else if at != index + 1 { return false; }
+        if node.kind != TypeSyntaxKind.Query { return false; }
+        let symbol = get(checker.symbols, source[node.token.start..node.token.end]);
+        if symbol == null { return false; }
+        let item .= checker.declarations[symbol];
+        if !item.class_declaration && !item.function_declaration {
+            if !declaration.alias || !spells(source, item.keyword, "const") ||
+               !collect_instantiated_signatures(checker, source, symbol, signatures, remaining - 1) { return false; }
+            continue;
+        }
+        if item.generic_count != 1 || item.generic_start + 1 != item.generic_end { return false; }
+        if item.class_declaration {
+            if signatures.class_index >= 0 || item.initializer >= 0 || item.abstract_start >= 0 { return false; }
+            for &member in checker.declarations[symbol + 1..symbol + 1 + item.class_member_count] {
+                if member.static_member || is_constructor(source, member) { return false; }
+            }
+            signatures.class_index = symbol;
+        } else {
+            if signatures.callable || item.parameter_start != item.parameter_end || item.async_function || item.generator ||
+               type_parameter_index(source, nodes, Span { start: item.generic_start, end: item.generic_end },
+                                    Span { start: item.type_start, end: item.type_end }) != 0 { return false; }
+            signatures.callable = true;
+            signatures.call_first = signatures.class_index < 0;
+        }
+    }
+    return true;
+}
+
+fn append_instantiated_signatures(display: Diagnostics&, name: const u8[:], alias: const u8[:], types: u8,
+                                   callable: bool, call_first: bool) {
+    if alias.len > 0 { append_collection_type(display, alias, false, TYPE_UNKNOWN, types); return; }
+    if callable && name.len > 0 && call_first {
+        display.text.append("(() => ");
+        append_type(display, types);
+        display.text.append(") & ");
+    }
+    if name.len > 0 {
+        display.text.append("{ new (): ");
+        append_collection_type(display, name, false, TYPE_UNKNOWN, types);
+        display.text.append("; prototype: ");
+        display.text.append(name);
+        display.text.append("<any>; }");
+    }
+    if callable && (name.len == 0 || !call_first) {
+        if name.len > 0 { display.text.append(" & ("); }
+        display.text.append("() => ");
+        append_type(display, types);
+        if name.len > 0 { display.text.push(')'); }
+    }
+}
+
+fn check_instantiation_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 index: i64, target: Span, offset: i64) {
+    let nodes = checker.type_members;
+    let head .= nodes[target.start];
+    if head.arguments != 1 || head.base_end != target.end || head.keyof { return; }
+    let actual = literal_reference_annotation(checker, source, owner, index);
+    if actual.start >= actual.end { return; }
+    let input .= nodes[actual.start];
+    if input.kind != TypeSyntaxKind.Generic || input.arguments != 1 || input.base_end != actual.end || input.keyof { return; }
+    let alias = local_record_declaration(checker, source, target, owner);
+    if alias < 0 || !checker.declarations[alias].alias || local_record_declaration(checker, source, actual, owner) != alias { return; }
+    let from = instance_primitive_argument(checker, source, Span { start: actual.start + 1, end: actual.end });
+    let to = instance_primitive_argument(checker, source, Span { start: target.start + 1, end: target.end });
+    let primitives = TYPE_NUMBER | TYPE_STRING | TYPE_BOOLEAN | TYPE_BIGINT;
+    if from == to || (from & primitives) == 0 || (to & primitives) == 0 { return; }
+    var signatures = InstantiatedSignatures {};
+    if !collect_instantiated_signatures(checker, source, alias, signatures, 8) { return; }
+    let class = signatures.class_index;
+    let construct = class >= 0 && !signatures.call_first && instance_exposes_parameter(checker, source, class);
+    if !construct && !signatures.callable { return; }
+    let name = if class >= 0 { object_member_name(source, checker.declarations[class].name) } else { "" };
+    let declaration .= checker.declarations[alias];
+    let label = if nodes[declaration.type_start].end < declaration.type_end { object_member_name(source, declaration.name) } else { "" };
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    append_instantiated_signatures(supplied, name, label, from, signatures.callable, signatures.call_first);
+    append_instantiated_signatures(wanted, name, label, to, signatures.callable, signatures.call_first);
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    report_unrelated_assertion(message, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN, supplied.text, wanted.text);
+    var indent = "  ";
+    if class >= 0 && signatures.callable {
+        message.text.append("  Type '");
+        message.text.append(supplied.text);
+        message.text.append("' is not comparable to type '");
+        append_instantiated_signatures(message, if construct { name } else { "" }, "", to, !construct, false);
+        message.text.append("'.\n");
+        indent = "    ";
+    }
+    if construct {
+        message.text.append(indent);
+        message.text.append("Type '");
+        append_collection_type(message, name, false, TYPE_UNKNOWN, from);
+        message.text.append("' is not comparable to type '");
+        append_collection_type(message, name, false, TYPE_UNKNOWN, to);
+        message.text.append("'.\n  ");
+    }
+    message.text.append(indent);
+    message.text.append("Type '");
+    append_type(message, from);
+    message.text.append("' is not comparable to type '");
+    append_type(message, to);
+    message.text.append("'.\n");
+    checker.failed = true;
+}
+
 fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          operand: i64, left: u8, target: Span, offset: i64) {
     if target.start >= target.end || left == TYPE_NEVER { return; }
@@ -1968,6 +2113,7 @@ fn check_value_assertion(checker: Checker&, source: const u8[:], path: const u8[
     let object = target.start + 1 == target.end && spells(source, head.token, "object");
     let expected = scalar_assertion_type(source, members, target);
     if left == TYPE_UNKNOWN && node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        if head.kind == TypeSyntaxKind.Generic { check_instantiation_assertion(checker, source, path, owner, index, target, offset); }
         check_interface_assertion(checker, source, path, owner, index, target, expected, offset);
     }
     let array = assignment_array_type(checker, source, target.start, target.end);

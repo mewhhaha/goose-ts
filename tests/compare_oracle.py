@@ -10246,6 +10246,36 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"instantiated_signature_assertion_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    f"declare class Box<T> {{ {fields} }} declare function make<T>(): T;\n"
+                    f"{aliases}\ndeclare const a: A<number>; a as A<{target}>;\n"
+                ),
+            },
+        )
+        for name, fields, aliases, target in (
+            ("constructor", "p: T", "type A<U> = typeof Box<U>;", "string"),
+            ("call", "", "type A<U> = typeof make<U>;", "string"),
+            ("method", "m(): T", "type A<U> = typeof Box<U>;", "boolean"),
+            ("optional", "p?: T", "type A<U> = typeof Box<U>;", "string"),
+            ("intersection", "p: T", "type A<U> = typeof Box<U> & typeof make<U>;", "string"),
+            ("reversed", "p: T", "type A<U> = typeof make<U> & typeof Box<U>;", "string"),
+            ("nested", "p: T", "type B<T>=typeof Box<T>; type F<T>=typeof make<T>; type A<U>=B<U> & F<U>;", "string"),
+            ("distributed", "p: T", "declare const D: typeof Box & (<T>() => T); type A<U> = typeof D<U>;", "string"),
+            ("call_only_conflict", "", "type A<U> = typeof Box<U> & typeof make<U>;", "string"),
+            ("identical", "p: T", "type A<U> = typeof Box<U> & typeof make<U>;", "number"),
+            ("unused", "p: number", "type A<U> = typeof Box<U>;", "string"),
+            ("constant", "p: T", "type A<U> = typeof Box<number>;", "string"),
+        )
+    },
+    **{
         f"class_expression_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
