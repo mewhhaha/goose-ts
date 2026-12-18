@@ -511,7 +511,28 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     var missing: Span[5] = default<Span[5]>();
     var count = 0;
     var item = if wanted.literal >= 0 { wanted.literal } else { wanted.fields.start };
-    while item >= 0 && (wanted.literal >= 0 || item < wanted.fields.end) {
+    var limit = wanted.fields.end;
+    var inherited = Span { start: 0, end: 0 };
+    // For an empty source every required field is missing. Visit the
+    // derived interface first, then the fields it did not redeclare.
+    if supplied.empty_literal && wanted.literal < 0 && item < limit && members[item].kind == TypeSyntaxKind.Name {
+        if members[item].end != item + 1 || members[item].keyof { return false; }
+        inherited.start, inherited.end = object_member_span(checker, source, checker.declarations, item, item + 1);
+        if inherited.start >= inherited.end { return false; }
+        item += 1;
+    }
+    var base = false;
+    var group = wanted.fields.start;
+    var prior = 0;
+    while item >= 0 {
+        if wanted.literal < 0 && item >= limit {
+            if base || inherited.start >= inherited.end { break; }
+            base = true;
+            prior = count;
+            group = inherited.start;
+            item = inherited.start;
+            limit = inherited.end;
+        }
         let current = item;
         if wanted.literal >= 0 {
             let entry .= checker.expressions[current];
@@ -536,13 +557,30 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         let token = if wanted.literal >= 0 { checker.expressions[current].token } else { members[current].token };
         let name = object_member_name(source, token);
         if object_prototype_property(name) || (signature >= 0 && function_object_property(name)) { continue; }
+        if base {
+            let first, last = own_property_annotation(checker, source, name, wanted.fields.start + 1, wanted.fields.end);
+            if first < last { continue; }
+        }
         if supplied.literal >= 0 {
             if object_literal_property(source, checker.expressions, supplied.literal, name) >= 0 { continue; }
         } else {
             let start, end = own_property_annotation(checker, source, name, supplied.fields.start, supplied.fields.end);
             if start < end { continue; }
         }
-        if count < missing.len { missing[count] = Span { start: token.start, end: token.end }; }
+        var position = count;
+        if supplied.empty_literal && wanted.literal < 0 && group > 0 &&
+           members[group - 1].kind == TypeSyntaxKind.MergedInterface {
+            // Merged declarations store later overloads first, but missing
+            // properties are listed once each in source order.
+            let start, end = own_property_annotation(checker, source, name, group, current);
+            if start < end { continue; }
+            if position > missing.len { position = missing.len; }
+            while position > prior && missing[position - 1].start > token.start {
+                if position < missing.len { missing[position] = missing[position - 1]; }
+                position -= 1;
+            }
+        }
+        if position < missing.len { missing[position] = Span { start: token.start, end: token.end }; }
         count += 1;
     }
     if count == 0 || (signature >= 0 && !paired) { return false; }

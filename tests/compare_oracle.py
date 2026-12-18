@@ -10246,6 +10246,31 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"empty_record_fields_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"{declaration}\n{source}\n",
+            },
+        )
+        for name, declaration, source in (
+            ("array", "interface B { id: number }", "const a: B[] = [{}];"),
+            ("nested", "interface B { id: number }", "const a: { items: B[] } = { items: [{}] };"),
+            ("property", "interface B { id: number }", "const a: { p: B } = { p: {} };"),
+            ("generic", "interface B { x: number; id: number }", "const a: Array<B> = [{}];"),
+            ("inherited", "interface A { id: number } interface B extends A {}", "const a: B = {};"),
+            ("order", "interface A { id: number } interface B extends A { x: number }", "const a: B[] = [{}];"),
+            ("optional", "interface A { id?: number } interface B extends A {}", "const a: B[] = [{}];"),
+            ("merged", "interface B { id: number } interface B { x: string }", "const a: B[] = [{}];"),
+            ("redeclared", "interface A { id: number } interface B extends A { id: number }", "const a: B = {};"),
+            ("asserted", "interface B { id: number }", "const a = [{}] as B[];"),
+        )
+    },
+    **{
         f"class_literal_field_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

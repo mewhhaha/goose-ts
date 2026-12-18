@@ -31554,6 +31554,18 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     incompatible = true;
                 }
             }
+            if report && !asserted_array && !any_elements && !delegated && !spread &&
+               value.kind == ExpressionKind.Object && value.left < 0 && signature_atom(checker, property_context) &&
+               (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
+                // T[] shares its first syntax node with T. Only inspect the
+                // element span when the empty literal is an array element.
+                let first, last = object_member_span(checker, source, declarations, property_context.start, property_context.end);
+                if first < last {
+                    let wanted = AssignmentRecord { fields: Span { start: first, end: last }, site: property_context.start };
+                    if check_missing_record_fields(checker, source, path, AssignmentRecord { empty_literal: true },
+                                                   wanted, member.token.start) { incompatible = true; }
+                }
+            }
             if unresolved_union.start < unresolved_union.end && simple && actual != TYPE_UNKNOWN {
                 check_union_tag(checker, source, path, owner, unresolved_union, member, actual);
             }
