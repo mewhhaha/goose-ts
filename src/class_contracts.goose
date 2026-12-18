@@ -724,7 +724,7 @@ fn check_implemented_class(checker: Checker&, source: const u8[:], path: const u
     checker.failed = true;
 }
 
-fn append_static_difference(message: Diagnostics&, source: const u8[:], difference: ContractDifference, name: Token) {
+fn append_contract_difference(message: Diagnostics&, source: const u8[:], difference: ContractDifference, name: Token) {
     let returned = difference.callable && difference.method;
     message.text.append(if returned { "  The types returned by '" } else { "  Types of property '" });
     let brackets = returned && (name.kind == TokenKind.String || name.kind == TokenKind.Number);
@@ -2064,7 +2064,61 @@ fn merged_static_difference(checker: Checker&, source: const u8[:], owner: i64, 
                 }
             }
             if difference.index >= 0 {
-                append_static_difference(detail, source, difference, member.name);
+                append_contract_difference(detail, source, difference, member.name);
+                return;
+            }
+        }
+    }
+}
+
+fn base_property_contract(checker: Checker&, source: const u8[:], base: i64, name: const u8[:]) -> u8, bool {
+    let first = base - checker.declaration_base + 1;
+    for index in first..first + checker.all_declarations[base].class_member_count {
+        let field .= checker.declarations[index];
+        if field.static_member || field.static_block { continue; }
+        if is_constructor(source, field) {
+            for &parameter in checker.parameters[field.parameter_start..field.parameter_end] {
+                if !parameter.property || !spells(source, parameter.name, name) { continue; }
+                var expected = ambient_primitive_type(source, checker.type_members, parameter.type_start, parameter.type_end);
+                if parameter.optional && checker.strict_null_checks && expected != TYPE_UNKNOWN { expected |= TYPE_UNDEFINED; }
+                return expected, parameter.optional;
+            }
+        } else if field.computed_key < 0 && object_member_name(source, field.name) == name {
+            return class_field_primitive(checker, source, checker.declaration_base + index), scan_spells(source, field.name.end, "?");
+        }
+    }
+    return TYPE_UNKNOWN, false;
+}
+
+// A parameter property is compared as part of the instance, so a conflict
+// belongs on the derived class rather than on the constructor parameter.
+fn parameter_property_difference(checker: Checker&, source: const u8[:], owner: i64, base: i64, detail: Diagnostics&) {
+    let derived .= checker.declarations[owner];
+    for index in owner + 1..owner + 1 + derived.class_member_count {
+        let constructor .= checker.declarations[index];
+        if !is_constructor(source, constructor) { continue; }
+        for &parameter in checker.parameters[constructor.parameter_start..constructor.parameter_end] {
+            if !parameter.property { continue; }
+            var actual = ambient_primitive_type(source, checker.type_members, parameter.type_start, parameter.type_end);
+            if actual == TYPE_UNKNOWN { continue; }
+            let name = object_member_name(source, parameter.name);
+            var expected, optional = base_property_contract(checker, source, base, name);
+            if expected == TYPE_UNKNOWN { continue; }
+            if parameter.optional && checker.strict_null_checks { actual |= TYPE_UNDEFINED; }
+            if optional && checker.strict_null_checks && !checker.exact_optional_property_types &&
+               (actual & TYPE_UNDEFINED) != 0 { expected |= TYPE_UNDEFINED; }
+            if !assignable(actual, expected, checker.strict_null_checks) {
+                append_contract_difference(detail, source, ContractDifference { actual: actual, expected: expected }, parameter.name);
+                return;
+            }
+            if parameter.optional && !optional {
+                detail.text.append("  Property '");
+                detail.text.append(name);
+                detail.text.append("' is optional in type '");
+                append_token(source, derived.name, detail.text);
+                detail.text.append("' but required in type '");
+                append_token(source, checker.all_declarations[base].name, detail.text);
+                detail.text.append("'.\n");
                 return;
             }
         }
@@ -2147,13 +2201,14 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
     let actual = checker.declaration_base + owner;
     var conflict = class_restriction(checker, actual, base, false);
     let key, supplied, required = class_index_difference(checker, source, actual, base);
-    let static_side = conflict.supplied < 0 && key.len == 0;
+    var detail = Diagnostics {};
+    if conflict.supplied < 0 && key.len == 0 { parameter_property_difference(checker, source, owner, base, detail); }
+    let static_side = conflict.supplied < 0 && key.len == 0 && detail.text.len == 0;
     if static_side { conflict = class_restriction(checker, actual, base, true); }
-    var merged = Diagnostics {};
     if static_side && conflict.supplied < 0 && difference.index < 0 {
         if checker.namespace_declarations.count == 0 { return; }
-        merged_static_difference(checker, source, owner, base, merged);
-        if merged.text.len == 0 { return; }
+        merged_static_difference(checker, source, owner, base, detail);
+        if detail.text.len == 0 { return; }
     }
     seek_diagnostic(checker, source, declaration.name.start);
     let message = checker.diagnostics;
@@ -2174,10 +2229,10 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         append_type(message, required);
         message.text.append("'.\n");
         append_union_mismatch(message, supplied, required, false, "", "    ");
-    } else if merged.text.len > 0 {
-        message.text.append(merged.text);
+    } else if detail.text.len > 0 {
+        message.text.append(detail.text);
     } else {
-        append_static_difference(message, source, difference, static_name);
+        append_contract_difference(message, source, difference, static_name);
     }
     checker.failed = true;
 }

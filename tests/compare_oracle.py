@@ -10102,6 +10102,33 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"parameter_property_contract_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False, "skipLibCheck": True,
+                                        "strictNullChecks": strict, "exactOptionalPropertyTypes": exact},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"class C {{ {base} }}\nclass D extends C {{ constructor({param}) {{ super({arg}); }} }}\n",
+            },
+        )
+        for name, strict, exact, base, param, arg in (
+            ("optional", True, False, "p:number=0", "public p?:number", ""),
+            ("loose", False, False, "p:number=0", "public p?:number", ""),
+            ("readonly", True, False, "p:number=0", "public readonly p?:number", ""),
+            ("constructor", True, False, "constructor(public p:number){}", "public p?:number", "0"),
+            ("default", True, False, "p:number=0", "public p:number=0", ""),
+            ("type", True, False, "p:number=0", "public p:string", ""),
+            ("both", True, False, "p?:number", "public p?:number", ""),
+            ("both_type", True, False, "p?:number", "public p?:string", ""),
+            ("exact", True, True, "p?:number", "public p?:number", ""),
+            ("ordinary", True, False, "p:number=0", "p?:number", ""),
+            ("static", True, False, "static p:number=0", "public p?:number", ""),
+        )
+    },
+    **{
         f"array_binding_widening_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
