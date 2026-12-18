@@ -471,17 +471,17 @@ fn named_variant_presence(checker: Checker&, source: const u8[:], owner: i64, sp
     return if selected != filter.exclude { PropertyPresence.Present } else { PropertyPresence.Missing };
 }
 
-fn check_narrowed_instance_member(checker: Checker&, source: const u8[:], path: const u8[:],
-                                  owner: i64, receiver: i64, token: Token) -> bool {
+fn check_standard_instance_member(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  owner: i64, receiver: i64, token: Token, known: const u8[:] = "") -> bool {
     let root = ungroup(checker.expressions, receiver);
-    let instance = narrowed_instance_name(checker, source, owner, root);
+    let instance = if known.len > 0 { known } else { narrowed_instance_name(checker, source, owner, root) };
     if instance != "Error" && instance != "Date" && instance != "RegExp" { return false; }
     if contains(checker.aliases, instance) || global_binding(checker, instance).has_type { return false; }
     let name = source[token.start..token.end];
     let members = if instance != "Error" { standard_member_names(instance) }
                   else if (checker.libraries & LIB_ERROR_OPTIONS) != 0 { "cause message name stack" }
                   else { "message name stack" };
-    if contains_sorted_name(members, name) { return true; }
+    if object_prototype_property(name) || contains_sorted_name(members, name) { return true; }
     let filter = object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, root);
     if filter >= 0 {
         let fact .= checker.flow_discriminants[filter];
@@ -581,7 +581,7 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
     if annotation.start + 1 == annotation.end {
         let declared = checker.type_members[annotation.start].token;
         if spells(source, declared, "any") || spells(source, declared, "unknown") {
-            return check_narrowed_instance_member(checker, source, path, owner, receiver, token);
+            return check_standard_instance_member(checker, source, path, owner, receiver, token);
         }
     }
     var filter_index = -1;

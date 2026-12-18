@@ -10246,6 +10246,25 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"regexp_property_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": statement,
+            },
+        )
+        for name, statement in [
+            ("missing", "/abc/.foo();"),
+            ("invalid_flag", "if (1) /abc/a.foo();"),
+            ("suggest", '(/abc/g).testt("x");'),
+            ("constructed", 'new RegExp("abc").unknown;'),
+            ("valid", '/abc/.test("x"); /abc/.flags; /abc/.toString();'),
+            ("augmented", "interface RegExp { foo():void } /abc/.foo();"),
+            ("shadowed", "function f(RegExp:new()=>{foo:number}) {return new RegExp().foo;}"),
+        ]
+    },
+    **{
         f"excess_callable_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

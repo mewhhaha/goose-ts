@@ -36778,6 +36778,11 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_primitive_member(checker, source, path, owner, root, types, token,
                                        Span { start: 0, end: 0 }, expression.optional);
                 if types == TYPE_NEVER { return TYPE_UNKNOWN; }
+            } else if expression.kind == ExpressionKind.Property &&
+                      ((root_kind == ExpressionKind.Leaf && expressions[root].token.kind == TokenKind.RegExp) ||
+                       (root_kind == ExpressionKind.Call && expressions[root].construct &&
+                        standard_static_receiver(checker, source, declarations, expressions, owner, expressions[root].left, "RegExp"))) {
+                check_standard_instance_member(checker, source, path, owner, root, token, "RegExp");
             } else if expression.kind == ExpressionKind.Property && binding == UnknownBindingType.Other && !narrowed_result &&
                       (checker.generic_start < checker.generic_end || checker.enclosing_class_generics.start < checker.enclosing_class_generics.end ||
                        (checker.arrow_scopes.len > 0 && checker.arrow_scopes[checker.arrow_scopes.len - 1].generic_start <
