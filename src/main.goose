@@ -1010,6 +1010,7 @@ struct InferenceArgument {
 }
 
 struct ContextualTypeArguments {
+    numeric_method_inputs: Span = Span { start: 0, end: 0 },
     conditional_parameter: i64 = -1,
     conditional_subject: u8 = TYPE_UNKNOWN,
     pipeline_element: Span = Span { start: 0, end: 0 },
@@ -39234,6 +39235,16 @@ fn contextual_literal_union(checker: Checker&, source: const u8[:], expressions:
         let p .= expressions[parameter];
         if p.left < p.alternate || p.rest { return false; }
         if context.literal_source < 0 {
+            let inputs = scope.contextual_types.numeric_method_inputs;
+            if inputs.start < inputs.end && key.len == 0 && flow < 0 && types == TYPE_NUMBER {
+                let first = tuple_index_position(source, checker.type_members[inputs.start + 1].token);
+                var at = inputs.start + 3;
+                while at < inputs.end {
+                    if tuple_index_position(source, checker.type_members[at].token) != first { return true; }
+                    at += 2;
+                }
+                return false;
+            }
             if types != TYPE_STRING || key.len == 0 || p.binding >= 0 || flow >= 0 { return false; }
             let fact = flow_discriminant_for_expression(checker, source, checker.declarations[owner], expressions, index);
             if fact >= 0 { return false; }

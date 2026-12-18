@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"union_method_callback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface E<T>{f<U>(a:(v:T)=>U):E<U>}\n"
+                            "interface F<T>{f(a:(v:T)=>void):void}\n"
+                            f"declare const e:{receiver};\ne.f({callback});\n",
+            },
+        )
+        for name, (receiver, callback) in {
+            "mixed": ("E<0>|E<1>|F<2>", "x=>x"),
+            "literal_member": ("E<0>|E<1>|F<2>", "x=>x.missing"),
+            "literal_assignment": ("E<1>|F<2>", "x=>{const s:string=x;}"),
+            "duplicate": ("E<0>|F<0>", "x=>x.missing"),
+            "sorted": ("E<20>|F<10>", "x=>x.missing"),
+            "numeric": ("E<number>|F<number>", "x=>x.toFixed()"),
+            "widened": ("E<0>|E<1>|F<number>", "x=>x.missing"),
+            "different": ("E<number>|F<string>", "x=>x.length"),
+            "assignment": ("E<string>|F<number>", "x=>{const s:string=x;}"),
+            "annotated": ("E<1>|F<2>", "(x:any)=>x.length"),
+            "single": ("E<number>", "x=>x.toFixed()"),
+        }.items()
+    },
+    **{
         f"chained_callback_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

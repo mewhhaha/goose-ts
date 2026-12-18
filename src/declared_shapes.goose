@@ -3851,6 +3851,67 @@ struct CallbackArityError {
     method_end: i64 = -1,
 }
 
+// Every possible receiver supplies a callback. Its input is the union of
+// their inputs, even when only some methods infer a callback result.
+fn union_method_callback(checker: Checker&, source: const u8[:], owner: i64, callee: const Expression&,
+                         arrow: const Expression&, context: ContextualTypeArguments&) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    if callee.kind != ExpressionKind.Property || callee.optional || arrow.generic_start != arrow.generic_end ||
+       arrow.right < 0 || checker.aliases.count == 0 { return empty; }
+    let parameter .= checker.expressions[arrow.right];
+    if parameter.right >= 0 || parameter.binding >= 0 || parameter.rest || parameter.optional ||
+       parameter.default_value >= 0 || parameter.left != parameter.alternate { return empty; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, callee.left);
+    let nodes = checker.type_members;
+    if first >= last || nodes[first].end >= last { return empty; }
+    let name = object_member_name(source, callee.token);
+    var kinds = TYPE_UNKNOWN;
+    var numeric = false;
+    var broad_number = false;
+    var at = first;
+    while at < last {
+        let part .= nodes[at];
+        if part.intersection || part.end != at + 2 || part.end > last { return empty; }
+        let target = generic_callable_target(checker, source, Span { start: at, end: part.end });
+        if target < 0 { return empty; }
+        let decl .= checker.declarations[target];
+        if !decl.interface_type || decl.generic_count != 1 { return empty; }
+        let field = single_interface_method(checker, source, declaration_type_shape(nodes, decl), name);
+        let method = callable_annotation(checker, source, field.start, field.end);
+        let arg = method.parameters.start;
+        if method.generic_count > 1 || method.generics.end - method.generics.start != method.generic_count ||
+           arg >= method.parameters.end || nodes[arg].end != method.parameters.end ||
+           nodes[arg].rest || nodes[arg].optional { return empty; }
+        let callback = callable_annotation(checker, source, arg + 1, nodes[arg].end);
+        let slot = callback.parameters.start;
+        if callback.generic_count != 0 || slot >= callback.parameters.end || nodes[slot].end != callback.parameters.end ||
+           nodes[slot].rest || nodes[slot].optional || !signature_atom(checker, callback.returns) { return empty; }
+        let result = nodes[callback.returns.start].token;
+        if !spells(source, result, "void") && !spells(source, result, "unknown") &&
+           type_parameter_index(source, nodes, method.generics, callback.returns) != 0 { return empty; }
+        let input = Span { start: slot + 1, end: nodes[slot].end };
+        if type_parameter_index(source, nodes, Span { start: decl.generic_start, end: decl.generic_end }, input) != 0 ||
+           type_parameter_index(source, nodes, method.generics, input) >= 0 { return empty; }
+        let item = nodes[at + 1].token;
+        if item.kind == TokenKind.Number && tuple_index_position(source, item) >= 0 {
+            numeric = true;
+            kinds |= TYPE_NUMBER;
+        } else if spells(source, item, "number") {
+            broad_number = true;
+            kinds |= TYPE_NUMBER;
+        } else if spells(source, item, "string") { kinds |= TYPE_STRING; }
+        else { return empty; }
+        at = part.end;
+    }
+    if numeric && !broad_number {
+        if kinds != TYPE_NUMBER { return empty; }
+        context.numeric_method_inputs = Span { start: first, end: last };
+    }
+    let start = checker.imported_context_types.len;
+    checker.imported_context_types.push(CallbackParameter { types: kinds });
+    return Span { start: start, end: start + 1 };
+}
+
 fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i64, callee: i64, call: const Expression&,
                                position: i64, argument: i64, origin: i64, callback: Span&,
                                context: ContextualTypeArguments&, method_input: DeclaredType) -> CallbackArityError {
@@ -3873,6 +3934,10 @@ fn apply_declared_call_context(checker: Checker&, source: const u8[:], owner: i6
         context.declared_object = remember_declared_type(checker, annotation);
     } else {
         callback = contextual_declared_callback(checker, annotation);
+        if callback.start < 0 && position == 0 && call.alternate == 1 && call.type_arguments == 0 &&
+           !call.construct && !call.optional && !call.spread_arguments {
+            callback = union_method_callback(checker, source, owner, checker.expressions[callee], node, context);
+        }
         if callback.start >= 0 && node.right >= 0 {
             let supplied = arrow_call_signature(checker, source, checker.declarations, checker.expressions, node);
             if supplied.known && supplied.minimum > callback.end - callback.start {

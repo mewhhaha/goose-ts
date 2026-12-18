@@ -1042,6 +1042,36 @@ fn generic_call_literal(checker: Checker&, source: const u8[:], owner: i64, rece
     return if factory { -1 } else { argument };
 }
 
+fn numeric_method_display(checker: Checker&, source: const u8[:], owner: i64, receiver: i64, display: Diagnostics&) -> i64 {
+    let node .= checker.expressions[receiver];
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier ||
+       local_reference(checker, receiver) >= 0 { return 0; }
+    let formal = arrow_parameter(checker, source, checker.expressions, owner, source[node.token.start..node.token.end]);
+    if formal < 0 { return 0; }
+    for &scope in checker.arrow_scopes {
+        if scope.first_parameter != formal { continue; }
+        let inputs = scope.contextual_types.numeric_method_inputs;
+        if inputs.start >= inputs.end { return 0; }
+        var values: i64[>..<] = [];
+        var at = inputs.start + 1;
+        while at < inputs.end {
+            values.push(tuple_index_position(source, checker.type_members[at].token));
+            at += 2;
+        }
+        sort(values) { a, b => a < b }
+        display.text.clear();
+        var first = 0;
+        for i in values.len {
+            if i > 0 && values[i] == values[i - 1] { continue; }
+            if i > 0 { display.text.append(" | "); }
+            format(display.text, values[i]);
+            if i == 0 { first = display.text.len; }
+        }
+        return if first < display.text.len { first } else { 0 };
+    }
+    return 0;
+}
+
 fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           receiver: i64, types: u8, token: Token, constraint: Span = Span { start: 0, end: 0 },
                           optional: bool = false) {
@@ -1112,8 +1142,11 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
         display.text.clear();
         append_type(display, types);
     }
-    var suggestion = if missing == types { primitive_suggestion(name, primitive_members(missing)) } else { "" };
-    if missing == types && suggestion.len == 0 {
+    let literal = if types == TYPE_NUMBER && checker.arrow_scopes.len > 0 {
+        numeric_method_display(checker, source, owner, receiver, display)
+    } else { 0 };
+    var suggestion = if missing == types && literal == 0 { primitive_suggestion(name, primitive_members(missing)) } else { "" };
+    if missing == types && literal == 0 && suggestion.len == 0 {
         suggestion = primitive_suggestion(name, "toLocaleString toString valueOf");
     }
     seek_diagnostic(checker, source, token.start);
@@ -1124,11 +1157,12 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
         checker.diagnostics.text.append("' does not exist on type '");
         checker.diagnostics.text.append(substitution);
         checker.diagnostics.text.append(" & false'.\n");
-    } else if missing != types {
+    } else if missing != types || literal > 0 {
         checker.diagnostics.text.append("  Property '");
         checker.diagnostics.text.append(name);
         checker.diagnostics.text.append("' does not exist on type '");
-        append_type(checker.diagnostics, missing);
+        if literal > 0 { checker.diagnostics.text.append(display.text[..literal]); }
+        else { append_type(checker.diagnostics, missing); }
         checker.diagnostics.text.append("'.\n");
     }
     checker.failed = true;
