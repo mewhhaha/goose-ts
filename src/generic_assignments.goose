@@ -5532,6 +5532,16 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
                     supplied = AssignmentArray { types: types, array: true, frozen: true };
                 } else if checker.expressions[array].kind == ExpressionKind.Call {
                     supplied = array_call_assignment(checker, source, owner, array);
+                } else if checker.expressions[array].kind == ExpressionKind.Leaf &&
+                          checker.expressions[array].token.kind == TokenKind.Identifier {
+                    // Follow the alias back to an annotated variable or contextual parameter.
+                    let first, last, _ = expression_annotation(checker, source, checker.declarations,
+                                                               checker.expressions, owner, array);
+                    supplied = assignment_array_type(checker, source, first, last);
+                    if !supplied.array { return false; }
+                } else if array != initial && checker.expressions[array].kind == ExpressionKind.Array {
+                    let literal = literal_assignment_field(checker, source, array);
+                    supplied = AssignmentArray { types: literal.types, array: literal.array };
                 } else if initializer >= 0 {
                     let literal = literal_assignment_field(checker, source, initializer);
                     supplied = AssignmentArray { types: literal.types, array: literal.array };

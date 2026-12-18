@@ -4514,6 +4514,16 @@ CASES = {
                           'export function identity(value: string | number): string | number { return value; }\n'
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
+    "array_alias_rest_context": "var f:(...y:string[])=>void=function(...y){var t=y; var x:string=t;};\n",
+    "array_alias_rest_arrow": "const f:(...y:string[])=>void=(...y)=>{const t=y; const x:number[]=t;};\n",
+    "array_alias_rest_parameter": "function f(...y:string[]){const t=y;const x:string=t;}\n",
+    "array_alias_chain": "function f(y:string[]){const t=y;const u=t;const x:string=u;}\n",
+    "array_alias_same": "function f(y:string[]){let t=y;const x:string[]=t;}\n",
+    "array_alias_readonly": "function f(y:readonly string[]){const t=y;const x:string[]=t;}\n",
+    "array_alias_explicit_any": "function f(y:string[]){let t:any=y;const x:string=t;}\n",
+    "array_alias_untyped": "function f(y:any){const t=y;const x:string=t;}\n",
+    "array_alias_literal": "function f(){const y=['hi'];var t=y;var x:string=t;}\n",
+    "array_alias_named": "type List=string[];function f(y:List){const t=y;const x:string=t;}\n",
     **{
         f"namespace_class_receiver_{name}": (
             "namespace M { export class C { x=1; private y=0; static z=0; salt(){} } }\n"
