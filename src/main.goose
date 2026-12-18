@@ -7371,12 +7371,57 @@ fn check_key_projection_access(checker: Checker&, source: const u8[:], path: con
     checker.failed = true;
 }
 
+// An interface with the same spelling in a sibling or enclosing namespace
+// cannot contribute properties to the declaration selected at this site.
+fn check_namespace_interface_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                       receiver: i64, annotation: Span, token: Token) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[annotation.start];
+    if (head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic) ||
+       head.keyof || head.base_end != annotation.end || head.end != annotation.end { return false; }
+    let scope = annotation_scope(checker, head.token);
+    if scope < 0 { return false; }
+    let name = source[head.token.start..head.token.end];
+    let target = type_view_target(checker, source, scope, name);
+    if target < 0 || declared_type_parameter(checker, source, name) ||
+       local_type_alias(checker, name, head.token.start) >= 0 { return false; }
+    let declaration .= checker.declarations[target];
+    if !declaration.interface_type || declaration.namespace_owner < 0 ||
+       declaration.generic_count != head.arguments || declaration.global_augmentation ||
+       contains(checker.augmentation_heads, checker.declaration_base + target) { return false; }
+    let first = get(checker.interface_heads, name);
+    if first == null { return false; }
+    var other: i64 = first;
+    while other >= 0 {
+        if other != target && same_namespace_scope(source, checker.declarations, declaration.namespace_owner,
+                                                    checker.declarations[other].namespace_owner) { return false; }
+        other = if checker.previous_interfaces.len > 0 { checker.previous_interfaces[other] } else { -1 };
+    }
+    let fields = declaration_type_shape(nodes, declaration);
+    let key = source[token.start..token.end];
+    if object_prototype_property(key) || interface_heritage_end(nodes, fields.start, fields.end) != fields.start ||
+       inherited_property_may_exist(checker, source, checker.declarations, key, fields) ||
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver) { return false; }
+    var display = Diagnostics {};
+    display.text.append(name);
+    if head.arguments > 0 && !append_jsx_type_arguments(checker, source, checker.declarations, annotation.start + 1,
+                                                        annotation.end, display, 8) { return false; }
+    let closest = field_suggestion(checker, source, fields, key);
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, key, display.text,
+                            if closest >= 0 { object_member_name(source, nodes[closest].token) } else { "" });
+    checker.failed = true;
+    return true;
+}
+
 fn check_named_object_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], start: i64, end: i64, token: Token, members: Span,
                                expressions: const Expression[:], owner: i64, receiver: i64) {
     if start >= end { return; }
     let syntax .= checker.type_members[start];
     if check_structural_member(checker, source, path, owner, receiver, Span { start: start, end: end }, token) { return; }
+    if checker.namespace_declarations.count > 0 &&
+       check_namespace_interface_property(checker, source, path, owner, receiver, Span { start: start, end: end }, token) { return; }
     if syntax.kind == TypeSyntaxKind.Generic || syntax.end < end {
         let annotation = Span { start: start, end: end };
         let branch = if syntax.end == end { annotation } else { nonnull_union_constituent(checker, source, annotation) };

@@ -4515,6 +4515,21 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"namespace_interface_property_{name}": (
+            f"{prefix}namespace M {{ export interface {decl}{{{fields}}}\n"
+            f"declare var b:{ty};\nvar r=b.foo; }}{suffix}\n"
+        )
+        for name, prefix, decl, fields, ty, suffix in [
+            ("sibling", "namespace N{export interface A{foo:string}} ", "A", "bar:number", "A", ""),
+            ("nested", "namespace N{export interface A{foo:string} ", "A", "bar:number", "A", "}"),
+            ("generic", "namespace N{export interface B<T>{foo:T}} ", "B<T>", "bar:T", "B<string>", ""),
+            ("suggest", "", "B<T>", "food:T", "B<number>", ""),
+            ("indexed", "", "B<T>", "[x:string]:T", "B<number>", ""),
+            ("merged", "", "B<T>", "bar:T", "B<string>", " namespace M{export interface B<T>{foo:T}}"),
+            ("own", "", "B<T>", "foo:T", "B<string>", ""),
+        ]
+    },
+    **{
         f"namespace_return_annotation_{name}": (
             f"namespace A {{ {members} }}\nlet x:A.B={call};\n"
         )
