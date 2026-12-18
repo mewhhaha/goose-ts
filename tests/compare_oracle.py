@@ -10246,6 +10246,32 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"base_instance_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in (
+            ("asserted", "class C extends (class {} as new () => Readonly<{x:number}>) {constructor(){super();this.x=2;}}"),
+            ("alias", "type B=new()=>Readonly<{x:number}>; class C extends (class {} as B) {m(){this.x=1;}}"),
+            ("object", 'declare const B:new()=>{readonly x:number}; class C extends B {m(){this["x"]=2;}}'),
+            ("interface", "interface X{x:number} declare const B:new()=>Readonly<X>; class C extends B {m(){this.x++;}}"),
+            ("field", "class C extends (class {} as new()=>{x:number}) {m(){this.x=1;}}"),
+            ("shadow", "declare const B:new()=>Readonly<{x:number}>; class C extends B {x=2; m(){this.x=1;}}"),
+            ("static", "declare const B:new()=>Readonly<{x:number}>; class C extends B {static x=2; static m(){this.x=1;}}"),
+            ("prototype", 'interface A{n:number} declare var A:{prototype:A; new():A}; class B extends A {n="";}'),
+            ("override", 'interface A{n:number} declare const B:new()=>A; class C extends B {n="hi";}'),
+            ("matching", "interface A{n:number} declare const B:new()=>A; class C extends B {n=2;}"),
+            ("static_override", 'interface A{n:number} declare const B:new()=>A; class C extends B {static n="hi";}'),
+        )
+    },
+    **{
         f"record_presence_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

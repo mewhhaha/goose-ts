@@ -247,6 +247,49 @@ fn check_object_result(checker: Checker&, source: const u8[:], path: const u8[:]
     return true;
 }
 
+// A base expression can supply a constructor signature without naming a class.
+// The instance members come from its return type, not its static properties.
+fn annotated_base_instance(checker: Checker&, source: const u8[:], owner: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let declaration .= checker.declarations[owner];
+    if !declaration.class_declaration || declaration.initializer < 0 { return empty; }
+    let index = ungroup(checker.expressions, declaration.initializer);
+    let base .= checker.expressions[index];
+    var span = Span { start: base.type_start, end: base.type_end };
+    if base.kind != ExpressionKind.TypeAssertion {
+        let target = module_value_reference(checker, source, checker.expressions, owner, index);
+        if target < 0 || declaration.namespace_owner >= 0 { return empty; }
+        let binding .= checker.declarations[target];
+        if binding.class_declaration || binding.function_declaration || binding.binding_leaf { return empty; }
+        span = Span { start: binding.type_start, end: binding.type_end };
+    }
+    if span.start >= span.end { return empty; }
+    let signature = annotated_constructor(checker, source, checker.declarations, span.start, span.end);
+    if signature.marker < 0 || signature.generic_count > 0 { return empty; }
+    return signature.returned;
+}
+
+fn check_annotated_base_fields(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64) {
+    let result = annotated_base_instance(checker, source, owner);
+    if !signature_atom(checker, result) { return; }
+    let parent = local_record_declaration(checker, source, result, owner);
+    if parent < 0 || !checker.declarations[parent].interface_type || checker.declarations[parent].generic_count > 0 { return; }
+    let fields = declaration_type_shape(checker.type_members, checker.declarations[parent]);
+    let derived .= checker.declarations[owner];
+    for i in owner + 1..owner + 1 + derived.class_member_count {
+        let field .= checker.declarations[i];
+        if field.static_member || field.static_block || field.function_declaration || field.computed_key >= 0 ||
+           field.name.kind != TokenKind.Identifier { continue; }
+        let name = object_member_name(source, field.name);
+        let start, end = own_property_annotation(checker, source, name, fields.start, fields.end);
+        if start >= end || checker.type_members[start - 1].optional { continue; }
+        let expected = ambient_primitive_type(source, checker.type_members, start, end);
+        if expected == TYPE_UNKNOWN { continue; }
+        check_contract_member(checker, source, path, derived.name, checker.declarations[parent].name,
+                              checker.declaration_base + i, expected, false, false, owner);
+    }
+}
+
 fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: Token,
                          parent: Token, index: i64, expected: u8, method: bool, optional: bool = false,
                          derived: i64 = -1) -> bool {

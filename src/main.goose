@@ -27177,6 +27177,21 @@ fn class_member_type(checker: Checker&, source: const u8[:], expressions: const 
             return types;
         }
     }
+    if writing && !static && name.len > 0 && origin >= checker.declaration_base &&
+       origin < checker.declaration_base + checker.declarations.len {
+        let result = annotated_base_instance(checker, source, origin - checker.declaration_base);
+        if result.start < result.end {
+            let span = contextual_type_span(checker, source, result.start, result.end);
+            let inner = readonly_operand_span(checker, source, span);
+            let first, last = object_member_span(checker, source, checker.declarations, inner.start, inner.end);
+            let start, end = own_property_annotation(checker, source, name, first, last);
+            if start < end {
+                let field .= checker.type_members[start - 1];
+                readonly = inner.start != span.start || field.readonly_property;
+                if !field.optional { return ambient_primitive_type(source, checker.type_members, start, end); }
+            }
+        }
+    }
     if !checker.has_class_indexes { return TYPE_UNKNOWN; }
     let types, indexed = class_index_type(checker, source, origin, static, key, name);
     if !indexed { return TYPE_UNKNOWN; }
@@ -69427,6 +69442,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             if !declaration.anonymous && (declaration.implements_start >= 0 || class_base >= 0) {
                 check_class_contracts(checker, source, input_path, index, class_base);
+            }
+            if class_base < 0 && declaration.initializer >= 0 && !declaration.anonymous {
+                check_annotated_base_fields(checker, source, input_path, index);
             }
             if class_base >= 0 { check_accessor_overrides(checker, source, input_path, index, class_base); }
             if heritage != null && heritage.merged_interface_base && null_heritage(source, expressions, declaration.initializer) {
