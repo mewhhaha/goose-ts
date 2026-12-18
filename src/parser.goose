@@ -2613,6 +2613,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             // End the object here so the postfix parser consumes the complete
             // template, including any substitutions, as a tagged expression.
             recover_syntax(parser, "TS1136: Property assignment expected.");
+        } else if head >= 0 && (terminator == ExpressionEnd.Statement || terminator == ExpressionEnd.Variable) &&
+                  spells(source, parser.current, "{") && scan_spells(source, parser.current.end, "}") {
+            // An empty block cannot start another member. Leave both braces
+            // for the enclosing statement list to recover.
+            recover_syntax(parser, "TS1005: ',' expected.");
         } else if !spells(source, parser.current, "}") {
             return syntax_error(parser, parser.current.start, if parser.current.kind == TokenKind.End {
                 "TS1005: '}' expected."
@@ -5066,11 +5071,12 @@ fn recover_unmatched_delimiter(parser: Parser&, source: const u8[:]) {
     advance(parser, source);
 }
 
-// A missing operand already produced a diagnostic at this keyword. Let
-// the statement list consume it even without an intervening line break.
+// Let the statement list resume at an already diagnosed keyword or block
+// even without an intervening line break.
 fn recovered_statement_start(parser: Parser&, source: const u8[:]) -> bool {
     return parser.recovered.len > 0 && parser.recovered[parser.recovered.len - 1].start == parser.current.start &&
-           statement_keyword(source, parser.current);
+           (statement_keyword(source, parser.current) ||
+            (spells(source, parser.current, "{") && scan_spells(source, parser.current.end, "}")));
 }
 
 fn finish_statement(parser: Parser&, source: const u8[:]) -> bool {

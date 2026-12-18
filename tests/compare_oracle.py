@@ -10246,6 +10246,26 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"object_member_block_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": source,
+            },
+        )
+        for name, source in [
+            ("class", "var x = { class C {} };"),
+            ("value", "var x = { a: 1 {} };"),
+            ("newline", "var x = { a: 1\n{}\n};"),
+            ("shorthand", "var x = { a {} };"),
+            ("returned", "function f(){ return {a:b {}}; }"),
+            ("local", "function f(){ const x={a:b {}}; }"),
+            ("nested", "const x={q:{a:b {}}};"),
+            ("valid", "const x={a: {}, b: class C {}, class(){}};"),
+        ]
+    },
+    **{
         f"invalid_statement_export_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
