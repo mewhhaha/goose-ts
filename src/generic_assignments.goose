@@ -8923,10 +8923,20 @@ fn class_primitive_source(checker: Checker&, source: const u8[:], owner: i64,
 fn check_class_primitive_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                value: i64, primitive: u8, offset: i64, argument: bool = false) -> bool {
     let origin, static = class_primitive_source(checker, source, owner, value, primitive);
-    if origin < 0 { return false; }
     var display = Diagnostics {};
-    if static { display.text.append("typeof "); }
-    display.text.append(class_display_name(checker, origin));
+    if origin >= 0 {
+        if static { display.text.append("typeof "); }
+        display.text.append(class_display_name(checker, origin));
+    } else {
+        // The global Object constructor returns Object. Its call signature returns any.
+        if value < 0 || owner < 0 || (primitive != TYPE_STRING && primitive != TYPE_NUMBER &&
+           primitive != TYPE_BOOLEAN && primitive != TYPE_BIGINT) { return false; }
+        let call .= checker.expressions[ungroup(checker.expressions, value)];
+        if call.kind != ExpressionKind.Call || !call.construct ||
+           !unshadowed_standard_value(checker, source, checker.declarations[owner], checker.expressions,
+                                      owner, call.left, "Object") { return false; }
+        display.text.append("Object");
+    }
     seek_diagnostic(checker, source, offset);
     if argument {
         report_argument_type(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, primitive, display.text);

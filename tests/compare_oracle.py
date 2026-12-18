@@ -10246,6 +10246,28 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"object_constructor_primitive_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": source,
+            },
+        )
+        for name, source in [
+            ("assignment", 'var k:string; k=new Object();'),
+            ("initializer", 'var k:number=new Object(1);'),
+            ("callback", 'var f=[function(){var k:string=""; k=new Object();}];'),
+            ("argument", 'declare function f(x:boolean):void; f(new Object());'),
+            ("grouped", 'let z:string=new (Object)();'),
+            ("no_args", 'let z:string=new Object;'),
+            ("ordinary", 'let z:string=Object();'),
+            ("parameter", 'function f(Object:new()=>string){let z:string=new Object();}'),
+            ("local", 'function f(){const Object:any=null;let z:string=new Object();}'),
+            ("compatible", 'var k:object=new Object();'),
+        ]
+    },
+    **{
         f"callback_literal_return_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
