@@ -10246,6 +10246,26 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"nested_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": f"interface L {{x:{left}}} interface R {{x:{right}}}\n"
+                           "interface A {y:string} interface B {y:number}\n"
+                           "interface C {parent:L; y:string} interface D {parent:R; y:number}\n"
+                           "declare let left:L, right:R; right = left;\n",
+            },
+        )
+        for name, left, right in [
+            ("inline", "{y:string}", "{y:number}"),
+            ("named", "A", "B"),
+            ("recursive", "C", "D"),
+            ("same", "{y:string}", "{y:string}"),
+            ("shared", "A", "A"),
+        ]
+    },
+    **{
         f"sole_record_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

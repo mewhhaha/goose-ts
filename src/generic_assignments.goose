@@ -1450,6 +1450,57 @@ fn check_record_presence(checker: Checker&, source: const u8[:], path: const u8[
     return true;
 }
 
+// A named field can lead back to its containing interface. Keep that edge
+// out of the comparison and look for a concrete difference in a sibling.
+fn nested_assignment_fields(checker: Checker&, source: const u8[:], parent: i64, annotation: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if plain_object_fields(checker, source, annotation) {
+        return Span { start: annotation.start + 1, end: annotation.end };
+    }
+    if !signature_atom(checker, annotation) { return empty; }
+    let inner = annotated_record(checker, source, parent, annotation.start, annotation.end);
+    if inner.interface_index < 0 || inner.parameters.start < inner.parameters.end ||
+       merged_assignment_record(checker, source, inner) { return empty; }
+    let members = checker.type_members;
+    var at = inner.fields.start;
+    while at < inner.fields.end {
+        let field .= members[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier ||
+           field.end != at + 2 || members[at + 1].kind != TypeSyntaxKind.Name { return empty; }
+        let part = Span { start: at + 1, end: field.end };
+        if primitive_type(source, members[at + 1].token) == TYPE_UNKNOWN &&
+           local_record_declaration(checker, source, part, inner.interface_index) != parent { return empty; }
+        at = field.end;
+    }
+    return inner.fields;
+}
+
+fn nested_assignment_difference(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                supplied: AssignmentRecord, wanted: AssignmentRecord, key: const u8[:], field: i64) -> bool {
+    if supplied.interface_index < 0 || wanted.interface_index < 0 || supplied.interface_index == wanted.interface_index ||
+       supplied.parameters.start < supplied.parameters.end || wanted.parameters.start < wanted.parameters.end { return false; }
+    let nodes = checker.type_members;
+    let required = Span { start: field + 1, end: nodes[field].end };
+    if required.start >= required.end { return false; }
+    let first, last = own_property_annotation(checker, source, key, supplied.fields.start, supplied.fields.end);
+    if first >= last || nodes[first - 1].optional { return false; }
+    let actual = Span { start: first, end: last };
+    let from = nested_assignment_fields(checker, source, supplied.interface_index, actual);
+    if from.start >= from.end { return false; }
+    let to = nested_assignment_fields(checker, source, wanted.interface_index, required);
+    if to.start >= to.end { return false; }
+    var missing: Span[5] = default<Span[5]>();
+    let count, conflict, input = compare_plain_fields(checker, source, from, to, missing);
+    if count > 0 || conflict < 0 { return false; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_assignment_record(checker, source, supplied, right) ||
+       !append_assignment_record(checker, source, wanted, left) { return false; }
+    report_assignment_difference(checker, source, path, offset, right.text, left.text, false);
+    append_nested_field_difference(checker, source, key, input, conflict, checker.diagnostics);
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -1600,7 +1651,12 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         let token = if wanted.literal >= 0 { expressions[current].token } else { members[current].token };
         let key = object_member_name(source, token);
         let expected = assignment_field(checker, source, wanted, current);
-        if expected.types == TYPE_UNKNOWN && !expected.array { continue; }
+        if expected.types == TYPE_UNKNOWN && !expected.array {
+            if !argument && nested_assignment_difference(checker, source, path, offset, supplied, wanted, key, current) {
+                return true;
+            }
+            continue;
+        }
         var index = supplied.literal;
         var optional = false;
         if index >= 0 {
@@ -4321,6 +4377,13 @@ fn symbol_field_difference(checker: Checker&, source: const u8[:], key: const u8
         return true;
     }
     if conflict < 0 { return false; }
+    append_nested_field_difference(checker, source, key, supplied, conflict, detail);
+    return true;
+}
+
+fn append_nested_field_difference(checker: Checker&, source: const u8[:], key: const u8[:], supplied: i64,
+                                  conflict: i64, detail: Diagnostics&) {
+    let nodes = checker.type_members;
     detail.text.append("  The types of '");
     detail.text.append(key);
     detail.text.push('.');
@@ -4330,7 +4393,6 @@ fn symbol_field_difference(checker: Checker&, source: const u8[:], key: const u8
     detail.text.append("' is not assignable to type '");
     append_token(source, nodes[conflict + 1].token, detail.text);
     detail.text.append("'.\n");
-    return true;
 }
 
 // An interface with one base and no own members preserves the identity of
