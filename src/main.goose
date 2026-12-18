@@ -19749,6 +19749,126 @@ fn method_array_parameter(checker: Checker&, source: const u8[:], signature: Spa
     return InferenceShapeKind.Unknown;
 }
 
+// Retain the declaring scope so a callback type can resolve other
+// interfaces from the same namespace as the method.
+fn single_interface_method(checker: Checker&, source: const u8[:], owner: i64,
+                           method: const Expression&) -> i64, CallableAnnotation {
+    let empty = CallableAnnotation {};
+    let nodes = checker.type_members;
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, method.left);
+    if start >= end || nodes[start].end != end || nodes[start].base_end != end || nodes[start].keyof ||
+       (nodes[start].kind != TypeSyntaxKind.Name && nodes[start].kind != TypeSyntaxKind.Qualified) { return -1, empty; }
+    let target = type_view_declaration(checker, source, TypeView { syntax: Span { start: start, end: end }, owner: owner });
+    if target < 0 || !checker.declarations[target].interface_type || checker.declarations[target].generic_count != 0 ||
+       contains(checker.augmentation_heads, checker.declaration_base + target) { return -1, empty; }
+    let shape = declaration_type_shape(nodes, checker.declarations[target]);
+    let name = source[method.token.start..method.token.end];
+    var at = shape.start;
+    var selected = -1;
+    while at < shape.end {
+        let part .= nodes[at];
+        if part.kind == TypeSyntaxKind.ObjectProperty && object_member_name(source, part.token) == name {
+            if selected >= 0 || part.optional { return -1, empty; }
+            selected = at;
+        }
+        at = part.end;
+    }
+    if selected < 0 { return -1, empty; }
+    return target, callable_annotation(checker, source, nodes[selected].base_end, nodes[selected].end);
+}
+
+// For a generic identity callback the contextual input is also its
+// result. Infer the array element before comparing it to the result
+// parameter of the contextual call signature.
+fn check_array_identity_callback(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 method: const Expression&, call: const Expression&) {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let second = expressions[call.right].right;
+    if second < 0 { return; }
+    let index = ungroup(expressions, expressions[second].left);
+    let argument .= expressions[index];
+    if argument.kind != ExpressionKind.Property || argument.optional { return; }
+    let scope, signature = single_interface_method(checker, source, owner, method);
+    let first = signature.parameters.start;
+    if scope < 0 || signature.generic_count != 1 || signature.generics.start + 1 != signature.generics.end ||
+       first >= signature.parameters.end || nodes[first].rest ||
+       method_array_parameter(checker, source, signature.generics, first) == InferenceShapeKind.Unknown { return; }
+    let parameter = nodes[first].end;
+    if parameter >= signature.parameters.end || nodes[parameter].rest || nodes[parameter].end != parameter + 4 { return; }
+    var next = nodes[parameter].end;
+    while next < signature.parameters.end {
+        if !nodes[next].optional { return; }
+        next = nodes[next].end;
+    }
+    let context .= nodes[parameter + 1];
+    if context.kind != TypeSyntaxKind.Generic || context.arguments != 2 || context.keyof || context.base_end != parameter + 4 ||
+       type_parameter_index(source, nodes, signature.generics, Span { start: parameter + 2, end: parameter + 3 }) != 0 { return; }
+    let result = primitive_type(source, nodes[parameter + 3].token);
+    if result != TYPE_NUMBER && result != TYPE_STRING && result != TYPE_BOOLEAN { return; }
+    let name = source[context.token.start..context.token.end];
+    let target = type_view_target(checker, source, scope, name);
+    if target < 0 || contains(checker.augmentation_heads, checker.declaration_base + target) { return; }
+    let definition .= checker.declarations[target];
+    if !definition.interface_type || definition.generic_count != 2 { return; }
+    let generic = Span { start: definition.generic_start, end: definition.generic_end };
+    let shape = declaration_type_shape(nodes, definition);
+    let part = single_object_call_signature(checker, source, shape);
+    if part.start != shape.start || part.end != shape.end { return; }
+    let required = callable_annotation(checker, source, part.start, part.end);
+    let input = required.parameters.start;
+    if required.generic_count != 0 || input >= required.parameters.end || nodes[input].optional || nodes[input].rest ||
+       type_parameter_index(source, nodes, generic, Span { start: input + 1, end: nodes[input].end }) != 0 ||
+       type_parameter_index(source, nodes, generic, required.returns) != 1 { return; }
+    let _, actual = single_interface_method(checker, source, owner, argument);
+    let value = actual.parameters.start;
+    if actual.generic_count != 1 || actual.generics.start + 1 != actual.generics.end || value >= actual.parameters.end ||
+       nodes[value].optional || nodes[value].rest || nodes[value].end != actual.parameters.end ||
+       type_parameter_index(source, nodes, actual.generics, Span { start: value + 1, end: nodes[value].end }) != 0 ||
+       type_parameter_index(source, nodes, actual.generics, actual.returns) != 0 { return; }
+    let list = ungroup(expressions, expressions[call.right].left);
+    var elements = TYPE_UNKNOWN;
+    if expressions[list].kind == ExpressionKind.Array {
+        var item = expressions[list].left;
+        while item >= 0 {
+            let entry .= expressions[item];
+            if entry.left < 0 || spells(source, entry.token, "...") { return; }
+            let leaf .= expressions[ungroup(expressions, entry.left)];
+            if leaf.kind != ExpressionKind.Leaf { return; }
+            let kind = if undefined_guard(checker, source, checker.declarations[owner], expressions, entry.left) {
+                TYPE_UNDEFINED
+            } else { literal_type(source, leaf.token) };
+            if kind == TYPE_UNKNOWN { return; }
+            elements |= kind;
+            item = entry.right;
+        }
+        if !checker.strict_null_checks { elements &= ~TYPE_NULLISH; }
+    } else {
+        let array = primitive_array_input(checker, source, owner, list);
+        if !array.array || array.frozen { return; }
+        elements = array.types;
+    }
+    if elements == TYPE_UNKNOWN || assignable(elements, result, checker.strict_null_checks) { return; }
+    var supplied = Diagnostics {};
+    let _, count = append_simple_signature(checker, source, actual, supplied);
+    if count != 1 { return; }
+    var wanted = Diagnostics {};
+    wanted.text.append(name);
+    wanted.text.push('<');
+    append_type(wanted, elements);
+    wanted.text.append(", ");
+    append_type(wanted, result);
+    wanted.text.push('>');
+    report_assignment_difference(checker, source, path, expression_start(expressions, index), supplied.text, wanted.text, true);
+    let message = checker.diagnostics;
+    message.text.append("  Type '");
+    append_type(message, elements);
+    message.text.append("' is not assignable to type '");
+    append_type(message, result);
+    message.text.append("'.\n");
+    append_union_mismatch(message, elements, result, false, "", "  ");
+}
+
 // A method can supply a callback context before its result type is known.
 // Only use a leading overload when all declarations agree on the arity.
 fn generic_callback_method(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
@@ -23216,6 +23336,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         } else {
             method_receiver = DeclaredType {};
         }
+    }
+    if report && callee.kind == ExpressionKind.Property && !callee.optional && !call.construct &&
+       !call.spread_arguments && call.alternate == 2 && call.type_arguments == 0 {
+        check_array_identity_callback(checker, source, path, owner, callee, call);
     }
     if parameter_start < 0 && !handled_callee && !call.construct {
         var first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);

@@ -4515,6 +4515,24 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"array_identity_callback_{name}": (
+            "namespace Lib { export interface Iterate<A,B>{(item:A, index:number):B} "
+            "export interface Ops { test<T>(xs:T[],cb?:Iterate<T,boolean>):void; "
+            f"id<R>(x:R):{result} }} }}\n"
+            f"declare const ops:Lib.Ops; ops.test({items}, ops.id);\n"
+        )
+        for name, items, result in [
+            ("number", "[1]", "R"),
+            ("union", "[true,1,null,'x']", "R"),
+            ("string", "['s']", "R"),
+            ("undefined", "[undefined,1]", "R"),
+            ("boolean", "[true]", "R"),
+            ("empty", "[]", "R"),
+            ("any", "[true as any]", "R"),
+            ("predicate", "[1]", "boolean"),
+        ]
+    },
+    **{
         f"implemented_method_count_{name}": f"interface I {{ m{expected} }}\nclass C implements I {{ {method} }}\n"
         for name, expected, method in [
             ("required", "():void", "m(a=0,b:string){}"),
