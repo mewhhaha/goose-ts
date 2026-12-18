@@ -197,6 +197,105 @@ fn append_parameter_conflict(source: const u8[:], supplied: Token, expected: Tok
     detail.text.append("' are incompatible.\n");
 }
 
+// Compare the value passed at one argument position. A rest parameter
+// consumes one array dimension, so ...xs: number[][] accepts number[] here.
+fn parameter_element(checker: Checker&, source: const u8[:], param: const Parameter&) -> AssignmentField, bool {
+    if param.binding >= 0 || param.default_value >= 0 || param.type_start >= param.type_end ||
+       spells(source, param.name, "this") { return AssignmentField {}, false; }
+    let node .= checker.type_members[param.type_start];
+    if node.kind != TypeSyntaxKind.Name || node.keyof || node.readonly_start >= 0 || node.end != param.type_end {
+        return AssignmentField {}, false;
+    }
+    let kind = primitive_type(source, node.token);
+    if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN && !spells(source, node.token, "any") {
+        return AssignmentField {}, false;
+    }
+    for i in node.base_end..node.end {
+        if checker.type_members[i].kind != TypeSyntaxKind.ArraySuffix { return AssignmentField {}, false; }
+    }
+    let depth = node.end - node.base_end - (if param.rest { 1 } else { 0 });
+    return AssignmentField { types: kind, array: depth == 1 }, depth == 0 || depth == 1;
+}
+
+fn declared_parameter_difference(checker: Checker&, source: const u8[:], supplied: const Declaration&,
+                                  expected: const Declaration&, detail: Diagnostics&) -> bool {
+    let count = expected.parameter_end - expected.parameter_start;
+    let minimum = minimum_callback_arguments(checker, source, supplied);
+    if count < minimum && (count == 0 || !checker.parameters[expected.parameter_end - 1].rest) {
+        detail.text.append("  Target signature provides too few arguments. Expected ");
+        format(detail.text, minimum);
+        detail.text.append(" or more, but got ");
+        format(detail.text, count);
+        detail.text.append(".\n");
+        return true;
+    }
+    var left = supplied.parameter_start;
+    var right = expected.parameter_start;
+    while left < supplied.parameter_end && right < expected.parameter_end {
+        let a .= checker.parameters[left];
+        let b .= checker.parameters[right];
+        let input, known_input = parameter_element(checker, source, b);
+        let output, known_output = parameter_element(checker, source, a);
+        if !known_input || !known_output || a.optional { return false; }
+        let any_input = input.types == TYPE_UNKNOWN;
+        let any_output = output.types == TYPE_UNKNOWN;
+        let nullable = b.optional && checker.strict_null_checks;
+        let compatible = (any_input && !input.array) || (any_output && !output.array) ||
+                         (input.array == output.array && (any_input || any_output || input.types == output.types));
+        if !compatible || (nullable && checker.strict_function_types && !(any_input && !input.array) &&
+                            !(any_output && !output.array)) {
+            append_parameter_conflict(source, a.name, b.name, detail);
+            detail.text.append("    Type '");
+            append_assignment_field(detail, input);
+            if nullable { detail.text.append(" | undefined"); }
+            detail.text.append("' is not assignable to type '");
+            append_assignment_field(detail, output);
+            detail.text.append("'.\n");
+            if nullable || (input.array && output.array) {
+                detail.text.append("      Type '");
+                if nullable { detail.text.append("undefined"); } else { append_type(detail, input.types); }
+                detail.text.append("' is not assignable to type '");
+                if nullable { append_assignment_field(detail, output); } else { append_type(detail, output.types); }
+                detail.text.append("'.\n");
+            }
+            return true;
+        }
+        if a.rest && b.rest { break; }
+        if !a.rest { left += 1; }
+        if !b.rest { right += 1; }
+    }
+    return false;
+}
+
+fn check_declared_function_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 target: i64, value: i64) -> bool {
+    let expressions = checker.expressions;
+    let actual = result_function_target(checker, source, expressions, owner, value);
+    if actual < 0 || checker.values[actual].first_overload >= 0 { return false; }
+    let binding = module_value_reference(checker, source, expressions, owner, target);
+    if binding < 0 { return false; }
+    let alias .= checker.declarations[binding];
+    if alias.binding_leaf || alias.initializer < 0 || alias.type_start != alias.type_end { return false; }
+    let wanted = result_function_target(checker, source, expressions, binding, alias.initializer);
+    if wanted < 0 || wanted == actual || checker.values[wanted].first_overload >= 0 { return false; }
+    let supplied .= checker.declarations[actual];
+    let expected .= checker.declarations[wanted];
+    if supplied.generic_count != 0 || expected.generic_count != 0 ||
+       (supplied.parameter_start < supplied.parameter_end && spells(source, checker.parameters[supplied.parameter_start].name, "this")) ||
+       (expected.parameter_start < expected.parameter_end && spells(source, checker.parameters[expected.parameter_start].name, "this")) {
+        return false;
+    }
+    var detail = Diagnostics {};
+    if !declared_parameter_difference(checker, source, supplied, expected, detail) { return false; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    if !append_local_function_signature(checker, source, supplied, false, left) ||
+       !append_local_function_signature(checker, source, expected, false, right) { return false; }
+    report_assignment_difference(checker, source, path, expressions[target].token.start, left.text, right.text, false);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 // Inferred aliases expose the overload declarations, never the implementation
 // signature. Restrict the comparison to a common result and one string input.
 fn string_overloads(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> Span {

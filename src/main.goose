@@ -29176,6 +29176,7 @@ fn append_local_function_signature(checker: Checker&, source: const u8[:], decla
         let statement .= checker.statements[next];
         next = statement.next;
         var index = statement.expression;
+        if !declaration.generator && statement.kind == StatementKind.Expression { continue; }
         if statement.kind == StatementKind.Return {
             if next >= 0 { return false; }
             if index < 0 { break; }
@@ -39728,7 +39729,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     annotation_error = check_inferred_constructor_write(checker, source, path, owner, target_index, statement.expression);
                 }
                 if !annotation_error {
-                    annotation_error = check_string_overload_write(checker, source, path, owner, target_index, statement.expression);
+                    annotation_error = check_string_overload_write(checker, source, path, owner, target_index, statement.expression) ||
+                                       check_declared_function_write(checker, source, path, owner, target_index, statement.expression);
                 }
             }
         } else if assigned == TYPE_UNKNOWN && start == end && target != TYPE_UNKNOWN && statement.expression >= 0 {

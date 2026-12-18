@@ -10246,6 +10246,33 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"function_alias_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"function f({source}) {{ {body} }} function g({target}) {{}} let n = g; n = f;\n",
+            },
+        )
+        for name, source, target, body, strict in (
+            ("array", "...x: number[]", "x: number[], y: string", "x.forEach(n => void n);", True),
+            ("fixed", "...x: number[]", "a: number, b: number", "", True),
+            ("later", "...x: number[]", "a: number, b: string", "", True),
+            ("prefix", "x: number, ...ys: string[]", "a: number, b: string", "", True),
+            ("optional", "...x: number[]", "a?: number", "", True),
+            ("loose", "...x: number[]", "a?: number", "", False),
+            ("both", "...x: number[]", "...args: string[]", "", True),
+            ("empty", "...x: number[]", "", "", True),
+            ("arity", "x: number, ...ys: string[]", "", "", True),
+            ("any", "...x: any[]", "a: number, b: string", "", True),
+            ("nested", "...x: number[][]", "a: string[]", "", True),
+            ("nested_ok", "...x: number[][]", "a: number[]", "", True),
+        )
+    },
+    **{
         f"optional_instance_field_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
