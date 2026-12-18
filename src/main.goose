@@ -35315,8 +35315,27 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         let fact = flow_at(checker, slot, index);
         return flow_type(checker, source, declarations, expressions, owner, slot, fact.value);
     }
-    if name == "arguments" && (declarations[owner].function_declaration ||
-       this_function_scope(checker, source, expressions, owner) >= 0) { return TYPE_UNKNOWN; }
+    if name == "arguments" {
+        let enclosing = declarations[owner].function_declaration || this_function_scope(checker, source, expressions, owner) >= 0;
+        if report && !checker.checking_member_key && (enclosing || flow_value_binding(checker, source, declarations[owner], name) < 0) {
+            // Arrows capture arguments across a field initializer, ordinary functions introduce their own.
+            let frame = checker.local_receiver;
+            let local = frame.class >= 0 && checker.local_classes[frame.member].initializer >= 0 &&
+                        !checker.local_classes[frame.member].function_declaration && local_class_this(checker, source);
+            let parent = if !local && declarations[owner].initializer >= 0 && !declarations[owner].function_declaration {
+                class_this_owner(checker, source, expressions, owner)
+            } else { -1 };
+            if local || parent >= 0 {
+                let class = if local { checker.local_classes[frame.class] } else { declarations[parent] };
+                let label = if enclosing { "" } else { static_constructor_name(checker, source, owner, class) };
+                seek_diagnostic(checker, source, token.start);
+                report_static_block_arguments(checker.diagnostics, path, checker.position, label);
+                checker.failed = true;
+                return TYPE_UNKNOWN;
+            }
+        }
+        if enclosing { return TYPE_UNKNOWN; }
+    }
     let namespace_owner = declarations[owner].namespace_owner;
     if namespace_owner >= 0 && !declarations[namespace_owner].ambient {
         let scoped = enclosing_namespace_value(checker, source, namespace_owner, name);

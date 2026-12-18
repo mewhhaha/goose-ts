@@ -10246,6 +10246,35 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"field_arguments_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in {
+            "local": "function f() { class C { a = arguments; } }",
+            "expression": "function f() { return new class { a = { b: arguments }; }; }",
+            "shorthand": "function f() { return class C { a = { arguments }; }; }",
+            "nested": "function f() { return class { a = () => () => arguments; }; }",
+            "immediate": "function f() { return class { a = (() => { return arguments; })(); }; }",
+            "parameter": "function f() { return class { a = (x = arguments) => {}; }; }",
+            "ordinary": "function f() { return class { a = function () { return arguments; }; }; }",
+            "method": "class C { m(x = arguments) { return arguments; } }",
+            "object": "class C { a = { m() { return arguments; } }; }",
+            "static": "function f() { return class C { static a = arguments; }; }",
+            "top": "class C { a = arguments; }",
+            "variable": "const C = class { a = () => arguments; };",
+            "default": "export default class { a = arguments; }",
+            "function": "var f = function() { return class { a = arguments; }; };",
+        }.items()
+    },
+    **{
         f"readonly_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
