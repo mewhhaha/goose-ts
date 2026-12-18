@@ -2042,7 +2042,7 @@ fn report_overload_arity_gap(message: Diagnostics&, path: const u8[:], position:
 fn argument_target(actual: u8, expected: u8) -> u8 {
     let non_nullable = expected & ~TYPE_NULLISH;
     let single_target = non_nullable != TYPE_UNKNOWN && non_nullable != TYPE_BOOLEAN && (non_nullable & (non_nullable - 1)) == 0;
-    return if (actual & TYPE_NULLISH) == 0 && single_target { non_nullable } else { expected };
+    return if (actual & (TYPE_NULLISH | TYPE_VOID)) == 0 && single_target { non_nullable } else { expected };
 }
 
 fn report_argument_type(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,

@@ -23573,6 +23573,18 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 if generic_count == 0 && !generator && !async_function && returned.start == returned.end {
                     result = inferred_local_call_type(checker, source, owner, callee_index, target);
                     if result == TYPE_UNKNOWN { result = simple_arrow_result(checker, source, arrow); }
+                    if callee.kind == ExpressionKind.Arrow && !call.construct && result == TYPE_UNKNOWN {
+                        // Initializer inference precedes the full body walk.
+                        if arrow.body >= 0 {
+                            let first = checker.statements[arrow.body].child;
+                            if first < 0 || (checker.statements[first].kind == StatementKind.Return &&
+                               checker.statements[first].expression < 0) { result = TYPE_VOID; }
+                        }
+                        let value = sole_return_expression(checker, arrow);
+                        if value >= 0 && undefined_guard(checker, source, declarations[owner], expressions, ungroup(expressions, value)) {
+                            result = TYPE_UNDEFINED;
+                        }
+                    }
                 }
                 if generic_count > 0 && call.type_arguments == 0 && !call.spread_arguments &&
                    call.alternate >= minimum_arguments && (rest_parameter || call.alternate <= parameter_count) {
@@ -23751,6 +23763,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                       owner, if immediate { callee_index } else { call.left }, report, context,
                                       EMPTY_ARRAY_CALLBACK_CONTEXT, parameters);
         checker.immediate_function_expression = enclosing;
+        // The body of an immediately invoked function is checked after its signature.
+        // A contextual undefined permits falling through without a return value.
+        if callee.kind == ExpressionKind.Arrow && !call.construct && !callee.async_function &&
+           !callee.generator && callee.type_start == callee.type_end && callee_index < checker.arrow_return_types.len {
+            let inferred = checker.arrow_return_types[callee_index].types;
+            if inferred == TYPE_VOID || result == TYPE_VOID {
+                let nullable = annotation_nullish_type(checker, source, expected_result.start, expected_result.end);
+                result = if (nullable & TYPE_UNDEFINED) != 0 { TYPE_UNDEFINED } else { TYPE_VOID };
+            } else if inferred == TYPE_UNDEFINED { result = TYPE_UNDEFINED; }
+        }
         if report && !arity_known && actual != TYPE_UNKNOWN {
             var getter = false;
             if checker.has_class_binding && !call.construct &&
@@ -24588,8 +24610,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                             }
                         }
                     }
-                    check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true,
-                                           contextual_types.inferred_element);
+                    // Keep the outcome of the structural check so the primitive
+                    // argument pass doesn't repeat the same object requirement.
+                    let mismatch = check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true,
+                                                         contextual_types.inferred_element);
+                    if mismatch && actual != TYPE_UNKNOWN { rejected_argument = true; }
                     let signature_error = check_signature_assignment(checker, source, path, owner, context, argument.left,
                                                                      actual, argument.token.start, true);
                     if actual == TYPE_UNKNOWN && local_signature {
@@ -42571,8 +42596,15 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
             }
         }
     } else {
+        var context = Span { start: 0, end: 0 };
+        if declaration.initializer >= 0 && declaration.type_start < declaration.type_end {
+            let init .= expressions[ungroup(expressions, declaration.initializer)];
+            if init.kind == ExpressionKind.Call && expressions[ungroup(expressions, init.left)].kind == ExpressionKind.Arrow {
+                context = Span { start: declaration.type_start, end: declaration.type_end };
+            }
+        }
         inferred = check_expression(checker, source, "", declarations, expressions,
-                                    owner, declaration.initializer, false);
+                                    owner, declaration.initializer, false, context);
     }
     checker.type_owner = previous_owner;
     checker.value_stack.pop();

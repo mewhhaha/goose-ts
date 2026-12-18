@@ -4514,6 +4514,17 @@ CASES = {
                           'export function identity(value: string | number): string | number { return value; }\n'
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
+    "immediate_void_argument": "function f(s:string){} f((()=>{})());\n",
+    "immediate_void_expression": "const n:number=(function(){})();\n",
+    "immediate_void_return": "const s:string=(()=>{return;})();\n",
+    "immediate_void_parameter": "const s:string=((n:number)=>{})(1);\n",
+    "immediate_void_nullable": "function f(s:string|null){} f((()=>{})());\n",
+    "immediate_void_context": "const u:undefined=(()=>{})(); const s:string|undefined=(()=>{})();\n",
+    "immediate_void_explicit": "const s:string|undefined=(():void=>{})();\n",
+    "immediate_void_undefined": "const n:number=(()=>undefined)();\n",
+    "immediate_void_object": "function f(x:object){} f((()=>undefined)());\n",
+    "immediate_void_throw": "const n:number=(()=>{throw 1})();\n",
+    "immediate_void_value": "const n:number=(()=>{return 1;})();\n",
     "construct_value_argument": "declare const c:new()=>number; declare function f(n:number):void; f(c);\n",
     "construct_value_variable": "declare const c:new(s:string)=>number; const n:number=c;\n",
     "construct_value_union": "declare const c:new()=>string; const x:number|string=c;\n",
