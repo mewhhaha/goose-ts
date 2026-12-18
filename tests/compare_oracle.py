@@ -5758,6 +5758,21 @@ CASES = {
                              'const old = fixed++;\n'
                              'let label: string = "goose";\n'
                              'const invalid = label++;\n',
+    **{
+        f"update_unary_keyword_{name}": f"async function f() {{ let x=0; {expr}; }}\n"
+        for name, expr in [
+            ("await", "++await 42"),
+            ("minus", "--await x"),
+            ("newline", "++\nawait x"),
+            ("call", "++await(x)"),
+            ("typeof", "++typeof x"),
+            ("void", "--void x"),
+            ("delete", "++delete x"),
+            ("grouped", "++(await x)"),
+            ("postfix", "await x++"),
+            ("prefix", "await --x"),
+        ]
+    },
     "prefix_update_expressions": 'let sequence: number = 0;\n'
                                  'function format(value: number): number { return value; }\n'
                                  'const label = `item-${format(++sequence)}`;\n'

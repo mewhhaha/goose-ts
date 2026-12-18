@@ -2627,7 +2627,17 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             kind: ExpressionKind.Group, token: first, left: inner,
         });
     } else if update_operator(source, first) {
-        let operand = parse_expression(parser, source, PRECEDENCE_UNARY);
+        // A prefix update requires a left-hand-side expression. Keep a
+        // following unary keyword available to start the next statement.
+        let keyword = parser.current.kind == TokenKind.Identifier &&
+                       (unary_operator(source, parser.current) ||
+                        (spells(source, parser.current, "await") &&
+                         (parser.await_allowed || (parser.top_level_await && !parser.namespace_body))));
+        let operand = if keyword {
+            recover_syntax(parser, "TS1109: Expression expected.");
+            let missing = Token { kind: TokenKind.Identifier, start: first.end, end: first.end, line_break: false };
+            add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: missing })
+        } else { parse_expression(parser, source, PRECEDENCE_UNARY) };
         if operand < 0 { return -1; }
         let nested .= parser.expressions[operand];
         if nested.kind == ExpressionKind.Update {
