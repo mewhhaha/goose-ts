@@ -10246,6 +10246,36 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"delete_library_member_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strictNullChecks": strict},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, strict, body in [
+            ("method", True, "delete /* comment */ Array.toString;"),
+            ("indexed", True, 'delete Array["toString"];'),
+            ("object", True, "delete Math.hasOwnProperty;"),
+            ("collection", True, "delete Map.bind;"),
+            ("typed", True, "delete Uint8Array.apply;"),
+            ("caller", True, "delete Boolean.caller;"),
+            ("arguments", True, "delete Array.arguments;"),
+            ("function", True, "delete parseInt.prototype;"),
+            ("prototype", False, "delete Array.prototype;"),
+            ("length", False, "delete Array.length;"),
+            ("name", False, "delete Array.name;"),
+            ("loose", False, "delete Array.toString;"),
+            ("parameter", True, "function f(Array: any) { delete Array.toString; }"),
+            ("local", True, "function f() { let Array: any; delete Array.length; }"),
+            ("module", True, "export {}; declare var Array: any; delete Array.prototype;"),
+        ]
+    },
+    **{
         f"namespace_function_read_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

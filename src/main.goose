@@ -38568,6 +38568,22 @@ fn delete_operand_error(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
+    let base .= expressions[ungroup(expressions, target.left)];
+    if base.kind == ExpressionKind.Leaf && (object_prototype_property(name) || function_library_property(checker.libraries, name)) {
+        let root = source[base.token.start..base.token.end];
+        let constructor = typed_array_element(root) != TYPE_UNKNOWN || contains_sorted_name(
+            "Array ArrayBuffer Boolean DataView Date Error EvalError Function Map Number Object Promise RangeError ReferenceError RegExp Set String Symbol SyntaxError TypeError URIError WeakMap WeakSet", root);
+        let function = constructor || standard_global_function(checker.libraries, root);
+        if (function || root == "JSON" || root == "Math" || root == "console") &&
+           standard_static_receiver(checker, source, declarations, expressions, owner, target.left, root) &&
+           lexical_namespace_member(checker, source, root, false) < 0 {
+            // Constructor prototypes are readonly. Function.prototype and
+            // arguments on ordinary function values are typed as any.
+            if function && (name == "length" || name == "name" || (constructor && name == "prototype")) { return 2704; }
+            if checker.strict_null_checks && (object_prototype_property(name) ||
+               (function && name != "prototype" && name != "arguments")) { return 2790; }
+        }
+    }
     if name == "length" || name == "name" || name == "prototype" {
         let symbol = module_value_reference(checker, source, expressions, owner, target.left);
         if symbol >= 0 && (declarations[symbol].class_declaration || declarations[symbol].function_declaration) {
