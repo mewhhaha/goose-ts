@@ -18626,6 +18626,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
     var signatures = 0;
     var matching_types = 0;
     var type_candidate = first;
+    var constraint_failure = -1;
     var lower = -1;
     var upper = -1;
     for index in first..end {
@@ -18651,6 +18652,15 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
         let count = signature.parameter_end - start;
         if call.alternate < max(0, signature.minimum_arguments - (start - signature.parameter_start)) ||
            (!signature.rest_parameter && call.alternate > count) { continue; }
+        let generics = if construct { class_parameters }
+                       else { Span { start: signature.generic_start, end: signature.generic_end } };
+        // A type argument can rule out one overload without ruling out
+        // the rest. Defer the diagnostic until selection has finished.
+        if !construct && call.type_arguments > 0 &&
+           check_call_type_constraints(checker, source, "", declarations, generics, call, false) {
+            constraint_failure = index;
+            continue;
+        }
         candidates += 1;
         last_candidate = index;
         // Keep the signature for arity diagnostics, but a never tail
@@ -18670,9 +18680,9 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
             if !rest && input >= 0 {
                 let param .= checker.parameters[parameter];
                 var target = Span { start: param.type_start, end: param.type_end };
-                if class_parameters.start < class_parameters.end {
-                    let bound = call_parameter_bound(checker, source, class_parameters, call, target);
-                    if bound.start < bound.end {
+                if generics.start < generics.end {
+                    let bound = call_parameter_bound(checker, source, generics, call, target);
+                    if bound.start < bound.end && (construct || primitive_constraint(source, checker.type_members, bound.start, bound.end)) {
                         target = bound;
                         expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
                         if actual == TYPE_UNDEFINED && (param.optional || param.default_value >= 0) {
@@ -18768,6 +18778,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
     }
     if candidates == 1 { return last_candidate, OverloadMismatch {}; }
     if construct { return -2, mismatch; }
+    if candidates == 0 && constraint_failure >= 0 { return constraint_failure, OverloadMismatch {}; }
     if candidates == 0 && signatures > 0 {
         // A single signature retains its defaulted range. If only one
         // overload accepts the type arguments, check its value arity.
@@ -19990,7 +20001,7 @@ fn check_object_constraint(checker: Checker&, source: const u8[:], path: const u
 }
 
 fn check_call_type_constraints(checker: Checker&, source: const u8[:], path: const u8[:],
-                                declarations: const Declaration[:], generic: Span, call: Expression) -> bool {
+                                declarations: const Declaration[:], generic: Span, call: Expression, report: bool = true) -> bool {
     var parameter = generic.start;
     var argument = call.type_start;
     while parameter < generic.end && argument < call.type_end {
@@ -19999,12 +20010,13 @@ fn check_call_type_constraints(checker: Checker&, source: const u8[:], path: con
         var bound = parameter_constraint(checker, parameter);
         let ordinal = type_parameter_index(source, checker.type_members, generic, bound);
         if ordinal >= 0 { bound = explicit_call_type_argument(checker.type_members, call, ordinal); }
-        if check_object_constraint(checker, source, path, bound.start, bound.end, type_argument) { return true; }
+        if report && check_object_constraint(checker, source, path, bound.start, bound.end, type_argument) { return true; }
         if bound.start < bound.end && primitive_constraint(source, checker.type_members, bound.start, bound.end) {
             let expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
             let actual = resolve_annotation(checker, source, declarations, checker.type_members,
                                             argument, type_argument.argument_end);
             if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+                if !report { return true; }
                 seek_diagnostic(checker, source, type_argument.token.start);
                 report_primitive_alias_constraint(checker.diagnostics, path, checker.position, actual, expected);
                 checker.failed = true;

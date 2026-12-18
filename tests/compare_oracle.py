@@ -4515,6 +4515,23 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"constrained_overload_{name}": (
+            "declare function f<T extends string, U extends number>(x:T, y:U): string;\n"
+            "declare function f<T extends number, U extends string>(x:T, y:U): number;\n" + call + ";\n"
+        )
+        for name, call in (
+            ("first", "f<string, number>('', 3)"),
+            ("second", "f<number, string>(3, '')"),
+            ("inferred", "f(3, '')"),
+            ("result", "const x: string = f(3, '')"),
+            ("bad_value", "f<number, string>('', 3)"),
+            ("bad_first", "f<boolean, Date>(true, 3)"),
+            ("bad_second", "f<number, number>(1, 2)"),
+            ("no_match", "f(true, 1)"),
+            ("no_match_second", "f(1, 1)"),
+        )
+    },
+    **{
         f"constructor_overload_type_{name}": "class C<T, U = string> { constructor(x:T, y:U); constructor(x:U, y:T); constructor(...a:any[]) {} }\nnew C" + args + ";\n"
         for name, args in (
             ("first", "<number, string>(1, 's')"),
