@@ -121,6 +121,8 @@ struct ProjectOptions {
 struct ConfigLayer {
     path: Span,
     parents: Span,
+    target_error: i64,
+    target_position: DiagnosticPosition,
     own: ProjectOptions,
     options: ProjectOptions = ProjectOptions {},
     active: bool = true,
@@ -129,6 +131,7 @@ struct ConfigLayer {
 struct ConfigFrame { config: i64, next: i64 }
 
 root struct ProjectConfig {
+    typescript: bool,
     text: u8[>..] = [],
     paths: Span[>..] = [],
     mappings: PathMapping[>..] = [],
@@ -167,11 +170,22 @@ fn option_offset(text: u8[>..]&, node: json::Node?, value: bool = true) -> i64 {
     return skip_trivia(text, colon + 1).end;
 }
 
-struct OptionDiagnostic { offset: i64, code: i64, option: const u8[:] }
+struct OptionDiagnostic { offset: i64, code: i64, option: const u8[:], layer: i64 = 0 }
 
 fn dependency_offset(dependency: i64, key: i64) -> i64 {
     if dependency >= 0 && (key < 0 || dependency < key) { return dependency; }
     return key;
+}
+
+fn append_target_error(message: Diagnostics&, code: i64, typescript: bool) {
+    if code == 5024 {
+        message.text.append("TS5024: Compiler option 'target' requires a value of type enum.\n");
+        return;
+    }
+    message.text.append("TS6046: Argument for '--target' option must be: 'es6', 'es2015', 'es2016', 'es2017', 'es2018', ");
+    message.text.append("'es2019', 'es2020', 'es2021', 'es2022', 'es2023', 'es2024', 'es2025', ");
+    if !typescript { message.text.append("'es2026', "); }
+    message.text.append("'esnext'.\n");
 }
 
 fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
@@ -222,19 +236,38 @@ fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
         errors.push(OptionDiagnostic { offset: config.iteration_key, code: 5102, option: "downlevelIteration" });
     }
     if errors.len == 0 { return; }
+    // Conversion errors are also reported when option checks stop the build.
+    for &layer, index in config.layers {
+        if layer.target_error == 0 { continue; }
+        errors.push(OptionDiagnostic { offset: layer.target_position.offset, code: layer.target_error,
+                                       option: "target", layer: index });
+    }
     for &issue in errors {
         if issue.offset < 0 { issue.offset = config.compiler_key; }
     }
-    sort(errors) { a, b => a.offset < b.offset || (a.offset == b.offset && a.code < b.code) }
-    let path = config.layers[0].path;
+    let layers = config.layers[..];
+    let paths = config.text[..];
+    sort(errors) { a, b =>
+        if a.layer == b.layer { a.offset < b.offset || (a.offset == b.offset && a.code < b.code) }
+        else {
+            let left = layers[a.layer].path;
+            let right = layers[b.layer].path;
+            compare(paths[left.start..left.end], paths[right.start..right.end]) < 0
+        }
+    }
     var message = Diagnostics {};
     var position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
     for issue in errors {
-        if issue.offset >= 0 {
+        let path = layers[issue.layer].path;
+        if issue.layer != 0 {
+            append_diagnostic_position(message, paths[path.start..path.end], layers[issue.layer].target_position);
+        } else if issue.offset >= 0 {
             advance_position(position, config.root_source, issue.offset);
             append_diagnostic_position(message, config.text[path.start..path.end], position);
         } else { message.text.append("error "); }
-        if issue.code == 5091 {
+        if issue.code == 6046 || issue.code == 5024 {
+            append_target_error(message, issue.code, config.typescript);
+        } else if issue.code == 5091 {
             message.text.append("TS5091: Option 'preserveConstEnums' cannot be disabled when '");
             message.text.append(issue.option);
             message.text.append("' is enabled.\n");
@@ -609,7 +642,21 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let jsx_fragment = if has_fragment { store_config_specifier(config, fragment) } else { Span { start: -1, end: -1 } };
     let target_node = json::member(compiler, "target");
     let target, valid_target = json::as_string(target_node);
-    let target_year = if valid_target { config_target_year(target) } else { -1 };
+    var target_year = if valid_target { config_target_year(target) } else { -1 };
+    var target_error = 0;
+    var target_position = DiagnosticPosition { offset: 0, line: 1, column: 1 };
+    if valid_target {
+        let latest = if config.typescript { 2025 } else { 2026 };
+        if target.len == 0 { target_year = -1; }
+        else if !ascii_equal_folded(target, "es5") && !ascii_equal_folded(target, "esnext") &&
+                (target_year < 2015 || target_year > latest) {
+            target_error = 6046;
+            target_year = -1;
+        }
+    } else if target_node != null {
+        match target_node.val { Null => {}, _ => { target_error = 5024; }, }
+    }
+    if target_error != 0 { advance_position(target_position, raw, option_offset(text, target_node)); }
     var module_await = -1;
     var import_options = false;
     var module_assignment = ModuleAssignmentMode.Unspecified;
@@ -655,7 +702,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let declaration = json::member(compiler, "declaration");
     let declaration_map = json::member(compiler, "declarationMap");
     let removed_target = valid_target && ascii_equal_folded(target, "es5");
-    if config.layers.len == 0 && (parents.start >= 0 || removed_target || removed_module.len > 0 ||
+    if config.layers.len == 0 && (parents.start >= 0 || target_error != 0 || removed_target || removed_module.len > 0 ||
                                   removed_resolution.len > 0 || iteration != null || preserve_enums != null ||
                                   initialization != null || exact_optional != null || metadata != null ||
                                   declaration != null || declaration_map != null || json::member(compiler, "noLib") != null) {
@@ -716,6 +763,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     insert(config.loaded, config.text[path_start..path_end], index);
     config.layers.push(ConfigLayer {
         path: Span { start: path_start, end: path_end }, parents: parents,
+        target_error: target_error, target_position: target_position,
         own: ProjectOptions {
             files: files, include: include, exclude: exclude, out_dir: out_dir, root_dir: root_dir,
             types: types, type_roots: type_roots,

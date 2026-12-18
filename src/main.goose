@@ -70890,16 +70890,51 @@ fn enqueue_config_types(program: Program&, resolver: PackageResolver&, config: P
     exit(if program.typescript { 1 } else { 2 });
 }
 
+fn write_file_reports(program: Program&) {
+    let paths = program.paths[..];
+    sort(program.reports) { a, b =>
+        compare(paths[a.path.start..a.path.end], paths[b.path.start..b.path.end]) < 0
+    }
+    let batch_size = 65536;
+    var batch: u8[>..] = [];
+    for report in program.reports {
+        let message = program.diagnostics[report.start..report.end];
+        if batch.len + message.len > batch_size && batch.len > 0 {
+            write_stdout(batch);
+            batch.resize(0, 0);
+        }
+        if message.len >= batch_size { write_stdout(message); }
+        else { batch.append(message); }
+    }
+    if batch.len > 0 { write_stdout(batch); }
+}
+
 fn configure_project(program: Program&, resolver: PackageResolver&, command: ProjectCommand, output_path: u8[>..]&,
                      root: u8[>..]&) -> bool, bool {
     var config_loaded = HashTable<const u8[:], i64> {};
     var config = ProjectConfig {
-        loaded: config_loaded,
+        typescript: program.typescript, loaded: config_loaded,
     };
     if !load_project(config, command.path) { exit(1); }
     let no_emit = if command.no_emit >= 0 { command.no_emit == 1 }
                   else { config.options.no_emit == 1 };
     collect_option_errors(config, program.option_errors);
+    // Config conversion errors coexist with syntax or semantic diagnostics.
+    // Keep the originating config path even when a child overrides the value.
+    for &layer in config.layers {
+        if layer.target_error == 0 { continue; }
+        let path = config.text[layer.path.start..layer.path.end];
+        var message = Diagnostics {};
+        append_diagnostic_position(message, path, layer.target_position);
+        append_target_error(message, layer.target_error, program.typescript);
+        let base = program.paths.len;
+        program.paths.append(path);
+        let file = SourceFile { start: base, end: program.paths.len };
+        let start = program.diagnostics.len;
+        program.diagnostics.append(message.text);
+        program.reports.push(FileReport { path: file, start: start, end: program.diagnostics.len });
+        program.failed = true;
+    }
     resolver.preserve_symlinks = config.options.preserve_symlinks == 1;
     let module_mode = config.options.module_assignment;
     resolver.package_exports = config.options.package_exports != 0 || module_mode == ModuleAssignmentMode.Node;
@@ -71239,7 +71274,13 @@ fn main() {
     var source_buffer: u8[>..] = [];
     var discovered = 0;
     while discovered < program.files.len {
+        let before = program.syntax_errors.len;
         parse_file(program, resolver, program.files[discovered], parse_cache, cache_identity, source_buffer);
+        if program.reports.len > 0 && program.syntax_errors.len > before {
+            let start = program.diagnostics.len;
+            program.diagnostics.append(program.syntax_errors[before..]);
+            program.reports.push(FileReport { path: program.files[discovered], start: start, end: program.diagnostics.len });
+        }
         discovered += 1;
     }
     // The reference reports only the first failing diagnostic phase. Skip
@@ -71247,7 +71288,8 @@ fn main() {
     let missing_globals = program.no_lib && program.syntax_errors.len == 0 && report_missing_global_types(program);
     let early_errors = program.syntax_errors.len > 0 || program.option_errors.len > 0 || missing_globals;
     if early_errors {
-        if program.syntax_errors.len > 0 { write_stdout(program.syntax_errors); }
+        if program.syntax_errors.len > 0 && program.reports.len > 0 { write_file_reports(program); }
+        else if program.syntax_errors.len > 0 { write_stdout(program.syntax_errors); }
         else { write_stdout(program.option_errors); }
         if no_emit { exit(if program.typescript { 1 } else { 2 }); }
         if !emit_errors { exit(1); }
@@ -71310,24 +71352,7 @@ fn main() {
         report_resource_global_types(program);
         report_generator_global_types(program);
     }
-    if program.reports.len > 0 && !early_errors {
-        let paths = program.paths[..];
-        sort(program.reports) { a, b =>
-            compare(paths[a.path.start..a.path.end], paths[b.path.start..b.path.end]) < 0
-        }
-        let batch_size = 65536;
-        var batch: u8[>..] = [];
-        for report in program.reports {
-            let message = program.diagnostics[report.start..report.end];
-            if batch.len + message.len > batch_size && batch.len > 0 {
-                write_stdout(batch);
-                batch.resize(0, 0);
-            }
-            if message.len >= batch_size { write_stdout(message); }
-            else { batch.append(message); }
-        }
-        if batch.len > 0 { write_stdout(batch); }
-    }
+    if program.reports.len > 0 && !early_errors { write_file_reports(program); }
     if program.failed && no_emit { exit(if program.typescript { 1 } else { 2 }); }
     if program.failed && !emit_errors { exit(1); }
     if no_emit { return; }

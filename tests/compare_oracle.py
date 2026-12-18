@@ -10246,6 +10246,54 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"project_target_inherited_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "base.json": '{"compilerOptions": {\n  "target": /* legacy */ "ES3"\n}}',
+                "tsconfig.json": json.dumps({
+                    "extends": "./base.json", "compilerOptions": options, "files": ["index.ts"],
+                }),
+                "index.ts": "const x: string = 1;\n",
+            },
+        )
+        for name, options in (
+            ("base", {}),
+            ("override", {"target": "esnext"}),
+            ("invalid", {"target": "es7"}),
+            ("removed", {"target": "es5"}),
+            ("options", {"declarationMap": True}),
+        )
+    },
+    **{
+        f"project_target_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": target, "strict": True, **extra},
+                    "files": [filename],
+                }),
+                filename: body + "\n",
+            },
+        )
+        for name, target, extra, filename, body in (
+            ("wildcard", "*", {}, "index.ts", "const x = 1;"),
+            ("excluded", "-es3", {}, "index.ts", "const x = 1;"),
+            ("carriage", "es6\r// comment", {}, "index.ts", "const x = 1;"),
+            ("version", "ES2026", {}, "index.ts", "const x = 1;"),
+            ("future", "es2027", {}, "index.ts", "const x = 1;"),
+            ("mixed_case", "eS2015", {}, "index.ts", "const x = 1;"),
+            ("next", "ESNext", {}, "index.ts", "const x = 1;"),
+            ("null", None, {}, "index.ts", "const x = 1;"),
+            ("empty", "", {}, "index.ts", "const x = 1;"),
+            ("wrong_type", 2015, {}, "index.ts", "const x = 1;"),
+            ("semantic", "es7", {}, "index.ts", "const x: string = 1;"),
+            ("syntax", "es7", {}, "z.ts", "const x = ;"),
+            ("options", "es7", {"declarationMap": True}, "index.ts", "const x = 1;"),
+        )
+    },
+    **{
         f"generic_diagnostic_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
