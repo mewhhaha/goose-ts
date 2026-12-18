@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"default_conditional_callback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface On { 'feature/enabled': true }\ninterface Off { 'feature/enabled': false }\n"
+                            "type Handler<P> = (item: P) => void;\n"
+                            f"declare function use<T extends On | Off = {default}>(options: {{ feature?: T }},\n"
+                            "    cb: T extends On ? Handler<{type: number}> : Handler<{type: string}>): void;\n"
+                            f"use{args}({{}}, {callback});\n",
+            },
+        )
+        for name, default, args, callback in (
+            ("off", "Off", "", "x => x.type.toUpperCase()"),
+            ("on", "On", "", "x => x.type.toFixed()"),
+            ("override", "Off", "<On>", "x => x.type.toFixed()"),
+            ("wrong", "On", "", "x => x.type.toUpperCase()"),
+            ("wrong_override", "On", "<Off>", "x => x.type.toFixed()"),
+            ("read", "Off", "", "x => { const n: number = x.type; }"),
+            ("binding", "Off", "", "({type}) => type.toUpperCase()"),
+            ("missing", "Off", "", "x => x.missing"),
+            ("missing_binding", "On", "", "({bad}) => {}"),
+        )
+    },
+    **{
         f"contextual_presence_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -24177,8 +24177,17 @@ fn impossible_intersection_call(checker: Checker&, source: const u8[:], owner: i
     if start < 0 || start >= end { return false; }
     let split = nodes[start].end;
     if split <= start || split >= end || !nodes[split].intersection || nodes[split].end != end { return false; }
-    var at, limit = object_member_span(checker, source, checker.declarations, start, split);
+    let at, limit = object_member_span(checker, source, checker.declarations, start, split);
     let first, last = object_member_span(checker, source, checker.declarations, split, end);
+    return conflicting_record_fields(checker, source, Span { start: at, end: limit }, Span { start: first, end: last });
+}
+
+fn conflicting_record_fields(checker: Checker&, source: const u8[:], left: Span, right: Span) -> bool {
+    let nodes = checker.type_members;
+    var at = left.start;
+    let limit = left.end;
+    let first = right.start;
+    let last = right.end;
     if first >= last { return false; }
     while at < limit {
         let member .= nodes[at];
@@ -24189,6 +24198,71 @@ fn impossible_intersection_call(checker: Checker&, source: const u8[:], owner: i
         if a < b && conflicting_discriminants(checker, source, values, Span { start: a, end: b }) { return true; }
     }
     return false;
+}
+
+// An empty options object supplies no candidates for optional fields.
+// In that case a default type argument can decide a callback's branch.
+fn default_callback_branch(checker: Checker&, source: const u8[:], owner: i64, target: i64,
+                           call: const Expression&, parameter: Span, position: i64) -> Span {
+    let empty = Span { start: -1, end: -1 };
+    if target < 0 || parameter.start + 3 >= parameter.end { return empty; }
+    let nodes = checker.type_members;
+    let condition .= nodes[parameter.start + 1];
+    if condition.kind != TypeSyntaxKind.Conditional || condition.end != parameter.end ||
+       condition.base_end != parameter.start + 3 { return empty; }
+    let function .= checker.declarations[target];
+    if function.generic_count != 1 { return empty; }
+    let generics = Span { start: function.generic_start, end: function.generic_end };
+    let input = Span { start: parameter.start, end: parameter.start + 1 };
+    if type_parameter_index(source, nodes, generics, input) != 0 { return empty; }
+    if call.type_arguments == 0 {
+        if nodes[generics.start].base_end == nodes[generics.start].end { return empty; }
+        let first = runtime_parameters(source, checker.parameters, function);
+        var index = first;
+        var at = call.right;
+        while at >= 0 {
+            if index >= function.parameter_end { return empty; }
+            if index != first + position {
+                let argument .= checker.expressions[ungroup(checker.expressions, checker.expressions[at].left)];
+                let formal .= checker.parameters[index];
+                if argument.kind != ExpressionKind.Object || argument.left >= 0 ||
+                   formal.type_start >= formal.type_end || nodes[formal.type_start].kind != TypeSyntaxKind.Object ||
+                   nodes[formal.type_start].base_end != formal.type_end { return empty; }
+            }
+            at = checker.expressions[at].right;
+            index += 1;
+        }
+    }
+    let view = contextual_function_argument(checker, owner, checker.declaration_base + target, call, position);
+    if view.file != checker.file_id { return empty; }
+    let actual = resolve_declared_type(checker, declared_type_slice(view, input.start, input.end));
+    let bound = resolve_declared_type(checker, declared_type_slice(view, input.end + 1, condition.base_end));
+    if actual.file != checker.file_id || bound.file != checker.file_id || !actual.nominal || !bound.nominal ||
+       !checker.all_declarations[actual.owner].interface_type || !checker.all_declarations[bound.owner].interface_type ||
+       checker.all_declarations[actual.owner].generic_count != 0 || checker.all_declarations[bound.owner].generic_count != 0 {
+        return empty;
+    }
+    let yes = actual.owner == bound.owner;
+    if !yes && !conflicting_record_fields(checker, source, actual.syntax, bound.syntax) { return empty; }
+    var branch = if yes { declared_type_slice(view, condition.base_end, condition.arguments) }
+                 else { declared_type_slice(view, condition.arguments, condition.end) };
+    // Keep a concrete local input available for property and binding
+    // checks even when the callable itself is a generic alias.
+    if !annotation_mentions_parameters(checker, source, branch.syntax, generics) { branch.bindings = -1; }
+    let callable, signature = declared_callable_type(checker, branch);
+    let slots = contextual_declared_signature_callback(checker, callable, signature);
+    if callable.file == checker.file_id && slots.start >= 0 && slots.start + 1 == slots.end {
+        let first = signature.parameters.start;
+        if first < signature.parameters.end && nodes[first].end == signature.parameters.end &&
+           !nodes[first].rest && !nodes[first].optional {
+            let input_type = resolve_declared_type(checker, declared_type_slice(callable, first + 1, nodes[first].end));
+            if input_type.file == checker.file_id && input_type.bindings < 0 && !input_type.nominal &&
+               input_type.syntax.start < input_type.syntax.end {
+                insert(checker.callback_type_arguments, slots.start, input_type.syntax);
+            }
+        }
+    }
+    return slots;
 }
 
 fn check_primitive_invocation(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -26049,6 +26123,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         parameter = Span { start: formal.left, end: formal.alternate };
                     }
                     var bound = call_parameter_bound(checker, source, arrow_generic, call, parameter);
+                    if kind == ExpressionKind.Arrow && local_signature && local_generic && !local_overload &&
+                       !call.construct && imported_context.start < 0 && array_context.parameters == 0 &&
+                       bound.start == bound.end && parameter.start + 3 < parameter.end {
+                        imported_context = default_callback_branch(checker, source, owner, signature_owner, call, parameter, index);
+                        if imported_context.start >= 0 { input_types.declared_callback = true; }
+                    }
                     if kind == ExpressionKind.Arrow && local_signature && local_generic && !local_overload &&
                        !call.construct && call.type_arguments == 1 && bound.start == bound.end {
                         bound = conditional_callable(checker, source, parameter, arrow_generic,
