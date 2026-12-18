@@ -22274,6 +22274,116 @@ fn check_map_insert_callback(checker: Checker&, source: const u8[:], path: const
     message.text.append("'.\n");
 }
 
+fn callback_input_result(checker: Checker&, source: const u8[:], class: const Declaration&, shape: IteratorClass,
+                         signature: CallableAnnotation, generic: Span, bound: Span, chained: bool,
+                         arrow: const Expression&, returned: i64) -> u8 {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    if arrow.right < 0 || class.generic_count != 1 ||
+       signature.parameters.start >= signature.parameters.end { return TYPE_UNKNOWN; }
+    let body .= expressions[ungroup(expressions, returned)];
+    let param .= expressions[arrow.right];
+    let formal = signature.parameters.start;
+    let input = Span { start: formal + 1, end: nodes[formal].end };
+    let outer = Span { start: class.generic_start, end: class.generic_end };
+    if param.binding >= 0 || param.rest || param.left < param.alternate || param.default_value >= 0 ||
+       nodes[formal].rest || nodes[formal].optional || type_parameter_index(source, nodes, outer, input) != 0 ||
+       type_parameter_index(source, nodes, generic, input) >= 0 { return TYPE_UNKNOWN; }
+    let property = body.kind == ExpressionKind.Property;
+    let value .= expressions[ungroup(expressions, if property { body.left } else { returned })];
+    if value.kind != ExpressionKind.Leaf ||
+       !spells(source, value.token, source[param.token.start..param.token.end]) { return TYPE_UNKNOWN; }
+    let annotated = shape.arguments.start < shape.arguments.end;
+    let context = if chained { bound } else if annotated { shape.arguments } else { parameter_constraint(checker, outer.start) };
+    if context.start >= context.end { return TYPE_UNKNOWN; }
+    let node .= nodes[context.start];
+    if node.base_end != context.end || node.keyof { return TYPE_UNKNOWN; }
+    if !property {
+        return if annotated && !chained && node.kind == TypeSyntaxKind.Name {
+            primitive_type(source, node.token)
+        } else { TYPE_UNKNOWN };
+    }
+    let key = source[body.token.start..body.token.end];
+    if node.kind == TypeSyntaxKind.Object {
+        let first, last = own_property_annotation(checker, source, key, context.start + 1, context.end);
+        if first + 1 == last && !nodes[first - 1].optional && nodes[first].kind == TypeSyntaxKind.Name &&
+           nodes[first].base_end == last && !nodes[first].keyof { return primitive_type(source, nodes[first].token); }
+    } else if node.kind == TypeSyntaxKind.Name && key == "length" &&
+              (spells(source, node.token, "string") ||
+               (spells(source, node.token, "Function") && unshadowed_standard_type(checker, source, node.token))) {
+        return TYPE_NUMBER;
+    }
+    return TYPE_UNKNOWN;
+}
+
+// A fluent method returning C<U> feeds its constrained output back into
+// the next callback. Only follow calls of that same method on the same class.
+fn check_method_callback_bound(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               callee: const Expression&, arrow: const Expression&) {
+    if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator || arrow.body >= 0 ||
+       arrow.type_start < arrow.type_end || arrow.generic_start < arrow.generic_end { return; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let name = source[callee.token.start..callee.token.end];
+    var root = ungroup(expressions, callee.left);
+    let chained = expressions[root].kind == ExpressionKind.Call && !expressions[root].construct;
+    while expressions[root].kind == ExpressionKind.Call && !expressions[root].construct {
+        let prior .= expressions[root];
+        if prior.type_arguments != 0 || prior.alternate != 1 || prior.spread_arguments { return; }
+        let property .= expressions[ungroup(expressions, prior.left)];
+        if property.kind != ExpressionKind.Property || !spells(source, property.token, name) { return; }
+        root = ungroup(expressions, property.left);
+    }
+    let shape = class_property_receiver(checker, source, expressions, owner, root);
+    if shape.static || shape.origin < checker.declaration_base ||
+       shape.origin >= checker.declaration_base + checker.declarations.len { return; }
+    let class .= checker.all_declarations[shape.origin];
+    let index = lookup_class_member_key(checker, source, shape.origin, false, name, SymbolSource.None);
+    if index <= shape.origin || index > shape.origin + class.class_member_count { return; }
+    let method .= checker.all_declarations[index];
+    if !method.function_declaration || method.overload_signature || method.generic_count != 1 ||
+       method.parameter_start + 1 != method.parameter_end || method.rest_parameter { return; }
+    let generic = Span { start: method.generic_start, end: method.generic_end };
+    let bound = parameter_constraint(checker, generic.start);
+    if bound.start + 1 != bound.end || nodes[bound.start].kind != TypeSyntaxKind.Name ||
+       nodes[bound.start].base_end != bound.end || nodes[bound.start].keyof { return; }
+    let target = nodes[bound.start].token;
+    let function = spells(source, target, "Function") && unshadowed_standard_type(checker, source, target);
+    let expected = primitive_type(source, target);
+    if !function && expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN { return; }
+    let callback .= checker.parameters[method.parameter_start];
+    let signature = callable_annotation(checker, source, callback.type_start, callback.type_end);
+    if signature.generic_count != 0 || type_parameter_index(source, nodes, generic, signature.returns) != 0 { return; }
+    if chained {
+        if method.type_start + 2 != method.type_end || class.generic_count != 1 { return; }
+        let result .= nodes[method.type_start];
+        if result.kind != TypeSyntaxKind.Generic || result.arguments != 1 || result.base_end != method.type_end ||
+           !spells(source, result.token, source[class.name.start..class.name.end]) ||
+           type_parameter_index(source, nodes, generic, Span { start: method.type_start + 1, end: method.type_end }) != 0 { return; }
+    }
+    let returned = sole_return_expression(checker, arrow);
+    if returned < 0 { return; }
+    var actual = simple_arrow_result(checker, source, arrow);
+    if actual == TYPE_UNKNOWN {
+        if chained {
+            // An untyped prior result can erase the bound from the next input.
+            let prior .= expressions[ungroup(expressions, callee.left)];
+            if prior.right < 0 { return; }
+            let previous .= expressions[ungroup(expressions, expressions[prior.right].left)];
+            if previous.kind != ExpressionKind.Arrow || previous.async_function || previous.generator { return; }
+            let result = sole_return_expression(checker, previous);
+            if result < 0 || (simple_arrow_result(checker, source, previous) == TYPE_UNKNOWN &&
+               expressions[ungroup(expressions, result)].kind != ExpressionKind.Arrow) { return; }
+        }
+        actual = callback_input_result(checker, source, class, shape, signature, generic, bound, chained, arrow, returned);
+    }
+    if actual == TYPE_UNKNOWN || (actual & (actual - 1)) != 0 || actual == TYPE_NEVER ||
+       ((actual & TYPE_NULLISH) != 0 && !checker.strict_null_checks) || actual == expected { return; }
+    seek_diagnostic(checker, source, expression_start(expressions, returned));
+    report_named_type_mismatch(checker.diagnostics, path, checker.position, primitive_name(actual), source[target.start..target.end]);
+    checker.failed = true;
+}
+
 fn simple_arrow_result(checker: Checker&, source: const u8[:], arrow: const Expression&) -> u8 {
     let expressions = checker.expressions;
     let returned = sole_return_expression(checker, arrow);
@@ -24941,6 +25051,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
+        if report && checker.has_class_binding && callee.kind == ExpressionKind.Property && !call.construct &&
+           !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
+           checker.diagnostics.text.len == before_arguments {
+            check_method_callback_bound(checker, source, path, owner, callee, expressions[ungroup(expressions, argument.left)]);
+        }
         if report && generic_method_start >= 0 && index == 0 && checker.strict_null_checks &&
            (actual == TYPE_NULL || actual == TYPE_UNDEFINED) && call.alternate >= minimum_arguments &&
            call.alternate <= parameter_count && context.start < context.end {

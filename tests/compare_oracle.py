@@ -10246,6 +10246,60 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"callback_bound_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    f"class Box<T> {{ next<U{bound}>(cb: (x: T) => U): Box<U> {{ return null!; }} }}\n"
+                    f"declare const box: Box<string>;\nbox.next({callback});\n"
+                ),
+            },
+        )
+        for name, bound, callback in (
+            ("function", " extends Function", 'x => "abc"'),
+            ("length", " extends Function", "x => x.length"),
+            ("boolean", " extends Function", "x => true"),
+            ("valid", " extends Function", "x => () => x"),
+            ("chained", " extends Function", 'x => () => x).next(x => "abc").next(x => x.length'),
+            ("unconstrained", "", 'x => "abc"'),
+            ("number", " extends number", 'x => "abc"'),
+            ("string", " extends string", "x => 123"),
+            ("string_chain", " extends string", 'x => "abc").next(x => x.length'),
+            ("string_ok", " extends string", 'x => "abc"'),
+        )
+    },
+    **{
+        f"callback_bound_receiver_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": (
+                    "export {};\n" + declaration + "\n"
+                    "declare const c: C<{count: number}>;\n" + expression + ";\n"
+                ),
+            },
+        )
+        for name, declaration, expression in (
+            ("field", "class C<T> { f<U extends Function>(cb: (x: T) => U): C<U> { return null!; } }",
+             "c.f(x => x.count)"),
+            ("alias", "type Function = number; class C<T> { f<U extends Function>(cb: (x: T) => U): C<U> { return null!; } }",
+             "c.f(x => 123)"),
+            ("different_class", "class C<T> { f<U extends Function>(cb: (x: T) => U): D { return null!; } } "
+             "class D { f(cb: (x: number) => number) { return 0; } }", "c.f(x => () => 1).f(x => 123)"),
+            ("overload", "class C<T> { f<U extends Function>(cb: (x: T) => U): C<U>; "
+             "f(cb: (x: T) => number): C<number>; f(cb: any) { return null!; } }", "c.f(x => 123)"),
+        )
+    },
+    **{
         f"regex_match_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
