@@ -1997,7 +1997,7 @@ struct FunctionTarget {
 // A plain call signature cannot satisfy a primitive, an array or a record
 // requiring members absent from Function. Exclude callable intersections.
 fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64, target: Span,
-                             display: Diagnostics&, info: FunctionTarget&) -> bool {
+                             display: Diagnostics&, info: FunctionTarget&, literal: bool) -> bool {
     let nodes = checker.type_members;
     let head .= nodes[target.start];
     if head.end < target.end {
@@ -2064,6 +2064,17 @@ fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64,
     var at = record.fields.start;
     var required = false;
     var weak = at < record.fields.end;
+    // A fresh function already shares the built-in members of its target.
+    // Named functions may have acquired extra properties through assignments.
+    if literal && record.interface_index >= 0 && at < record.fields.end {
+        let base .= nodes[at];
+        if base.kind == TypeSyntaxKind.Name && base.end == at + 1 &&
+           contains_sorted_name("CallableFunction Function NewableFunction", source[base.token.start..base.token.end]) &&
+           unshadowed_standard_type(checker, source, base.token) {
+            at = base.end;
+            weak = false;
+        }
+    }
     while at < record.fields.end {
         let field .= nodes[at];
         if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at + 1 { return false; }
@@ -2109,7 +2120,9 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
     }
     var expected = Diagnostics {};
     var info = FunctionTarget {};
-    if !append_noncallable_target(checker, source, owner, target, expected, info) { return false; }
+    if !append_noncallable_target(checker, source, owner, target, expected, info, node.kind == ExpressionKind.Arrow) {
+        return false;
+    }
     // Primitive targets are disjoint from constructor values. Structural targets
     // also need a comparison against the constructed instance for weak types.
     if construct && info.primitives == TYPE_UNKNOWN &&

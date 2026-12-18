@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"function_interface_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["index.ts"]}',
+                "index.ts": f"interface I extends {base} {{ {fields} }}\n"
+                            f"declare function f(a:I):void;\n{code}\n",
+            },
+        )
+        for name, (base, fields, code) in {
+            "arrow": ("Function", "x:number", "f((a,b)=>true);"),
+            "expression": ("Function", "x:number", "f(function(a,b){return true});"),
+            "callable": ("CallableFunction", "x:number", "f((a:number)=>1);"),
+            "newable": ("NewableFunction", "x:number", "f(()=>{});"),
+            "assigned": ("Function", "x:number", "const g:I=()=>true;"),
+            "method": ("Function", "method():void", "f(()=>{});"),
+            "optional": ("Function", "x?:number", "f(()=>{});"),
+            "inherited": ("Function", "length:number; name:string", "f(()=>{});"),
+            "mixed": ("Function", "x?:number; y:boolean", "f(()=>true);"),
+            "augmented": ("Function", "x:number", "const g=()=>true; g.x=1; f(g);"),
+            "structural": ("Function", "x:number", "declare const g:{():boolean;x:number}; f(g);"),
+        }.items()
+    },
+    **{
         f"indexed_callee_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
