@@ -1095,7 +1095,12 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     } else { -1 };
     let enum_type = checker.has_enum_bindings && primitive_enum_display(checker, source, owner, receiver,
                           if constraint.start < constraint.end { constraint } else { annotation }, display);
-    if !enum_type && parameter >= 0 && missing == types {
+    let substitution = conditional_input(checker, source, owner, receiver, types);
+    if substitution.len > 0 {
+        display.text.append(substitution);
+        display.text.append(" & ");
+        append_type(display, types);
+    } else if !enum_type && parameter >= 0 && missing == types {
         append_token(source, checker.type_members[parameter].token, display.text);
         if checker.type_members[parameter].base_end == parameter + 1 {
             display.text.append(" & ");
@@ -1112,7 +1117,13 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     }
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, name, display.text, suggestion);
-    if missing != types {
+    if substitution.len > 0 && types == TYPE_BOOLEAN {
+        checker.diagnostics.text.append("  Property '");
+        checker.diagnostics.text.append(name);
+        checker.diagnostics.text.append("' does not exist on type '");
+        checker.diagnostics.text.append(substitution);
+        checker.diagnostics.text.append(" & false'.\n");
+    } else if missing != types {
         checker.diagnostics.text.append("  Property '");
         checker.diagnostics.text.append(name);
         checker.diagnostics.text.append("' does not exist on type '");

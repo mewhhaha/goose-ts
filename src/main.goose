@@ -1010,6 +1010,8 @@ struct InferenceArgument {
 }
 
 struct ContextualTypeArguments {
+    conditional_parameter: i64 = -1,
+    conditional_subject: u8 = TYPE_UNKNOWN,
     pipeline_element: Span = Span { start: 0, end: 0 },
     inferred_element: Span = Span { start: 0, end: 0 },
     sibling_record: Span = Span { start: 0, end: 0 },
@@ -3017,6 +3019,23 @@ fn report_expression_mismatch(checker: Checker&, source: const u8[:], path: cons
                               value: i64, actual: u8, expected: u8, distinct: bool = false, label: const u8[:] = "") {
     var literal = Diagnostics {};
     var fallback = TYPE_UNKNOWN;
+    let parameter = conditional_input(checker, source, owner, value, actual);
+    if parameter.len > 0 {
+        literal.text.append(parameter);
+        literal.text.append(" & ");
+        append_type(literal, actual);
+        var target = Diagnostics {};
+        append_type(target, expected);
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, literal.text, target.text);
+        if actual == TYPE_BOOLEAN {
+            checker.diagnostics.text.append("  Type '");
+            checker.diagnostics.text.append(parameter);
+            checker.diagnostics.text.append(" & false' is not assignable to type '");
+            checker.diagnostics.text.append(target.text);
+            checker.diagnostics.text.append("'.\n");
+        }
+        return;
+    }
     if !distinct && label.len == 0 {
         fallback = argument_literal_display(checker, source, owner, value, actual, expected, literal);
     }
@@ -3271,6 +3290,109 @@ fn generic_callable_target(checker: Checker&, source: const u8[:], annotation: S
         return -1;
     }
     return target;
+}
+
+// For P extends T ? F : never, an unresolved T still leaves just one
+// possible call signature. At a call with an explicit type argument we
+// must first check the condition, since never gives no callback context.
+fn conditional_callable(checker: Checker&, source: const u8[:], annotation: Span, generics: Span, actual: Span,
+                        context: ContextualTypeArguments&) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let target = generic_callable_target(checker, source, annotation);
+    if target < 0 { return empty; }
+    let alias .= checker.declarations[target];
+    let nodes = checker.type_members;
+    let start = alias.type_start;
+    if !alias.alias || alias.interface_type || alias.generic_count != 1 || start + 3 >= alias.type_end ||
+       nodes[start].kind != TypeSyntaxKind.Name || nodes[start].end != start + 1 || nodes[start].keyof { return empty; }
+    let subject = primitive_type(source, nodes[start].token);
+    if subject != TYPE_NUMBER && subject != TYPE_STRING && subject != TYPE_BOOLEAN && subject != TYPE_BIGINT { return empty; }
+    let condition .= nodes[start + 1];
+    let params = Span { start: alias.generic_start, end: alias.generic_end };
+    if condition.kind != TypeSyntaxKind.Conditional || condition.end != alias.type_end ||
+       type_parameter_index(source, nodes, params, Span { start: start + 2, end: condition.base_end }) != 0 { return empty; }
+    let argument = Span { start: annotation.start + 1, end: annotation.end };
+    if type_parameter_index(source, nodes, generics, argument) != 0 { return empty; }
+    let yes = Span { start: condition.base_end, end: condition.arguments };
+    let no = Span { start: condition.arguments, end: condition.end };
+    var select_yes = false;
+    if actual.start == actual.end {
+        if no.start + 1 == no.end && spells(source, nodes[no.start].token, "never") { select_yes = true; }
+        else if yes.start + 1 != yes.end || !spells(source, nodes[yes.start].token, "never") { return empty; }
+    } else {
+        for index in actual.start..actual.end {
+            let part .= nodes[index];
+            if part.kind != TypeSyntaxKind.Name || part.end != index + 1 || part.keyof || part.intersection { return empty; }
+            let primitive = primitive_type(source, part.token);
+            if spells(source, part.token, "any") || spells(source, part.token, "unknown") { select_yes = true; }
+            else if primitive == TYPE_UNKNOWN { return empty; }
+            else if primitive == subject { select_yes = true; }
+        }
+    }
+    let branch = if select_yes { yes } else { no };
+    if branch.start >= branch.end || nodes[branch.start].kind != TypeSyntaxKind.Function ||
+       annotation_mentions_parameters(checker, source, branch, params) { return empty; }
+    let result = contextual_callable_span(checker, source, branch.start, branch.end);
+    if result.start < result.end && actual.start == actual.end && select_yes {
+        if nodes[generics.start].base_end != generics.start + 1 { return empty; }
+        context.conditional_parameter = generics.start;
+        context.conditional_subject = subject;
+    }
+    return result;
+}
+
+// Under P extends T the input of a nested callback is T & P. Only
+// substitute a contextual input, never a local or an explicit annotation.
+fn conditional_input(checker: Checker&, source: const u8[:], owner: i64, value: i64, types: u8) -> const u8[:] {
+    if value < 0 || checker.arrow_scopes.len == 0 || types == TYPE_UNKNOWN { return ""; }
+    let expressions = checker.expressions;
+    let node .= expressions[ungroup(expressions, value)];
+    if node.kind != ExpressionKind.Leaf || node.token.kind != TokenKind.Identifier { return ""; }
+    for &scope in checker.arrow_scopes {
+        let index = scope.contextual_types.conditional_parameter;
+        if index < 0 || scope.owner != owner || scope.contextual_types.conditional_subject != types { continue; }
+        let formal = arrow_parameter(checker, source, expressions, owner, source[node.token.start..node.token.end]);
+        if formal < 0 || expressions[formal].binding >= 0 || expressions[formal].left != expressions[formal].alternate { return ""; }
+        var input = scope.first_parameter;
+        while input >= 0 && input != formal { input = expressions[input].right; }
+        if input < 0 { continue; }
+        let signature = contextual_parameter(checker, expressions, formal);
+        if signature < 0 || checker.type_members[signature].end != signature + 2 ||
+           primitive_type(source, checker.type_members[signature + 1].token) != types { return ""; }
+        let name = checker.type_members[index].token;
+        return source[name.start..name.end];
+    }
+    return "";
+}
+
+fn conditional_input_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           target: i64, value: i64, types: u8, actual: u8) -> bool {
+    if value < 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER { return false; }
+    let parameter = conditional_input(checker, source, owner, target, types);
+    if parameter.len == 0 { return false; }
+    let expressions = checker.expressions;
+    var right = ungroup(expressions, value);
+    while expressions[right].kind == ExpressionKind.NonNullAssertion { right = ungroup(expressions, expressions[right].left); }
+    if conditional_input(checker, source, owner, right, actual) == parameter && actual == types { return false; }
+    var supplied = Diagnostics {};
+    if types == TYPE_BOOLEAN { append_argument_literal(checker, source, owner, right, actual, supplied); }
+    if supplied.text.len == 0 { append_type(supplied, actual); }
+    var expected = Diagnostics {};
+    expected.text.append(parameter);
+    expected.text.append(" & ");
+    append_type(expected, types);
+    seek_diagnostic(checker, source, expressions[target].token.start);
+    report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, expected.text);
+    if types != TYPE_BOOLEAN {
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(supplied.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(parameter);
+        checker.diagnostics.text.append("'.\n  ");
+        append_parameter_mismatch(checker.diagnostics, supplied.text, parameter, "");
+    }
+    checker.failed = true;
+    return true;
 }
 
 // Resolve the call before inspecting the interface's properties: a recursive
@@ -24852,6 +24974,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            call.type_arguments == 0 && !call.spread_arguments && !checker.javascript {
             signature, interface_generics, interface_argument, interface_element =
                 local_generic_interface_call(checker, source, Span { start: first, end: last });
+            if signature.start >= signature.end && checker.generic_start < checker.generic_end {
+                signature = conditional_callable(checker, source, Span { start: first, end: last },
+                    Span { start: checker.generic_start, end: checker.generic_end }, Span { start: 0, end: 0 }, contextual_types);
+            }
         } else if first == last && !handled_callee && callee.kind == ExpressionKind.Property &&
                   call.type_arguments == 0 && !call.spread_arguments && !checker.javascript && literal_method < 0 {
             let receiver = generic_method_receiver(checker, source, owner, callee.left);
@@ -25922,6 +26048,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         parameter = Span { start: formal.left, end: formal.alternate };
                     }
                     var bound = call_parameter_bound(checker, source, arrow_generic, call, parameter);
+                    if kind == ExpressionKind.Arrow && local_signature && local_generic && !local_overload &&
+                       !call.construct && call.type_arguments == 1 && bound.start == bound.end {
+                        bound = conditional_callable(checker, source, parameter, arrow_generic,
+                                                     explicit_call_type_argument(checker.type_members, call, 0), input_types);
+                    }
                     if kind == ExpressionKind.Arrow && local_signature && local_generic &&
                        !local_overload && !call.construct && call.type_arguments == 0 && call.alternate == 1 &&
                        imported_context.start < 0 && forwarded_annotation.start == forwarded_annotation.end {
@@ -41163,6 +41294,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             check_record_assignment(checker, source, path, owner, binding, statement.expression,
                                     expression_start(expressions, statement.child));
         }
+    }
+    if !annotation_error && operator == '=' && !projected && !for_in && code == 0 &&
+       target_expression.kind == ExpressionKind.Leaf && checker.arrow_scopes.len > 0 {
+        annotation_error = conditional_input_write(checker, source, path, owner, target_index, statement.expression, target, assigned);
     }
     let mismatch = !annotation_error && !(update && target == TYPE_NEVER) && target != TYPE_UNKNOWN && assigned != TYPE_UNKNOWN &&
                    !assignable(assigned, target, checker.strict_null_checks);

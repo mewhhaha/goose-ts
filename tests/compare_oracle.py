@@ -12724,6 +12724,42 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"conditional_callable_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": f"type Q<T> = number extends T ? {yes} : {no};\n"
+                            "declare function fn<T>(x: Q<T>): void;\n" + source + "\n",
+            },
+        )
+        for name, yes, no, source in (
+            ("direct", "(n: number) => void", "never", "fn<number>(x => x.toFixed());"),
+            ("union", "(n: number) => void", "never", "fn<string | number>(x => x.toFixed());"),
+            ("unknown", "(n: number) => void", "never", "fn<unknown>(x => x.toFixed());"),
+            ("property", "(n: number) => void", "never", "fn<number>(x => x.toUpperCase());"),
+            ("assignment", "(n: number) => void", "never", "fn<number>(x => { const s: string = x; });"),
+            ("false", "never", "(n: number) => void", "fn<string>(x => x.toFixed());"),
+            ("choice", "(n: number) => void", "(s: string) => void", "fn<string>(x => x.toUpperCase());"),
+            ("object", "(n: number) => void", "{}", "fn<string>(x => {});"),
+            ("nested", "(cb: (n: number) => void) => void", "never", "fn<number>(cb => cb(42));"),
+            ("deferred", "(cb: (n: number) => void) => void", "never",
+             "function use<T>(arg: Q<T>) { arg(x => x.toFixed()); }"),
+            ("deferred_error", "never", "(cb: (n: number) => void) => void",
+             "function use<T>(arg: Q<T>) { arg(x => x.toUpperCase()); }"),
+            ("substitution", "(cb: (n: number) => void) => void", "never",
+             "function use<U>(arg: Q<U>) { arg(x => x.toUpperCase()); }"),
+            ("read", "(cb: (n: number) => void) => void", "never",
+             "function use<U>(arg: Q<U>) { arg(x => { const s: string = x; }); }"),
+            ("write", "(cb: (n: number) => void) => void", "never",
+             "function use<U>(arg: Q<U>) { arg(x => { x = 1; }); }"),
+            ("self", "(cb: (n: number) => void) => void", "never",
+             "function use<U>(arg: Q<U>) { arg(x => { x = x; }); }"),
+            ("annotated", "(cb: (n: number) => void) => void", "never",
+             "function use<U>(arg: Q<U>) { arg((x: number) => x.toUpperCase()); }"),
+        )
+    },
+    **{
         f"contextual_presence_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
