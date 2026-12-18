@@ -10246,6 +10246,29 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"query_record_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"var obj = {shape}; function use{formal} {{}} use({arg});\n",
+            },
+        )
+        for name, shape, formal, arg, strict in (
+            ("empty_key", "{'': 3}", "<T extends typeof obj>(x: T)", "32", False),
+            ("direct", "{a: 1, b: 's'}", "(x: typeof obj)", "false", True),
+            ("empty", "{key: 1}", "<T extends typeof obj>(x: T)", "{}", True),
+            ("length", "{length: 1}", "(x: typeof obj)", "'ok'", True),
+            ("wide", "{}", "<T extends typeof obj>(x: T)", "42", True),
+            ("null", "{enabled: true}", "(x: typeof obj)", "null", True),
+            ("loose", "{enabled: true}", "(x: typeof obj)", "null", False),
+            ("compatible", "{a: 1}", "<T extends typeof obj>(x: T)", "obj", True),
+        )
+    },
+    **{
         f"impossible_intersection_call_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

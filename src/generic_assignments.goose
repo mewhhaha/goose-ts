@@ -628,6 +628,54 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+// A typeof query on an unannotated object captures its widened fields.
+// Use that shape both for a direct parameter and for an inferred constraint.
+fn check_query_record_argument(checker: Checker&, source: const u8[:], path: const u8[:], context: Span,
+                               value: i64, actual: u8, offset: i64) -> bool {
+    if context.start < 0 || context.start + 1 != context.end { return false; }
+    let query .= checker.type_members[context.start];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.base_end != context.end ||
+       query.end != context.end || query.arguments != 0 { return false; }
+    let name = source[query.token.start..query.token.end];
+    let symbol = get(checker.symbols, name);
+    if symbol == null || contains(checker.imports, name) || lexical_value_in_type(checker, source, query.token, name) ||
+       (checker.namespace_declarations.count > 0 && lexical_namespace_member(checker, source, name, false) >= 0) { return false; }
+    let declaration .= checker.declarations[symbol];
+    if declaration.type_start < declaration.type_end || declaration.initializer < 0 || declaration.binding_leaf { return false; }
+    let record = assignment_record(checker, source, symbol);
+    if record.literal < 0 && !record.empty_literal { return false; }
+    let input .= checker.expressions[ungroup(checker.expressions, value)];
+    if actual == TYPE_UNKNOWN {
+        return input.kind == ExpressionKind.Object && input.left < 0 && record.literal >= 0 &&
+               check_missing_record_fields(checker, source, path, AssignmentRecord { empty_literal: true }, record, offset);
+    }
+    if actual == TYPE_NEVER || (actual & (actual - 1)) != 0 { return false; }
+    var missing = (actual & (TYPE_NULLISH | TYPE_VOID)) != 0;
+    if missing && !checker.strict_null_checks && actual != TYPE_VOID { return false; }
+    if !missing {
+        let wrapper = if actual == TYPE_STRING { "String" } else if actual == TYPE_NUMBER { "Number" }
+                      else if actual == TYPE_BIGINT { "BigInt" } else { "Boolean" };
+        if contains(checker.aliases, wrapper) || global_binding(checker, wrapper).has_type { return false; }
+    }
+    var at = record.literal;
+    while at >= 0 {
+        let field .= checker.expressions[at];
+        if field.alternate >= 0 || field.left < 0 || spells(source, field.token, "...") { return false; }
+        let key = object_member_name(source, field.token);
+        if !missing && !object_prototype_property(key) && !contains_sorted_name(primitive_members(actual), key) {
+            missing = true;
+        }
+        at = field.right;
+    }
+    if !missing { return false; }
+    var expected = Diagnostics {};
+    if !append_assignment_record(checker, source, record, expected) { return false; }
+    var supplied = Diagnostics {};
+    append_type(supplied, actual);
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, true);
+    return true;
+}
+
 // A record containing only named properties has no call or construct signature.
 // Interfaces also lack the implicit index signature available on object literals.
 fn check_record_signature_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

@@ -25481,6 +25481,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                                                     checker.parameters[parameter_start + index].default_value >= 0)));
                 if context.start < context.end && overload < 0 && (!rest_parameter || index < parameter_count - 1) &&
                    !optional_input {
+                    var record_context = context;
                     if annotation_parameter >= 0 && generic_count == 0 && call.type_arguments == 0 &&
                        checker.type_members[context.start].token.start >= declarations[owner].statement_start {
                         rejected_argument = check_parameter_assignment(checker, source, path, owner, context.start, context.end,
@@ -25502,6 +25503,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         let formal .= checker.parameters[parameter_start + index];
                         let input = Span { start: formal.type_start, end: formal.type_end };
                         let bound = call_parameter_bound(checker, source, arrow_generic, call, input);
+                        if call.type_arguments == 0 && generic_count == 1 { record_context = bound; }
                         if call.type_arguments > 0 && bound.start < bound.end &&
                            type_parameter_index(source, checker.type_members, arrow_generic, input) < call.type_arguments {
                             rejected_argument = check_parameter_assignment(checker, source, path, owner, bound.start, bound.end,
@@ -25534,6 +25536,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                 }
                             }
                         }
+                    }
+                    if !rejected_argument && local_signature && !rest_parameter && !call.construct &&
+                       call.alternate == 1 && call.type_arguments == 0 {
+                        rejected_argument = check_query_record_argument(checker, source, path, record_context,
+                                                                         argument.left, actual, offset);
                     }
                     // Keep the outcome of the structural check so the primitive
                     // argument pass doesn't repeat the same object requirement.
