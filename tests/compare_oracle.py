@@ -4514,6 +4514,19 @@ CASES = {
                           'export function identity(value: string | number): string | number { return value; }\n'
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
+    "prototype_receiver_object": "Object.prototype; new Object().prototype; Object().missing;\n",
+    "prototype_receiver_inherited": "Object.prototype.toString(); new Object().hasOwnProperty('k');\n",
+    "prototype_receiver_suggestion": "new Object().toStrng();\n",
+    "prototype_receiver_alias": "const x = Object.prototype; x.prototype;\n",
+    "prototype_receiver_narrowed": "let x = new Object(); if ('foo' in x) x.foo;\n",
+    "prototype_receiver_shadow": "function f(Object: any){new Object().foo;}\n",
+    "prototype_receiver_augmented": "interface Object { foo: string } new Object().foo;\n",
+    "prototype_receiver_static": "class C { static prototype; static foo; }\n",
+    "prototype_receiver_computed": "class C { static ['prototype']; }\n",
+    "prototype_receiver_const_key": "const key = 'prototype'; class C { static [key]; }\n",
+    "prototype_receiver_write": "class C { x=1; static x=''; } C.prototype.x=undefined;\n",
+    "prototype_receiver_read": "class C { x=1; } const n:string=C.prototype.x;\n",
+    "prototype_receiver_generic": "class C<T> { x!:T; } C.prototype.x=1;\n",
     **{
         f"array_identity_callback_{name}": (
             "namespace Lib { export interface Iterate<A,B>{(item:A, index:number):B} "

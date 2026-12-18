@@ -36,6 +36,29 @@ fn string_member_library(name: const u8[:]) -> i64, const u8[:] {
     return 0, "";
 }
 
+fn check_object_instance_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                receiver: i64, initial: i64, token: Token) {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, receiver);
+    var target = initial;
+    if target < 0 && expressions[root].kind == ExpressionKind.Leaf {
+        target = prior_variable_initializer(checker, source, expressions, owner, root, token.start, false);
+    }
+    let value .= expressions[if target < 0 { root } else { ungroup(expressions, target) }];
+    // Calling Object without new has an any return type.
+    if !value.construct && !(value.kind == ExpressionKind.Property && spells(source, value.token, "prototype")) { return; }
+    if !standard_static_receiver(checker, source, checker.declarations, expressions, owner,
+                                 ungroup(expressions, value.left), "Object") ||
+       contains(checker.interface_heads, "Object") || global_binding(checker, "Object").has_type ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, receiver) { return; }
+    let name = source[token.start..token.end];
+    if object_prototype_property(name) { return; }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, "Object",
+        primitive_suggestion(name, "constructor hasOwnProperty isPrototypeOf propertyIsEnumerable toLocaleString toString valueOf"));
+    checker.failed = true;
+}
+
 fn check_buffer_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                        receiver: i64, token: Token) {
     let name = source[token.start..token.end];

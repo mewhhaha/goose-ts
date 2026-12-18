@@ -25817,6 +25817,10 @@ fn class_instance_origin(checker: Checker&, source: const u8[:], expressions: co
                          infer_field: bool = false) -> i64, Span {
     let empty = Span { start: 0, end: 0 };
     let receiver .= expressions[receiver_index];
+    if receiver.kind == ExpressionKind.Property && spells(source, receiver.token, "prototype") {
+        let origin = class_value_origin(checker, source, expressions, owner, receiver.left);
+        if origin >= 0 && checker.all_declarations[origin].class_declaration { return origin, empty; }
+    }
     if receiver.kind == ExpressionKind.Leaf && receiver_index < checker.saved_facts.len {
         let fact .= checker.saved_facts[receiver_index].fact;
         if fact.class_origin >= 0 { return fact.class_origin, empty; }
@@ -34884,6 +34888,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if receiver_annotation.start < 0 {
                 let start, end, initial = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
                 receiver_annotation = Span { start: start, end: end };
+                if report && start == end {
+                    check_object_instance_member(checker, source, path, owner, expression.left, initial, token);
+                }
                 if report && ((start + 1 == end && (spells(source, checker.type_members[start].token, "ArrayBuffer") ||
                               spells(source, checker.type_members[start].token, "SharedArrayBuffer"))) ||
                               (start == end && (expressions[ungroup(expressions, expression.left)].construct ||
@@ -40564,6 +40571,9 @@ fn check_field_initialization(checker: Checker&, source: const u8[:], path: cons
     if origin.type_start == origin.type_end && origin.accessor == 0 && origin.initializer < 0 {
         if origin.name.start != field.name.start { return; }
         if !checker.no_implicit_any || checker.javascript { return; }
+        // The constructor's built-in prototype already has the instance type.
+        if field.static_member && (lookup == "prototype" || (computed >= 0 &&
+           computed_context_name(checker, source, expressions, owner, computed) == "prototype")) { return; }
         // Ambient private members carry identity even when their type is erased.
         if field.ambient {
             if source[field.name.start] == '#' { return; }
@@ -66717,9 +66727,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     if annotation.start >= annotation.end {
                         if declaration.initializer < 0 { continue; }
                         let init .= expressions[ungroup(expressions, declaration.initializer)];
-                        if !init.construct { continue; }
+                        if !init.construct && !(init.kind == ExpressionKind.Property && spells(source, init.token, "prototype")) { continue; }
                         let key = expressions[ungroup(expressions, init.left)].token;
-                        if !spells(source, key, "ArrayBuffer") && !spells(source, key, "SharedArrayBuffer") { continue; }
+                        if !spells(source, key, "Object") && !spells(source, key, "ArrayBuffer") &&
+                           !spells(source, key, "SharedArrayBuffer") { continue; }
                     } else if !key_preserving_utility(checker, source, type_members[annotation.start]) &&
                               !spells(source, type_members[annotation.start].token, "ArrayBuffer") &&
                               !spells(source, type_members[annotation.start].token, "SharedArrayBuffer") { continue; }
