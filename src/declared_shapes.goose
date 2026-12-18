@@ -2986,6 +2986,14 @@ recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, 
                 }
                 let before = checker.union_callback_targets.len;
                 var child = contextual_declared_member(checker, part, name, callback, indexed, remaining - 1);
+                // In an intersection, {} adds no call signature to the
+                // property's contextual type. Keep a callable sibling.
+                if !union && callback && child.file >= 0 && !child.nominal &&
+                   child.syntax.start + 1 == child.syntax.end &&
+                   declared_type_members(checker, child.file)[child.syntax.start].kind == TypeSyntaxKind.Object {
+                    index = node.end;
+                    continue;
+                }
                 if union && callback {
                     if child.file < 0 {
                         if checker.union_callback_targets.len != before { return DeclaredType {}; }
@@ -3829,6 +3837,7 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
                                contextual_types: const ContextualTypeArguments&, nested_array: bool) -> u8 {
     var types = contextual_types;
     types.declared_object = -1;
+    types.bound_object = -1;
     types.declared_callback = false;
     var parameters = callback;
     if report && name.len > 0 && context.start == context.end && callback.start < 0 &&
@@ -3838,6 +3847,17 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
         if kind == ExpressionKind.Arrow || kind == ExpressionKind.Object || kind == ExpressionKind.ObjectMethod {
             let view = if contextual_types.declared_object >= 0 { checker.declared_types[contextual_types.declared_object] }
                        else { DeclaredType { file: checker.file_id, syntax: object, owner: checker.declaration_base + owner } };
+            // A nested object in Wrapper<T> needs the function's binding
+            // for T before resolving Wrapper's own type parameters.
+            if kind == ExpressionKind.Object && contextual_types.declared_object < 0 &&
+               contextual_types.object_function >= 0 && object.start < object.end &&
+               checker.type_members[object.start].kind == TypeSyntaxKind.Generic {
+                let wrapper = contextual_object_argument(checker, source, owner, object, contextual_types, true);
+                if wrapper.file == checker.file_id {
+                    let member = declared_member(checker, wrapper, name, -1, 12);
+                    types.bound_object = remember_declared_type(checker, member.annotation);
+                }
+            }
             if kind != ExpressionKind.Object {
                 let instance = resolve_declared_type(checker, view);
                 let index = if kind == ExpressionKind.ObjectMethod {
@@ -3863,6 +3883,13 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
             var indexed = false;
             let start = checker.union_callback_targets.len;
             var property = contextual_declared_member(checker, view, name, kind == ExpressionKind.Arrow, indexed);
+            // A concrete callback declared by the wrapper takes precedence
+            // over inference from a constraint on its type argument.
+            if property.file < 0 && kind == ExpressionKind.Arrow && contextual_types.bound_object >= 0 &&
+               checker.union_callback_targets.len == start {
+                let bound = checker.declared_types[contextual_types.bound_object];
+                property = contextual_declared_member(checker, bound, name, true, indexed);
+            }
             if property.file < 0 && kind == ExpressionKind.Arrow && contextual_types.object_function >= 0 &&
                object.start < object.end && checker.union_callback_targets.len == start {
                 var formal = contextual_object_argument(checker, source, owner, object, contextual_types);

@@ -12760,6 +12760,45 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"component_constraint_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": f"interface Component<P> {{ props: {props} }}\n"
+                            "interface Props { children?: (items: { x: number }) => void }\n"
+                            f"declare function use<{generic}>(item: Component<T>): void;\n"
+                            f"use{args}({{ props: {{ children: ({callback}) }} }});\n",
+            },
+        )
+        for name, props, generic, args, callback in (
+            ("plain", "P", "T extends Props", "", "({x}) => x.toFixed()"),
+            ("readonly", "Readonly<P>", "T extends Props", "", "({x}) => x.toFixed()"),
+            ("intersection", "Readonly<P> & Readonly<{children?: {}}>", "T extends Props", "", "({x}) => {}"),
+            ("reversed", "Readonly<{children?: {}}> & Readonly<P>", "T extends Props", "", "({x}) => {}"),
+            ("explicit", "P & {children?: {}}", "T", "<Props>", "({x}) => {}"),
+            ("unconstrained", "P", "T", "", "({x}) => {}"),
+            ("empty", "{children?: {}}", "T extends Props", "", "({x}) => {}"),
+            ("wrong_type", "P", "T extends Props", "", "({x}) => { const s: string = x; }"),
+            ("wrong_method", "Readonly<P>", "T extends Props", "", "({x}) => x.toUpperCase()"),
+            ("missing", "P & {children?: {}}", "T extends Props", "", "a => a.missing"),
+            ("binding", "Readonly<P> & Readonly<{children?: {}}>", "T extends Props", "", "({bad}) => {}"),
+        )
+    },
+    "component_constraint_inferred": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+            "index.ts": "interface Component<P> { props: Readonly<P> & { children?: {} } }\n"
+                        "interface Props { children?: (item: { x: any }) => void }\n"
+                        "interface Special { children?: (item: { x: string }) => void }\n"
+                        "declare const special: Special;\n"
+                        "declare function use<T extends Props>(p: T, item: Component<T>): void;\n"
+                        "use(special, { props: { children: ({ x }) => x.toFixed() } });\n",
+        },
+    ),
+    **{
         f"contextual_presence_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

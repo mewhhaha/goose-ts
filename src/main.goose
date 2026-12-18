@@ -1032,6 +1032,7 @@ struct ContextualTypeArguments {
     local_overload: bool = false,
     declared_callback: bool = false,
     declared_object: i32 = -1,
+    bound_object: i32 = -1,
     imported_origin: i64 = -1,
     explicit_arguments: Span = Span { start: 0, end: 0 },
 }
@@ -32212,18 +32213,21 @@ recursive fn check_widening_properties(checker: Checker&, source: const u8[:], p
 // the object's callback is checked. Keep the function's bindings separate
 // from those of the generic interface that declares the callback.
 fn contextual_object_argument(checker: Checker&, source: const u8[:], owner: i64, object: Span,
-                              context: const ContextualTypeArguments&) -> DeclaredType {
+                              context: const ContextualTypeArguments&, use_constraints: bool = false) -> DeclaredType {
     let caller = DeclaredType { file: checker.file_id, syntax: object, owner: checker.declaration_base + owner };
     if context.declared_object >= 0 { return checker.declared_types[context.declared_object]; }
     if context.object_function < 0 { return caller; }
     let origin = checker.declaration_base + context.object_function;
-    if context.explicit_arguments.start < context.explicit_arguments.end {
-        let bound = bind_declared_type(checker, caller, origin, context.explicit_arguments);
-        return declared_type_slice(bound, object.start, object.end);
+    var view = DeclaredType { file: checker.file_id, syntax: object, owner: origin };
+    let explicit = context.explicit_arguments.start < context.explicit_arguments.end;
+    if explicit || use_constraints {
+        let bound = bind_declared_type(checker, caller, origin, context.explicit_arguments, use_constraints);
+        view = declared_type_slice(bound, object.start, object.end);
+        // Inferred arguments take precedence over a parameter's upper bound.
+        if explicit || view.file < 0 { return view; }
     }
     let function .= checker.declarations[context.object_function];
     let parameters = Span { start: function.generic_start, end: function.generic_end };
-    var view = DeclaredType { file: checker.file_id, syntax: object, owner: origin };
     var index = runtime_parameters(source, checker.parameters, function);
     var at = context.object_first_argument;
     while at >= 0 && index < function.parameter_end {
@@ -37029,9 +37033,16 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 let start = if parameter.left == parameter.alternate && context { contextual + 1 } else { parameter.left };
                 let end = if parameter.left == parameter.alternate && context { checker.type_members[contextual].end }
                           else { parameter.alternate };
-                let annotation = if start == end && checker.callback_type_arguments.count > 0 {
+                var annotation = if start == end && checker.callback_type_arguments.count > 0 {
                     method_parameter_annotation(checker, expressions, next)
                 } else { Span { start: start, end: end } };
+                if annotation.start == annotation.end && declared_context && expressions[parameter.binding].kind == ExpressionKind.Object {
+                    let input = declared_callback_type(checker, next);
+                    if input.file == checker.file_id && !input.nominal && input.syntax.start < input.syntax.end &&
+                       checker.type_members[input.syntax.start].kind == TypeSyntaxKind.Object {
+                        annotation = input.syntax;
+                    }
+                }
                 check_pattern_expressions(checker, source, path, declarations, expressions, owner, parameter.binding,
                                           annotation, annotation.start == annotation.end && parameter.default_value < 0 &&
                                           position >= array_context.parameters && position >= callback_context.end - callback_context.start,
