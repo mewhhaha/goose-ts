@@ -14492,6 +14492,49 @@ fn excludes_boolean_type(checker: Checker&, source: const u8[:], function: const
     return (possible_boolean_values(checker, source, checker.declarations, expressions, owner, index, 16) & opposite) == 0;
 }
 
+// In a guard of the form (f: (...) => T, x: any) => x is T, infer T from
+// the callback result. A predicate callback instead supplies its asserted type
+// when the formal callback is itself a predicate.
+fn callback_guard_class(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                        call: const Expression&, binding: i64) -> i32 {
+    let declaration .= checker.declarations[binding];
+    let nodes = checker.type_members;
+    let start = declaration.type_start;
+    let position = checker.values[binding].predicate_argument;
+    if call.alternate != 2 || call.type_arguments != 0 || call.spread_arguments || call.optional ||
+       !declaration.function_declaration || declaration.generic_count != 1 || position < 0 || position > 1 ||
+       declaration.generic_start + 1 != declaration.generic_end || checker.values[binding].first_overload >= 0 ||
+       declaration.parameter_start + 2 != declaration.parameter_end || start + 2 != declaration.type_end ||
+       nodes[start].kind != TypeSyntaxKind.Predicate || nodes[start].assertion_predicate { return -1; }
+    let generic = nodes[declaration.generic_start].token;
+    let name = source[generic.start..generic.end];
+    let input .= checker.parameters[declaration.parameter_start + position];
+    if !spells(source, nodes[start + 1].token, name) || input.type_start + 1 != input.type_end ||
+       !spells(source, nodes[input.type_start].token, "any") { return -1; }
+    let formal .= checker.parameters[declaration.parameter_start + 1 - position];
+    let signature = callable_annotation(checker, source, formal.type_start, formal.type_end);
+    let result = signature.returns;
+    if signature.generic_count != 0 || result.start >= result.end { return -1; }
+    let predicate = nodes[result.start].kind == TypeSyntaxKind.Predicate;
+    if result.start + (if predicate { 2 } else { 1 }) != result.end ||
+       !spells(source, nodes[result.end - 1].token, name) { return -1; }
+    let index = pipeline_argument(expressions, call, (1 - position) as i32);
+    if index < 0 || expressions[index].kind != ExpressionKind.Leaf || local_reference(checker, index) >= 0 { return -1; }
+    let token = expressions[index].token;
+    let symbol = get(checker.symbols, source[token.start..token.end]);
+    if symbol == null || checker.values[symbol].first_overload >= 0 { return -1; }
+    let callback .= checker.declarations[symbol];
+    if !callback.function_declaration || callback.generic_count != 0 || callback.type_start >= callback.type_end { return -1; }
+    if predicate {
+        let published = get(checker.published_predicates, checker.declaration_base + symbol);
+        return if published != null && !published.assertion && published.parameter == nodes[result.start].arguments - 1 {
+            published.class_origin
+        } else { -1 as i32 };
+    }
+    let origin, _ = class_annotation_origin(checker, source, callback.type_start, callback.type_end);
+    return if origin >= 0 && checker.all_declarations[origin].class_declaration { origin as i32 } else { -1 as i32 };
+}
+
 fn narrow_call_predicate(checker: Checker&, source: const u8[:], function: const Declaration&,
                           expressions: const Expression[:], call: const Expression&, predicate: PublishedPredicate,
                           truthy: bool, marker: i64 = -1) {
@@ -14978,6 +15021,21 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
         }
         let published = get(checker.published_predicates, checker.declaration_base + binding);
         if published != null && published.assertion { return; }
+        if truthy && checker.declarations[binding].generic_count == 1 && checker.has_class_binding {
+            let origin = callback_guard_class(checker, source, expressions, expression, binding);
+            if origin >= 0 {
+                let callback = pipeline_argument(expressions, expression, (1 - predicate.predicate_argument) as i32);
+                let token = expressions[callback].token;
+                let label = source[token.start..token.end];
+                if find_parameter(checker, source, function, label) < 0 &&
+                   arrow_parameter(checker, source, expressions, checker.type_owner, label) < 0 {
+                    narrow_call_predicate(checker, source, function, expressions, expression, PublishedPredicate {
+                        parameter: predicate.predicate_argument, class_origin: origin, nonnull: true, structural: true,
+                    }, true);
+                    return;
+                }
+            }
+        }
         if published != null && (published.projected_shape >= 0 || published.class_origin >= 0 ||
                                  published.excluded != TYPE_UNKNOWN || published.interface_origin >= 0) {
             narrow_call_predicate(checker, source, function, expressions, expression, published, truthy);
@@ -26204,14 +26262,20 @@ fn class_instance_origin(checker: Checker&, source: const u8[:], expressions: co
         let origin = class_value_origin(checker, source, expressions, owner, receiver.left);
         if origin >= 0 && checker.all_declarations[origin].class_declaration { return origin, empty; }
     }
-    if receiver.kind == ExpressionKind.Leaf && receiver_index < checker.saved_facts.len {
-        let fact .= checker.saved_facts[receiver_index].fact;
-        if fact.class_origin >= 0 { return fact.class_origin, empty; }
-    }
     if receiver.kind != ExpressionKind.Leaf && receiver.kind != ExpressionKind.Call &&
        receiver.kind != ExpressionKind.TypeAssertion { return -1, empty; }
     var start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions,
                                                         owner, receiver_index);
+    if receiver.kind == ExpressionKind.Leaf && receiver_index < checker.saved_facts.len {
+        let refined = checker.saved_facts[receiver_index].fact.class_origin;
+        if refined >= 0 {
+            if start < end {
+                let declared, arguments = class_annotation_origin(checker, source, start, end);
+                if declared >= 0 && derives_from_class(checker, declared, refined) { return declared, arguments; }
+            }
+            return refined, empty;
+        }
+    }
     if start == end && initializer < 0 && receiver.kind == ExpressionKind.Leaf {
         let prior = prior_variable_initializer(checker, source, expressions, owner, receiver_index, receiver.token.start, false);
         if prior >= 0 && expressions[prior].kind == ExpressionKind.Call && expressions[prior].construct &&
@@ -29377,14 +29441,22 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     }
     var best_distance = (name.len * 2 / 5 + 1) * 10;
     var selected = -1;
-    for index in checker.class_members_range.start..checker.class_members_range.end {
-        let member = checker.class_members[index];
-        if member.static_member != static { continue; }
-        let distance = property_spelling_distance(name, member.name, best_distance);
-        if distance < best_distance {
-            selected = index;
-            best_distance = distance;
+    // Spelling ties use base members first, in declaration order per class.
+    var end = checker.class_members_range.end;
+    while end > checker.class_members_range.start {
+        var start = end - 1;
+        let parent = checker.class_members[start].declaring_class;
+        while start > checker.class_members_range.start && checker.class_members[start - 1].declaring_class == parent { start -= 1; }
+        for index in start..end {
+            let member = checker.class_members[index];
+            if member.static_member != static { continue; }
+            let distance = property_spelling_distance(name, member.name, best_distance);
+            if distance < best_distance {
+                selected = index;
+                best_distance = distance;
+            }
         }
+        end = start;
     }
     let suggestion = if selected < 0 { "" } else { checker.class_members[selected].name };
     report_missing_property(checker.diagnostics, path, checker.position, name, type_name, suggestion);
@@ -67242,6 +67314,32 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         // guard. A function guard also narrows nonprimitive object types.
         if parsed.has_flow {
             for &test in expressions {
+                // A top-level class reference needs a slot even with strict
+                // null checks off. Only a more specific class changes its type.
+                if test.kind == ExpressionKind.Call && checker.has_class_binding && checker.published_predicates.count > 0 &&
+                   !test.construct && !test.optional && !test.spread_arguments {
+                    let callee = ungroup(expressions, test.left);
+                    if expressions[callee].kind != ExpressionKind.Leaf || local_reference(checker, callee) >= 0 { continue; }
+                    let token = expressions[callee].token;
+                    let binding = get(checker.symbols, source[token.start..token.end]);
+                    if binding == null || checker.values[binding].predicate_argument < 0 { continue; }
+                    let input = pipeline_argument(expressions, test, checker.values[binding].predicate_argument as i32);
+                    if input < 0 || expressions[input].kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { continue; }
+                    let name = expressions[input].token;
+                    let symbol = get(checker.symbols, source[name.start..name.end]);
+                    if symbol == null { continue; }
+                    let variable .= declarations[symbol];
+                    if variable.type_start + 1 != variable.type_end { continue; }
+                    let base, _ = class_annotation_origin(checker, source, variable.type_start, variable.type_end);
+                    if base < 0 || !checker.all_declarations[base].class_declaration { continue; }
+                    let published = get(checker.published_predicates, checker.declaration_base + binding);
+                    let origin = if published != null && published.class_origin >= 0 { published.class_origin }
+                                 else { callback_guard_class(checker, source, expressions, test, binding) };
+                    if origin < 0 || origin == base || !derives_from_class(checker, origin, base) { continue; }
+                    checker.values[symbol].guarded_receiver = true;
+                    receiver_flow = true;
+                    continue;
+                }
                 let spread = test.kind == ExpressionKind.ObjectMember && spells(source, test.token, "...");
                 let presence = test.kind == ExpressionKind.Binary && spells(source, test.token, "in");
                 let instance = test.kind == ExpressionKind.Binary && spells(source, test.token, "instanceof");

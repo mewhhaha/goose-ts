@@ -4514,6 +4514,36 @@ CASES = {
                           'export function identity(value: string | number): string | number { return value; }\n'
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
+    "class_predicate_receiver_tie": (
+        "class A {propB!:number; propA!:number} class C extends A {propC!:number}\n"
+        "declare function isC(x:any):x is C; let a:A=new A(); if(isC(a)){a.propZ;}\n"
+    ),
+    "class_predicate_receiver_parameter": (
+        "class A {base!:number} class C extends A {child!:string}\n"
+        "declare function isA(x:any):x is A; function read(c:C){if(isA(c)){c.child;}}\n"
+    ),
+    **{
+        f"class_predicate_receiver_{name}": (
+            "class Base{base!:number} class Child extends Base{child!:string}\n"
+            "declare function test(x:any):x is Child; declare function parentGuard(x:any):x is Base;\n"
+            "declare function getChild(x:any):Child; declare function second(n:number,x:Base):x is Child;\n"
+            "declare function byResult<T>(f:(v:any)=>T,x:any):x is T;\n"
+            "declare function byGuard<T>(f:(v:any)=>v is T,x:any):x is T;\n"
+            f"let a:Base=new Base(), b:Base=new Base(), c:Child=new Child();\nif({test}){{{read}}}\n"
+        )
+        for name, test, read in [
+            ("direct", "test(a)", "a.child;"),
+            ("second", "second(1,a)", "a.child;"),
+            ("base", "test(a)", "a.base;"),
+            ("subclass", "parentGuard(c)", "c.child;"),
+            ("callback", "byResult(getChild,a)", "a.child;"),
+            ("predicate", "byGuard(test,a)", "a.child;"),
+            ("unknown", "test(a)", "a.missing;"),
+            ("callback_unknown", "byGuard(test,a)", "a.missing;"),
+            ("reset", "test(a)", "a=b; a.child;"),
+            ("different", "test(b)", "a.child;"),
+        ]
+    },
     **{
         f"intersection_call_{name}": (
             f"interface Foo{{prop:{expected}}}\ninterface Bar{{extra:string}}\n"
