@@ -470,6 +470,7 @@ root struct Parser {
     global_augmentation: bool = false,
     namespace_body: bool = false,
     file_statement: bool = false,
+    array_literal: bool = false,
     ambient_namespace: bool = false,
     consumed_line_breaks: i64 = 0,
     has_flow: bool = false,
@@ -605,6 +606,11 @@ fn check_literal_escapes(parser: Parser&, source: const u8[:], start: i64, end: 
                 parser.recovered.push(ParseIssue { start: at, message: "TS1199: Unterminated Unicode escape sequence." });
             } else { at += 1; }
         }
+    }
+    // Paired backslashes were consumed above. Only a dangling escape at
+    // the end of the source takes precedence over an unterminated string.
+    if end == source.len && at < end && source[at] == '\\' {
+        parser.recovered.push(ParseIssue { start: end, message: "TS1126: Unexpected end of text." });
     }
 }
 
@@ -2445,7 +2451,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             var value = -1;
             if !spells(source, token, ",") {
                 if spells(source, token, "...") { advance(parser, source); }
+                let enclosing_array = parser.array_literal;
+                parser.array_literal = true;
                 value = parse_expression(parser, source, 1);
+                parser.array_literal = enclosing_array;
                 if value < 0 { return -1; }
             }
             let element = add_expression(parser, Expression {
@@ -2947,8 +2956,17 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 let start = parser.current;
                 if spells(source, start, ",") {
                     recover_syntax(parser, "TS1135: Argument expression expected.");
+                    if parser.array_literal && terminator != ExpressionEnd.Argument { return left; }
                     advance(parser, source);
                     continue;
+                }
+                if spells(source, start, "}") || spells(source, start, "]") {
+                    if spells(source, start, "]") && !parser.array_literal {
+                        return syntax_error(parser, start.start, "TS1135: Argument expression expected.");
+                    }
+                    // Let the enclosing block, object or array consume its delimiter.
+                    recover_syntax(parser, "TS1135: Argument expression expected.");
+                    return left;
                 }
                 if statement_keyword(source, start) {
                     if spells(source, start, "var") {
@@ -2993,8 +3011,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 if spells(source, parser.current, ")") { comma_offset = comma.start; }
             }
             if !spells(source, parser.current, ")") {
+                if spells(source, parser.current, "}") || (parser.array_literal && spells(source, parser.current, "]")) {
+                    recover_syntax(parser, "TS1005: ',' expected.");
+                    return left;
+                }
                 return syntax_error(parser, parser.current.start, if parser.current.kind == TokenKind.End ||
-                    spells(source, parser.current, ";") || spells(source, parser.current, "}") {
+                    spells(source, parser.current, ";") {
                     "TS1005: ')' expected."
                 } else { "TS1005: ',' expected." });
             }

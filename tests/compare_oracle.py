@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"unfinished_syntax_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in {
+            "escape": '"' + "\\",
+            "odd_escapes": "'abc" + "\\" * 3,
+            "even_escapes": 'const x="' + "\\" * 2,
+            "line_continuation": "'\\\r\n",
+            "incomplete_hex": "'\\x1\\",
+            "call": "function f(){ f(\n}",
+            "comma": "function f(){f(1,}",
+            "argument": "function f(){f(1}",
+            "eof": "function f(){f(1",
+            "spread": "function f(){f(...}",
+            "array": "const a=[f(];",
+            "array_comma": "const a=[f(,];",
+            "array_nested": "const a=[f(f(];",
+            "array_index": "const a=[x[f(,]];",
+            "stray_bracket": "function g(){f(] ) }",
+            "optional": "function f(){f?.(}",
+            "nested": "function f(){f(f(} const x=;",
+        }.items()
+    },
+    **{
         f"nullish_invocation_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
