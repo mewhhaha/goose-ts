@@ -10246,6 +10246,26 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"imported_const_literal_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2022","module":"ES2022","declaration":true},"files":["main.ts"]}',
+                **({"lib.ts": provider} if provider else {}),
+                "main.ts": source,
+            },
+        )
+        for name, provider, source in [
+            ("empty", "", 'const x="a"; export {x as ""}; import {"" as y} from "./main"; const z:"b"=y;'),
+            ("named", 'export const x="a";', 'import {x as y} from "./lib"; const z:"b"=y;'),
+            ("number", "export const x=1;", 'import {x} from "./lib"; const z:2=x;'),
+            ("boolean", "export const x=true;", 'import {x} from "./lib"; const z:false=x;'),
+            ("asserted", 'export const x="a" as const;', 'import {x} from "./lib"; const z:"b"=x;'),
+            ("union", 'export const x="a";', 'import {x} from "./lib"; const z:"a"|"c"=x;'),
+            ("shadow", 'export const x="a";', 'import {x} from "./lib"; function f(x:"b"){const z:"b"=x;}'),
+        ]
+    },
+    **{
         f"nonprimitive_typeof_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

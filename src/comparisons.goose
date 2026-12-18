@@ -243,6 +243,29 @@ fn reaching_initializer(checker: Checker&, source: const u8[:], owner: i64, inde
     return start;
 }
 
+fn imported_const_literal(checker: Checker&, source: const u8[:], owner: i64, index: i64, display: Diagnostics&) -> bool {
+    if checker.imports.count == 0 || local_reference(checker, index) >= 0 { return false; }
+    let token = checker.expressions[index].token;
+    let name = source[token.start..token.end];
+    let binding = get(checker.imports, name);
+    if binding == null || binding.type_only || binding.duplicate || binding.unresolved ||
+       arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 ||
+       find_parameter(checker, source, checker.declarations[owner], name) >= 0 { return false; }
+    let origin = binding.member.value_origin;
+    let file = declaration_source_index(checker, origin);
+    if file < 0 { return false; }
+    let declaration .= checker.all_declarations[origin];
+    let text = declared_type_source(checker, file);
+    if declaration.initializer < 0 || declaration.binding_leaf || declaration.type_start != declaration.type_end ||
+       !spells(text, declaration.keyword, "const") { return false; }
+    let span = checker.parsed_files[file].expressions;
+    let nodes = checker.all_expressions[span.start..span.end];
+    let value .= nodes[ungroup(nodes, declaration.initializer)];
+    let literal = if value.kind == ExpressionKind.ConstAssertion { nodes[ungroup(nodes, value.left)] } else { value };
+    return literal.kind == ExpressionKind.Leaf && literal_type(text, literal.token) != TYPE_UNKNOWN &&
+           comparison_token(text, literal.token, display);
+}
+
 fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input: i64, annotation: Span, display: Diagnostics&) -> bool {
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
@@ -274,7 +297,7 @@ fn comparison_literal(checker: Checker&, source: const u8[:], owner: i64, input:
                      checker.locals[local].type_start == checker.locals[local].type_end { checker.locals[local].initializer }
                   else { prior_const_initializer(checker, source, expressions, owner, index, value.token.start) };
     if initial < 0 { initial = assigned_comparison_value(checker, source, owner, index, annotation, slot, current); }
-    if initial < 0 { return false; }
+    if initial < 0 { return imported_const_literal(checker, source, owner, index, display); }
     let literal .= expressions[initial];
     if literal.kind == ExpressionKind.Template { return comparison_template(source, expressions, initial, display); }
     if literal.kind != ExpressionKind.Leaf || literal_type(source, literal.token) == TYPE_UNKNOWN { return false; }
