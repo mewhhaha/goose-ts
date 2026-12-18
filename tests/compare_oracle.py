@@ -4515,6 +4515,20 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"destructure_object_default_{name}": (
+            f"{decl}\n({{ {key} = {fallback} }} = {source});\n"
+        )
+        for name, decl, key, fallback, source in [
+            ("short", "let y:{x:string};", "y", "{x:1}", "{}"),
+            ("renamed", "let y:{x:string};", "other:y", "{x:1}", "{}"),
+            ("present", "let y:{x:string};", "y", "{x:1}", "{y:{x:''}}"),
+            ("undefined", "let y:{x:string};", "y", "{x:1}", "{y:undefined}"),
+            ("interface", "interface I{x:boolean} let y:I;", "y", "{x:1}", "{}"),
+            ("nested", "let y:{x:{a:string}};", "y", "{x:{a:1}}", "{}"),
+            ("ok", "let y:{x:number};", "y", "{x:1}", "{}"),
+        ]
+    },
+    **{
         f"array_rest_record_{name}": f"{decl}\n{pattern}={value};\n"
         for name, decl, pattern, value in [
             ("inferred", "var c={bogus:0};", "[...c]", "['',0]"),

@@ -37911,7 +37911,16 @@ recursive fn check_assignment_pattern(checker: Checker&, source: const u8[:], pa
                                       rest_element: u8 = TYPE_UNKNOWN) {
     let target .= expressions[assignment_operand(expressions, destination)];
     if assignment_default(source, target) {
-        check_expression(checker, source, path, declarations, expressions, owner, target.right, true);
+        // A default object literal is checked against the write target even
+        // when the projected source property is present.
+        var context = Span { start: 0, end: 0 };
+        let binding = assignment_operand(expressions, target.left);
+        if expressions[binding].kind == ExpressionKind.Leaf &&
+           expressions[ungroup(expressions, target.right)].kind == ExpressionKind.Object {
+            let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, binding);
+            if first >= 0 && first < last { context = Span { start: first, end: last }; }
+        }
+        check_expression(checker, source, path, declarations, expressions, owner, target.right, true, context);
         check_assignment_pattern(checker, source, path, declarations, expressions, owner, target.left,
                                  value, annotation, target.right, iterable, pattern, element_type, exact);
         return;
