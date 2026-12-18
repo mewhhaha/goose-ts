@@ -10246,6 +10246,26 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"delegated_symbol_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ESNext","strict":true},"files":["main.ts"]}',
+                "main.ts": declaration + "function* f(){const x:" + target + "=yield* " + operand + ";}",
+            },
+        )
+        for name, declaration, target, operand in [
+            ("return", "declare const g:Generator<number,symbol,string>;", "number", "g"),
+            ("call", "declare function g():Generator<number,symbol,string>;", "boolean", "g()"),
+            ("iterator", "declare const g:IterableIterator<number,symbol,string>;", "string", "g"),
+            ("async", "declare const g:AsyncGenerator<number,symbol,string>;async ", "number", "g"),
+            ("same", "declare const g:Generator<number,symbol,string>;", "symbol", "g"),
+            ("unknown", "declare const g:Generator<number,symbol,string>;", "unknown", "g"),
+            ("yielded", "declare const g:Generator<symbol,number,string>;", "number", "g"),
+            ("next", "declare const g:Generator<number,number,symbol>;", "number", "g"),
+        ]
+    },
+    **{
         f"paired_object_getter_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

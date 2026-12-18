@@ -8854,6 +8854,15 @@ fn symbol_source(checker: Checker&, source: const u8[:], owner: i64, value: i64)
         let key = source[token.start..token.end];
         if !contains_sorted_name(WELL_KNOWN_SYMBOLS, key) { return SymbolSource.None; }
         return SymbolSource.WellKnown;
+    } else if expression.kind == ExpressionKind.Yield && expression.delegated_yield {
+        // The value of yield* is the iterator's return type. Its element
+        // and next types do not determine the symbol type of this expression.
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if end != start + 1 { return SymbolSource.None; }
+        let result .= checker.type_members[start];
+        if result.kind == TypeSyntaxKind.Name && !result.keyof && !result.unique_symbol &&
+           spells(source, result.token, "symbol") { return SymbolSource.Widened; }
+        return SymbolSource.None;
     } else if expression.kind == ExpressionKind.TypeAssertion ||
               (expression.kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier) {
         let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
