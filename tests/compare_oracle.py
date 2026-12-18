@@ -12799,6 +12799,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"method_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in {
+            "void_result": "class C { static m(x: number): number { C.m = () => {}; return x; } }",
+            "inferred_number": "class C { static m(x: number) { return x; } } C.m = y => y.toFixed();",
+            "inferred_string": "class C { static m(x: number) { return 'ok'; } } C.m = () => {};",
+            "optional_result": "class C { static m(x: number) { return x ? x : undefined; } } C.m = () => {};",
+            "identity": "class C { static m(x: number): number { C.m = y => y; return x; } }",
+            "expression": "class C { static m(x: number): number { return x; } } C.m = y => y.toFixed();",
+            "argument": "class C { static m(x: number): number { return x; } } C.m = (y: string) => y;",
+            "arity": "class C { static m(x: number): number { return x; } } C.m = (x, y) => x;",
+            "function": "class C { static m(x: number): number { return x; } } C.m = function(y) { return y; };",
+            "discard_result": "class C { static m(x: number): void {} } C.m = x => x.toFixed();",
+            "this": "class C { static m(x: string): string { this.m = y => y; return x; } }",
+            "element": "class C { static m(x: number): number { return x; } } C['m'] = x => x.foo;",
+            "setter": "class C { static set m(v: (x: number) => string) {} } C.m = x => x.toFixed();",
+            "generic_class": "class C<T> { static m(x: number): number { return x; } } C.m = x => x;",
+            "both_sides": "class C { static m(x: number): number { return x; } m(x: string): string { return x; } } "
+                          "C.m = x => 1; C.prototype.m = x => 1;",
+            "missing_static": "class C { m(x: number): number { return x; } } C.m = x => x;",
+            "shadow": "class C { static m(x: number): number { return x; } } "
+                      "function f(C: { m: (x: string) => string }) { C.m = x => 1; }",
+        }.items()
+    },
+    **{
         f"array_concat_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

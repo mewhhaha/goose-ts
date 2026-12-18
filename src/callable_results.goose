@@ -1358,6 +1358,20 @@ fn check_inferred_write_result(checker: Checker&, source: const u8[:], path: con
     checker.diagnostics.text.append(detail.text);
 }
 
+fn assigned_method_result(checker: Checker&, view: DeclaredType, index: i64) -> u8 {
+    let method .= checker.all_declarations[index];
+    if method.type_start < method.type_end {
+        return declared_primitive_type(checker, declared_type_slice(view, method.type_start, method.type_end));
+    }
+    if !method.static_member || view.file != checker.file_id || method.body < 0 ||
+       method.async_function || method.generator { return TYPE_UNKNOWN; }
+    let inferred = checker.values[index - checker.declaration_base].types;
+    let types = if checker.strict_null_checks { inferred } else { inferred & ~TYPE_NULLISH };
+    // A union result needs contextual selection among its constituents.
+    if types == TYPE_UNKNOWN || (types & (types - 1)) != 0 { return TYPE_UNKNOWN; }
+    return types;
+}
+
 fn check_assigned_member_result(checker: Checker&, source: const u8[:], path: const u8[:], index: i64, offset: i64,
                                 arity: CallbackArityError, context: Span, indexed: bool = false) {
     let arrow .= checker.expressions[index];
@@ -1378,8 +1392,7 @@ fn check_assigned_member_result(checker: Checker&, source: const u8[:], path: co
         signature = target;
         expected = declared_primitive_type(checker, declared_type_slice(callable, target.returns.start, target.returns.end));
     } else if !overloaded {
-        let method .= checker.all_declarations[arity.method];
-        expected = declared_primitive_type(checker, declared_type_slice(view, method.type_start, method.type_end));
+        expected = assigned_method_result(checker, view, arity.method);
     }
     let actual = checker.arrow_return_types[index].types;
     let mismatch = expected != TYPE_UNKNOWN && (too_many || expected != TYPE_VOID) && actual != TYPE_UNKNOWN &&
@@ -1446,6 +1459,12 @@ fn append_assigned_method(checker: Checker&, view: DeclaredType, index: i64, ove
         if !append_declared_atom(checker, view, Span { start: parameter.type_start, end: parameter.type_end }, wanted) { return false; }
     }
     wanted.text.append(if overloaded { "): " } else { ") => " });
+    if method.type_start == method.type_end {
+        let result = assigned_method_result(checker, view, index);
+        if result == TYPE_UNKNOWN { return false; }
+        append_type(wanted, result);
+        return true;
+    }
     return append_declared_atom(checker, view, Span { start: method.type_start, end: method.type_end }, wanted);
 }
 

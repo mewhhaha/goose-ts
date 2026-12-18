@@ -3242,14 +3242,27 @@ fn assigned_member_callback(checker: Checker&, source: const u8[:], owner: i64, 
     let base = ungroup(expressions, expressions[target].left);
     let receiver .= expressions[base];
     var view = DeclaredType {};
+    var static_side = false;
     if receiver.kind == ExpressionKind.Property && spells(source, receiver.token, "prototype") {
         let origin = class_value_origin(checker, source, expressions, owner, receiver.left);
         if origin < 0 || !checker.all_declarations[origin].class_declaration { return empty; }
         view = bind_declared_type(checker, DeclaredType { file: checker.file_id }, origin, Span { start: 0, end: 0 });
     } else {
-        view = resolve_declared_type(checker, declared_value_type(checker, source, owner, base, 12));
+        var origin = -1;
+        if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "this") {
+            let parent, constructor = method_this_receiver(checker, source, expressions, owner);
+            if parent >= 0 && constructor { origin = checker.declaration_base + parent; }
+        } else {
+            origin = class_value_origin(checker, source, expressions, owner, base);
+        }
+        static_side = origin >= 0 && checker.all_declarations[origin].class_declaration;
+        if static_side {
+            view = bind_declared_type(checker, DeclaredType { file: checker.file_id }, origin, Span { start: 0, end: 0 });
+        } else {
+            view = resolve_declared_type(checker, declared_value_type(checker, source, owner, base, 12));
+        }
     }
-    let parameters = declared_member_callback(checker, view, name, expected, required);
+    let parameters = declared_member_callback(checker, view, name, expected, required, static_side);
     if parameters.start < 0 && dom_required_method(DomLibraryType.Console, name) &&
        dom_expression_type(checker, source, expressions, owner, base, 8) == DomLibraryType.Console {
         return console_rest_callback(checker, name);
@@ -3268,7 +3281,7 @@ fn check_member_callback_arity(checker: Checker&, parameters: Span, arity: Callb
 }
 
 fn declared_member_callback(checker: Checker&, view: DeclaredType, name: const u8[:],
-                            expected: CallbackArityError&, required: i64) -> Span {
+                            expected: CallbackArityError&, required: i64, static_side: bool = false) -> Span {
     let empty = Span { start: -1, end: -1 };
     if view.file < 0 { return empty; }
     if view.nominal && checker.all_declarations[view.owner].class_declaration {
@@ -3276,14 +3289,18 @@ fn declared_member_callback(checker: Checker&, view: DeclaredType, name: const u
         let offset = checker.parsed_files[view.file].parameters.start;
         for index in view.owner + 1..view.owner + 1 + checker.all_declarations[view.owner].class_member_count {
             let method .= checker.all_declarations[index];
-            if method.static_member || method.computed_key >= 0 || method.accessor == 'g' ||
+            if method.static_member != static_side || method.computed_key >= 0 || method.accessor == 'g' ||
                object_member_name(text, method.name) != name || !method.function_declaration { continue; }
             if method.generic_count > 0 || spells(text, method.name, "constructor") { return empty; }
+            // Only supply a static method context when we can also check
+            // the replacement's return against its signature.
+            if static_side && method.accessor == 0 &&
+               (method.overload_signature || assigned_method_result(checker, view, index) == TYPE_UNKNOWN) { return empty; }
             if method.accessor == 0 && method.body < 0 {
                 var end = index + 1;
                 while end < view.owner + 1 + checker.all_declarations[view.owner].class_member_count {
                     let next .= checker.all_declarations[end];
-                    if next.static_member || next.computed_key >= 0 || next.accessor != 0 || next.body >= 0 ||
+                    if next.static_member != static_side || next.computed_key >= 0 || next.accessor != 0 || next.body >= 0 ||
                        !next.function_declaration || object_member_name(text, next.name) != name { break; }
                     end += 1;
                 }
@@ -3309,6 +3326,8 @@ fn declared_member_callback(checker: Checker&, view: DeclaredType, name: const u
             return Span { start: first, end: checker.imported_context_types.len };
         }
     }
+    // The structural fallback looks up instance properties only.
+    if static_side { return empty; }
     expected.callable = declared_member(checker, view, name, -1, 12).annotation;
     return contextual_declared_callback(checker, expected.callable);
 }
