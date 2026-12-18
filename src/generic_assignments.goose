@@ -166,7 +166,7 @@ fn append_assignment_record(checker: Checker&, source: const u8[:], record: Assi
     if record.site >= 0 {
         let syntax .= checker.type_members[record.site];
         if syntax.kind == TypeSyntaxKind.Object {
-            return append_jsx_object_annotation(checker, source, checker.declarations, record.fields, display, 8);
+            return append_jsx_object_annotation(checker, source, checker.declarations, record.fields, display, 8, true);
         }
         if syntax.kind == TypeSyntaxKind.Qualified && syntax.arguments == 0 {
             append_token(source, checker.type_members[syntax.end - 1].token, display.text);
@@ -453,11 +453,19 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
                                overload: bool = false, report: bool = true, indexed: bool = false) -> bool {
     let members = checker.type_members;
-    // Inherited properties and index signatures need the complete member set.
+    // An index signature constrains property values without guaranteeing a
+    // named property. Call and construct signatures likewise add no fields.
+    var signature = -1;
+    var paired = false;
     var at = supplied.fields.start;
     while at < supplied.fields.end {
         let member .= members[at];
-        if member.kind != TypeSyntaxKind.ObjectProperty || member.end <= at { return false; }
+        if member.end <= at { return false; }
+        if indexed && member.kind == TypeSyntaxKind.Function {
+            if signature >= 0 { return false; }
+            signature = at;
+        } else if member.kind != TypeSyntaxKind.ObjectProperty &&
+                  !(indexed && member.kind == TypeSyntaxKind.IndexSignature) { return false; }
         at = member.end;
     }
     var missing: Span[5] = default<Span[5]>();
@@ -471,6 +479,12 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
             item = entry.right;
         } else {
             let entry .= members[current];
+            if signature >= 0 && entry.kind == TypeSyntaxKind.Function && entry.end > current {
+                if paired || spells(source, members[signature].token, "new") != spells(source, entry.token, "new") { return false; }
+                paired = true;
+                item = entry.end;
+                continue;
+            }
             if indexed && entry.kind == TypeSyntaxKind.IndexSignature && entry.end > current {
                 item = entry.end;
                 continue;
@@ -481,7 +495,7 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         }
         let token = if wanted.literal >= 0 { checker.expressions[current].token } else { members[current].token };
         let name = object_member_name(source, token);
-        if object_prototype_property(name) { continue; }
+        if object_prototype_property(name) || (signature >= 0 && function_object_property(name)) { continue; }
         if supplied.literal >= 0 {
             if object_literal_property(source, checker.expressions, supplied.literal, name) >= 0 { continue; }
         } else {
@@ -491,7 +505,7 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
         if count < missing.len { missing[count] = Span { start: token.start, end: token.end }; }
         count += 1;
     }
-    if count == 0 { return false; }
+    if count == 0 || (signature >= 0 && !paired) { return false; }
     if supplied.interface_index >= 0 {
         let original .= checker.declarations[supplied.interface_index];
         let name = object_member_name(source, original.name);

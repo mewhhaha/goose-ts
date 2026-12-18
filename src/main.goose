@@ -31556,16 +31556,25 @@ recursive fn flat_jsx_type_width(checker: Checker&, rendered: const u8[:]) -> i6
 }
 
 recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
-                                           fields: Span, display: Diagnostics&, depth: i64) -> bool {
+                                           fields: Span, display: Diagnostics&, depth: i64, signatures: bool = false) -> bool {
     if depth == 0 { return false; }
+    if signatures && fields.start < fields.end && checker.type_members[fields.start].kind == TypeSyntaxKind.Function &&
+       checker.type_members[fields.start].end == fields.end {
+        return append_jsx_prop_annotation(checker, source, declarations, fields, false, display, depth - 1);
+    }
     display.text.push('{');
     var property = fields.start;
     var width = 0;
     var exact_width = !checker.typescript;
-    // Type displays list index signatures before named properties.
+    // Type displays list call, construct and index signatures before named properties.
     while property < fields.end {
         let member .= checker.type_members[property];
-        if member.kind == TypeSyntaxKind.IndexSignature && member.arguments == 1 && member.base_end < member.end {
+        if signatures && member.kind == TypeSyntaxKind.Function {
+            display.text.push(' ');
+            let signature = Span { start: property, end: member.end };
+            if !append_jsx_prop_annotation(checker, source, declarations, signature, false, display, depth - 1, true) { return false; }
+            display.text.push(';');
+        } else if member.kind == TypeSyntaxKind.IndexSignature && member.arguments == 1 && member.base_end < member.end {
             display.text.append(if member.readonly_property { " readonly [" } else { " [" });
             append_token(source, member.token, display.text);
             display.text.append(": ");
@@ -31581,6 +31590,7 @@ recursive fn append_jsx_object_annotation(checker: Checker&, source: const u8[:]
     property = fields.start;
     while property < fields.end {
         let member .= checker.type_members[property];
+        if signatures && member.kind == TypeSyntaxKind.Function { property = member.end; continue; }
         if member.kind == TypeSyntaxKind.IndexSignature {
             if member.arguments != 1 || member.base_end >= member.end { return false; }
             property = member.end;

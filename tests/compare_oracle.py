@@ -4515,6 +4515,26 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"signature_required_property_{name}": (
+            f"declare let x:{{{want}}};declare let y:{{{have}}};\nx=y;\n"
+        )
+        for name, want, have in [
+            ("call", "():string;prop:number;", "():string;"),
+            ("call_order", "prop:number;():string;", "():string;"),
+            ("call_parameter", "(x:number):string;prop:number;", "(x:number):string;"),
+            ("call_other", "():string;prop:number;", "():string;other:boolean;"),
+            ("call_present", "():string;prop:number;", "():string;prop:number;"),
+            ("construct", "new():Date;prop:number;", "new():Date;"),
+            ("string", "one:number;", "[key:string]:any;"),
+            ("number", "one:number;", "[key:number]:any;"),
+            ("readonly", "one:number;", "readonly [key:string]:number;"),
+            ("present", "one:number;", "[key:string]:number;one:number;"),
+            ("multiple", "one:number;two:string;", "[key:string]:number;"),
+            ("optional", "one?:number;", "[key:string]:number;"),
+        ]
+    },
+    "signature_required_property_inferred": "var x={one:1};declare var y:{[key:string]:any};\nx=y;\n",
+    **{
         f"class_constructor_overlap_{name}": (
             f"class C{{{first}}}class D{{{second}}}\nlet c=new C();\nc=C;\nC==D;\nD!==C;\nC==C;\n"
         )
