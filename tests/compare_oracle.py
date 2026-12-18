@@ -4515,6 +4515,29 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"unknown_assignment_{name}": source + ";\n"
+        for name, source in [
+            ("class", "class C { x=1 } const c:C = {} as unknown"),
+            ("interface", "interface I { x:number } declare const v:unknown; const i:I=v"),
+            ("empty", "function f(x:unknown){const y:{}=x}"),
+            ("array", "function f(x:unknown){const y:string[]=x}"),
+            ("object", "function f(x:unknown){const y:object=x}"),
+            ("primitive", "const n:number = 1 as unknown"),
+            ("call", "declare function f():unknown; const n:number=f()"),
+            ("any", "declare const v:any; const n:number=v"),
+            ("to_any", "declare const v:unknown; const n:any=v"),
+            ("itself", "declare const v:unknown; const n:unknown=v"),
+            ("rest", "function f(x:unknown){const {...rest}=x}"),
+            ("rest_any", "function f(x:any){const {...rest}=x}"),
+            ("narrowed", "function f(x:unknown){if(typeof x==='string'){const s:string=x}}"),
+            ("guard", "function f(x:unknown,g:()=>void){if(x===g){const y:object=x}}"),
+            ("switch", "function f(x:unknown,g:()=>void){switch(x){case g: const y:object=x}}"),
+            ("guard_member", "function f(x:unknown,g:()=>void){if(x===g){x.bad()}}"),
+            ("guard_value", "function f(x:unknown,g:()=>void){if(x===g){const y:string=x}}"),
+            ("switch_string", "function f(x:unknown,s:string){switch(x){case s: const y:object=x}}"),
+        ]
+    },
+    **{
         f"object_method_compat_{name}": source + ";\n"
         for name, source in [
             ("field", "let v={toString:1}; let o:Object=v"),

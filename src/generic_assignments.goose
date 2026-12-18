@@ -5668,6 +5668,8 @@ fn incompatible_string_choices(checker: Checker&, source: const u8[:], annotatio
 // annotation. Widening both sides first loses errors such as "no" -> "yes".
 fn declared_object_source(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
     let node .= checker.expressions[input];
+    if node.kind == ExpressionKind.Leaf && unknown_binding_type(checker, source, checker.declarations,
+       checker.expressions, owner, input) == UnknownBindingType.Object { return true; }
     if node.kind != ExpressionKind.Leaf && node.kind != ExpressionKind.Property &&
        node.kind != ExpressionKind.Call && node.kind != ExpressionKind.TypeAssertion { return false; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
@@ -7158,6 +7160,66 @@ fn check_class_primitive_target(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+fn unknown_input(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> bool {
+    let input = ungroup(checker.expressions, value);
+    return unknown_binding_type(checker, source, checker.declarations, checker.expressions, owner, input) == UnknownBindingType.Unknown ||
+           expression_has_unknown_type(checker, source, checker.declarations, checker.expressions, owner, input);
+}
+
+fn check_unknown_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            first: i64, last: i64, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let node .= nodes[first];
+    if node.keyof || node.end != last || node.base_end != first + 1 { return false; }
+    let array = last == first + 2 && nodes[last - 1].kind == TypeSyntaxKind.ArraySuffix;
+    if !array && last != first + 1 { return false; }
+    if node.kind != TypeSyntaxKind.Name && node.kind != TypeSyntaxKind.Object { return false; }
+    if !unknown_input(checker, source, owner, value) { return false; }
+    let primitive = primitive_type(source, node.token);
+    if (array || (primitive & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) == 0) &&
+       !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, value) { return false; }
+    let name = source[node.token.start..node.token.end];
+    var empty = false;
+    if node.kind == TypeSyntaxKind.Object {
+        if array || !checker.strict_null_checks { return false; }
+        empty = true;
+    } else if array {
+        if primitive == TYPE_UNKNOWN && name != "any" && name != "unknown" { return false; }
+    } else if name == "Object" {
+        if !checker.strict_null_checks || !unshadowed_standard_type(checker, source, node.token) { return false; }
+    } else if primitive == TYPE_UNKNOWN && name != "object" && name != "never" {
+        let symbol = get(checker.aliases, name);
+        if symbol == null || declared_type_parameter(checker, source, name) { return false; }
+        let target .= checker.declarations[symbol];
+        if (!target.class_declaration && !target.interface_type) || target.generic_count != 0 { return false; }
+        // With null checks off, unknown has the apparent type {}.
+        if !checker.strict_null_checks {
+            var required = false;
+            if target.class_declaration {
+                for &member in checker.declarations[symbol + 1..symbol + 1 + target.class_member_count] {
+                    let marker = scan(source, member.name.end);
+                    if !member.static_member && !spells(source, marker, "?") && !is_constructor(source, member) &&
+                       !object_prototype_property(object_member_name(source, member.name)) { required = true; break; }
+                }
+            } else {
+                var at = target.type_start;
+                while at < target.type_end {
+                    let field .= nodes[at];
+                    if field.kind == TypeSyntaxKind.ObjectProperty && !field.optional &&
+                       !object_prototype_property(object_member_name(source, field.token)) { required = true; break; }
+                    at = field.end;
+                }
+            }
+            if !required { return false; }
+        }
+    }
+    var display = Diagnostics {};
+    display.text.append(if empty { "{}" } else { name });
+    if array { display.text.append("[]"); }
+    report_assignment_difference(checker, source, path, offset, "unknown", display.text, false);
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
@@ -7168,19 +7230,11 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
     if check_signature_assignment(checker, source, path, owner, Span { start: first, end: last }, value, actual, offset) { return true; }
     if check_object_requirement(checker, source, path, first, last, actual, offset) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 {
+        if check_unknown_assignment(checker, source, path, owner, first, last, value, offset) { return true; }
         let expression .= checker.expressions[ungroup(checker.expressions, value)];
         if first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name {
             let target = checker.type_members[first].token;
             let primitive = primitive_type(source, target);
-            if (primitive & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) != 0 &&
-               expression.kind == ExpressionKind.Leaf &&
-               unknown_binding_type(checker, source, checker.declarations, checker.expressions, owner,
-                                    ungroup(checker.expressions, value)) == UnknownBindingType.Unknown {
-                seek_diagnostic(checker, source, offset);
-                report_named_type_mismatch(checker.diagnostics, path, checker.position, "unknown", source[target.start..target.end]);
-                checker.failed = true;
-                return true;
-            }
             if checker.has_request_context && check_request_assignment(checker, source, path, owner, value, offset,
                                                                          target, primitive) { return true; }
             if (primitive & (TYPE_STRING | TYPE_BOOLEAN | TYPE_NUMBER | TYPE_BIGINT)) != 0 {

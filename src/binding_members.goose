@@ -355,7 +355,7 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
         } else { check_expression(checker, source, "", checker.declarations, expressions, owner, input, false) };
         if (types != TYPE_UNKNOWN && types != TYPE_ALL) ||
            (annotated && annotation_is_unknown(checker, source, context)) ||
-           (!annotated && expression_has_unknown_type(checker, source, checker.declarations, expressions, owner, input)) {
+           (!annotated && unknown_input(checker, source, owner, input)) {
             seek_diagnostic(checker, source, expressions[item.left].token.start);
             report_invalid_object_rest(checker.diagnostics, path, checker.position);
             checker.failed = true;

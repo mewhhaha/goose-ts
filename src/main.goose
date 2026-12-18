@@ -902,6 +902,7 @@ struct FlowValue {
     mask: u8 = TYPE_ALL,
     structural: bool = false,
     function_guard: bool = false,
+    object_equality: bool = false,
     asserts_type: bool = false,
 }
 
@@ -935,7 +936,7 @@ enum DomEventKind { None, Event, Keyboard, Mouse, Pointer }
 enum DomEventReceiver { None, EventTarget, GlobalHandlers }
 
 enum IterationElementKind { None, Values, Entries }
-enum UnknownBindingType { Other, Unknown, NonNullish }
+enum UnknownBindingType { Other, Unknown, NonNullish, Object }
 
 struct IterationElement {
     kind: IterationElementKind = IterationElementKind.None,
@@ -5638,6 +5639,7 @@ recursive fn unknown_flow_type(checker: Checker&, index: i64, stable: bool, decl
     if value.kind == FlowValueKind.Narrow && !value.structural && value.mask == TYPE_ALL {
         return unknown_flow_type(checker, value.left, stable, declared, remaining - 1);
     }
+    if value.kind == FlowValueKind.Narrow && value.object_equality { return UnknownBindingType.Object; }
     if value.kind == FlowValueKind.Narrow && value.structural { return UnknownBindingType.Other; }
     if value.kind == FlowValueKind.Narrow {
         let excluded = TYPE_ALL & ~value.mask;
@@ -13435,7 +13437,7 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
                     expressions: const Expression[:], index: i64, mask: u8, structural: bool = false,
                     predicate: i64 = -1, asserts_type: bool = false, class_origin: i32 = -1, included_literal: i32 = -1,
                     guarded_key: i32 = -1, instance_constructor: i32 = -1, interface_guard: i32 = -1,
-                    function_guard: bool = false) {
+                    function_guard: bool = false, object_equality: bool = false) {
     if checker.flow_facts.len == 0 { return; }
     var target = ungroup(expressions, index);
     while expressions[target].kind == ExpressionKind.NonNullAssertion {
@@ -13454,7 +13456,7 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
         let value = checker.flow_values[fact.value];
         if value.kind == FlowValueKind.Narrow && (value.mask & mask) == value.mask &&
            (!structural || value.structural) && (predicate == -1 || value.right == predicate) &&
-           (!function_guard || value.function_guard) &&
+           (!function_guard || value.function_guard) && (!object_equality || value.object_equality) &&
            (guarded_key < 0 || value.guarded_key == guarded_key) &&
            (instance_constructor < 0 || value.instance_constructor == instance_constructor) &&
            (interface_guard == -1 || value.interface_guard == interface_guard) &&
@@ -13465,7 +13467,7 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
     checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, interface_guard: interface_guard,
                                        included_literal: included_literal, guarded_key: guarded_key, instance_constructor: instance_constructor,
                                        right: predicate, mask: mask, structural: structural, asserts_type: asserts_type,
-                                       function_guard: function_guard });
+                                       function_guard: function_guard, object_equality: object_equality });
     var narrowed = fact;
     narrowed.value = value;
     // An uninitialized binding can hold undefined until a guard excludes it.
@@ -14650,9 +14652,48 @@ fn narrow_constructor_guard(checker: Checker&, source: const u8[:], function: co
     narrow_reference(checker, source, function, expressions, expressions[access].left, mask);
 }
 
+// Equality to a function, object or enum value gives an unknown binding
+// a structural type even though there is no primitive mask for that value.
+fn narrow_unknown_equality(checker: Checker&, source: const u8[:], function: const Declaration&,
+                           expressions: const Expression[:], target: i64, other: i64) {
+    if expressions[target].kind != ExpressionKind.Leaf || expressions[other].kind != ExpressionKind.Leaf ||
+       expressions[other].token.kind != TokenKind.Identifier { return; }
+    let slot = flow_slot(checker, source, function, expressions, target);
+    if slot < 0 { return; }
+    let owner = checker.type_owner;
+    if owner < 0 || checker.declarations[owner].keyword.start != function.keyword.start { return; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
+    if !annotation_is_unknown(checker, source, Span { start: first, end: last }) { return; }
+    if undefined_guard(checker, source, function, expressions, other) {
+        narrow_reference(checker, source, function, expressions, target, TYPE_UNDEFINED, false, -1, true);
+        return;
+    }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, other);
+    if start < end {
+        let node .= checker.type_members[start];
+        let primitive = ambient_primitive_type(source, checker.type_members, start, end);
+        if primitive != TYPE_UNKNOWN {
+            narrow_reference(checker, source, function, expressions, target, primitive, false, -1, true);
+            return;
+        }
+        if node.end != end || node.keyof || (node.kind != TypeSyntaxKind.Function && node.kind != TypeSyntaxKind.Object &&
+           !spells(source, node.token, "object")) { return; }
+    } else {
+        let token = expressions[other].token;
+        if local_reference(checker, other) >= 0 ||
+           find_parameter(checker, source, function, source[token.start..token.end]) >= 0 { return; }
+        let symbol = flow_value_binding(checker, source, function, source[token.start..token.end]);
+        if symbol < 0 || (!checker.declarations[symbol].enum_declaration &&
+           !checker.declarations[symbol].function_declaration && !checker.declarations[symbol].class_declaration) { return; }
+    }
+    narrow_reference(checker, source, function, expressions, target, TYPE_ALL & ~(TYPE_NULLISH | TYPE_VOID),
+                     true, -1, false, -1, -1, -1, -1, -1, false, true);
+}
+
 fn narrow_equal_reference(checker: Checker&, source: const u8[:], function: const Declaration&,
                           expressions: const Expression[:], target: i64, other: i64, strict: bool) {
     if strict { narrow_enum_reference(checker, source, function, expressions, target, other); }
+    if strict { narrow_unknown_equality(checker, source, function, expressions, target, other); }
     if expressions[target].kind == ExpressionKind.Property || expressions[target].kind == ExpressionKind.Element {
         narrow_constructor_guard(checker, source, function, expressions, target, other);
     }
@@ -34317,11 +34358,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 report_nullish_access(checker, source, path, expressions, expression.left, result_nullish);
             }
             if expression.kind == ExpressionKind.Property && (binding == UnknownBindingType.NonNullish ||
+               binding == UnknownBindingType.Object ||
                (expression.optional && binding == UnknownBindingType.Unknown) || narrowed_result) {
                 let name = source[token.start..token.end];
                 if !object_prototype_property(name) {
                     seek_diagnostic(checker, source, token.start);
-                    report_missing_property(checker.diagnostics, path, checker.position, name, "{}");
+                    report_missing_property(checker.diagnostics, path, checker.position, name,
+                                            if binding == UnknownBindingType.Object { "object" } else { "{}" });
                     checker.failed = true;
                 }
             } else if !expression.optional {
@@ -39002,6 +39045,8 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
                     narrow_reference(checker, source, function, expressions, statement.expression, mask, false, -1, false, -1, expression as i32);
                     narrow_discriminant(checker, source, function, expressions, ungroup(expressions, statement.expression),
                                         expression, false);
+                } else {
+                    narrow_unknown_equality(checker, source, function, expressions, ungroup(expressions, statement.expression), expression);
                 }
             } else {
                 narrow_enum_reference(checker, source, function, expressions, ungroup(expressions, statement.expression), expression);
