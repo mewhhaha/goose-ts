@@ -4000,27 +4000,57 @@ fn class_this_owner(checker: Checker&, source: const u8[:], expressions: const E
 // An explicit this parameter describes the receiver even for a static
 // method. The lexical class still determines super and private access.
 fn method_this_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:], owner: i64) -> i64, bool {
-    let parent = class_this_owner(checker, source, expressions, owner);
     if owner < 0 { return -1, false; }
+    let scope = this_function_scope(checker, source, expressions, owner);
+    if scope >= 0 { return declaration_this_receiver(checker, source, expressions, owner, -1, scope); }
+    let parent = class_this_owner(checker, source, expressions, owner);
+    if parent < 0 && (checker.declarations[owner].class_member || checker.local_receiver.class >= 0) { return -1, false; }
+    return declaration_this_receiver(checker, source, expressions, owner, parent);
+}
+
+fn explicit_this_annotation(checker: Checker&, source: const u8[:], owner: i64, scope: i64) -> Span, i64 {
     let method .= checker.declarations[owner];
-    if parent < 0 && (method.class_member || checker.local_receiver.class >= 0 ||
-       this_function_scope(checker, source, expressions, owner) >= 0) { return -1, false; }
-    let static = method.static_member;
-    if !method.function_declaration || method.parameter_start >= method.parameter_end { return parent, static; }
-    let parameter .= checker.parameters[method.parameter_start];
-    if !spells(source, parameter.name, "this") || parameter.type_start + 1 != parameter.type_end { return parent, static; }
-    let span = Span { start: parameter.type_start, end: parameter.type_end };
+    var first = method.generic_start;
+    var last = method.generic_end;
+    var span = Span { start: 0, end: 0 };
+    if scope >= 0 {
+        let frame .= checker.arrow_scopes[scope];
+        first = frame.generic_start;
+        last = frame.generic_end;
+        if frame.receiver_parameter >= 0 {
+            let receiver .= checker.expressions[frame.receiver_parameter];
+            span = Span { start: receiver.left, end: receiver.alternate };
+        } else if frame.this_annotation >= 0 {
+            span = Span { start: frame.this_annotation + 1, end: checker.type_members[frame.this_annotation].end };
+        }
+    } else if method.function_declaration && method.parameter_start < method.parameter_end {
+        let parameter .= checker.parameters[method.parameter_start];
+        if spells(source, parameter.name, "this") { span = Span { start: parameter.type_start, end: parameter.type_end }; }
+    }
+    if first < last && signature_atom(checker, span) {
+        let name = object_member_name(source, checker.type_members[span.start].token);
+        return span, find_type_parameter(checker.type_members, source, name, first, last);
+    }
+    return span, -1;
+}
+
+fn declaration_this_receiver(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                             owner: i64, parent: i64, scope: i64 = -1) -> i64, bool {
+    let static = scope < 0 && checker.declarations[owner].static_member;
+    let annotation, parameter = explicit_this_annotation(checker, source, owner, scope);
+    let span = if parameter >= 0 { parameter_constraint(checker, parameter) } else { annotation };
+    if span.start < 0 || span.start >= span.end { return parent, static; }
     let head .= checker.type_members[span.start];
     if head.keyof || spells(source, head.token, "this") { return parent, static; }
     let query = head.kind == TypeSyntaxKind.Query;
     var origin = -1;
     if query { origin = queried_class_origin(checker, source, expressions, owner, span, false); }
-    else if head.kind == TypeSyntaxKind.Name {
+    else if head.kind == TypeSyntaxKind.Name || head.kind == TypeSyntaxKind.Generic {
         let instance, _ = class_annotation_origin(checker, source, span.start, span.end);
         origin = instance;
     }
     if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
-       !checker.all_declarations[origin].class_declaration || checker.all_declarations[origin].generic_count > 0 {
+       !checker.all_declarations[origin].class_declaration || (!query && checker.all_declarations[origin].generic_count != head.arguments) {
         return parent, static;
     }
     return origin - checker.declaration_base, query;
@@ -29275,6 +29305,33 @@ fn check_factory_private_name(checker: Checker&, source: const u8[:], path: cons
     return true;
 }
 
+// Use the receiver at the initializer, even if a nested function reads
+// the local after introducing its own this binding.
+fn local_this_alias(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                    owner: i64, receiver: i64) -> IteratorClass {
+    let local = local_reference(checker, receiver);
+    if local < 0 || checker.local_states[local].function_expression >= 0 { return IteratorClass {}; }
+    let binding .= checker.locals[local];
+    if binding.binding_source >= 0 || binding.type_start < binding.type_end || binding.initializer < 0 { return IteratorClass {}; }
+    let value .= expressions[ungroup(expressions, binding.initializer)];
+    if value.token.start >= expressions[receiver].token.start { return IteratorClass {}; }
+    let field = value.kind == ExpressionKind.Property && !value.optional;
+    let root = if field { expressions[ungroup(expressions, value.left)] } else { value };
+    if root.kind != ExpressionKind.Leaf || !spells(source, root.token, "this") { return IteratorClass {}; }
+    let parent = query_class_owner(checker, owner);
+    if parent < 0 { return IteratorClass {}; }
+    let target, static = declaration_this_receiver(checker, source, expressions, owner, parent);
+    if target < 0 || checker.declarations[target].generic_count != 0 { return IteratorClass {}; }
+    let origin = checker.declaration_base + target;
+    if !field { return IteratorClass { origin: origin, static: static }; }
+    if static { return IteratorClass {}; }
+    let file, span = instance_field_annotation(checker, origin, object_member_name(source, value.token));
+    if file != checker.file_id || !signature_atom(checker, span) { return IteratorClass {}; }
+    let nested, _ = class_annotation_origin(checker, source, span.start, span.end);
+    if nested < 0 || !checker.all_declarations[nested].class_declaration { return IteratorClass {}; }
+    return IteratorClass { origin: nested };
+}
+
 fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:],
                         expressions: const Expression[:], owner: i64, access: const Expression&, annotation: Span&) {
     let receiver_index = ungroup(expressions, access.left);
@@ -29321,6 +29378,11 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                 if prior >= 0 && expressions[prior].kind == ExpressionKind.Leaf {
                     origin = class_value_origin(checker, source, expressions, owner, prior);
                     static = origin >= 0;
+                }
+                if origin < 0 {
+                    let alias = local_this_alias(checker, source, expressions, owner, receiver_index);
+                    origin = alias.origin;
+                    static = alias.static;
                 }
             }
         }
@@ -29462,14 +29524,29 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     let display_alias = if !static && !this_receiver && arguments.start < arguments.end {
         generic_class_display_alias(checker, source, arguments)
     } else { "" };
+    var explicit_receiver = false;
+    if this_receiver && !static {
+        let scope = this_function_scope(checker, source, expressions, owner);
+        let written, parameter = explicit_this_annotation(checker, source, owner, scope);
+        if parameter >= 0 {
+            append_token(source, checker.type_members[written.start].token, type_name);
+            explicit_receiver = true;
+        } else if written.start < written.end && checker.type_members[written.start].kind == TypeSyntaxKind.Generic {
+            var display = Diagnostics {};
+            if append_assignment_reference(checker, source, TypeView { syntax: written, owner: owner }, display) {
+                type_name.append(display.text);
+                explicit_receiver = true;
+            }
+        }
+    }
     if display_alias.len > 0 { type_name.append(display_alias); }
-    else { append_token(class_source, declaration.name, type_name); }
+    else if !explicit_receiver { append_token(class_source, declaration.name, type_name); }
     if construction >= 0 {
         var display = Diagnostics {};
         if !append_constructed_arguments(checker, source, origin - checker.declaration_base,
                                          expressions[construction], parameters, display) { return; }
         type_name.append(display.text);
-    } else if !static && declaration.generic_count > 0 && display_alias.len == 0 {
+    } else if !static && !explicit_receiver && declaration.generic_count > 0 && display_alias.len == 0 {
         type_name.push('<');
         let first = if this_receiver { declaration.generic_start } else { arguments.start };
         let end = if this_receiver { declaration.generic_end } else { arguments.end };

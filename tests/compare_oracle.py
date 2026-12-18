@@ -4515,6 +4515,34 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"this_receiver_scope_generic_{name}": (
+            "class Box<V>{x!:V; private p!:V; protected r!:V}\n" + body + "\n"
+        )
+        for name, body in (
+            ("class", "function f<T>(this:Box<T>){this.p;this.r;this.missing;}"),
+            ("expression", "const f=function<T extends Box<number>>(this:T){this.p;this.r;this.missing;};"),
+            ("method", "class B {f<U>(this:Box<U>){this.p;this.r;this.x;}}"),
+            ("name", "function f<T extends Box<string>>(this:T){this.missing;}"),
+        )
+    },
+    **{
+        f"this_receiver_scope_{name}": (
+            "class A {a=1; protected x=1; private p=2;} class D extends A {}\n" + body + "\n"
+        )
+        for name, body in (
+            ("context", "type F=(this:A)=>void; const f:F=function(){this.x;this.p;};"),
+            ("context_arrow", "const f:(this:A)=>void=function(){(()=>this.p)();};"),
+            ("expression", "const f=function(this:A){this.missing; this.x;};"),
+            ("generic", "function f<T extends A>(this:T,d:D){d.x;d.p;}"),
+            ("derived", "function f<T extends D>(this:T,a:A){a.x;}"),
+            ("unconstrained", "function f<T>(this:T,a:A){a.x;}"),
+            ("alias", "class B {b=1; constructor(){var t=this; t.b;t.missing;}}"),
+            ("static", "class B {b=1; static f(){const t=this; t.b;}}"),
+            ("field", "class B {a:A=new A(); f(){let t=this.a; t.x; t.a;}}"),
+            ("captured", "class B {a:A=new A(); f(){let t=this.a; return function(){t.x;};}}"),
+        )
+    },
+    **{
         f"method_this_receiver_{name}": (
             "class A {a=1; static c=1; getA(){return 1}}\n"
             f"class B {{b=1; {method}}}\n"
