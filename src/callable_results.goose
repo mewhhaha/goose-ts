@@ -2820,10 +2820,131 @@ fn check_class_expression_result(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+// Collect the contextual return types, keeping the first incompatible
+// signature for the explanation when the whole callback is rejected.
+fn callback_object_results(checker: Checker&, source: const u8[:], fields: Span, actual: u8) -> u8, u8 {
+    let nodes = checker.type_members;
+    var at = fields.start;
+    var results = TYPE_UNKNOWN;
+    var rejected = TYPE_UNKNOWN;
+    while at < fields.end {
+        let member .= nodes[at];
+        if member.kind != TypeSyntaxKind.Function || member.end <= at || member.end > fields.end ||
+           spells(source, member.token, "new") { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
+        let signature = callable_annotation(checker, source, at, member.end);
+        if !signature_atom(checker, signature.returns) { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
+        let kind = primitive_type(source, nodes[signature.returns.start].token);
+        if kind == TYPE_UNKNOWN || kind == TYPE_NEVER { return TYPE_UNKNOWN, TYPE_UNKNOWN; }
+        results |= kind;
+        if rejected == TYPE_UNKNOWN && kind != TYPE_VOID && !assignable(actual, kind, checker.strict_null_checks) {
+            rejected = kind;
+        }
+        at = member.end;
+    }
+    return results, rejected;
+}
+
+fn check_callback_array_results(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                target: Span, value: i64) -> bool {
+    let nodes = checker.type_members;
+    let shape .= nodes[target.start];
+    if shape.end != target.end || shape.base_end + 1 != target.end ||
+       nodes[shape.base_end].kind != TypeSyntaxKind.ArraySuffix { return false; }
+    let expressions = checker.expressions;
+    let array .= expressions[ungroup(expressions, value)];
+    if array.kind != ExpressionKind.Array { return false; }
+    let fields = Span { start: target.start + 1, end: shape.base_end };
+    var failed = false;
+    var next = array.left;
+    while next >= 0 {
+        let item .= expressions[next];
+        next = item.right;
+        if item.left < 0 || spells(source, item.token, "...") { continue; }
+        let index = ungroup(expressions, item.left);
+        let arrow .= expressions[index];
+        if arrow.kind != ExpressionKind.Arrow || arrow.right >= 0 || arrow.async_function || arrow.generator ||
+           arrow.generic_start < arrow.generic_end { continue; }
+        var actual = TYPE_UNKNOWN;
+        if arrow.type_start < arrow.type_end {
+            if !signature_atom(checker, Span { start: arrow.type_start, end: arrow.type_end }) { continue; }
+            actual = primitive_type(source, nodes[arrow.type_start].token);
+        } else if index < checker.arrow_return_types.len { actual = checker.arrow_return_types[index].types; }
+        if actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 { continue; }
+        let results, rejected = callback_object_results(checker, source, fields, actual);
+        if rejected == TYPE_UNKNOWN { continue; }
+        // A concise body can be diagnosed directly when it fails every
+        // contextual return type. Otherwise show the complete function.
+        if arrow.body < 0 && arrow.type_start == arrow.type_end && !assignable(actual, results, checker.strict_null_checks) {
+            seek_diagnostic(checker, source, expression_start(expressions, arrow.left));
+            report_type_mismatch(checker.diagnostics, path, checker.position, actual, results);
+            checker.failed = true;
+        } else {
+            var wanted = Diagnostics {};
+            if !append_jsx_object_annotation(checker, source, checker.declarations, fields, wanted, 8, true) { continue; }
+            var supplied = Diagnostics {};
+            supplied.text.append("() => ");
+            append_type(supplied, actual);
+            report_assignment_difference(checker, source, path, expression_start(expressions, index), supplied.text, wanted.text, false);
+            let message = checker.diagnostics;
+            message.text.append("  Type '");
+            append_type(message, actual);
+            message.text.append("' is not assignable to type '");
+            append_type(message, rejected);
+            message.text.append("'.\n");
+        }
+        failed = true;
+    }
+    return failed;
+}
+
+fn check_callable_parameter_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   expected: CallableAnnotation, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let at = expected.parameters.start;
+    if expected.generic_count != 0 || at + 1 >= expected.parameters.end || nodes[at].end != expected.parameters.end ||
+       nodes[at].rest || nodes[at].optional || spells(source, nodes[at].token, "this") ||
+       nodes[at + 1].kind != TypeSyntaxKind.Object || nodes[at + 1].base_end != expected.parameters.end ||
+       !signature_atom(checker, expected.returns) { return false; }
+    let expressions = checker.expressions;
+    let arrow .= expressions[ungroup(expressions, value)];
+    var input = arrow.right;
+    if input >= 0 && spells(source, expressions[input].token, "this") { input = expressions[input].right; }
+    if input < 0 || arrow.async_function || arrow.generator { return false; }
+    let parameter .= expressions[input];
+    if parameter.right >= 0 || !signature_atom(checker, Span { start: parameter.left, end: parameter.alternate }) { return false; }
+    let kind = primitive_type(source, nodes[parameter.left].token);
+    if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN { return false; }
+    let fields = Span { start: at + 2, end: expected.parameters.end };
+    let results, _ = callback_object_results(checker, source, fields, kind);
+    if results == TYPE_UNKNOWN { return false; }
+    var callable = Diagnostics {};
+    var supplied = Diagnostics {};
+    if !append_jsx_object_annotation(checker, source, checker.declarations, fields, callable, 8, true) ||
+       !append_function_value(checker, source, owner, value, supplied) { return false; }
+    var wanted = Diagnostics {};
+    wanted.text.push('(');
+    append_token(source, nodes[at].token, wanted.text);
+    wanted.text.append(": ");
+    wanted.text.append(callable.text);
+    wanted.text.append(") => ");
+    append_token(source, nodes[expected.returns.start].token, wanted.text);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    let message = checker.diagnostics;
+    append_parameter_conflict(source, parameter.token, nodes[at].token, message);
+    message.text.append("    Type '");
+    message.text.append(callable.text);
+    message.text.append("' is not assignable to type '");
+    append_type(message, kind);
+    message.text.append("'.\n");
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
     if target.start >= target.end { return false; }
+    if argument && actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && checker.type_members[target.start].kind == TypeSyntaxKind.Object &&
+       check_callback_array_results(checker, source, path, owner, target, value) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && element.start == element.end &&
        check_record_signature_target(checker, source, path, owner, target, value, offset, argument) { return true; }
     let expected, construct, abstract_target = assignment_signature(checker, source, target);
@@ -2851,6 +2972,9 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
             if value < 0 { return false; }
             let expression .= checker.expressions[ungroup(checker.expressions, value)];
             if construct && expression.kind == ExpressionKind.Arrow { function_value = value; }
+            else if !argument && expression.kind == ExpressionKind.Arrow && checker.type_members[target.start].kind == TypeSyntaxKind.Function {
+                return check_callable_parameter_write(checker, source, path, owner, expected, value, offset);
+            }
             else {
                 if expression.kind != ExpressionKind.Leaf && expression.kind != ExpressionKind.Property { return false; }
                 let first, last, initializer = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);

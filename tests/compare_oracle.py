@@ -10246,6 +10246,32 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"callable_object_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body.replace("CALLS", "{ (): number; (i: number): number; }") + "\n",
+            },
+        )
+        for name, body in (
+            ("this", "let f:(a:CALLS)=>number; f=function(this:void,a:string){return 5};"),
+            ("named", "let f:(a:CALLS)=>number; f=function(x:number){return 5};"),
+            ("any", "let f:(a:CALLS)=>number; f=function(x:any){return 5};"),
+            ("ignored", "let f:(a:CALLS)=>number; f=()=>5;"),
+            ("array", "function f(a:CALLS[]){} f([function(){return 1},function(){return 'x'}]);"),
+            ("block", "function f(a:CALLS[]){} f([()=>{return 'x'}]);"),
+            ("body", "function f(a:CALLS[]){} f([()=>1,()=>false]);"),
+            ("empty", "function f(a:CALLS[]){} f([()=>{}]);"),
+            ("valid", "function f(a:CALLS[]){} f([()=>1,()=>2]);"),
+            ("mixed", "function f(a:{():number;(x:string):string}[]){} f([()=>1,()=>false]);"),
+            ("void", "function f(a:{():void;(x:string):void}[]){} f([()=>1]);"),
+        )
+    },
+    **{
         f"function_alias_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
