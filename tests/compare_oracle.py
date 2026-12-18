@@ -10246,6 +10246,46 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"excess_index_key_value_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": "class Item { foo():string {return ''} }\n"
+                           f"const bag:{{[n:number]:Item}}={{{value}}};\n",
+            },
+        )
+        for name, value in [
+            ("before_extra", '3.0:1,"4.0":""'),
+            ("after_extra", 'x:"",1:1'),
+            ("valid", '1:new Item(), "2.5":new Item()'),
+            ("multiple", '1:"x",2:false'),
+        ]
+    },
+    **{
+        f"excess_index_key_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ES2015"},"files":["main.ts"]}',
+                "main.ts": f"interface Bag {{{members}}}\n"
+                           f"declare let bag:Bag; bag={{{value}}};\n",
+            },
+        )
+        for name, members, value in [
+            ("callback", "[n:number]:(x:string)=>number", "s:x=>0"),
+            ("numeric", "[n:number]:number", '0:1,"0.25":2,NaN:3,Infinity:4'),
+            ("noncanonical", "[n:number]:number", '"01":1'),
+            ("symbol", "[k:symbol]:number", "key:1"),
+            ("symbol_numeric", "[k:symbol]:number", "1:2"),
+            ("string", "[k:string]:number", "other:1"),
+            ("mixed", "[n:number]:number; [k:string]:number", "other:1"),
+            ("explicit", "[n:number]:number; title:number", "title:1"),
+            ("suggest", "[n:number]:number; title?:number", "titles:1"),
+            ("quoted", "[n:number]:number; title?:number", '"titles":1'),
+        ]
+    },
+    **{
         f"callback_property_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

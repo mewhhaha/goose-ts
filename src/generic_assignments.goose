@@ -326,10 +326,24 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
         let distance = property_spelling_distance(name, candidate, limit);
         if distance < limit { limit = distance; closest = candidate; }
     }
+    var indexed = false;
     var at = target.fields.start;
     while at < target.fields.end {
         let field .= checker.type_members[at];
         if field.end <= at { return; }
+        // A numeric or symbol index signature leaves unrelated string keys
+        // subject to excess property checking. Other signatures may admit them.
+        if field.kind == TypeSyntaxKind.IndexSignature {
+            if field.invalid_index_parameter || field.arguments != 1 || field.base_end != at + 2 ||
+               object_prototype_property(name) { return; }
+            let key = broad_index_keys(source, checker.type_members, at + 1, field.base_end);
+            if key == TYPE_NUMBER {
+                if numeric_index_property(source, token) { return; }
+            } else if key != INDEX_SYMBOL_KEY { return; }
+            indexed = true;
+            at = field.end;
+            continue;
+        }
         // Symbol keys do not admit extra string keys or participate in spelling suggestions.
         if field.kind == TypeSyntaxKind.ComputedProperty {
             let _, kind = interface_symbol_key(checker, source, field);
@@ -344,6 +358,7 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
         if distance < limit { limit = distance; closest = candidate; }
         at = field.end;
     }
+    if indexed && token.kind == TokenKind.String { closest = source[..0]; }
     if target.interface_index >= 0 {
         let original = checker.declarations[target.interface_index];
         for &declaration, index in checker.declarations {

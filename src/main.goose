@@ -31939,6 +31939,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 continue;
             }
             var property_context = item_annotation;
+            var numeric_indexed = false;
             var callback_context = Span { start: -1, end: -1 };
             let spread = spells(source, member.token, "...");
             var object_context = if expression.kind == ExpressionKind.Array && array_elements && !spread { remote }
@@ -32019,6 +32020,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                             if selected >= 0 && checker.type_members[selected].kind == TypeSyntaxKind.IndexSignature {
                                 let signature .= checker.type_members[selected];
                                 property_context = Span { start: signature.base_end, end: signature.end };
+                                numeric_indexed = simple && signature.base_end == selected + 2 &&
+                                    broad_index_keys(source, checker.type_members, selected + 1, signature.base_end) == TYPE_NUMBER &&
+                                    (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end);
                             }
                         }
                         if simple && !indexed && !known_key && excess < 0 && property_context.start == property_context.end &&
@@ -32264,7 +32268,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                                        standard_assignment_annotation(checker, source, property_context, true),
                                                        member.left, actual, member.token.start, false) {
                     incompatible = true;
-                } else if expression.kind == ExpressionKind.Array && !(optional && actual == TYPE_UNDEFINED) &&
+                } else if (expression.kind == ExpressionKind.Array || numeric_indexed) && !(optional && actual == TYPE_UNDEFINED) &&
                           check_primitive_structure(checker, source, path, owner, property_context, member.left,
                                                     actual, member.token.start, false, true) {
                     incompatible = true;
