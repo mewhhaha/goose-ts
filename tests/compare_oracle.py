@@ -10246,6 +10246,34 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"callback_literal_return_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": source,
+            },
+        )
+        for name, source in [
+            ("method", 'const a:{y():"a"}={y:()=>"b"};'),
+            ("property", 'const a:{y:()=>"a"}={y:()=>"b"};'),
+            ("union", 'interface A{y():"a"|"c"} const a:A={y:()=>"b"};'),
+            ("nullable", 'const a:()=>"a"|null=()=>"c";'),
+            ("null_first", 'const a:()=>null|"a"=()=>"c";'),
+            ("nullish", 'const a:()=>"a"|null|undefined=()=>"c";'),
+            ("undefined", 'const a:()=>"a"|null=()=>undefined;'),
+            ("nullable_union", 'const a:()=>"a"|"b"|null=()=>"c";'),
+            ("allowed_null", 'const a:()=>"a"|null=()=>null;'),
+            ("allowed", 'const a:()=>"a"|"b"=()=>"b";'),
+            ("argument", 'declare function f(cb:()=>"a"):void; f(()=>"b");'),
+            ("boolean", 'const a:{y():true}={y:()=>false};'),
+            ("widened", 'const a:{y():1}={y:()=>false};'),
+            ("grouped", 'const a:()=>"a"=()=>("b");'),
+            ("asserted", 'const a:()=>"a"=()=>"b" as const;'),
+            ("primitive", 'const a:()=>string=()=>"b";'),
+        ]
+    },
+    **{
         f"explicit_array_element_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

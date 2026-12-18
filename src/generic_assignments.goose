@@ -5715,7 +5715,7 @@ fn primitive_missing_class_field(checker: Checker&, source: const u8[:], base: S
 // widening when they occur in an object or array literal.
 fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const u8[:], value: const Expression&,
                             context: Span, actual: u8, offset: i64, optional: bool,
-                            write: i64 = -1, owner: i64 = -1) -> bool {
+                            write: i64 = -1, owner: i64 = -1, callback_result: bool = false) -> bool {
     let exact = write >= 0 && optional && checker.exact_optional_property_types;
     let variable = write >= 0 && value.token.kind == TokenKind.Identifier &&
                    literal_type(source, value.token) == TYPE_UNKNOWN && actual != TYPE_UNDEFINED && actual != TYPE_NULL;
@@ -5762,14 +5762,14 @@ fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const 
         types |= kind;
         options.push(part.token);
     }
-    if write >= 0 && (types & ~TYPE_NULLISH) == 0 { return false; }
+    if (write >= 0 || callback_result) && (types & ~TYPE_NULLISH) == 0 { return false; }
     let alias = context.start + 1 == context.end && nodes[context.start].kind == TypeSyntaxKind.Name &&
                 span.start != context.start && span.start + 1 < span.end;
     // Adding undefined to an optional property creates a new union. Keep the
     // original alias if the annotation already included undefined.
     let added = optional && !exact && checker.strict_null_checks && !explicit_undefined;
     let undef = explicit_undefined || added;
-    let narrow = write >= 0 && (!alias || added) && (actual & TYPE_NULLISH) == 0 &&
+    let narrow = (write >= 0 || callback_result) && (!alias || added) && (actual & TYPE_NULLISH) == 0 &&
                  options.len == (if (types & TYPE_NULL) != 0 { 2 } else { 1 });
     var target = Diagnostics {};
     if alias && !narrow { append_token(source, nodes[context.start].token, target.text); }
@@ -5799,7 +5799,7 @@ fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const 
         input.text.resize(0, 0);
         append_type(input, actual);
     } else if !variable {
-        if (write >= 0 && actual != TYPE_UNDEFINED) || actual == TYPE_BOOLEAN || (types & actual) != 0 {
+        if (write >= 0 && actual != TYPE_UNDEFINED) || (actual == TYPE_BOOLEAN && !callback_result) || (types & actual) != 0 {
             if !plain_discriminant_literal(source, value.token) || !append_assignment_literal(source, value.token, input) { return false; }
         } else { append_type(input, actual); }
     }

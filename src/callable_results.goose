@@ -1416,10 +1416,20 @@ fn check_callback_property(checker: Checker&, source: const u8[:], path: const u
 fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           index: i64, target: Span, expected: CallableAnnotation, context: const ContextualTypeArguments&,
                           arity: bool, inferred: u8) {
-    if expected.generic_count != 0 || !signature_atom(checker, expected.returns) { return; }
+    if expected.generic_count != 0 || expected.returns.start >= expected.returns.end { return; }
     let nodes = checker.type_members;
     let expressions = checker.expressions;
     let arrow .= expressions[index];
+    if !arity && arrow.right < 0 && arrow.body < 0 && arrow.left >= 0 && !arrow.async_function &&
+       !arrow.generator && arrow.type_start == arrow.type_end && arrow.generic_start == arrow.generic_end &&
+       (plain_discriminant_literal(source, nodes[expected.returns.start].token) ||
+        spells(source, nodes[expected.returns.start].token, "undefined")) {
+        var body = ungroup(expressions, arrow.left);
+        if expressions[body].kind == ExpressionKind.ConstAssertion { body = ungroup(expressions, expressions[body].left); }
+        if check_contextual_literal(checker, source, path, expressions[body], expected.returns, inferred,
+                                    expression_start(expressions, arrow.left), false, -1, -1, true) { return; }
+    }
+    if !signature_atom(checker, expected.returns) { return; }
     let result = primitive_type(source, nodes[expected.returns.start].token);
     if result == TYPE_UNKNOWN || result == TYPE_NEVER { return; }
     var actual = inferred;
