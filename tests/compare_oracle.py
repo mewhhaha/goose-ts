@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"method_index_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in {
+            "satisfies": "let x: {f(s:string):void} & Record<string,unknown> = {f(s){},g(s){}} satisfies {g(s:string):void} & Record<string,unknown>;",
+            "reversed": "const x={f(s){},g(s){}} satisfies Record<string,unknown> & {g(s:string):void};",
+            "record": "const x={f(s){}} satisfies Record<string,unknown>;",
+            "any": "const x: Record<string,any> = {f(s){}};",
+            "function": "const x: Record<string,Function> = {f(s){}};",
+            "index": "const x={f(s){},g(s){}} satisfies {[key:string]:unknown;g(s:string):void};",
+            "argument": "function h(q:Record<string,unknown>){} h({f(s){}});",
+            "two": "const x={f(x,y){},g(s){}} satisfies {g(s:string):void} & Record<string,unknown>;",
+            "typed": "const x: Record<string,unknown> = {f(s:number){}};",
+            "default": "const x: Record<string,unknown> = {f(s=0){}};",
+            "signature": "const x={f(s){}} satisfies Record<string,(s:string)=>void>;",
+            "explicit": "const x={f(s){}} satisfies Record<string,unknown> & {f(n:number):void};",
+        }.items()
+    },
+    **{
         f"record_key_intersection_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

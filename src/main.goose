@@ -31496,6 +31496,40 @@ fn inherited_property_callback(checker: Checker&, source: const u8[:], declarati
     return missing, empty;
 }
 
+fn untyped_method_context(checker: Checker&, source: const u8[:], annotation: Span) -> bool {
+    if annotation.start >= annotation.end { return false; }
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start + 1 != span.end { return false; }
+    let node .= checker.type_members[span.start];
+    if node.kind != TypeSyntaxKind.Name || node.keyof { return false; }
+    return spells(source, node.token, "any") || spells(source, node.token, "unknown") ||
+           (spells(source, node.token, "Function") && unshadowed_standard_type(checker, source, node.token));
+}
+
+// An index supplies the method's context only when the other intersection
+// constituents have no member of that name.
+fn intersection_method_index(checker: Checker&, source: const u8[:], annotation: Span, name: const u8[:]) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start >= span.end || checker.type_members[span.start].end >= span.end { return empty; }
+    var index = span.start;
+    var result = empty;
+    while index < span.end {
+        let part .= checker.type_members[index];
+        if part.end <= index || part.end > span.end || (index != span.start && !part.intersection) { return empty; }
+        let value, indexed = record_property_annotation(checker, source, index, part.end, TYPE_STRING, true, name);
+        if indexed && untyped_method_context(checker, source, value) {
+            result = value;
+        } else {
+            let presence, _ = object_property_presence(checker, source, checker.declarations,
+                                                       Span { start: index, end: part.end }, name, 16);
+            if presence != PropertyPresence.Missing { return empty; }
+        }
+        index = part.end;
+    }
+    return result;
+}
+
 fn intersection_callback_context(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                   annotation: Span, name: const u8[:]) -> Span, Span {
     let missing = Span { start: -1, end: -1 };
@@ -33102,6 +33136,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                     broad_index_keys(source, checker.type_members, selected + 1, signature.base_end) == TYPE_NUMBER &&
                                     (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end);
                             }
+                        }
+                        if simple && expressions[member.left].kind == ExpressionKind.ObjectMethod &&
+                           checker.no_implicit_any && property_context.start == property_context.end {
+                            property_context = intersection_method_index(checker, source, object_annotation, name);
                         }
                         if simple && !indexed && !known_key && excess < 0 && property_context.start == property_context.end &&
                            (!partial || builtin_record(checker, source, checker.type_members[object_annotation.start])) {
@@ -37205,6 +37243,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         } else if report && method.method_body >= 0 && (checker.track_reads || method.generator || checker.const_method == method.method_body ||
            checker.no_implicit_returns || checker.report_unreachable || checker.report_unused_labels || checker.no_fallthrough_cases ||
            inferred_literal_method(checker, owner, index, method) ||
+           (checker.no_implicit_any && method.accessor != 's' && untyped_method_context(checker, source, context)) ||
            contextual_signature_start(checker, source, context.start, context.end) >= 0 ||
            contextual_types.declared_callback || (contextual_types.overload_context && imported_context.start >= 0)) {
             check_method_function(checker, source, path, declarations, expressions, owner, method, -1,
