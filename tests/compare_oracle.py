@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"nullish_invocation_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strictNullChecks":'
+                                 + str(strict).lower() + '},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, (strict, code) in {
+            "literal": (True, "null(); undefined();"),
+            "union": (True, "let f:null|undefined; f();"),
+            "optional": (True, "declare const f:null|undefined; f?.();"),
+            "property": (True, "declare const x:{m:null}; x.m(); x.m?.();"),
+            "grouped": (True, "(undefined)(); (null)();"),
+            "mixed": (True, "declare const f:null|number; f(); f?.();"),
+            "multiple": (True, "declare const f:undefined|string|number; f();"),
+            "construct": (True, "declare const f:null|undefined; new f();"),
+            "callable": (True, "declare const f:null|(()=>void); f(); f?.();"),
+            "non_strict_union": (False, "declare const f:undefined|null; f(); f?.();"),
+            "non_strict_mixed": (False, "declare const f:null|number; f(); f?.(); new f();"),
+            "non_strict_undefined": (False, "undefined(); undefined?.();"),
+        }.items()
+    },
+    **{
         f"union_method_callback_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

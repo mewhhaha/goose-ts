@@ -24328,28 +24328,31 @@ fn default_callback_branch(checker: Checker&, source: const u8[:], owner: i64, t
 
 fn check_primitive_invocation(checker: Checker&, source: const u8[:], path: const u8[:],
                               call: const Expression&, actual: u8, offset: i64, getter: bool = false) {
-    if actual != TYPE_UNKNOWN && (actual & ~TYPE_NULLISH) == 0 {
-        let leaf = receiver_leaf(checker.expressions, call.left);
-        if (getter && checker.strict_null_checks && !call.optional) || (!call.construct && spells(source, leaf, "this")) {
-            seek_diagnostic(checker, source, expression_start(checker.expressions, call.left));
-            if call.optional && checker.strict_null_checks {
-                report_not_callable(checker.diagnostics, path, checker.position, TYPE_NEVER);
-            } else {
-                report_nullish_invocation(checker.diagnostics, path, checker.position, actual);
-            }
-            checker.failed = true;
-            return;
-        }
+    // Test callability on the non-nullish constituents. Optional calls
+    // on a wholly nullish input have no remaining callable type.
+    var target = actual & ~TYPE_NULLISH;
+    var nullish = actual & TYPE_NULLISH;
+    if !checker.strict_null_checks {
+        if target != TYPE_UNKNOWN { nullish = TYPE_UNKNOWN; }
+        else if nullish == TYPE_NULLISH { nullish = TYPE_NULL; }
+    } else if call.optional && !call.construct {
+        if target == TYPE_UNKNOWN && nullish != TYPE_UNKNOWN { target = TYPE_NEVER; }
+        nullish = TYPE_UNKNOWN;
     }
-    let target = if call.construct { actual & ~TYPE_NULLISH } else { actual };
     if target != TYPE_UNKNOWN {
         seek_diagnostic(checker, source, if call.construct { expression_start(checker.expressions, call.left) } else { offset });
         let kind = if call.construct { InvocationKind.Construct } else if getter { InvocationKind.Getter } else { InvocationKind.Call };
         report_not_callable(checker.diagnostics, path, checker.position, target, kind);
         checker.failed = true;
     }
-    if call.construct && (actual & TYPE_NULLISH) != 0 {
-        check_nullish_operand(checker, source, path, checker.expressions, call.left, actual);
+    if nullish != TYPE_UNKNOWN {
+        if call.construct {
+            check_nullish_operand(checker, source, path, checker.expressions, call.left, nullish);
+        } else {
+            seek_diagnostic(checker, source, expression_start(checker.expressions, call.left));
+            report_nullish_invocation(checker.diagnostics, path, checker.position, nullish);
+            checker.failed = true;
+        }
     }
 }
 
