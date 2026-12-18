@@ -10245,6 +10245,27 @@ batch(new Sized(), new Sized());
             ("esnext", {"lib": ["ESNext"]}),
         )
     },
+    **{
+        f"spread_optional_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["main.ts"]}',
+                "main.ts": declaration + call,
+            },
+        )
+        for name, declaration, call in [
+            ("method", "interface I{f(a?:unknown):void}declare const k:I;", 'k.f(...[1,"s"]);'),
+            ("literal", "declare const k:{f(a?:unknown):void};", 'k.f(...([1,"s"]));'),
+            ("arrow", "const f=(a?:number)=>{};", "f(1,...[2]);"),
+            ("tuple", "declare const f:(a?:number)=>void,t:[number,number];", "f(...t);"),
+            ("required", "declare const f:(a:number,b?:number)=>void;", "f(...[]);"),
+            ("array", "declare const f:(a?:number)=>void,v:number[];", "f(...v);f(1,...v);"),
+            ("valid", "interface I{f(a?:unknown):void}declare const k:I;", "k.f(...[]);k.f(...[1]);"),
+            ("overload", "interface I{f(a?:number):void;f(a:number,b:number):void}declare const k:I;", "k.f(...[1,2]);k.f(...[1,2,3]);"),
+            ("rest", "interface I{f(a?:number):void;f(...b:number[]):void}declare const k:I;", "k.f(...[1,2]);"),
+        ]
+    },
     "flow_query_straight_line": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

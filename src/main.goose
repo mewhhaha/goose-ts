@@ -23573,6 +23573,32 @@ fn rest_call_arity(checker: Checker&, source: const u8[:], owner: i64, call: con
     return inferred_callable_arity(checker, source, owner, expressions[call.right].left);
 }
 
+// Before expanding a spread, the syntactic argument count cannot select an
+// overload. Combine bounded signatures only when their arities form one range.
+fn spread_method_arity(checker: Checker&, source: const u8[:], owner: i64,
+                       callee: const Expression&) -> CallableArity {
+    let expressions = checker.expressions;
+    let key = method_access_key(expressions, callee);
+    if key.kind == TokenKind.End { return CallableArity {}; }
+    let name = object_member_name(source, key);
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, callee.left);
+    var at, end = object_member_span(checker, source, checker.declarations, first, last);
+    var range = CallableArity {};
+    while at < end {
+        let item .= checker.type_members[at];
+        let start = at + 1;
+        at = item.end;
+        if item.kind != TypeSyntaxKind.ObjectProperty || object_member_name(source, item.token) != name { continue; }
+        let arity = annotated_callable_arity(checker, source, Span { start: start, end: at });
+        if arity.minimum < 0 || arity.maximum < 0 { return CallableArity {}; }
+        if range.minimum < 0 { range = arity; continue; }
+        if arity.maximum + 1 < range.minimum || range.maximum + 1 < arity.minimum { return CallableArity {}; }
+        if arity.minimum < range.minimum { range.minimum = arity.minimum; }
+        if arity.maximum > range.maximum { range.maximum = arity.maximum; }
+    }
+    return range;
+}
+
 // Fixed tuples and contextually typed array literals contribute separate
 // arguments. An unbounded spread can only fill optional and rest positions.
 fn check_spread_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -25029,14 +25055,23 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     let required = if expanded.minimum > 0 { parameter_count - 1 + expanded.minimum as i64 } else { minimum_arguments };
     let maximum = if expanded.maximum >= 0 { parameter_count - 1 + expanded.maximum as i64 }
                   else if rest_parameter { -1 } else { parameter_count };
-    // Fixed arrow and annotated signatures have known arity but no entries
-    // in the declaration parameter table. Tuple widths still apply.
-    let fixed_callable = !call.construct && !rest_parameter && minimum_arguments == parameter_count &&
-                         (arrow_signature_known || annotation_parameter >= 0);
+    // Arrow and annotated signatures have no declaration parameter table.
+    // Their optional parameters still bound the number of expanded arguments.
+    var bounded_callable = !call.construct && !rest_parameter && (arrow_signature_known || annotation_parameter >= 0);
+    var spread_minimum = minimum_arguments;
+    var spread_maximum = parameter_count;
+    if report && call.spread_arguments && bounded_callable && annotation_parameter >= 0 &&
+       (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) {
+        let range = spread_method_arity(checker, source, owner, callee);
+        if range.minimum >= 0 {
+            spread_minimum = range.minimum;
+            spread_maximum = range.maximum;
+        } else { bounded_callable = minimum_arguments == parameter_count; }
+    }
     if report && call.spread_arguments && arity_known && !invalid_arrow_types && !local_overload &&
-       (local_signature || fixed_callable || builtin_arity) {
+       (local_signature || bounded_callable || builtin_arity) {
         check_spread_arguments(checker, source, path, owner, call, if call.construct { call.token.start } else { token.start },
-                               if local_signature { parameter_start } else { -1 }, minimum_arguments, parameter_count,
+                               if local_signature { parameter_start } else { -1 }, spread_minimum, spread_maximum,
                                rest_parameter, local_generics, expanded);
     } else if report && call.spread_arguments && !arity_known && !call.construct && !call.optional &&
               !checker.javascript && callee.kind == ExpressionKind.Leaf && call.type_arguments == 0 {
