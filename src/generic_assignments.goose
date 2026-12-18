@@ -9850,16 +9850,16 @@ fn check_nullish_class_write(checker: Checker&, source: const u8[:], path: const
 
 // A read through this retains the field's type parameter. Two fields
 // with the same upper bound can still have different instantiations.
-fn this_parameter_field(checker: Checker&, source: const u8[:], owner: i64, index: i64, writing: bool) -> i64 {
+fn this_parameter_field(checker: Checker&, source: const u8[:], owner: i64, index: i64, writing: bool) -> i64, i64 {
     let expressions = checker.expressions;
     let access .= expressions[index];
-    if access.kind != ExpressionKind.Property { return -1; }
+    if access.kind != ExpressionKind.Property { return -1, -1; }
     let base .= expressions[ungroup(expressions, access.left)];
-    if base.kind != ExpressionKind.Leaf || !spells(source, base.token, "this") { return -1; }
+    if base.kind != ExpressionKind.Leaf || !spells(source, base.token, "this") { return -1, -1; }
     let parent = class_this_owner(checker, source, expressions, owner);
-    if parent < 0 || checker.declarations[owner].static_member { return -1; }
+    if parent < 0 || checker.declarations[owner].static_member { return -1, -1; }
     let class .= checker.declarations[parent];
-    if class.generic_count == 0 { return -1; }
+    if class.generic_count == 0 { return -1, -1; }
     let name = object_member_name(source, access.token);
     for &field in checker.declarations[parent + 1..parent + 1 + class.class_member_count] {
         if field.static_member || field.computed_key >= 0 || field.static_block || field.function_declaration ||
@@ -9867,17 +9867,21 @@ fn this_parameter_field(checker: Checker&, source: const u8[:], owner: i64, inde
            scan_spells(source, field.name.end, "?") { continue; }
         let _, readonly = member_modifiers(source, field.statement_start, field.name.start);
         if writing && readonly { continue; }
-        let parameter = assignment_type_parameter(checker, source, field.type_start, field.type_end);
-        if parameter >= class.generic_start && parameter < class.generic_end { return field.type_start; }
+        // A method's own generics cannot bind a field's annotation.
+        let annotation .= checker.type_members[field.type_start];
+        if annotation.kind != TypeSyntaxKind.Name || annotation.keyof || annotation.token.kind != TokenKind.Identifier ||
+           keyword_type(source, annotation.token) { continue; }
+        let parameter = find_type_parameter(checker.type_members, source, object_member_name(source, annotation.token),
+                                            class.generic_start, class.generic_end);
+        if parameter >= 0 { return field.type_start, parameter; }
     }
-    return -1;
+    return -1, -1;
 }
 
 fn check_this_parameter_input(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               target: i64, first: i64, index: i64, offset: i64) -> bool {
-    let input = this_parameter_field(checker, source, owner, index, false);
+    let input, parameter = this_parameter_field(checker, source, owner, index, false);
     if input < 0 { return false; }
-    let parameter = assignment_type_parameter(checker, source, input, input + 1);
     let bound, matches, known = assignment_constraint(checker, source, parameter, target);
     if !known || matches || bound == "never" { return false; }
     let token = checker.type_members[input].token;
@@ -9891,9 +9895,8 @@ fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const 
         return true;
     }
     if checker.this_class >= 0 && value >= 0 {
-        let field = this_parameter_field(checker, source, owner, target, true);
+        let field, parameter = this_parameter_field(checker, source, owner, target, true);
         if field >= 0 {
-            let parameter = assignment_type_parameter(checker, source, field, field + 1);
             let index = ungroup(expressions, value);
             if expressions[index].kind == ExpressionKind.Leaf {
                 if check_parameter_source(checker, source, path, owner, parameter, field, index, offset, field + 1) { return true; }
@@ -10404,6 +10407,35 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
     if input.kind != TypeSyntaxKind.Name || input.keyof { return false; }
     let parameter = assignment_type_parameter(checker, source, start, end);
     let actual = source[input.token.start..input.token.end];
+    // A file-level variable was annotated outside the current generic
+    // scope. Its declared type can share the parameter's spelling.
+    if !argument && target >= 0 && spells(source, checker.type_members[target].token, actual) {
+        let symbol = get(checker.symbols, object_member_name(source, token));
+        let type_index = get(checker.aliases, actual);
+        if symbol != null && type_index != null {
+            let variable .= checker.declarations[symbol];
+            let alias .= checker.declarations[type_index];
+            if variable.type_start == start && variable.type_end == end && !variable.class_member &&
+               variable.namespace_owner < 0 && alias.namespace_owner < 0 && alias.generic_count == 0 {
+                let constraint, _, known = assignment_constraint(checker, source, target, -1);
+                if !known { return false; }
+                if alias.interface_type || alias.class_declaration ||
+                   (alias.type_start < alias.type_end && checker.type_members[alias.type_start].kind == TypeSyntaxKind.Object &&
+                    checker.type_members[alias.type_start].base_end == alias.type_end) {
+                    if constraint.len > 0 && !contains_sorted_name("Object bigint boolean number object string unknown {}", constraint) {
+                        return false;
+                    }
+                    return compare_parameter_source(checker, source, path, target, first, offset, actual, "object");
+                }
+                let primitive = instance_primitive_argument(checker, source, Span { start: alias.type_start, end: alias.type_end });
+                if primitive == TYPE_STRING || primitive == TYPE_NUMBER || primitive == TYPE_BOOLEAN || primitive == TYPE_BIGINT {
+                    return compare_parameter_source(checker, source, path, target, first, offset,
+                                                    primitive_name(primitive), primitive_name(primitive));
+                }
+                return false;
+            }
+        }
+    }
     if parameter < 0 && (target < 0 || (actual != "Object" && actual != "Date" && actual != "object" &&
        (boxed_primitive(actual).len == 0 || !unshadowed_standard_type(checker, source, input.token)))) { return false; }
     var bound = actual;
@@ -10440,12 +10472,22 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
     if target >= 0 {
         let constraint, _, known = assignment_constraint(checker, source, target, -1);
         if !known { return false; }
+        let named = get(checker.aliases, bound);
         let instance = bound == "Date" || bound == "RegExp" || bound == "Error" || bound == "Object" ||
-                       bound == "{}" || boxed_primitive(bound).len > 0;
+                       bound == "{}" || boxed_primitive(bound).len > 0 ||
+                       (named != null && (checker.declarations[named].interface_type || checker.declarations[named].class_declaration));
         let compatible = constraint == "unknown" || (!unconstrained && (bound == constraint ||
             ((constraint == "Object" || constraint == "{}") && (primitive || bound == "object" || instance)) ||
             (constraint == "object" && instance) || (primitive && boxed_primitive(constraint) == bound)));
-        report_assignment_difference(checker, source, path, offset, actual, name, argument);
+        if !argument && actual == name {
+            seek_diagnostic(checker, source, offset);
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2719: Type '");
+            checker.diagnostics.text.append(actual);
+            checker.diagnostics.text.append("' is not assignable to type '");
+            checker.diagnostics.text.append(name);
+            checker.diagnostics.text.append("'. Two different types with this name exist, but they are unrelated.\n");
+        } else { report_assignment_difference(checker, source, path, offset, actual, name, argument); }
         append_parameter_mismatch(checker.diagnostics, actual, name, if compatible { constraint } else { "" });
         if compatible && actual == "Object" && bound == actual {
             checker.diagnostics.text.append("    The 'Object' type is assignable to very few other types. Did you mean to use the 'any' type instead?\n");

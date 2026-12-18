@@ -12799,6 +12799,27 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"shadowed_type_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": definition + "\ndeclare const value: T;\n" + body + "\n",
+            },
+        )
+        for name, definition, body in (
+            ("global", "interface T {}", "class C<T> { x!: T; f() { this.x = value; } }"),
+            ("method", "interface T {}", "class C<T> { x!: T; f<T>(v: T) { this.x = v; } }"),
+            ("same", "interface T {}", "class C<T> { x!: T; f(v: T) { this.x = v; } }"),
+            ("local", "interface T {}", "class C<T> { x!: T; f() { const value: T = this.x; this.x = value; } }"),
+            ("function", "class T { x!: number }", "function f<T>(x: T) { x = value; }"),
+            ("object", "type T = { x: string };", "function f<T>() { const x: T = value; }"),
+            ("primitive", "type T = string;", "class C<T> { x!: T; f() { this.x = value; } }"),
+            ("any", "type T = any;", "class C<T> { x!: T; f() { this.x = value; } }"),
+            ("never", "type T = never;", "class C<T> { x!: T; f() { this.x = value; } }"),
+        )
+    },
+    **{
         f"parameter_constraint_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
