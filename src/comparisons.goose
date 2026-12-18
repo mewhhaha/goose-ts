@@ -598,6 +598,43 @@ fn fresh_reference_operand(value: const Expression&) -> bool {
            (value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.RegExp);
 }
 
+// A constructor must supply both the static properties and a compatible
+// instance in the same direction. Either direction can establish overlap.
+fn incompatible_class_value(checker: Checker&, source: const u8[:], actual: i64, target: i64) -> bool {
+    let instance = compare_class_fields(checker, source, actual, target);
+    if instance.count > 0 || instance.incompatible >= 0 || instance.restriction.supplied >= 0 { return true; }
+    let static_side = compare_class_fields(checker, source, actual, target, true);
+    return static_side.count > 0 || static_side.incompatible >= 0 || static_side.restriction.supplied >= 0;
+}
+
+fn compare_class_values(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        expression: const Expression&) {
+    let expressions = checker.expressions;
+    let left = ungroup(expressions, expression.left);
+    let right = ungroup(expressions, expression.right);
+    if expressions[left].kind != ExpressionKind.Leaf || expressions[right].kind != ExpressionKind.Leaf { return; }
+    let a = class_value_origin(checker, source, expressions, owner, left);
+    let limit = checker.declaration_base + checker.declarations.len;
+    if a < checker.declaration_base || a >= limit { return; }
+    let b = class_value_origin(checker, source, expressions, owner, right);
+    if b == a || b < checker.declaration_base || b >= limit { return; }
+    let first .= checker.all_declarations[a];
+    let second .= checker.all_declarations[b];
+    if first.generic_count != 0 || second.generic_count != 0 || first.namespace_owner >= 0 || second.namespace_owner >= 0 ||
+       get(checker.namespace_declarations, source[first.name.start..first.name.end]) != null ||
+       get(checker.namespace_declarations, source[second.name.start..second.name.end]) != null { return; }
+    if !incompatible_class_value(checker, source, a, b) || !incompatible_class_value(checker, source, b, a) { return; }
+    var x = Diagnostics {};
+    var y = Diagnostics {};
+    x.text.append("typeof ");
+    y.text.append("typeof ");
+    append_token(source, first.name, x.text);
+    append_token(source, second.name, y.text);
+    seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+    report_disjoint_comparison(checker.diagnostics, path, checker.position, x.text, y.text);
+    checker.failed = true;
+}
+
 fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           expression: const Expression&, lhs: u8, rhs: u8) {
     if fresh_reference_operand(checker.expressions[expression.left]) ||
@@ -619,7 +656,11 @@ fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8
         incompatible_operands(checker, source, path, owner, expression, left, right, true);
         return;
     }
-    if (left == TYPE_UNKNOWN && right == TYPE_UNKNOWN) || ((left | right) & ~allowed) != 0 { return; }
+    if left == TYPE_UNKNOWN && right == TYPE_UNKNOWN {
+        if checker.has_class_binding { compare_class_values(checker, source, path, owner, expression); }
+        return;
+    }
+    if ((left | right) & ~allowed) != 0 { return; }
     let mixed = (left != 0 && (left & (left - 1)) != 0) || (right != 0 && (right & (right - 1)) != 0);
     if mixed && (left & right) == 0 { return; }
     let a_type = comparison_annotation(checker, source, owner, expression.left, expression.right);

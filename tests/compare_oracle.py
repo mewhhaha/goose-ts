@@ -4515,6 +4515,23 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"class_constructor_overlap_{name}": (
+            f"class C{{{first}}}class D{{{second}}}\nlet c=new C();\nc=C;\nC==D;\nD!==C;\nC==C;\n"
+        )
+        for name, first, second in [
+            ("private", "private x=1;", "private x=1;"),
+            ("protected", "protected x=1;", "protected x=1;"),
+            ("public", "x=1;", "x=1;"),
+            ("incompatible", "x=1;", 'x="";'),
+            ("subset", "x=1;y=2;", "x=1;"),
+            ("empty", "private x=1;", ""),
+            ("separate", "x=1;", "y=1;"),
+            ("static", "static x=1;", "x=1;"),
+            ("static_private", "private static x=1;", "private static x=1;"),
+        ]
+    },
+    "class_constructor_overlap_derived": "class A{private x=1}class B extends A{y=1}\nA===B;B!=A;\n",
+    **{
         f"embedded_lexical_binding_{name}": f"{statement}\n{use}\n"
         for name, statement, use in [
             ("export", "if(true) export const x:Missing;", "export default x;"),

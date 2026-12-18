@@ -3949,11 +3949,14 @@ fn constructor_instance_field(checker: Checker&, source: const u8[:], key: const
 }
 
 fn check_constructor_as_instance(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                                 context: Span, value: i64, offset: i64) -> bool {
+                                 context: Span, value: i64, offset: i64, inferred: i64) -> bool {
     let origin = class_value_origin(checker, source, checker.expressions, owner, value);
     let limit = checker.declaration_base + checker.declarations.len;
     if origin < checker.declaration_base || origin >= limit { return false; }
-    let target, _ = class_annotation_origin(checker, source, context.start, context.end);
+    let target = if inferred >= 0 { inferred } else {
+        let declared, _ = class_annotation_origin(checker, source, context.start, context.end);
+        declared
+    };
     if target < checker.declaration_base || target >= limit { return false; }
     let class .= checker.all_declarations[origin];
     let required .= checker.all_declarations[target];
@@ -4034,8 +4037,8 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     }
     let node .= expressions[index];
     if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
-    if !argument && !array && !node.construct && context.start + 1 == context.end &&
-       check_constructor_as_instance(checker, source, path, owner, context, index, offset) { return true; }
+    if !argument && !array && !node.construct && (inferred >= 0 || context.start + 1 == context.end) &&
+       check_constructor_as_instance(checker, source, path, owner, context, index, offset, inferred) { return true; }
     if target < 0 && context.start + 1 == context.end {
         return check_symbol_input(checker, source, path, owner, index, context, offset, argument, true);
     }
