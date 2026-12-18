@@ -10246,6 +10246,31 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"class_literal_field_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "strictPropertyInitialization": False, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"class A {{ {fields} }}\n{source}\n",
+            },
+        )
+        for name, fields, source in (
+            ("array", "id: number", "let a: A[] = [{ id: 1, other: 2 }, { id: 2, flag: false }];"),
+            ("excess", "id: number", "let a: A = { id: 1, other: 2 };"),
+            ("field_first", "id: number", 'let a: A[] = [{ id: "bad", extra: 1 }];'),
+            ("valid", "id: number; label?: string", "let a: A[] = [{ id: 1 }];"),
+            ("index", "id: number; [k: string]: unknown", "let a: A = { id: 1, other: 2 };"),
+            ("static", "id: number; static flag: boolean", "let a: A = { id: 1, flag: true };"),
+            ("suggest", "address: string", 'let a: A = { adress: "home" };'),
+            ("assertion", "id: number", "const a = { id: 1, other: 2 } as A;"),
+            ("merged", "id: number", "interface A { x: number } const a: A[] = [{ id: 1, x: 2 }];"),
+            ("merged_index", "id: number", "interface A { [k: string]: unknown } const a: A[] = [{ id: 1, x: 2 }];"),
+        )
+    },
+    **{
         f"record_array_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

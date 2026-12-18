@@ -240,17 +240,50 @@ fn matching_fallback_record(checker: Checker&, source: const u8[:], owner: i64,
     return count == 0;
 }
 
+// Only a complete set of public instance fields can determine excess
+// keys. For C[] the C annotation ends before the array suffix.
+fn literal_class_fields(checker: Checker&, source: const u8[:], context: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if !signature_atom(checker, context) { return empty; }
+    let head .= checker.type_members[context.start];
+    let origin, _ = named_annotation_origin(checker, source, context.start, head);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+       contains(checker.augmentation_heads, origin) { return empty; }
+    let class .= checker.all_declarations[origin];
+    if !class.class_declaration || class.generic_count > 0 || class.initializer >= 0 ||
+       class.class_index_start >= 0 || class.anonymous ||
+       merged_class_declaration(checker, source, origin - checker.declaration_base, false) { return empty; }
+    let fields = Span { start: origin + 1, end: origin + 1 + class.class_member_count };
+    var known = false;
+    for &member in checker.all_declarations[fields.start..fields.end] {
+        if member.static_member || member.static_block { continue; }
+        if member.computed_key >= 0 || member.function_declaration || member.type_start >= member.type_end ||
+           member.name.kind != TokenKind.Identifier || source[member.name.start] == '#' { return empty; }
+        let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
+        if visibility != 0 { return empty; }
+        known = true;
+    }
+    return if known { fields } else { empty };
+}
+
 fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                         context: Span, token: Token) {
+                         context: Span, token: Token, class_fields: Span = Span { start: 0, end: 0 }) {
     if context.start >= context.end { return; }
     let node .= checker.type_members[context.start];
     let target = if node.kind == TypeSyntaxKind.Object && node.base_end == context.end && !node.keyof {
         AssignmentRecord { fields: Span { start: context.start + 1, end: context.end }, site: context.start }
     } else { annotated_record(checker, source, owner, context.start, context.end) };
-    if target.fields.start >= target.fields.end { return; }
+    if target.fields.start >= target.fields.end && class_fields.start >= class_fields.end { return; }
     let name = object_member_name(source, token);
     var closest = source[..0];
     var limit = (name.len * 2 / 5 + 1) * 10;
+    for &member in checker.all_declarations[class_fields.start..class_fields.end] {
+        if member.static_member || member.static_block { continue; }
+        let candidate = object_member_name(source, member.name);
+        if candidate == name { return; }
+        let distance = property_spelling_distance(name, candidate, limit);
+        if distance < limit { limit = distance; closest = candidate; }
+    }
     var at = target.fields.start;
     while at < target.fields.end {
         let field .= checker.type_members[at];
@@ -277,7 +310,8 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
         }
     }
     var display = Diagnostics {};
-    if !append_assignment_record(checker, source, target, display) { return; }
+    if class_fields.start < class_fields.end { append_token(source, node.token, display.text); }
+    else if !append_assignment_record(checker, source, target, display) { return; }
     seek_diagnostic(checker, source, token.start);
     report_excess_property(checker.diagnostics, path, checker.position, source[token.start..token.end], display.text, closest);
     checker.failed = true;

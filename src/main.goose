@@ -31229,11 +31229,16 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
     var partial = false;
     var unresolved_union = Span { start: 0, end: 0 };
+    var class_fields = Span { start: 0, end: 0 };
     var union_record = Span { start: 0, end: 0 };
     var selected_union = Span { start: 0, end: 0 };
     let site = checker.union_site;
     if report && expression.kind == ExpressionKind.Object && context.start < context.end {
         let span = contextual_type_span(checker, source, context.start, context.end);
+        // Assertions compare the complete literal with the asserted type.
+        if context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end {
+            class_fields = literal_class_fields(checker, source, context);
+        }
         let branch = contextual_object_branch(checker, source, owner, expression.left, span);
         if branch.start < branch.end {
             object_annotation = branch;
@@ -31370,6 +31375,14 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     if named {
                         first, last = property_annotation_named(checker, source, declarations, name,
                                                                 object_annotation.start, object_annotation.end);
+                    }
+                    if named && first == last && class_fields.start < class_fields.end {
+                        for &field in checker.all_declarations[class_fields.start..class_fields.end] {
+                            if field.static_member || field.static_block || !spells(source, field.name, name) { continue; }
+                            first = field.type_start;
+                            last = field.type_end;
+                            break;
+                        }
                     }
                     if named && first == last && union_record.start < union_record.end &&
                        !numeric_index_name(name) && !contains_sorted_name(ARRAY_MEMBERS, name) &&
@@ -31621,7 +31634,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
     if excess >= 0 && !incompatible && context != contextual_types.constraint &&
        (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
-        check_excess_property(checker, source, path, owner, if partial { context } else { object_annotation }, expressions[excess].token);
+        check_excess_property(checker, source, path, owner, if partial { context } else { object_annotation }, expressions[excess].token, class_fields);
     }
 }
 
