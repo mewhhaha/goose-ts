@@ -10246,6 +10246,41 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"call_bound_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": source + "\n",
+            },
+        )
+        for name, source in (
+            ("ambient_overload", 'declare class C<T> { f<U extends T>(): void; f<U extends string>(): void; } '
+             'declare const x: C<number>; x.f<string>();'),
+            ("ambient_single", 'declare class C<T> { f<U extends T>(): void; } declare const x: C<number>; x.f<string>();'),
+            ("inferred", 'class C<T> { f<U extends T>(a: T, b: U) {} } const x = new C<number>(); x.f(2, "");'),
+            ("inferred_ok", 'class C<T> { f<U extends T>(a: T, b: U) {} } const x = new C<number>(); x.f(2, 1);'),
+            ("inferred_first", 'class C<T> { f<U extends T>(a: T, b: U) {} } const x = new C<number>(); x.f(true, "");'),
+            ("constructed", 'class C<T> { f<U extends T>(a: T, b: U) {} } const x = new C<number>(); x.f<string>(2, "");'),
+            ("annotated", 'class C<T> { f<U extends T>() {} } declare const x: C<boolean>; x.f<string>();'),
+            ("second", 'class C<A, B> { f<U extends B>() {} } declare const x: C<number, string>; x.f<number>();'),
+            ("second_ok", 'class C<A, B> { f<U extends B>() {} } declare const x: C<number, string>; x.f<string>();'),
+            ("method", 'class C<T> { f<A, B extends A>() {} } declare const x: C<string>; x.f<number, string>();'),
+            ("fixed", 'class C<T> { f<U extends number>() {} } declare const x: C<string>; x.f<string>();'),
+            ("union", 'class C<T> { f<U extends T>() {} } declare const x: C<number | string>; x.f<string>();'),
+            ("field", 'declare function f<T, U extends {a: T}>(): void; f<string, {a: number}>();'),
+            ("field_ok", 'declare function f<T, U extends {a: T}>(): void; f<string, {a: string}>();'),
+            ("readonly", 'declare function f<T, U extends {readonly a: T}>(): void; f<string, {a: number}>();'),
+            ("extra", 'declare function f<T, U extends {a: T}>(): void; f<string, {a: boolean, b: boolean}>();'),
+            ("missing", 'declare function f<T, U extends {a: T, b: boolean}>(): void; f<string, {a: number}>();'),
+            ("missing_both", 'declare function f<T, U extends {a: T, b: boolean}>(): void; f<string, {}>();'),
+            ("next_field", 'declare function f<T, U extends {a: T, b: boolean}>(): void; f<string, {a: string, b: number}>();'),
+        )
+    },
+    **{
         f"callback_bound_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

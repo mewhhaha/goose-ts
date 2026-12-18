@@ -20673,16 +20673,149 @@ fn check_object_constraint(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
+// A method's own parameters shadow the class parameters. Resolve the
+// constraint once, in the declaration's scope, before comparing arguments.
+fn instantiate_call_constraint(checker: Checker&, source: const u8[:], bound: Span, generic: Span,
+                               call: const Expression&, receiver: IteratorClass) -> Span {
+    let nodes = checker.type_members;
+    let ordinal = type_parameter_index(source, nodes, generic, bound);
+    if ordinal >= 0 { return explicit_call_type_argument(nodes, call, ordinal); }
+    if receiver.origin < 0 || receiver.arguments.start >= receiver.arguments.end { return bound; }
+    let class .= checker.all_declarations[receiver.origin];
+    let outer = Span { start: class.generic_start, end: class.generic_end };
+    let slot = type_parameter_index(source, nodes, outer, bound);
+    if slot < 0 { return bound; }
+    var next = receiver.arguments.start;
+    for index in slot {
+        if next >= receiver.arguments.end || nodes[next].argument_end <= next { return bound; }
+        next = nodes[next].argument_end;
+    }
+    if next >= receiver.arguments.end || nodes[next].argument_end <= next ||
+       nodes[next].argument_end > receiver.arguments.end { return bound; }
+    return Span { start: next, end: nodes[next].argument_end };
+}
+
+// Ambient overloads can all lack bodies and an implementation signature.
+// A single member must determine the bound before we diagnose it directly.
+fn unique_instance_method(checker: Checker&, source: const u8[:], shape: IteratorClass, name: const u8[:]) -> i64 {
+    if shape.static || shape.origin < checker.declaration_base ||
+       shape.origin >= checker.declaration_base + checker.declarations.len { return -1; }
+    let class .= checker.all_declarations[shape.origin];
+    var found = -1;
+    for index in shape.origin + 1..shape.origin + 1 + class.class_member_count {
+        let member .= checker.all_declarations[index];
+        if member.static_member || member.static_block || member.computed_key >= 0 ||
+           object_member_name(source, member.name) != name { continue; }
+        if found >= 0 || !member.function_declaration || member.accessor != 0 || member.overload_signature { return -1; }
+        found = index;
+    }
+    return found;
+}
+
+fn check_method_type_constraints(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 callee: const Expression&, call: const Expression&) -> bool {
+    let root = ungroup(checker.expressions, callee.left);
+    let shape = class_property_receiver(checker, source, checker.expressions, owner, root);
+    let index = unique_instance_method(checker, source, shape, source[callee.token.start..callee.token.end]);
+    if index < 0 { return false; }
+    let method .= checker.all_declarations[index];
+    if method.generic_count != call.type_arguments ||
+       call.alternate < method.minimum_arguments ||
+       (!method.rest_parameter && call.alternate > method.parameter_end - method.parameter_start) { return false; }
+    let generic = Span { start: method.generic_start, end: method.generic_end };
+    return check_call_type_constraints(checker, source, path, checker.declarations, generic, call, true, shape);
+}
+
+// Compare plain object arguments after substituting the type parameters in
+// each field. Missing required keys take priority over incompatible values.
+fn check_call_record_constraint(checker: Checker&, source: const u8[:], path: const u8[:], bound: Span,
+                                argument: i64, generic: Span, call: const Expression&, receiver: IteratorClass) -> bool {
+    let nodes = checker.type_members;
+    let input .= nodes[argument];
+    if input.kind != TypeSyntaxKind.Object || input.keyof || input.base_end != input.argument_end ||
+       bound.start >= bound.end { return false; }
+    let object .= nodes[bound.start];
+    if object.kind != TypeSyntaxKind.Object || object.keyof || object.base_end != bound.end { return false; }
+    var at = argument + 1;
+    while at < input.argument_end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.object_accessor != 0 ||
+           field.end != at + 2 || !primitive_constraint(source, nodes, at + 1, field.end) { return false; }
+        at = field.end;
+    }
+    var display = Diagnostics {};
+    display.text.push('{');
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    var mismatch = -1;
+    var supplied = TYPE_UNKNOWN;
+    var required = TYPE_UNKNOWN;
+    at = bound.start + 1;
+    while at < bound.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.optional || field.object_accessor != 0 ||
+           field.token.kind != TokenKind.Identifier || field.end != at + 2 { return false; }
+        let annotation = Span { start: at + 1, end: field.end };
+        let target = instantiate_call_constraint(checker, source, annotation, generic, call, receiver);
+        if target.start + 1 != target.end || !primitive_constraint(source, nodes, target.start, target.end) { return false; }
+        let expected = primitive_type(source, nodes[target.start].token);
+        let key = source[field.token.start..field.token.end];
+        if object_prototype_property(key) { return false; }
+        display.text.append(if field.readonly_property { " readonly " } else { " " });
+        display.text.append(key);
+        display.text.append(": ");
+        append_type(display, expected);
+        display.text.push(';');
+        let first, last = own_property_annotation(checker, source, key, argument + 1, input.argument_end);
+        if first == last {
+            if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
+            count += 1;
+        } else if mismatch < 0 {
+            let actual = primitive_type(source, nodes[first].token);
+            if !assignable(actual, expected, checker.strict_null_checks) {
+                mismatch = at;
+                supplied = actual;
+                required = expected;
+            }
+        }
+        at = field.end;
+    }
+    if count == 0 && mismatch < 0 { return false; }
+    display.text.append(" }");
+    let split = display.text.len;
+    let fields = Span { start: argument + 1, end: input.argument_end };
+    if !append_jsx_object_annotation(checker, source, checker.declarations, fields, display, 24) { return false; }
+    seek_diagnostic(checker, source, input.token.start);
+    let message = checker.diagnostics;
+    if count > 0 {
+        let shown = if count > 5 { 4 } else { count };
+        report_missing_required_properties(message, path, checker.position, display.text[split..], display.text[..split],
+                                           source, missing[..shown], count - shown);
+    } else {
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS2344: Type '");
+        message.text.append(display.text[split..]);
+        message.text.append("' does not satisfy the constraint '");
+        message.text.append(display.text[..split]);
+        message.text.append("'.\n");
+        let token = nodes[mismatch].token;
+        append_assignment_property_detail(checker, source[token.start..token.end], primitive_name(supplied), primitive_name(required));
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_call_type_constraints(checker: Checker&, source: const u8[:], path: const u8[:],
-                                declarations: const Declaration[:], generic: Span, call: Expression, report: bool = true) -> bool {
+                                declarations: const Declaration[:], generic: Span, call: Expression, report: bool = true,
+                                receiver: IteratorClass = IteratorClass {}) -> bool {
     var parameter = generic.start;
     var argument = call.type_start;
     while parameter < generic.end && argument < call.type_end {
         let type_parameter = checker.type_members[parameter];
         let type_argument = checker.type_members[argument];
-        var bound = parameter_constraint(checker, parameter);
-        let ordinal = type_parameter_index(source, checker.type_members, generic, bound);
-        if ordinal >= 0 { bound = explicit_call_type_argument(checker.type_members, call, ordinal); }
+        let bound = instantiate_call_constraint(checker, source, parameter_constraint(checker, parameter), generic, call, receiver);
+        if report && type_argument.kind == TypeSyntaxKind.Object &&
+           check_call_record_constraint(checker, source, path, bound, argument, generic, call, receiver) { return true; }
         if report && check_object_constraint(checker, source, path, bound.start, bound.end, type_argument) { return true; }
         if bound.start < bound.end && primitive_constraint(source, checker.type_members, bound.start, bound.end) {
             let expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
@@ -22335,13 +22468,11 @@ fn check_method_callback_bound(checker: Checker&, source: const u8[:], path: con
         root = ungroup(expressions, property.left);
     }
     let shape = class_property_receiver(checker, source, expressions, owner, root);
-    if shape.static || shape.origin < checker.declaration_base ||
-       shape.origin >= checker.declaration_base + checker.declarations.len { return; }
+    let index = unique_instance_method(checker, source, shape, name);
+    if index < 0 { return; }
     let class .= checker.all_declarations[shape.origin];
-    let index = lookup_class_member_key(checker, source, shape.origin, false, name, SymbolSource.None);
-    if index <= shape.origin || index > shape.origin + class.class_member_count { return; }
     let method .= checker.all_declarations[index];
-    if !method.function_declaration || method.overload_signature || method.generic_count != 1 ||
+    if method.generic_count != 1 ||
        method.parameter_start + 1 != method.parameter_end || method.rest_parameter { return; }
     let generic = Span { start: method.generic_start, end: method.generic_end };
     let bound = parameter_constraint(checker, generic.start);
@@ -22663,7 +22794,27 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
             let overloaded = checker.values[index].first_overload >= 0;
             if direct_arity_only && overloaded { return -1; }
             if !direct_arity_only && !overloaded && method.generic_count > 0 &&
-               !declaration_projection(checker, source, method).active { return -1; }
+               !declaration_projection(checker, source, method).active {
+                // For a single bounded type parameter, primitive inputs can be
+                // checked against the bound instantiated on this receiver.
+                if method.generic_count != 1 || method.rest_parameter || receiver_type.file < 0 { return -1; }
+                let generic = Span { start: method.generic_start, end: method.generic_end };
+                let bound = parameter_constraint(checker, generic.start);
+                if bound.start >= bound.end || type_parameter_index(source, checker.type_members, generic, bound) >= 0 ||
+                   class_annotation_primitive(checker, declared_type_slice(receiver_type, bound.start, bound.end)) == TYPE_UNKNOWN {
+                    return -1;
+                }
+                var constrained = false;
+                for &param in checker.parameters[method.parameter_start..method.parameter_end] {
+                    let part = Span { start: param.type_start, end: param.type_end };
+                    if type_parameter_index(source, checker.type_members, generic, part) == 0 { constrained = true; }
+                    else if part.start >= part.end ||
+                            class_annotation_primitive(checker, declared_type_slice(receiver_type, part.start, part.end)) == TYPE_UNKNOWN {
+                        return -1;
+                    }
+                }
+                if !constrained { return -1; }
+            }
             if declaration.ambient {
                 for other in index + 1..class + 1 + declaration.class_member_count {
                     let sibling .= checker.declarations[other];
@@ -24436,6 +24587,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 check_imported_constructor_constraints(checker, source, path, declarations, call,
                                                        imported_constructor.generic_parameters)
             } else { check_call_type_constraints(checker, source, path, declarations, arrow_generic, call) };
+        } else if !generic_signature && !signature_known && !call.construct && !call.spread_arguments &&
+                  callee.kind == ExpressionKind.Property && checker.has_class_binding {
+            invalid_arrow_constraint = check_method_type_constraints(checker, source, path, owner, callee, call);
         }
         if invalid_arrow_types {
             let lower = if constructor_type_limit >= 0 { constructor_type_limit } else { minimum_arrow_types };
@@ -25343,7 +25497,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                            else { checker.published_signature_types[slot - checker.parameters.len] };
                 if method_receiver.file >= 0 && local_signature && expected == TYPE_UNKNOWN {
                     let parameter .= checker.parameters[slot];
-                    expected = class_annotation_primitive(checker, declared_type_slice(method_receiver, parameter.type_start, parameter.type_end));
+                    var input = Span { start: parameter.type_start, end: parameter.type_end };
+                    if signature_owner >= 0 && declarations[signature_owner].generic_count == 1 {
+                        let method .= declarations[signature_owner];
+                        let generic = Span { start: method.generic_start, end: method.generic_end };
+                        if type_parameter_index(source, checker.type_members, generic, input) == 0 {
+                            input = parameter_constraint(checker, generic.start);
+                        }
+                    }
+                    expected = class_annotation_primitive(checker, declared_type_slice(method_receiver, input.start, input.end));
                     allows_undefined = parameter.optional;
                 }
                 if imported_construct && index < imported_constructor.argument_types.end - imported_constructor.argument_types.start {
