@@ -3664,6 +3664,105 @@ fn inherited_assignment_class(checker: Checker&, source: const u8[:], origin: i6
     return -1;
 }
 
+// Compare the interface's own fields separately from the members it shares
+// with a base class. The assignment diagnostic names the original two types.
+fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                            instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:]) -> bool {
+    let members = checker.type_members;
+    let shape = declaration_type_shape(members, checker.all_declarations[contract]);
+    let first = interface_heritage_end(members, shape.start, shape.end);
+    var shared = -1;
+    if first > shape.start {
+        if first != shape.start + 1 || members[shape.start].kind != TypeSyntaxKind.Name || first == shape.end { return false; }
+        let base, _ = class_annotation_origin(checker, source, shape.start, first);
+        if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len ||
+           !checker.all_declarations[base].class_declaration { return false; }
+        let heritage = get(checker.class_heritage, instance);
+        if instance != base && (heritage == null || heritage.base != base) { return false; }
+        shared = base;
+    }
+    var result = ClassFieldComparison {};
+    collect_class_members(checker, instance);
+    if !checker.class_members_complete { return false; }
+    let keys = checker.class_members[checker.class_members_range.start..checker.class_members_range.end];
+    var next = first;
+    while next < shape.end {
+        let index = next;
+        let field .= members[index];
+        next = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty { return false; }
+        if to_class || field.optional { continue; }
+        let name = object_member_name(source, field.token);
+        if object_prototype_property(name) { continue; }
+        let prior, _ = own_property_annotation(checker, source, name, first, index);
+        var found = prior > 0;
+        for &key in keys {
+            if !key.static_member && key.name == name { found = true; break; }
+        }
+        if found { continue; }
+        if result.count < result.missing.len {
+            let token = type_property_token(source, field);
+            result.missing[result.count] = Span { start: token.start, end: token.end };
+        }
+        result.count += 1;
+    }
+    if to_class {
+        for &key, index in keys {
+            if key.static_member || object_prototype_property(key.name) { continue; }
+            let present, _ = own_property_annotation(checker, source, key.name, first, shape.end);
+            if present > 0 { continue; }
+            var found = false;
+            for &other, prior in keys {
+                if !other.static_member && other.name == key.name &&
+                   (prior < index || (shared >= 0 && other.declaring_class != instance) || shared == instance) {
+                    found = true;
+                    break;
+                }
+            }
+            if found { continue; }
+            let origin = key.declaring_class;
+            if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
+            var token = checker.all_declarations[origin].name;
+            if key.declaration >= 0 {
+                token = checker.all_declarations[key.declaration].name;
+                if scan_spells(source, token.end, "?") { continue; }
+            } else {
+                // Parameter properties have no standalone member declaration.
+                for &member in checker.all_declarations[origin + 1..origin + 1 + checker.all_declarations[origin].class_member_count] {
+                    if !spells(source, member.name, "constructor") { continue; }
+                    for &parameter in checker.parameters[member.parameter_start..member.parameter_end] {
+                        if parameter.property && !parameter.optional && spells(source, parameter.name, key.name) {
+                            token = parameter.name;
+                        }
+                    }
+                }
+                if token.start == checker.all_declarations[origin].name.start { continue; }
+            }
+            if result.count < result.missing.len { result.missing[result.count] = Span { start: token.start, end: token.end }; }
+            result.count += 1;
+        }
+    }
+    if result.count == 0 { return false; }
+    let shown = if result.count > 5 { 4 } else { result.count };
+    // An empty subclass is compared through its base in the nested diagnostic.
+    let heritage = get(checker.class_heritage, instance);
+    let base = if heritage != null { heritage.base } else { -1 };
+    var nested = base >= checker.declaration_base && base < checker.declaration_base + checker.declarations.len;
+    if nested {
+        for &member in checker.all_declarations[instance + 1..instance + 1 + checker.all_declarations[instance].class_member_count] {
+            if !member.static_member && !member.static_block { nested = false; break; }
+        }
+    }
+    if nested { report_assignment_difference(checker, source, path, offset, from, to, false); }
+    else { seek_diagnostic(checker, source, offset); }
+    let supplied = if nested && !to_class { class_display_name(checker, base) } else { from };
+    let expected = if nested && to_class { class_display_name(checker, base) } else { to };
+    report_missing_required_properties(checker.diagnostics, path, checker.position, supplied, expected, source,
+                                       result.missing[..shown], result.count - shown, nested);
+    checker.failed = true;
+    return true;
+}
+
 fn check_symbol_field_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                                  instance: i64, contract: i64, to_class: bool, argument: bool, report: bool) -> bool {
     let limit = checker.declaration_base + checker.declarations.len;
@@ -3675,6 +3774,8 @@ fn check_symbol_field_assignment(checker: Checker&, source: const u8[:], path: c
     let interface_name = source[parent.name.start..parent.name.end];
     let from = if to_class { interface_name } else { class_name };
     let to = if to_class { class_name } else { interface_name };
+    if report && !argument && class.class_declaration &&
+       missing_interface_fields(checker, source, path, offset, instance, contract, to_class, from, to) { return true; }
     let inherited = inherited_assignment_class(checker, source, contract);
     if inherited >= 0 {
         let other = inherited_assignment_class(checker, source, instance);

@@ -4515,6 +4515,39 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"interface_instance_missing_{name}": (
+            f"class C{{{member}}}interface I{{{field}}}\n"
+            "declare var c:C;declare var i:I;\nc=i;\ni=c;\ni=new C();\n"
+        )
+        for name, member, field in [
+            ("different", "foo!:string;", "fooo:string;"),
+            ("matching", "foo!:string;", "foo:string;"),
+            ("accessor", "get foo(){return 1}set foo(n:number){}", "bar:number;"),
+            ("overload", "foo():number;foo(x:number):number;foo(x?:number){return 0}", "bar:number;"),
+            ("optional", "foo?:string;", "foo?:string;"),
+            ("methods", "foo(){}", "bar():void;"),
+            ("static", "static foo(){}", "foo():void;"),
+            ("multiple", "foo!:string;bar!:string;", "x:string;y:string;"),
+        ]
+    },
+    **{
+        f"interface_instance_missing_inherited_{name}": (
+            "class C{private x=1;foo(){}}\n"
+            f"interface I extends C{{{field}}}class D extends C{{{member}}}\n"
+            "declare var d:D;declare var i:I;declare var c:C;\nd=i;\ni=d;\nc=i;\ni=c;\n"
+        )
+        for name, member, field in [
+            ("different", "bar(){}", "other():void;"),
+            ("override", "foo(){}bar(){}", "other():void;"),
+            ("constructor", "constructor(){super()}", "other():void;"),
+            ("parameter", "constructor(public n:number){super()}", "other():void;"),
+            ("parameter_match", "constructor(public n:number){super()}", "n:number;"),
+            ("matching", "other(){}", "other():void;"),
+            ("static", "static other(){}", "other():void;"),
+            ("multiple", "", "other():void;bar():void;"),
+        ]
+    },
+    **{
         f"namespace_static_contract_{name}": (
             f"class C{{{member}}}{parent}\nclass D extends C{{}}\nnamespace D{{{child}}}\n"
         )
