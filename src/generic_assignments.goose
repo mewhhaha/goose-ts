@@ -89,6 +89,7 @@ struct AssignmentRecord {
     site: i64 = -1,
     literal: i64 = -1,
     empty_literal: bool = false,
+    object_keyword: bool = false,
     contextual_literal: bool = false,
     interface_index: i64 = -1,
 }
@@ -613,9 +614,11 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     if !append_assignment_record(checker, source, supplied, right, wanted.fields) ||
        !append_assignment_record(checker, source, wanted, left) { return false; }
     if !report { return true; }
-    let nested = union.start < union.end;
+    let nested = union.start < union.end || supplied.object_keyword;
     let shown = if count > 5 { 4 } else { count };
-    if nested {
+    if supplied.object_keyword {
+        report_assignment_difference(checker, source, path, offset, "object", left.text, argument);
+    } else if nested {
         if !report_union_assignment(checker, source, path, offset, right.text, union, argument) { return false; }
     } else if overload {
         begin_last_overload_error(checker, source, path, offset);
@@ -1209,6 +1212,35 @@ fn interface_assignment_fields(checker: Checker&, source: const u8[:], supplied:
     return wanted;
 }
 
+// The object keyword guarantees no named fields. An unconstrained type
+// parameter can also be nullish, even when every target field is optional.
+fn check_open_record_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            input: i64, wanted: AssignmentRecord, offset: i64) -> bool {
+    let span = literal_reference_annotation(checker, source, owner, input);
+    if !signature_atom(checker, span) || !unrefined_object_receiver(checker, source, checker.declarations,
+                                                                  checker.expressions, owner, input) { return false; }
+    let nodes = checker.type_members;
+    let name = nodes[span.start].token;
+    if spells(source, name, "object") {
+        let apparent = AssignmentRecord { empty_literal: true, object_keyword: true };
+        return check_missing_record_fields(checker, source, path, apparent, wanted, offset);
+    }
+    if !checker.strict_null_checks || wanted.fields.start >= wanted.fields.end ||
+       wanted.parameters.start < wanted.parameters.end { return false; }
+    let parameter = assignment_type_parameter(checker, source, span.start, span.end);
+    if parameter < 0 || nodes[parameter].base_end != parameter + 1 { return false; }
+    var at = wanted.fields.start;
+    while at < wanted.fields.end {
+        let field .= nodes[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || !field.optional { return false; }
+        at = field.end;
+    }
+    var expected = Diagnostics {};
+    if !append_assignment_record(checker, source, wanted, expected) { return false; }
+    report_assignment_difference(checker, source, path, offset, object_member_name(source, name), expected.text, false);
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -1249,6 +1281,8 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         }
     }
     if wanted.fields.start >= wanted.fields.end && wanted.literal < 0 { return false; }
+    if !argument && owner >= 0 && expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier &&
+       check_open_record_source(checker, source, path, owner, ungroup(checker.expressions, value), wanted, offset) { return true; }
     var supplied = AssignmentRecord {};
     if expression.kind == ExpressionKind.Object {
         supplied = AssignmentRecord { literal: expression.left, empty_literal: expression.left < 0, contextual_literal: true };

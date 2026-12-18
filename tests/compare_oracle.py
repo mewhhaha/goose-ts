@@ -10246,6 +10246,33 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"open_record_source_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": strict, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": code + "\n",
+            },
+        )
+        for name, strict, code in (
+            ("inferred", True, 'declare let a: object; let y = {foo: "s"}; y = a;'),
+            ("initialized", True, 'var a: object = {}; var y = {foo: "s"}; y = a;'),
+            ("multiple", True, "declare let a: object; let y = {x: 1, y: true}; y = a;"),
+            ("empty", True, "declare let a: object; let y = {}; y = a;"),
+            ("annotated", True, "function f(a: object) { const y: {x: number} = a; }"),
+            ("optional", True, "function f(a: object) { const y: {x?: number} = a; }"),
+            ("narrowed", True, "interface P{x:number} declare function isP(x:object): x is P; function f(a:object){ if(isP(a)){const x:P=a;} }"),
+            ("generic", True, "function f<T>(a:T){const y:{s?:number} = a;}"),
+            ("generic_pair", True, "function f<T>(a:T){const y:{s?:number,t?:string} = a;}"),
+            ("generic_loose", False, "function f<T>(a:T){const y:{s?:number} = a;}"),
+            ("generic_bound", True, "function f<T extends object>(a:T){const y:{s?:number} = a;}"),
+            ("generic_match", True, "function f<T extends {s:number}>(a:T){const y:{s?:number} = a;}"),
+        )
+    },
+    **{
         f"generator_return_interface_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
