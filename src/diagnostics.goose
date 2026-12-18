@@ -421,6 +421,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1079 => { message.text.append("TS1079: A 'declare' modifier cannot be used with an import declaration.\n"); },
         1120 => { message.text.append("TS1120: An export assignment cannot have modifiers.\n"); },
         1193 => { message.text.append("TS1193: An export declaration cannot have modifiers.\n"); },
+        1063 => { message.text.append("TS1063: An export assignment cannot be used in a namespace.\n"); },
         1194 => { message.text.append("TS1194: Export declarations are not permitted in a namespace.\n"); },
         1200 => { message.text.append("TS1200: Line terminator not permitted before arrow.\n"); },
         1211 => { message.text.append("TS1211: A class declaration without the 'default' modifier must have a name.\n"); },

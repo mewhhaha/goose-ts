@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"namespace_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","module":"' + module + '"},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, (module, code) in {
+            "missing": ("esnext", "namespace N { export = A; }"),
+            "commonjs": ("commonjs", "module N { export = A; }"),
+            "declared": ("esnext", "declare namespace N { export = A; }"),
+            "ambient_module": ("commonjs", 'declare module "pkg" { interface A {} export = A; }'),
+            "local": ("esnext", "namespace N { const A=1; export = A; }"),
+            "type": ("esnext", "namespace N { interface A {} export = A; }"),
+            "type_value": ("esnext", "namespace N { type A=string; export = A(); }"),
+            "space": ("esnext", "namespace N { namespace A{} export = A; }"),
+            "later": ("esnext", "namespace N { export = A; const A=1; }"),
+            "later_read": ("esnext", "namespace N { export = A.b; const A=1; }"),
+            "parameter": ("esnext", "namespace N { const A=1; function f(A:string){A.b;} }"),
+            "arrow": ("esnext", "namespace N { const A=1; const g=(A:boolean)=>A.b; }"),
+            "qualified": ("commonjs", "namespace N { export = A.b; }"),
+            "nested": ("esnext", "namespace N { namespace M { export = A; } export = B; }"),
+            "merged": ("esnext", "namespace N { export = A; } namespace N { export = B; }"),
+            "multiple": ("esnext", "namespace N { export = 1; export = 2; }"),
+            "indexed": ("esnext", "namespace N {" + "".join(f"const x{i}={i};" for i in range(24)) + "export = A; }"),
+            "top_level": ("commonjs", "const A=1; export = A;"),
+        }.items()
+    },
+    **{
         f"typeof_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

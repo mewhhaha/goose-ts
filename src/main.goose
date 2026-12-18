@@ -2122,7 +2122,7 @@ fn index_scoped_members(checker: Checker&, source: const u8[:], parent: i64) {
         let child .= checker.declarations[index];
         let current = index;
         index = if child.namespace_declaration { child.namespace_end } else { index + 1 };
-        if child.class_member || child.export_list || child.module_import || child.executable_statement { continue; }
+        if child.class_member || child.export_list || child.export_assignment || child.module_import || child.executable_statement { continue; }
         let name = child.name;
         let key = ScopedMemberName { owner: parent, name: source[name.start..name.end] };
         var members .= get_or_insert(checker.scoped_members, key, ScopedMembers {});
@@ -2173,7 +2173,8 @@ recursive fn own_namespace_member(checker: Checker&, source: const u8[:], parent
                 }
             }
         }
-        if visible && !namespace_only && !child.class_member && !child.export_list && !child.module_import && !child.executable_statement &&
+        if visible && !namespace_only && !child.class_member && !child.export_list && !child.export_assignment &&
+           !child.module_import && !child.executable_statement &&
            (if type_member { child.alias || child.class_declaration || child.enum_declaration } else { !child.alias }) &&
            spells(source, child.name, name) { return index; }
         index += 1;
@@ -31620,6 +31621,11 @@ fn prior_variable_initializer(checker: Checker&, source: const u8[:], expression
             if !declaration.binding_leaf && ((keyword == "const" && (!inferred_const || declaration.type_start == declaration.type_end)) ||
                (!inferred_const && (keyword == "var" || keyword == "let"))) {
                 initializer = declaration.initializer;
+                // A namespace export can refer to a later constant. Use its
+                // literal type without following other forward initializers.
+                if inferred_const && scoped >= 0 && checker.declarations[owner].export_assignment && initializer >= 0 &&
+                   expressions[initializer].kind == ExpressionKind.Leaf &&
+                   literal_type(source, expressions[initializer].token) != TYPE_UNKNOWN { return initializer; }
             } else if (inferred_instance || inferred_object) && !declaration.binding_leaf && declaration.type_start == declaration.type_end &&
                       declaration.initializer >= 0 && (keyword == "var" || keyword == "let") {
                 // Reassignment changes the value but the inferred class type remains.
@@ -36686,7 +36692,10 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         if scoped >= 0 {
             let member .= declarations[scoped];
             if report && checker.track_reads && scoped != owner { insert(checker.read_bindings, member.name.start, true); }
-            if report && (member.class_declaration || member.enum_declaration) {
+            // A bare export alias is not an immediate read for declaration
+            // ordering. Definite assignment still applies to its value.
+            let alias = declarations[owner].export_assignment && declarations[owner].initializer == index;
+            if report && !alias && (member.class_declaration || member.enum_declaration) {
                 check_early_class_or_enum(checker, source, path, owner, scoped, token);
             }
             if member.function_declaration || member.class_declaration { return TYPE_UNKNOWN; }
@@ -36696,7 +36705,7 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                (spells(source, member.keyword, "var") || spells(source, member.keyword, "let") || spells(source, member.keyword, "const")) {
                 let slot = checker.values[scoped].module_flow_slot as i64;
                 let assigned = slot >= 0 && checker.saved_facts[index].slot == slot && checker.saved_facts[index].fact.assigned;
-                let before = scoped >= owner && !spells(source, member.keyword, "var");
+                let before = !alias && scoped >= owner && !spells(source, member.keyword, "var");
                 let unassigned = !asserted && !assigned && (scoped >= owner || (member.initializer < 0 && member.assignment_assertion < 0)) &&
                     requires_assignment(checker, source, member.type_start, member.type_end, checker.values[scoped].types);
                 if before || unassigned {
@@ -57613,10 +57622,31 @@ fn default_export_identifier(source: const u8[:], expressions: const Expression[
     return node.token.start;
 }
 
+fn duplicate_namespace_assignment(source: const u8[:], declarations: const Declaration[:], index: i64) -> bool {
+    let parent = declarations[index].namespace_owner;
+    for &other, i in declarations {
+        if i != index && other.export_assignment && other.namespace_owner >= 0 &&
+           same_namespace_scope(source, declarations, parent, other.namespace_owner) { return true; }
+    }
+    return false;
+}
+
 fn type_only_export_assignment(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                declaration: Declaration) -> bool {
     let index = declaration.initializer;
     if index < 0 || declaration.class_declaration || declaration.function_declaration { return false; }
+    if declaration.export_assignment && declaration.namespace_owner >= 0 {
+        var root = index;
+        while expressions[root].kind == ExpressionKind.Property { root = expressions[root].left; }
+        if expressions[root].kind == ExpressionKind.Leaf {
+            let token = expressions[root].token;
+            let name = source[token.start..token.end];
+            if enclosing_namespace_value(checker, source, declaration.namespace_owner, name) >= 0 { return false; }
+            if lexical_namespace_member(checker, source, name, true) >= 0 { return true; }
+            let space = lexical_namespace_member(checker, source, name, false, true);
+            if space >= 0 { return !instantiated_namespace(checker, source, space); }
+        }
+    }
     let target .= expressions[if declaration.default_export { index } else { ungroup(expressions, index) }];
     if target.kind != ExpressionKind.Leaf || target.token.kind != TokenKind.Identifier { return false; }
     let token = target.token;
@@ -71401,7 +71431,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             continue;
         }
         if declaration.export_assignment {
-            if !declaration.ambient && !declaration_file && !preserve_assignments && !commonjs_assignments {
+            let nested = declaration.namespace_owner >= 0;
+            if nested {
+                grammar_error_at(checker, source, input_path, declaration.statement_start, 1063);
+            } else if !declaration.ambient && !declaration_file && !preserve_assignments && !commonjs_assignments {
                 seek_diagnostic(checker, source, declaration.statement_start);
                 report_module_assignment(checker.diagnostics, input_path, checker.position, false);
                 checker.failed = true;
@@ -71411,7 +71444,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 report_mixed_export_assignment(checker.diagnostics, input_path, checker.position);
                 checker.failed = true;
             }
-            if export_assignments > 1 {
+            let duplicate = if nested { duplicate_namespace_assignment(source, declarations, index) }
+                            else { export_assignments > 1 };
+            if duplicate {
                 // Only a bare identifier is the declaration name of an export assignment.
                 let value .= expressions[declaration.initializer];
                 let bare = value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier &&
