@@ -35773,7 +35773,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     return check_binary_right(checker, source, path, declarations, expressions, owner, expression, report, left);
 }
 
-fn nonnumeric_object_operand(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> bool {
+fn nonnumeric_annotated_operand(checker: Checker&, source: const u8[:], owner: i64, value: i64, update: bool) -> bool {
     var annotation = Span { start: 0, end: 0 };
     if assignment_source_annotation(checker, source, owner, value, annotation).len > 0 { return true; }
     let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, value);
@@ -35786,6 +35786,21 @@ fn nonnumeric_object_operand(checker: Checker&, source: const u8[:], owner: i64,
         if node.kind != ExpressionKind.Leaf { return false; }
         let initial = inferred_array_initializer(checker, source, checker.expressions, owner, value, node.token.start);
         return initial >= 0 && checker.expressions[initial].kind == ExpressionKind.Array;
+    }
+    if update {
+        let parameter = assignment_type_parameter(checker, source, annotation.start, annotation.end);
+        if parameter >= 0 {
+            let node .= checker.expressions[value];
+            if node.kind == ExpressionKind.Property || node.kind == ExpressionKind.Element {
+                let allowed = narrowed_member_mask(checker, source, checker.expressions, owner, value, TYPE_ALL, false);
+                if allowed == TYPE_NUMBER || allowed == TYPE_BIGINT { return false; }
+            }
+            // An unconstrained parameter (including T extends any) does not
+            // guarantee that the value supports arithmetic.
+            let bound, _, known = assignment_constraint(checker, source, parameter, -1);
+            return known && (bound.len == 0 || bound == "unknown" || bound == "string" ||
+                             bound == "boolean" || bound == "object" || bound == "{}" || bound == "symbol");
+        }
     }
     return object_operand_annotation(checker, source, owner, annotation);
 }
@@ -35812,7 +35827,7 @@ fn check_numeric_operand(checker: Checker&, source: const u8[:], path: const u8[
         let value = ungroup(expressions, index);
         let node .= expressions[value];
         if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array || node.kind == ExpressionKind.Arrow ||
-           node.token.kind == TokenKind.RegExp || nonnumeric_object_operand(checker, source, owner, value) ||
+           node.token.kind == TokenKind.RegExp || nonnumeric_annotated_operand(checker, source, owner, value, code == 2356) ||
            symbol_source(checker, source, owner, value) != SymbolSource.None {
             seek_diagnostic(checker, source, expression_start(expressions, index));
             report_arithmetic_operand(checker.diagnostics, path, checker.position, code);

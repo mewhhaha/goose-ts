@@ -4515,6 +4515,26 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"generic_update_operand_{name}": f"class Box<T{bound}>{{x!:T; run(v:T){{{body}}}}}\n"
+        for name, bound, body in [
+            ("field", "", "this.x++;"),
+            ("prefix", "", "--this.x;"),
+            ("local", "", "let y:T=this.x; y++;"),
+            ("loop", "", "for(var k:T=this.x;;k--){break;}"),
+            ("parameter", "", "v++;"),
+            ("string", " extends string", "this.x++;"),
+            ("any_bound", " extends any", "++v;"),
+            ("unknown", " extends unknown", "v--;"),
+            ("object", " extends object", "this.x++;"),
+            ("number", " extends number", "this.x++;"),
+            ("literal", " extends 1", "v++;"),
+            ("union", " extends number | bigint", "v++;"),
+            ("field_guard", "", 'if(typeof this.x==="number"){this.x++;}'),
+            ("parameter_guard", "", 'if(typeof v==="number"){--v;}'),
+            ("local_guard", "", 'let y:T=this.x; if(typeof y==="bigint"){y++;}'),
+        ]
+    },
+    **{
         f"early_local_read_{name}": f"function outer(){{\n{before}\n{decl}\n{after}\n}}\n"
         for name, before, decl, after in [
             ("const", "z.x;", "const z={x:1};", ""),
