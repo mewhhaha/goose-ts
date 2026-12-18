@@ -1430,7 +1430,7 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
             break;
         }
         if in_tag && (byte == '"' || byte == 39) {
-            if component {
+            if !fragment {
                 let attribute = jsx_attribute_start(source, start, at);
                 if attribute >= 0 {
                     add_jsx_literal_attribute(parser, first, last, attribute, jsx_name_end(source, attribute), TokenKind.String);

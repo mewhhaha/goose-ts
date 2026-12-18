@@ -32165,6 +32165,16 @@ recursive fn jsx_component_props(checker: Checker&, source: const u8[:], declara
                                  expressions: const Expression[:], owner: i64, jsx: Expression) -> Span, Span, JsxProps {
     let empty = Span { start: 0, end: 0 };
     let no_remote = JsxProps {};
+    if checker.local_jsx_intrinsics {
+        let first = jsx_name_start(source, jsx.token.start + 1);
+        let tag = source[first..jsx_name_end(source, first)];
+        if jsx_intrinsic_name(tag) {
+            var budget = 32;
+            var props = empty;
+            let _ = missing_local_jsx_tag(checker, source, tag, "IntrinsicElements", budget, props);
+            return props, empty, no_remote;
+        }
+    }
     if checker.jsx_intrinsic_callbacks.start < checker.jsx_intrinsic_callbacks.end {
         let first = jsx_name_start(source, jsx.token.start + 1);
         let tag = source[first..jsx_name_end(source, first)];
@@ -33949,6 +33959,95 @@ fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], de
     checker.failed = true;
 }
 
+// A literal JSX attribute is contextually typed even without braces. Keep
+// the literal when the target contains a literal of the same primitive kind.
+fn check_jsx_literal_value(checker: Checker&, source: const u8[:], path: const u8[:], part: const Expression&,
+                           annotation: Span, actual: u8, optional: bool) -> bool {
+    if annotation.start >= annotation.end || part.alternate < 0 || actual == TYPE_UNKNOWN ||
+       actual == TYPE_NEVER || (actual & (actual - 1)) != 0 { return false; }
+    let nullish = (actual & TYPE_NULLISH) != 0;
+    if nullish && (!checker.strict_null_checks || (optional && actual == TYPE_UNDEFINED)) { return false; }
+    var token = part.token;
+    if part.kind == ExpressionKind.JsxAttribute {
+        // The stored token covers the name, not the quoted value.
+        if token.kind != TokenKind.String { return false; }
+        let equals = scan(source, token.end);
+        if !spells(source, equals, "=") { return false; }
+        token = scan(source, equals.end);
+        if token.kind != TokenKind.String || token.end < token.start + 2 { return false; }
+        for byte in source[token.start + 1..token.end - 1] {
+            if byte == '&' || byte == '\\' { return false; }
+        }
+    } else {
+        if part.left < 0 { return false; }
+        let value .= checker.expressions[ungroup(checker.expressions, part.left)];
+        if value.kind != ExpressionKind.Leaf { return false; }
+        token = value.token;
+    }
+    var types = TYPE_UNKNOWN;
+    var count = 0;
+    var only = annotation.start;
+    var yes = false;
+    var no = false;
+    for index in annotation.start..annotation.end {
+        let item .= checker.type_members[index];
+        if item.kind != TypeSyntaxKind.Name || item.end != index + 1 || item.intersection || item.keyof { return false; }
+        if spells(source, item.token, "undefined") || spells(source, item.token, "null") {
+            if spells(source, item.token, primitive_name(actual)) { return false; }
+            continue;
+        }
+        if !plain_discriminant_literal(source, item.token) { return false; }
+        types |= literal_type(source, item.token);
+        yes = yes || spells(source, item.token, "true");
+        no = no || spells(source, item.token, "false");
+        count += 1;
+        only = index;
+    }
+    if count == 0 || (!nullish && literal_type(source, token) != actual) ||
+       literal_target_accepts(checker, source, annotation, token) { return false; }
+    var supplied = Diagnostics {};
+    if (actual & types) != 0 || actual == TYPE_BOOLEAN {
+        if !assignment_literal_text(source, token, supplied) { return false; }
+    } else { append_type(supplied, actual); }
+    var expected = Diagnostics {};
+    let implicit_undefined = optional && checker.strict_null_checks && !checker.exact_optional_property_types;
+    if yes && no && types == TYPE_BOOLEAN && count == annotation.end - annotation.start {
+        expected.text.append("boolean");
+        if implicit_undefined { expected.text.append(" | undefined"); }
+    } else if count == 1 && !nullish {
+        if !assignment_literal_text(source, checker.type_members[only].token, expected) { return false; }
+    } else if !append_jsx_union_annotation(checker, source, checker.declarations, annotation, implicit_undefined, expected, 8) {
+        return false;
+    }
+    if actual == TYPE_STRING && types == TYPE_STRING && count > 1 {
+        let name = object_member_name(source, token);
+        var best = (name.len * 2 / 5 + 1) * 10;
+        var closest = -1;
+        for index in annotation.start..annotation.end {
+            let target = checker.type_members[index].token;
+            if target.kind != TokenKind.String { continue; }
+            let distance = property_spelling_distance(name, object_member_name(source, target), best);
+            if distance < best { best = distance; closest = index; }
+        }
+        if closest >= 0 {
+            seek_diagnostic(checker, source, part.alternate);
+            let message = checker.diagnostics;
+            append_diagnostic_position(message, path, checker.position);
+            message.text.append("TS2820: Type '");
+            message.text.append(supplied.text);
+            message.text.append("' is not assignable to type '");
+            message.text.append(expected.text);
+            message.text.append("'. Did you mean '");
+            append_jsx_string_literal(source, checker.type_members[closest].token, message);
+            message.text.append("'?\n");
+            checker.failed = true;
+            return true;
+        }
+    }
+    report_assignment_difference(checker, source, path, part.alternate, supplied.text, expected.text, false);
+    return true;
+}
+
 recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const u8[:],
                              declarations: const Declaration[:], expressions: const Expression[:],
                              owner: i64, jsx: Expression, report: bool) {
@@ -34044,11 +34143,14 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
                 else { checker.jsx_attribute_types.push(attribute); }
                 checker.jsx_attribute_count += 1;
             }
-            if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN {
+            if expected == TYPE_UNKNOWN && check_jsx_literal_value(checker, source, path, part, context, actual, optional) {
+                prop_mismatch = true;
+            } else if expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN {
                 let accepted = if optional { expected | TYPE_UNDEFINED } else { expected };
                 if !assignable(actual, accepted, checker.strict_null_checks) {
                     seek_diagnostic(checker, source, part.alternate);
-                    report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+                    let target = if checker.strict_null_checks && !checker.exact_optional_property_types { accepted } else { expected };
+                    report_type_mismatch(checker.diagnostics, path, checker.position, actual, target);
                     checker.failed = true;
                     prop_mismatch = true;
                 }
@@ -34239,7 +34341,7 @@ fn check_jsx_factory(checker: Checker&, source: const u8[:], path: const u8[:], 
 // Only reject a tag if all contributions to the local intrinsic type have
 // finite, known names. An unresolved base or index signature can supply other tags.
 recursive fn missing_local_jsx_tag(checker: Checker&, source: const u8[:], name: const u8[:],
-                                    shape: const u8[:], budget: i64&) -> bool {
+                                    shape: const u8[:], budget: i64&, props: Span&) -> bool {
     if budget <= 0 { return false; }
     budget -= 1;
     var found = false;
@@ -34260,11 +34362,14 @@ recursive fn missing_local_jsx_tag(checker: Checker&, source: const u8[:], name:
             let field .= checker.type_members[at];
             if field.end <= at { return false; }
             if field.kind == TypeSyntaxKind.Name && field.end == at + 1 && declaration.interface_type {
-                if !missing_local_jsx_tag(checker, source, name, object_member_name(source, field.token), budget) {
+                if !missing_local_jsx_tag(checker, source, name, object_member_name(source, field.token), budget, props) {
                     return false;
                 }
-            } else if field.kind != TypeSyntaxKind.ObjectProperty ||
-                      object_member_name(source, field.token) == name { return false; }
+            } else if field.kind != TypeSyntaxKind.ObjectProperty { return false; }
+            else if object_member_name(source, field.token) == name {
+                props = Span { start: at + 1, end: field.end };
+                return false;
+            }
             at = field.end;
         }
     }
@@ -34297,7 +34402,8 @@ fn check_local_jsx_tag(checker: Checker&, source: const u8[:], path: const u8[:]
         name = object_member_name(source, literal);
     }
     var budget = 32;
-    if !missing_local_jsx_tag(checker, source, name, "IntrinsicElements", budget) { return; }
+    var props = Span { start: 0, end: 0 };
+    if !missing_local_jsx_tag(checker, source, name, "IntrinsicElements", budget, props) { return; }
     seek_diagnostic(checker, source, jsx.token.start);
     report_missing_property(checker.diagnostics, path, checker.position, name, "JSX.IntrinsicElements");
     checker.failed = true;

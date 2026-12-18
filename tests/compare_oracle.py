@@ -10246,6 +10246,42 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"jsx_literal_value_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "jsx": "preserve", "strict": True},
+                    "files": ["index.tsx"],
+                }),
+                "index.tsx": (
+                    "declare namespace JSX { interface Element {} interface IntrinsicElements {"
+                    "span:{}; div:{" + prop + "}; } }\n"
+                    "const C=(p:{" + prop + "})=><span/>;\n"
+                    "<C v=" + value + " />; <div v=" + value + " />;\n"
+                ),
+            },
+        )
+        for name, prop, value in (
+            ("quoted", 'v:"A"|"B"|"C"', '"f"'),
+            ("braced", 'v:"A"|"B"|"C"', '{"f"}'),
+            ("valid", 'v:"A"|"B"|"C"', '"B"'),
+            ("sorted", 'v:"b"|"a"', '"c"'),
+            ("suggest", 'v:"b"|"a"', '"A"'),
+            ("near", 'v:"apple"|"banana"', '"appl"'),
+            ("single", 'v:"A"', '"f"'),
+            ("number", 'v:"A"|"B"', "{42}"),
+            ("boolean", 'v:"A"|"B"', "{false}"),
+            ("optional", 'v?:"a"|"b"', '"c"'),
+            ("optional_null", 'v?:string', "{null}"),
+            ("optional_bool", 'v?:true|false', '"wrong"'),
+            ("omitted", 'v?:"a"|"b"', "{undefined}"),
+            ("nullable", 'v:"a"|null', "{null}"),
+            ("mixed", 'v:"a"|42', "{42}"),
+            ("primitive", "v:string", "{2}"),
+        )
+    },
+    **{
         f"jsx_intrinsic_tag_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
