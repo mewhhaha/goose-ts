@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"typeof_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2022","strict":true},"files":["index.ts"]}',
+                "index.ts": "var x = 1;\n" + code + "\n",
+            },
+        )
+        for name, code in {
+            "number": "var z:number=typeof x;",
+            "grouped": "function f(){const z:boolean=(typeof x);}",
+            "argument": "declare function fn(a:number):void; fn(typeof x);",
+            "return": "function f():number{return typeof x;}",
+            "write": "let z:number; z=typeof x;",
+            "literal": 'const z:"number"=typeof x;',
+            "first_literal": 'const z:"bigint"=typeof x;',
+            "nullable": "const z:number|null=typeof x;",
+            "boolean_union": "const z:number|boolean=typeof x;",
+            "string": "const z:string=typeof x;",
+            "assertion": "const z:number=typeof x as string;",
+            "ordinary": 'const z:number="string";',
+        }.items()
+    },
+    **{
         f"class_syntax_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

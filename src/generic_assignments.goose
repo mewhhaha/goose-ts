@@ -8894,10 +8894,54 @@ fn check_string_mapping_assignment(checker: Checker&, source: const u8[:], path:
     return true;
 }
 
+// A typeof expression is a union of string literals even when diagnostics
+// widen each constituent to string against a broad primitive target.
+fn check_typeof_target(checker: Checker&, source: const u8[:], path: const u8[:], target: Span,
+                       offset: i64, argument: bool) -> bool {
+    var expected = TYPE_UNKNOWN;
+    var wanted = Diagnostics {};
+    for i in target.start..target.end {
+        let part .= checker.type_members[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i + 1 ||
+           part.jsdoc_suffix != 0 || part.jsdoc_prefix >= 0 { return false; }
+        let kind = primitive_type(source, part.token);
+        if kind == TYPE_STRING { return false; }
+        if kind == TYPE_UNKNOWN {
+            if target.start + 1 != target.end || !assignment_literal_text(source, part.token, wanted) { return false; }
+        } else { expected |= kind; }
+    }
+    if expected != TYPE_NEVER { expected &= ~TYPE_NEVER; }
+    if !checker.strict_null_checks && expected != TYPE_UNKNOWN {
+        if (expected & ~TYPE_NULLISH) != 0 { expected &= ~TYPE_NULLISH; }
+        else if expected == TYPE_NULLISH { expected = TYPE_NULL; }
+    }
+    if expected != TYPE_UNKNOWN { append_type(wanted, expected); }
+    let expanded = expected == TYPE_UNKNOWN || (expected & (TYPE_NULLISH | TYPE_NEVER)) != 0 ||
+                   (expected != TYPE_BOOLEAN && (expected & TYPE_BOOLEAN) != 0);
+    let values = "\"bigint\" | \"boolean\" | \"function\" | \"number\" | \"object\" | \"string\" | \"symbol\" | \"undefined\"";
+    report_assignment_difference(checker, source, path, offset, if expanded { values } else { "string" }, wanted.text, argument);
+    let detail = argument_target(TYPE_STRING, expected);
+    let first = if expanded && detail == expected {
+        if wanted.text == "\"bigint\"" { "\"boolean\"" } else { "\"bigint\"" }
+    } else { "string" };
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(first);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    if detail == expected { checker.diagnostics.text.append(wanted.text); }
+    else { append_type(checker.diagnostics, detail); }
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
     let nodes = checker.type_members;
+    if actual == TYPE_STRING && !optional {
+        let query .= checker.expressions[ungroup(checker.expressions, value)];
+        if query.kind == ExpressionKind.Unary && spells(source, query.token, "typeof") &&
+           check_typeof_target(checker, source, path, target, offset, argument) { return true; }
+    }
     if !argument && !optional && nodes[target.start].kind == TypeSyntaxKind.Generic {
         return check_string_mapping_assignment(checker, source, path, owner, target, value, actual, offset);
     }
