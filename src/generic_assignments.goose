@@ -5838,12 +5838,11 @@ fn check_primitive_structure(checker: Checker&, source: const u8[:], path: const
     var weak = false;
     var signature = -1;
     if !array && !tuple {
-        if head.kind != TypeSyntaxKind.Object && head.kind != TypeSyntaxKind.Name && head.kind != TypeSyntaxKind.Generic {
-            return false;
-        }
+        let named = head.kind == TypeSyntaxKind.Name || (head.kind == TypeSyntaxKind.Qualified && head.arguments == 0);
+        if head.kind != TypeSyntaxKind.Object && !named && head.kind != TypeSyntaxKind.Generic { return false; }
         let first, last = object_member_span(checker, source, checker.declarations, base.start, base.end, true);
         if first >= last {
-            if (head.kind != TypeSyntaxKind.Name && !(nullish && head.kind == TypeSyntaxKind.Generic)) ||
+            if (!named && !(nullish && head.kind == TypeSyntaxKind.Generic)) ||
                !structural_target(checker, source, base) ||
                (!nullish && !primitive_missing_class_field(checker, source, base, actual)) { return false; }
         } else if nodes[first].kind == TypeSyntaxKind.IndexSignature && nodes[first].end == last &&

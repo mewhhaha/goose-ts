@@ -10246,6 +10246,31 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"class_primitive_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["main.ts"]}',
+                "main.ts": declaration + call,
+            },
+        )
+        for name, declaration, call in [
+            ("qualified", "namespace N{export class C{x=1}}function f(x:N.C){}", "f(4);"),
+            ("qualified_field", "namespace N{export class C{m(){}}}", "let x:N.C=4;"),
+            ("qualified_ok", "namespace N{export class C{x=1}}function f(x:N.C){}", "f(new N.C());f(null);"),
+            ("static", "namespace N{export class C{static x=1}}function f(x:N.C){}", "f(4);"),
+            ("shared_member", 'namespace N{export class C{toFixed(){return "s";}}}', "let x:N.C=4;"),
+            ("rest", "class C{x=1}function f(...s:string[]){}", "f(new C());"),
+            ("later", "class C{x=1}function f(n:number,...s:string[]){}", 'f(1,"a",new C());'),
+            ("method", "class C{f(...s:string[]){}}const x=new C();", "x.f(x);"),
+            ("signature", "class C{x=1}declare const f:(...s:number[])=>void;", "f(new C());"),
+            ("arrow", "class C{x=1}const f=(...s:string[])=>{};", "f(new C());"),
+            ("first_error", "class C{x=1}function f(...s:string[]){}", "f(4,new C());"),
+            ("union", "class C{x=1}function f(...s:(string|C)[]){}", 'f("a",new C());'),
+            ("generic", "class C{x=1}function f<T>(...s:T[]){}", "f(new C());"),
+        ]
+    },
+    **{
         f"spread_optional_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

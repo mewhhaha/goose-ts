@@ -26001,6 +26001,19 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 expected = rest_element;
                 if expanded.minimum >= 0 && call.alternate >= required && (maximum < 0 || call.alternate <= maximum) {
                     expected = spread_parameter_type(checker, source, parameter_start, parameter_count, true, index);
+                } else if actual == TYPE_UNKNOWN && expected != TYPE_UNKNOWN && expanded.minimum < 0 {
+                    // A trailing argument is checked against the element, not
+                    // the array, even when it follows other rest arguments.
+                    if local_signature && parameter_count > 0 {
+                        let formal .= checker.parameters[parameter_start + parameter_count - 1];
+                        context = array_element_annotation(checker, source, formal.type_start, formal.type_end);
+                    } else if annotation_parameter >= 0 && annotation_parameter < annotation_end {
+                        context = array_element_annotation(checker, source, annotation_parameter + 1,
+                                                           checker.type_members[annotation_parameter].end);
+                    } else if arrow_parameter_index >= 0 {
+                        let formal .= expressions[arrow_parameter_index];
+                        context = array_element_annotation(checker, source, formal.left, formal.alternate);
+                    }
                 }
             } else if annotation_parameter >= 0 {
                 let parameter = checker.type_members[annotation_parameter];
@@ -26122,7 +26135,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                  check_literal_target(checker, source, path, owner, context, argument.left, actual, argument.token.start, true,
                                       allows_undefined || (local_signature && checker.parameters[slot].optional)));
             rejected_argument = literal_error;
-            if !literal_error && actual == TYPE_UNKNOWN && !rest_argument && context.start + 1 == context.end &&
+            if !literal_error && actual == TYPE_UNKNOWN && context.start + 1 == context.end &&
                checker.type_members[context.start].kind == TypeSyntaxKind.Name &&
                primitive_type(source, checker.type_members[context.start].token) == (expected & ~TYPE_UNDEFINED) {
                 rejected_argument = check_class_primitive_target(checker, source, path, owner, argument.left,
