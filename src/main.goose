@@ -30289,7 +30289,8 @@ fn computed_context_span(checker: Checker&, source: const u8[:], expressions: co
     let empty = Span { start: 0, end: 0 };
     let index, _, _ = const_literal_source(checker, source, expressions, owner, key);
     let expression .= expressions[index];
-    if expression.kind == ExpressionKind.Leaf && plain_projection_literal(source, expression.token) {
+    if expression.kind == ExpressionKind.Leaf && (plain_projection_literal(source, expression.token) ||
+       (expression.token.kind == TokenKind.Number && plain_discriminant_literal(source, expression.token))) {
         return projected_member_span(checker.parsed_files[checker.file_id].source.start, expression.token);
     }
     if expression.kind != ExpressionKind.Property || expression.optional { return empty; }

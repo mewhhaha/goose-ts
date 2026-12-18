@@ -2850,6 +2850,65 @@ fn matching_declared_callbacks(checker: Checker&, left: DeclaredType, right: Dec
     return i == x.parameters.end && j == y.parameters.end;
 }
 
+// Look up the value signature only for keys admitted by the mapped type.
+// A keyof constraint on an inferred object includes the current property.
+recursive fn mapped_context_key(checker: Checker&, source: const u8[:], view: DeclaredType,
+                                keys: Span, name: const u8[:], depth: i64 = 6) -> bool {
+    if depth == 0 { return false; }
+    let nodes = checker.type_members;
+    for index in keys.start..keys.end {
+        let key .= nodes[index];
+        if key.kind != TypeSyntaxKind.Name || key.end != index + 1 || key.intersection { return false; }
+        let text = object_member_name(source, key.token);
+        if key.token.kind == TokenKind.String || key.token.kind == TokenKind.Number {
+            if !key.keyof && text == name { return true; }
+            continue;
+        }
+        let parameter = declared_type_parameter(checker, view, text, view.owner);
+        if key.keyof {
+            if text == "any" || parameter >= 0 ||
+               projected_key_constituent(checker, source, index, name, depth) == PropertyPresence.Present { return true; }
+        } else if text == "string" || (text == "number" && numeric_index_name(name)) {
+            return true;
+        } else if parameter >= 0 && mapped_context_key(checker, source, view, parameter_constraint(checker, parameter), name, depth - 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn mapped_context_member(checker: Checker&, view: DeclaredType, name: const u8[:]) -> DeclaredType {
+    if view.file != checker.file_id || view.nominal { return DeclaredType {}; }
+    let source = declared_type_source(checker, view.file);
+    let nodes = checker.type_members;
+    let first = view.syntax.start;
+    let end = view.syntax.end;
+    if first + 3 >= end || nodes[first].kind != TypeSyntaxKind.Mapped || nodes[first].base_end != end ||
+       nodes[first + 1].kind != TypeSyntaxKind.MappedKey { return DeclaredType {}; }
+    var at = first + 2;
+    while at + 1 < end {
+        let key .= nodes[at];
+        if key.kind != TypeSyntaxKind.Name || key.end != at + 1 { break; }
+        at += 1;
+        if scan_spells(source, key.token.end, "]") {
+            if mapped_context_key(checker, source, view, Span { start: first + 2, end: at }, name) {
+                // A bare mapped parameter needs the particular key literal as its type.
+                // It cannot be resolved as an ordinary name in the enclosing scope.
+                let parameter = object_member_name(source, nodes[first + 1].token);
+                for index in at..end - 1 {
+                    let field .= nodes[index];
+                    if field.kind == TypeSyntaxKind.SignatureParameter && field.end == index + 2 &&
+                       spells(source, nodes[index + 1].token, parameter) { return DeclaredType {}; }
+                }
+                return declared_type_slice(view, at, end);
+            }
+            break;
+        }
+        if !scan_spells(source, key.token.end, "|") { break; }
+    }
+    return DeclaredType {};
+}
+
 recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, name: const u8[:],
                                        callback: bool, indexed: bool&, remaining: i64 = 12) -> DeclaredType {
     if remaining <= 0 { return DeclaredType {}; }
@@ -2861,6 +2920,9 @@ recursive fn contextual_declared_member(checker: Checker&, input: DeclaredType, 
             return contextual_declared_member(checker, partial, name, callback, indexed, remaining - 1);
         }
         let nodes = declared_type_members(checker, view.file);
+        if callback && nodes[view.syntax.start].kind == TypeSyntaxKind.Mapped && nodes[view.syntax.start].end == view.syntax.end {
+            return mapped_context_member(checker, view, name);
+        }
         if nodes[view.syntax.start].end < view.syntax.end {
             var found = DeclaredType {};
             var constraint = TYPE_UNKNOWN;
@@ -3714,7 +3776,22 @@ fn check_declared_object_child(checker: Checker&, source: const u8[:], path: con
             }
             var indexed = false;
             let start = checker.union_callback_targets.len;
-            let property = contextual_declared_member(checker, view, name, kind == ExpressionKind.Arrow, indexed);
+            var property = contextual_declared_member(checker, view, name, kind == ExpressionKind.Arrow, indexed);
+            if property.file < 0 && kind == ExpressionKind.Arrow && contextual_types.object_function >= 0 &&
+               object.start < object.end && checker.union_callback_targets.len == start {
+                var formal = contextual_object_argument(checker, source, owner, object, contextual_types);
+                if formal.file == checker.file_id && signature_atom(checker, formal.syntax) {
+                    let key = object_member_name(source, checker.type_members[formal.syntax.start].token);
+                    let parameter = declared_type_parameter(checker, formal, key, formal.owner);
+                    if parameter >= 0 { formal.syntax = parameter_constraint(checker, parameter); }
+                }
+                if formal.file == checker.file_id && formal.syntax.start < formal.syntax.end {
+                    let node .= checker.type_members[formal.syntax.start];
+                    if node.kind == TypeSyntaxKind.Mapped || (node.end < formal.syntax.end && checker.type_members[node.end].intersection) {
+                        property = contextual_declared_member(checker, formal, name, true, indexed);
+                    }
+                }
+            }
             let targets = checker.union_callback_targets[start..];
             if kind == ExpressionKind.Arrow {
                 let callable, signature = declared_callable_type(checker, contextual_callback_member(checker, property));

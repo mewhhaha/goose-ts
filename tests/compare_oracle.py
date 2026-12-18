@@ -4515,6 +4515,28 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"mapped_callback_context_{name}": (
+            "type Handler=(s:string)=>void;\n"
+            f"declare function f<{parameters}>(obj:{target}):void;\n"
+            "f({a:x=>x.toFixed()});\n"
+        )
+        for name, parameters, target in (
+            ("string", "T extends {[P in string]:Handler}", "T"),
+            ("self", "T extends {[P in keyof T]:Handler}", "T"),
+            ("any_key", "T extends {[P in keyof any]:Handler}", "T"),
+            ("intersection", "T", "T & {[P in keyof T]:Handler}"),
+            ("key", "T,K extends keyof T", "T & {[P in K]:Handler}"),
+            ("generic", "K extends string", "{[P in K]:Handler}"),
+            ("literal", "K extends 'a'|'b'", "{[P in K]:Handler}"),
+        )
+    },
+    "mapped_callback_context_numeric": (
+        "type Data = {[0]:number; [1]:string}; type M = {[K in keyof Data]?: (x:number)=>void};\n"
+        "const obj:M = {[0]:x=>x.toFixed(), [1]:x=>x.toFixed()};\n"
+    ),
+    "mapped_callback_context_body": "type M = {[K in 'a'|'b']?: (x:string)=>void}; const obj:M={a:x=>x.toFixed()};\n",
+    "mapped_callback_context_unknown": "type M = {[K in string]:unknown}; const obj:M={a:x=>x};\n",
+    **{
         f"mapped_record_assignment_{name}_{value}": (
             "type Bag<K extends keyof any,V> = {[P in K]:V};\n"
             f"function f<T>(x:{left},y:{right}){{x=y;}}\n"
