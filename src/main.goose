@@ -18612,7 +18612,8 @@ fn required_type_arguments(members: const TypeSyntax[:], parameters: Span) -> i6
 
 recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                     expressions: const Expression[:], owner: i64, call: const Expression&,
-                                    implementation: i64, constructors: Span = Span { start: -1, end: -1 }) -> i64, OverloadMismatch {
+                                    implementation: i64, constructors: Span = Span { start: -1, end: -1 },
+                                    class_parameters: Span = Span { start: 0, end: 0 }) -> i64, OverloadMismatch {
     let construct = constructors.start >= 0;
     let first = if construct { constructors.start } else { checker.values[implementation].first_overload };
     if first < 0 || call.spread_arguments { return implementation, OverloadMismatch {}; }
@@ -18662,13 +18663,25 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
         var parameter = start;
         while argument >= 0 {
             let rest = signature.rest_parameter && parameter >= signature.parameter_end - 1;
-            let expected = if rest { checker.values[index].rest_element } else { checker.parameter_types[parameter] };
+            var expected = if rest { checker.values[index].rest_element } else { checker.parameter_types[parameter] };
             let actual = check_expression(checker, source, "", declarations, expressions, owner,
                                           expressions[argument].left, false);
             let input = expressions[argument].left;
             if !rest && input >= 0 {
                 let param .= checker.parameters[parameter];
-                let target = Span { start: param.type_start, end: param.type_end };
+                var target = Span { start: param.type_start, end: param.type_end };
+                if class_parameters.start < class_parameters.end {
+                    let bound = call_parameter_bound(checker, source, class_parameters, call, target);
+                    if bound.start < bound.end {
+                        target = bound;
+                        expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
+                        if actual == TYPE_UNDEFINED && (param.optional || param.default_value >= 0) {
+                            argument = expressions[argument].right;
+                            parameter += 1;
+                            continue;
+                        }
+                    }
+                }
                 let item = ungroup(expressions, input);
                 if target.start + 1 == target.end && expressions[item].kind == ExpressionKind.Array &&
                    template_array_type(checker, source, checker.type_members[target.start]) &&
@@ -18735,7 +18748,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 mismatch = binding_overload_mismatch(checker, source, owner, item, actual, target);
                 if mismatch.offset >= 0 { break; }
                 mismatch = literal_overload_mismatch(checker, source, overload_literal_input(checker, source, owner, input),
-                    Span { start: param.type_start, end: param.type_end }, expression_start(expressions, input));
+                    target, expression_start(expressions, input));
                 if mismatch.offset >= 0 {
                     if expressions[item].kind == ExpressionKind.Array {
                         mismatch.literal_array = item;
@@ -22808,11 +22821,22 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
     }
+    var constructor_type_limit = -1;
     if constructed_class >= 0 {
         if report && call.construct && callee.kind == ExpressionKind.Leaf {
             check_early_class_or_enum(checker, source, path, owner, constructed_class, callee.token);
         }
         var constructor, inherited, signatures = local_constructor(checker, source, declarations, expressions, constructed_class);
+        var class_parameters = Span { start: 0, end: 0 };
+        if call.construct && call.type_arguments > 0 && generic_count > 0 && signatures.start > constructed_class &&
+           signatures.end <= constructed_class + 1 + declarations[constructed_class].class_member_count {
+            // All overloads share the class parameters. An invalid type
+            // count rules them out before checking value argument arity.
+            let minimum = required_type_arguments(checker.type_members, local_generics);
+            if call.type_arguments < minimum { constructor_type_limit = minimum; }
+            else if call.type_arguments > generic_count { constructor_type_limit = generic_count; }
+            else { class_parameters = local_generics; }
+        }
         // An inaccessible constructor does not provide an argument signature.
         // Argument expressions are still checked below.
         if report && call.construct && callee.kind == ExpressionKind.Leaf &&
@@ -22820,12 +22844,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            check_direct_constructor_access(checker, source, path, owner, constructed_class, constructor,
                                            signatures, call.token.start) {
             constructor = -2;
-        } else if signatures.start >= 0 && !call.spread_arguments {
+        } else if signatures.start >= 0 && !call.spread_arguments && constructor_type_limit < 0 {
             let selected, mismatch = resolve_local_overload(checker, source, declarations, expressions, owner,
-                                                            call, signatures.start, signatures);
+                                                            call, signatures.start, signatures, class_parameters);
             constructor = selected;
-            if mismatch.offset >= 0 { report_overload_mismatch(checker, source, path, mismatch); }
-            else if selected < 0 { check_overload_arity(checker, source, path, expressions, call, token, signatures, true); }
+            if mismatch.offset >= 0 {
+                // With no selected signature, check the class constraints
+                // here before reporting an incompatible value argument.
+                if report && (class_parameters.start == class_parameters.end ||
+                   !check_call_type_constraints(checker, source, path, declarations, class_parameters, call)) {
+                    report_overload_mismatch(checker, source, path, mismatch);
+                }
+            } else if report && selected < 0 {
+                check_overload_arity(checker, source, path, expressions, call, token, signatures, true);
+            }
         }
         if constructor == -1 {
             parameter_start = 0;
@@ -23525,8 +23557,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             } else { check_call_type_constraints(checker, source, path, declarations, arrow_generic, call) };
         }
         if invalid_arrow_types {
-            report_generic_call_argument_count(checker.diagnostics, path, position, minimum_arrow_types, generic_count,
-                                               call.type_arguments);
+            let lower = if constructor_type_limit >= 0 { constructor_type_limit } else { minimum_arrow_types };
+            let upper = if constructor_type_limit >= 0 { constructor_type_limit } else { generic_count };
+            report_generic_call_argument_count(checker.diagnostics, path, position, lower, upper, call.type_arguments);
             checker.failed = true;
         } else if !signature_known && !generic_signature && !handled_callee && !call.construct &&
                   !checker.javascript && declarations[owner].namespace_owner < 0 && callee.kind == ExpressionKind.Leaf {

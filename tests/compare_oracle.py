@@ -4515,6 +4515,21 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"constructor_overload_type_{name}": "class C<T, U = string> { constructor(x:T, y:U); constructor(x:U, y:T); constructor(...a:any[]) {} }\nnew C" + args + ";\n"
+        for name, args in (
+            ("first", "<number, string>(1, 's')"),
+            ("second", "<number, string>('s', 1)"),
+            ("default", "<number>('s', 1)"),
+            ("mismatch", "<number, string>(true, true)"),
+            ("arity", "<number, string>()"),
+            ("extra", "<number, string, boolean>(1, true)"),
+            ("extra_empty", "<number, string, boolean>()"),
+            ("inferred", "('s', 1)"),
+        )
+    },
+    "constructor_overload_type_optional": "class C<T> { constructor(x?:T); constructor(x:boolean); constructor(...a:any[]) {} }\nnew C<number>(undefined);\n",
+    "constructor_overload_type_constraint": "class C<T extends number> { constructor(x:T); constructor(x:string); constructor(...a:any[]) {} }\nnew C<string>(true);\n",
+    **{
         f"hybrid_call_{name}": "interface F { " + signatures + " new (b: boolean): Object; } declare const f: F;\n" + call + "\n"
         for name, signatures, call in (
             ("specialized", "(x:'a'): number; (x:string): any;", "f('A');"),
