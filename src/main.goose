@@ -18169,6 +18169,8 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
 
 struct OverloadMismatch {
     offset: i64 = -1,
+    value_arguments: i64 = -1,
+    value_arity: CallableArity = CallableArity {},
     type_arguments: i64 = 0,
     lower_types: i64 = -1,
     upper_types: i64 = -1,
@@ -18437,6 +18439,17 @@ recursive fn next_array_mismatch(checker: Checker&, source: const u8[:], owner: 
 }
 
 recursive fn report_overload_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], mismatch: OverloadMismatch) {
+    if mismatch.value_arguments >= 0 {
+        seek_diagnostic(checker, source, mismatch.offset);
+        let required = mismatch.value_arity.minimum as i64;
+        let maximum = mismatch.value_arity.maximum as i64;
+        if maximum < 0 { report_minimum_argument_count(checker.diagnostics, path, checker.position, required, mismatch.value_arguments); }
+        else if required < mismatch.value_arguments && mismatch.value_arguments < maximum {
+            report_overload_arity_gap(checker.diagnostics, path, checker.position, required, maximum, mismatch.value_arguments);
+        } else { report_argument_count(checker.diagnostics, path, checker.position, required, maximum, mismatch.value_arguments); }
+        checker.failed = true;
+        return;
+    }
     if mismatch.type_arguments > 0 {
         seek_diagnostic(checker, source, mismatch.offset);
         let lower = mismatch.lower_types;
@@ -18754,10 +18767,16 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                                     class_parameters: Span = Span { start: 0, end: 0 }) -> i64, OverloadMismatch {
     let construct = constructors.start >= 0;
     let first = if construct { constructors.start } else { checker.values[implementation].first_overload };
-    if first < 0 || call.spread_arguments { return implementation, OverloadMismatch {}; }
+    if first < 0 { return implementation, OverloadMismatch {}; }
     let name = declarations[implementation].name;
     let end = if construct { constructors.end }
               else if declarations[implementation].ambient { implementation + 1 } else { implementation };
+    let range = Span { start: first, end: end };
+    if call.spread_arguments {
+        if construct || call.construct || call.type_arguments > 0 { return implementation, OverloadMismatch {}; }
+        return implementation, overload_arity_mismatch(checker, source, expressions, call,
+            expressions[ungroup(expressions, call.left)].token, range, true);
+    }
     var mismatch = OverloadMismatch {};
     var candidates = 0;
     var last_candidate = first;
@@ -18916,6 +18935,12 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
     }
     if candidates == 1 { return last_candidate, OverloadMismatch {}; }
     if construct { return -2, mismatch; }
+    if candidates == 0 && call.type_arguments == 0 && !call.construct && first < end {
+        // A lone overload uses normal parameter checking, including tuple rests.
+        if first + 1 == end { return first, OverloadMismatch {}; }
+        return implementation, overload_arity_mismatch(checker, source, expressions, call,
+            expressions[ungroup(expressions, call.left)].token, range, true);
+    }
     if candidates == 0 && constraint_failure >= 0 { return constraint_failure, OverloadMismatch {}; }
     if candidates == 0 && signatures > 0 {
         // A single signature retains its defaulted range. If only one
@@ -20800,6 +20825,37 @@ fn check_template_overloads(checker: Checker&, source: const u8[:], path: const 
 
 fn check_overload_arity(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
                         call: const Expression&, token: Token, range: Span, constructors: bool = false) {
+    let mismatch = overload_arity_mismatch(checker, source, expressions, call, token, range, constructors);
+    if mismatch.offset >= 0 { report_overload_mismatch(checker, source, path, mismatch); }
+}
+
+fn overload_argument_width(source: const u8[:], expressions: const Expression[:], argument: const Expression&) -> i64 {
+    if !spells(source, argument.token, "...") { return 1; }
+    let array .= expressions[ungroup(expressions, argument.left)];
+    if array.kind != ExpressionKind.Array { return -1; }
+    var count = 0;
+    var part = array.left;
+    while part >= 0 {
+        if spells(source, expressions[part].token, "...") { return -1; }
+        count += 1;
+        part = expressions[part].right;
+    }
+    return count;
+}
+
+fn overload_arity_mismatch(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            call: const Expression&, token: Token, range: Span, local: bool) -> OverloadMismatch {
+    var supplied = call.alternate;
+    if call.spread_arguments {
+        supplied = 0;
+        var argument = call.right;
+        while argument >= 0 {
+            let width = overload_argument_width(source, expressions, expressions[argument]);
+            if width < 0 { return OverloadMismatch {}; }
+            supplied += width;
+            argument = expressions[argument].right;
+        }
+    }
     var lower = -1;
     var upper = 9223372036854775807;
     var minimum = upper;
@@ -20809,10 +20865,11 @@ fn check_overload_arity(checker: Checker&, source: const u8[:], path: const u8[:
         var count = 0;
         var required = 0;
         var rest = false;
-        if constructors {
+        if local {
             let signature .= checker.declarations[index];
-            count = signature.parameter_end - signature.parameter_start;
-            required = signature.minimum_arguments;
+            let start = runtime_parameters(source, checker.parameters, signature);
+            count = signature.parameter_end - start;
+            required = max(0, signature.minimum_arguments - (start - signature.parameter_start));
             rest = signature.rest_parameter;
         } else {
             let signature .= checker.call_overloads[index];
@@ -20821,30 +20878,36 @@ fn check_overload_arity(checker: Checker&, source: const u8[:], path: const u8[:
             rest = signature.rest;
         }
         let arity = if rest { 9223372036854775807 } else { count };
-        if call.alternate >= required && call.alternate <= arity { return; }
-        if arity < call.alternate { lower = max(lower, arity); }
+        if supplied >= required && supplied <= arity { return OverloadMismatch {}; }
+        if arity < supplied { lower = max(lower, arity); }
         else { upper = min(upper, required); }
         minimum = min(minimum, required);
         maximum = max(maximum, count);
         unbounded = unbounded || rest;
     }
-    var position = if constructors && call.construct { call.token.start } else { token.start };
-    if !unbounded && call.alternate > maximum {
+    var position = if local && call.construct { call.token.start } else { token.start };
+    if local && expressions[ungroup(expressions, call.left)].kind == ExpressionKind.Element {
+        position = expression_start(expressions, call.left);
+    }
+    if !unbounded && supplied > maximum {
         var argument = call.right;
         let tagged = call.kind == ExpressionKind.TaggedTemplate;
-        let skip = if tagged { maximum - 1 } else { maximum };
-        for index in skip { argument = expressions[argument].right; }
+        var skip = if tagged { maximum - 1 } else { maximum };
+        while argument >= 0 {
+            let width = if call.spread_arguments { overload_argument_width(source, expressions, expressions[argument]) } else { 1 };
+            if skip < width { break; }
+            skip -= width;
+            argument = expressions[argument].right;
+        }
+        if argument < 0 { return OverloadMismatch {}; }
         position = if tagged { expression_start(expressions, expressions[argument].left) } else { expressions[argument].token.start };
     }
-    seek_diagnostic(checker, source, position);
     if lower >= 0 && upper != 9223372036854775807 {
-        report_overload_arity_gap(checker.diagnostics, path, checker.position, lower, upper, call.alternate);
-    } else if unbounded {
-        report_minimum_argument_count(checker.diagnostics, path, checker.position, minimum, call.alternate);
-    } else {
-        report_argument_count(checker.diagnostics, path, checker.position, minimum, maximum, call.alternate);
-    }
-    checker.failed = true;
+        minimum = lower;
+        maximum = upper;
+    } else if unbounded { maximum = -1; }
+    return OverloadMismatch { offset: position, value_arguments: supplied,
+        value_arity: CallableArity { minimum: minimum as i32, maximum: maximum as i32 } };
 }
 
 fn ambient_alias_accepts_literal(checker: Checker&, source: const u8[:], token: Token, actual: u8,
@@ -22095,9 +22158,12 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
             let method .= checker.declarations[index];
             if method.static_member != static || method.computed_key >= 0 || object_member_name(source, method.name) != name { continue; }
             if method.overload_signature { continue; }
-            if !method.function_declaration || method.accessor != 0 ||
-               (!direct_arity_only && method.generic_count > 0 && !declaration_projection(checker, source, method).active) { return -1; }
-            if direct_arity_only && checker.values[index].first_overload >= 0 { return -1; }
+            if !method.function_declaration || method.accessor != 0 { return -1; }
+            // Public overloads determine the call even if their implementation is generic.
+            let overloaded = checker.values[index].first_overload >= 0;
+            if direct_arity_only && overloaded { return -1; }
+            if !direct_arity_only && !overloaded && method.generic_count > 0 &&
+               !declaration_projection(checker, source, method).active { return -1; }
             if declaration.ambient {
                 for other in index + 1..class + 1 + declaration.class_member_count {
                     let sibling .= checker.declarations[other];

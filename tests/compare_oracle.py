@@ -4514,6 +4514,39 @@ CASES = {
                           'export function identity(value: string | number): string | number { return value; }\n'
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
+    **{
+        f"method_overload_generic_impl_{name}": (
+            "class E { f(x:string,y?:any):void; f<T>(x:T):void{} } declare let e:E;\n"
+            f"e.f({args});\n"
+        )
+        for name, args in {
+            "array": "[1,2,3]",
+            "number": "1",
+            "string": "'ok'",
+            "optional": "'ok', 1",
+            "missing": "",
+            "extra": "'ok', 1, 2",
+        }.items()
+    },
+    "method_overload_generic_impl_static": "class E{static f(x:string):void;static f<T>(x:T):void{}} E.f(1);\n",
+    "method_overload_generic_impl_return": "class E{f(x:string):number;f<T>(x:T):any{return x}} declare let e:E; const s:string=e.f('');\n",
+    "method_overload_generic_impl_identity": "class E{f<U>(x:U):U;f<T>(x:T):T{return x}} declare let e:E; e.f(1);\n",
+    "method_overload_generic_impl_range": "class E{f(x:string):void;f(x:number,y:number):void;f<T>(x:T):void{}} new E().f();\n",
+    "method_overload_generic_impl_rest": "class E{f(x:string,...a:number[]):void;f<T>(x:T):void{}} new E().f();\n",
+    "method_overload_generic_impl_function": "function f(x:string,y?:any):void;function f<T>(x:T):void{} f('a',1,2);\n",
+    **{
+        f"method_overload_generic_impl_gap_{name}": (
+            "class E{f(x:number):void;f(x:number,y:number,z:number):void;f(...a:any[]) {}} declare let e:E;\n"
+            f"{call};\n"
+        )
+        for name, call in {
+            "element": "e['f']()",
+            "middle": "e.f(1,2)",
+            "spread": "e.f(...[1,2])",
+            "excess": "e.f(1,2,...[3,4])",
+            "valid": "e.f(1,2,3)",
+        }.items()
+    },
     "immediate_void_argument": "function f(s:string){} f((()=>{})());\n",
     "immediate_void_expression": "const n:number=(function(){})();\n",
     "immediate_void_return": "const s:string=(()=>{return;})();\n",
