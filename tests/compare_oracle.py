@@ -24425,6 +24425,30 @@ function read(flag: boolean): number {
                          'export const view = <><span title={label}>Hello {label}</span><br /></>;\n',
         },
     ),
+    **{
+        f"jsx_element_spread_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"jsx":"preserve","target":"ES2015"},"files":["index.tsx"]}',
+                "index.tsx": "declare namespace JSX {" + element + " interface IntrinsicElements {[s:string]:any}}"
+                             "declare function Item():any; const x=<div>{..." + child + "}</div>;",
+            },
+        )
+        for name, element, child in [
+            ("intrinsic", "interface Element {}", "<div/>"),
+            ("component", "interface Element {}", "<Item/>"),
+            ("grouped", "interface Element {}", "(<Item/>)"),
+            ("fragment", "interface Element {}", "<>text</>"),
+            ("asserted_any", "interface Element {}", "(<Item/> as any)"),
+            ("array", "interface Element {}", "[<Item/>]"),
+            ("alias_array", "type Element = string[];", "<Item/>"),
+            ("alias_readonly", "type Element = readonly string[];", "<div/>"),
+            ("alias_any", "type Element = any;", "<Item/>"),
+            ("alias_object", "type Element = {};", "<Item/>"),
+            ("alias_unknown", "type Element = unknown;", "<Item/>"),
+        ]
+    },
     "jsx_spread_children": (
         ["-p", "tsconfig.json"],
         "dist",

@@ -35110,6 +35110,30 @@ fn check_jsx_factory(checker: Checker&, source: const u8[:], path: const u8[:], 
     }
 }
 
+// JSX expressions have the type JSX.Element, even for components whose
+// declared return type is any. Spread children require an array or any.
+fn nonarray_jsx_element(checker: Checker&, source: const u8[:], child: i64) -> bool {
+    if !checker.local_jsx_intrinsics || checker.expressions[ungroup(checker.expressions, child)].kind != ExpressionKind.Jsx {
+        return false;
+    }
+    for &declaration in checker.declarations {
+        if declaration.namespace_owner < 0 || !spells(source, declaration.name, "Element") { continue; }
+        let parent .= checker.declarations[declaration.namespace_owner];
+        if parent.namespace_owner >= 0 || !spells(source, parent.name, "JSX") ||
+           (!parent.ambient && !declaration.exported) { continue; }
+        if declaration.interface_type { return true; }
+        if !declaration.alias { continue; }
+        let span = contextual_type_span(checker, source, declaration.type_start, declaration.type_end);
+        if span.start >= span.end || untyped_annotation(checker, source, span.start, span.end, true) { return false; }
+        let node .= checker.type_members[span.start];
+        if node.end != span.end || node.base_end != span.end || node.keyof { return false; }
+        if node.kind == TypeSyntaxKind.Object || node.kind == TypeSyntaxKind.Tuple { return true; }
+        return node.kind == TypeSyntaxKind.Name &&
+               (primitive_type(source, node.token) != TYPE_UNKNOWN || spells(source, node.token, "unknown"));
+    }
+    return false;
+}
+
 // Only reject a tag if all contributions to the local intrinsic type have
 // finite, known names. An unresolved base or index signature can supply other tags.
 recursive fn missing_local_jsx_tag(checker: Checker&, source: const u8[:], name: const u8[:],
@@ -36272,7 +36296,7 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
     }
     if expression.kind == ExpressionKind.JsxSpreadChild {
         let types = check_expression(checker, source, path, declarations, expressions, owner, expression.left, report);
-        if report && types != TYPE_UNKNOWN && types != TYPE_NEVER {
+        if report && types != TYPE_NEVER && (types != TYPE_UNKNOWN || nonarray_jsx_element(checker, source, expression.left)) {
             seek_diagnostic(checker, source, expression.token.start);
             report_jsx_spread_child(checker.diagnostics, path, checker.position);
             checker.failed = true;
