@@ -453,7 +453,7 @@ struct ParseIssue {
 root struct Parser {
     typescript: bool = false,
     recovered: ParseIssue[>..] = [],
-    module_await_decorators: i64[>..] = [],
+    module_await_issues: ParseIssue[>..] = [],
     grammar: GrammarIssue[>..] = [],
     error_start: i64 = -1,
     error_message: const u8[:] = "",
@@ -1147,12 +1147,13 @@ fn type_arguments_followed_by_expression_end(source: const u8[:], token: Token) 
 }
 
 fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instantiation: bool = false,
-                             bare_constructor: bool = false) -> i64 {
+                             bare_constructor: bool = false, await_assertion: bool = false) -> i64 {
     let opening = parser.current;
     let line_breaks = parser.consumed_line_breaks;
     let start = parser.type_members.len;
     let grammar = parser.grammar.len;
     let recovered = parser.recovered.len;
+    let deferred = parser.module_await_issues.len;
     let error_start = parser.error_start;
     let error_message = parser.error_message;
     advance(parser, source);
@@ -1181,8 +1182,16 @@ fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instant
             break;
         }
         if !spells(source, parser.current, ",") { break; }
+        // In a module, await<T, U>(x) starts a type assertion. The
+        // assertion needs a closing angle bracket after its first type.
+        if await_assertion && count == 1 {
+            parser.module_await_issues.push(ParseIssue { start: parser.current.start, message: "TS1005: '>' expected." });
+        }
         advance(parser, source);
         if spells(source, parser.current, ">") {
+            if await_assertion && count == 1 {
+                parser.module_await_issues.push(ParseIssue { start: parser.current.start, message: "TS1109: Expression expected." });
+            }
             advance(parser, source);
             if spells(source, parser.current, "(") || spells(source, parser.current, "`") ||
                (allow_instantiation && type_arguments_followed_by_expression_end(source, parser.current)) ||
@@ -1198,6 +1207,7 @@ fn parse_call_type_arguments(parser: Parser&, source: const u8[:], allow_instant
     parser.error_message = error_message;
     while parser.grammar.len > grammar { parser.grammar.pop(); }
     while parser.recovered.len > recovered { parser.recovered.pop(); }
+    while parser.module_await_issues.len > deferred { parser.module_await_issues.pop(); }
     while parser.type_members.len > start { parser.type_members.pop(); }
     return 0;
 }
@@ -1916,7 +1926,16 @@ recursive fn parse_decorators(parser: Parser&, source: const u8[:], head: i64 = 
         if spells(source, parser.current, "await") {
             if parser.await_allowed { recover_syntax(parser, "TS1109: Expression expected."); }
             else if parser.top_level_await && !parser.namespace_body {
-                parser.module_await_decorators.push(parser.current.start);
+                parser.module_await_issues.push(ParseIssue { start: parser.current.start, message: "TS1109: Expression expected." });
+            }
+        } else if parser.top_level_await && !parser.namespace_body && !parser.await_allowed {
+            var inner = parser.current;
+            while spells(source, inner, "(") { inner = scan(source, inner.end); }
+            if spells(source, inner, "await") {
+                let operand = scan(source, inner.end);
+                if spells(source, operand, ")") {
+                    parser.module_await_issues.push(ParseIssue { start: operand.start, message: "TS1109: Expression expected." });
+                }
             }
         }
         let value = parse_expression(parser, source, PRECEDENCE_DECORATOR);
@@ -1999,7 +2018,7 @@ fn recover_decorated_expression(parser: Parser&, source: const u8[:], terminator
 }
 
 recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64, allow_in: bool = true,
-                              terminator: ExpressionEnd = ExpressionEnd.Statement) -> i64 {
+                              terminator: ExpressionEnd = ExpressionEnd.Statement, heritage: bool = false) -> i64 {
     let start_position = parser.current.start;
     let decorators = if spells(source, parser.current, "@") { parse_decorators(parser, source) } else { -1 };
     if decorators == -2 { return -1; }
@@ -2803,7 +2822,19 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         var type_arguments = 0;
         if spells(source, parser.current, "<") {
             let opening = parser.current;
-            type_arguments = parse_call_type_arguments(parser, source, true, constructing);
+            let module_await = parser.top_level_await && !parser.namespace_body && !parser.await_allowed &&
+                               minimum != PRECEDENCE_DECORATOR && parser.expressions[left].kind == ExpressionKind.Leaf &&
+                               spells(source, parser.expressions[left].token, "await");
+            type_arguments = parse_call_type_arguments(parser, source, true, constructing, module_await && !heritage);
+            if module_await && heritage && type_arguments > 0 {
+                parser.module_await_issues.push(ParseIssue { start: parser.previous_end - 1, message: "TS1005: ',' expected." });
+                if spells(source, parser.current, "(") {
+                    let argument = scan(source, parser.current.end);
+                    if spells(source, argument, ")") {
+                        parser.module_await_issues.push(ParseIssue { start: argument.start, message: "TS1109: Expression expected." });
+                    }
+                }
+            }
             if !constructing && type_arguments > 0 && type_arguments_followed_by_expression_end(source, parser.current) {
                 if spells(source, parser.current, ".") || (spells(source, parser.current, "?.") &&
                    scan(source, parser.current.end).kind == TokenKind.Identifier) {
@@ -6860,7 +6891,10 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         if recover_empty_parameter(parser, source) || recover_parameter_start(parser, source) { continue; }
         let parameter_start = parser.previous_end;
         let declaration_start = parser.current.start;
+        // Parameter decorators are evaluated in the enclosing class scope.
+        parser.top_level_await = declaration.class_member && previous_top_level_await;
         let decorators = if spells(source, parser.current, "@") { parse_decorators(parser, source) } else { -1 };
+        parser.top_level_await = false;
         if decorators == -2 { return false; }
         var rest = spells(source, parser.current, "...");
         var rest_start = if rest { advance(parser, source).start } else { -1 };
@@ -7379,12 +7413,30 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         }
         parser.has_flow = true;
         declaration.local_start = parser.locals.len;
-        declaration.initializer = parse_expression(parser, source, PRECEDENCE_UNARY);
+        let module_await = parser.top_level_await && !parser.namespace_body && !parser.await_allowed &&
+                           spells(source, parser.current, "await");
+        if module_await {
+            parser.module_await_issues.push(ParseIssue { start: parser.current.start, message: "TS1109: Expression expected." });
+            let after = scan(source, parser.current.end);
+            if spells(source, after, "<") || spells(source, after, ".") {
+                parser.module_await_issues.push(ParseIssue { start: after.start, message: "TS1109: Expression expected." });
+            }
+        }
+        if module_await && scan_spells(source, parser.current.end, "{") {
+            let name = advance(parser, source);
+            declaration.initializer = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: name });
+        } else {
+            declaration.initializer = parse_expression(parser, source, PRECEDENCE_UNARY, true, ExpressionEnd.Statement, true);
+        }
         declaration.local_end = parser.locals.len;
         if declaration.initializer < 0 { return false; }
         if spells(source, parser.current, "<") {
             let first = parser.type_members.len;
-            if parse_generic_type_arguments(parser, source, -1) < 0 { return false; }
+            let close = parse_generic_type_arguments(parser, source, -1);
+            if close < 0 { return false; }
+            if module_await {
+                parser.module_await_issues.push(ParseIssue { start: close - 1, message: "TS1005: ',' expected." });
+            }
             let base .= parser.expressions[declaration.initializer];
             if base.kind == ExpressionKind.Leaf || base.kind == ExpressionKind.Property {
                 parser.expressions[declaration.initializer].type_start = first;

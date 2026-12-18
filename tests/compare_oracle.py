@@ -20965,6 +20965,33 @@ function projected(input: readonly {id: number}[]) {
                          'export function double(value: number): number { return value * 2; }\n',
         },
     ),
+    **{
+        f"module_await_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"module":"ES2022","target":"ESNext","strict":false,'
+                                 '"experimentalDecorators":true,"noEmitHelpers":true},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in (
+            ("call", "export {}; await <number, string>(1);"),
+            ("tag", "await <number, string> ``; export {};"),
+            ("trailing", "export {}; await <number,>(1);"),
+            ("base", "export {}; class C extends await<string> {}"),
+            ("base_call", "class C extends await<number>() {} export {};"),
+            ("base_expression", "export {}; class C extends (await x) {}"),
+            ("class", "@(await) class C {} export {};"),
+            ("member", "export {}; class C { @(await) ['x'](){} }"),
+            ("parameter", "class C { m(@await [x]){} } export {};"),
+            ("factory", "export {}; class C { m(@await(1) [x]){} }"),
+            ("grouped", "export {}; class C { m(@((await)) [x]){} }"),
+            ("script", "class C { m(@await [x]){} }"),
+            ("namespace", "namespace N { @(await) class C {} } export {};"),
+            ("function", "export {}; function f(){ @(await) class C {} }"),
+        )
+    },
     "top_level_await_options": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

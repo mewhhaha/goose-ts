@@ -51841,12 +51841,12 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
         }
     }
     syntax.is_module = syntax.is_module || parser.has_import_meta;
-    // The first import or export can follow the decorated declaration.
+    // The first import or export can follow an ambiguous use of await.
     if syntax.is_module {
-        for offset in parser.module_await_decorators {
+        for issue in parser.module_await_issues {
             var insertion = parser.recovered.len;
-            while insertion > 0 && parser.recovered[insertion - 1].start > offset { insertion -= 1; }
-            parser.recovered.push(ParseIssue { start: offset, message: "TS1109: Expression expected." });
+            while insertion > 0 && parser.recovered[insertion - 1].start > issue.start { insertion -= 1; }
+            parser.recovered.push(issue);
             insert_last_parse_issue(parser, insertion);
         }
     }
