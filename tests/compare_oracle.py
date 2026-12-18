@@ -10246,6 +10246,38 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"early_static_property_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "jsx": "preserve", "strict": True},
+                    "files": ["index.tsx"],
+                }),
+                "index.tsx": body + "\n",
+            },
+        )
+        for name, body in {
+            "enum": "class C { static x = E.A } enum E { A }",
+            "constant": "class C { static x = E.A } const enum E { A }",
+            "literal": "class C { static x = E.A } const E = { A: 1 };",
+            "optional_chain": "class C { static x = E?.A } let E = { A: 1 };",
+            "ambient": "class C { static x = E.A } declare const E: { A: number };",
+            "namespace": "class C { static x = E.A } namespace E { export let A = 1 }",
+            "method": "class C { static x = E.A } const E = { A() {} };",
+            "accessor": "class C { static x = E.A } const E = { get A() { return 1 } };",
+            "enum_block": "class C { static { E.A; } } enum E { A }",
+            "delayed_enum": "class C { static x = () => E.A } enum E { A }",
+            "deferred": "class C { static x = () => E.A } const E = { A: 1 };",
+            "indexed": "class C { static x = E['A'] } const E = { A: 1 };",
+            "opening": "class C { static x = <C.z></C.z>; static z = () => null; }",
+            "this": "class C { static x = <this.z/>; static z = () => null; }",
+            "getter": "class C { static x = <C.z/>; static get z() { return () => null } }",
+            "available": "class C { static x = <C.z/>; static z() { return null } }",
+            "instance": "class C { x = <C.z/>; static z = () => null; }",
+        }.items()
+    },
+    **{
         f"spread_record_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
