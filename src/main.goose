@@ -31158,6 +31158,33 @@ recursive fn contextual_symbol_member(checker: Checker&, input: DeclaredType, sy
     return indexed;
 }
 
+// For a record R in R | R[], a named field belongs to the record and
+// array elements have that same context. Keep the union for excess keys.
+fn record_or_array_context(checker: Checker&, source: const u8[:], span: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if span.start >= span.end { return empty; }
+    let nodes = checker.type_members;
+    let middle = nodes[span.start].end;
+    if middle <= span.start || middle >= span.end || nodes[middle].end != span.end ||
+       nodes[span.start].intersection || nodes[middle].intersection { return empty; }
+    var record = Span { start: span.start, end: middle };
+    var array = Span { start: middle, end: span.end };
+    if !signature_atom(checker, record) { let left = record; record = array; array = left; }
+    if !signature_atom(checker, record) { return empty; }
+    let item = inference_projection(checker, source, nodes, array.start, array.end);
+    if (item.kind != InferenceShapeKind.Array && item.kind != InferenceShapeKind.ReadonlyArray) ||
+       !signature_atom(checker, Span { start: item.start, end: item.end }) { return empty; }
+    let name = nodes[record.start].token;
+    if !spells(source, nodes[item.start].token, source[name.start..name.end]) { return empty; }
+    var field, limit = object_member_span(checker, source, checker.declarations, record.start, record.end);
+    if field >= limit { return empty; }
+    while field < limit {
+        if nodes[field].kind != TypeSyntaxKind.ObjectProperty { return empty; }
+        field = nodes[field].end;
+    }
+    return record;
+}
+
 recursive fn check_collection_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                          declarations: const Declaration[:], expressions: const Expression[:],
                                          owner: i64, expression: const Expression&, report: bool, context: Span,
@@ -31177,6 +31204,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                          expressions[contextual_types.callback_argument].token.start == expression.token.start {
                 inferred
             } else { yielded };
+            if element.start == element.end && !delegated {
+                element = record_or_array_context(checker, source, context);
+            }
         }
     }
     let any_elements = element.start < element.end && array_infers_any(checker, source, owner, expression.left);
@@ -31199,6 +31229,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
     var partial = false;
     var unresolved_union = Span { start: 0, end: 0 };
+    var union_record = Span { start: 0, end: 0 };
     var selected_union = Span { start: 0, end: 0 };
     let site = checker.union_site;
     if report && expression.kind == ExpressionKind.Object && context.start < context.end {
@@ -31211,6 +31242,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         else if span.start < span.end && checker.type_members[span.start].end < span.end &&
                 (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
             unresolved_union = span;
+            union_record = record_or_array_context(checker, source, span);
         }
         var operand = partial_operand(checker, source, span);
         for level in 16 {
@@ -31338,6 +31370,12 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     if named {
                         first, last = property_annotation_named(checker, source, declarations, name,
                                                                 object_annotation.start, object_annotation.end);
+                    }
+                    if named && first == last && union_record.start < union_record.end &&
+                       !numeric_index_name(name) && !contains_sorted_name(ARRAY_MEMBERS, name) &&
+                       !object_prototype_property(name) && !augmented_array(checker) {
+                        first, last = property_annotation_named(checker, source, declarations, name,
+                                                                union_record.start, union_record.end);
                     }
                     if named && first == last && checker.namespace_declarations.count > 0 {
                         let record = annotated_record(checker, source, owner, object_annotation.start, object_annotation.end);

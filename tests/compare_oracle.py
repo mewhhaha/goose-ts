@@ -10246,6 +10246,28 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"record_array_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"interface B {{ prop: string }}\ninterface A {{ b: {union} }}\n{source}\n",
+            },
+        )
+        for name, union, source in (
+            ("nested", "B | B[]", "const a: A[] = [{ b: { prop: 1 } }];"),
+            ("reverse", "B[] | B", "const a: A = { b: { prop: true } };"),
+            ("array", "B | B[]", "const a: A = { b: [{ prop: 2 }] };"),
+            ("generic", "B | Array<B>", "const a: A = { b: { prop: 3 } };"),
+            ("valid", "B | B[]", 'const a: A[] = [{ b: { prop: "x" } }, { b: [{ prop: "y" }] }];'),
+            ("ambiguous", "B | B[] | { prop: number }", "const a: A = { b: { prop: 2 } };"),
+            ("different", "B | { prop: number }[]", "const a: A = { b: [{ prop: 2 }] };"),
+        )
+    },
+    **{
         f"inherited_callable_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
