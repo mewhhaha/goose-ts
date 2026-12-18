@@ -27874,18 +27874,36 @@ fn append_iterator_union(checker: Checker&, source: const u8[:], value: Iterator
 // Distinguish a generator function from the iterable returned by calling it.
 // Only infer a signature here for straight-line bodies with known values.
 fn append_local_function_signature(checker: Checker&, source: const u8[:], declaration: const Declaration&,
-                                   method: bool, display: Diagnostics&) -> bool {
+                                   method: bool, display: Diagnostics&, callback: bool = false) -> bool {
     if declaration.generic_count != 0 || declaration.async_function ||
        (declaration.body < 0 && declaration.type_start == declaration.type_end) { return false; }
     display.text.push('(');
     for i in declaration.parameter_start..declaration.parameter_end {
         let parameter .= checker.parameters[i];
-        if parameter.binding >= 0 || parameter.default_value >= 0 { return false; }
+        let initialized = parameter.default_value >= 0;
+        if parameter.binding >= 0 || (initialized && !callback) { return false; }
         if i > declaration.parameter_start { display.text.append(", "); }
         if parameter.rest { display.text.append("..."); }
         append_token(source, parameter.name, display.text);
-        display.text.append(if parameter.optional { "?: " } else { ": " });
+        let trailing = initialized && i - declaration.parameter_start >= declaration.minimum_arguments;
+        display.text.append(if parameter.optional || trailing { "?: " } else { ": " });
         let annotation = Span { start: parameter.type_start, end: parameter.type_end };
+        if callback && (initialized || annotation.start + 1 < annotation.end) {
+            var types = callback_parameter_types(checker, source, annotation.start, annotation.end);
+            if initialized && annotation.start == annotation.end {
+                let value .= checker.expressions[ungroup(checker.expressions, parameter.default_value)];
+                if value.kind != ExpressionKind.Leaf { return false; }
+                types = literal_type(source, value.token);
+                if (types & TYPE_NULLISH) != 0 { return false; }
+            }
+            if types != TYPE_UNKNOWN {
+                if !checker.strict_null_checks && (types & ~TYPE_NULLISH) != 0 { types &= ~TYPE_NULLISH; }
+                if checker.strict_null_checks && (parameter.optional || (initialized && !trailing)) { types |= TYPE_UNDEFINED; }
+                append_type(display, types);
+                continue;
+            }
+            if initialized { return false; }
+        }
         if !append_jsx_prop_annotation(checker, source, checker.declarations, annotation,
                                        parameter.optional && checker.strict_null_checks, display) { return false; }
     }

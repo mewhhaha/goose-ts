@@ -367,11 +367,8 @@ fn variable_mismatch(source: const u8[:], from: Token, to: Token, nullable: bool
     }
 }
 
-fn signature_parameter_difference(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
-                                  expected: CallableAnnotation, minimum: i64, total: i64, count: i64,
-                                  detail: Diagnostics&, method: bool = false,
-                                  supplied_scope: SignatureScope = SignatureScope {},
-                                  expected_scope: SignatureScope = SignatureScope {}) -> bool {
+fn signature_count_difference(checker: Checker&, expected: CallableAnnotation, minimum: i64, count: i64,
+                              detail: Diagnostics&) -> bool {
     let last = expected.parameters.end - 3;
     let variadic = count > 0 && last >= expected.parameters.start &&
                    checker.type_members[last].kind == TypeSyntaxKind.SignatureParameter && checker.type_members[last].rest;
@@ -383,6 +380,15 @@ fn signature_parameter_difference(checker: Checker&, source: const u8[:], signat
         detail.text.append(".\n");
         return true;
     }
+    return false;
+}
+
+fn signature_parameter_difference(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                                  expected: CallableAnnotation, minimum: i64, total: i64, count: i64,
+                                  detail: Diagnostics&, method: bool = false,
+                                  supplied_scope: SignatureScope = SignatureScope {},
+                                  expected_scope: SignatureScope = SignatureScope {}) -> bool {
+    if signature_count_difference(checker, expected, minimum, count, detail) { return true; }
     var left = signature.parameters.start;
     var right = expected.parameters.start;
     // Match each remaining fixed parameter against the opposite rest
@@ -2378,6 +2384,71 @@ fn generic_record_conflict(checker: Checker&, source: const u8[:], signature: Ca
     return false;
 }
 
+fn callback_parameter_types(checker: Checker&, source: const u8[:], first: i64, end: i64) -> u8 {
+    var types = TYPE_UNKNOWN;
+    for index in first..end {
+        let part .= checker.type_members[index];
+        let kind = primitive_type(source, part.token);
+        if part.kind != TypeSyntaxKind.Name || part.end != index + 1 || part.keyof || part.intersection ||
+           kind == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+        types |= kind;
+    }
+    return types;
+}
+
+fn check_named_callback_count(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              value: i64, initializer: i64, expected: CallableAnnotation, offset: i64,
+                              argument: bool) -> bool {
+    if expected.generic_count != 0 { return false; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let fn_index = result_function_target(checker, source, expressions, owner, index);
+    var minimum = 0;
+    var arrow = -1;
+    if fn_index >= 0 {
+        let declaration .= checker.declarations[fn_index];
+        if declaration.generic_count != 0 || checker.values[fn_index].first_overload >= 0 ||
+           declaration.parameter_start >= declaration.parameter_end ||
+           spells(source, checker.parameters[declaration.parameter_start].name, "this") { return false; }
+        minimum = declaration.minimum_arguments;
+        // Trailing parameters accepting void can be omitted by the caller.
+        while minimum > 0 {
+            let parameter .= checker.parameters[declaration.parameter_start + minimum - 1];
+            let span = contextual_type_span(checker, source, parameter.type_start, parameter.type_end);
+            if (callback_parameter_types(checker, source, span.start, span.end) & TYPE_VOID) == 0 { break; }
+            minimum -= 1;
+        }
+    } else if initializer >= 0 {
+        arrow = ungroup(expressions, initializer);
+        if expressions[arrow].kind != ExpressionKind.Arrow { return false; }
+        let signature = arrow_call_signature(checker, source, checker.declarations, expressions, expressions[arrow]);
+        if !signature.known || signature.type_count != 0 { return false; }
+        var next = expressions[arrow].right;
+        var position = 0;
+        while next >= 0 && position < signature.minimum {
+            let item .= expressions[next];
+            position += 1;
+            let span = contextual_type_span(checker, source, item.left, item.alternate);
+            if (callback_parameter_types(checker, source, span.start, span.end) & TYPE_VOID) == 0 { minimum = position; }
+            next = item.right;
+        }
+    } else { return false; }
+    if minimum == 0 { return false; }
+    var wanted = Diagnostics {};
+    let _, count = append_simple_signature(checker, source, expected, wanted, false, true);
+    var detail = Diagnostics {};
+    if count < 0 || !signature_count_difference(checker, expected, minimum, count, detail) { return false; }
+    var supplied = Diagnostics {};
+    if arrow >= 0 {
+        if !append_function_value(checker, source, owner, arrow, supplied) { return false; }
+    } else if !append_local_function_signature(checker, source, checker.declarations[fn_index], false, supplied, true) {
+        return false;
+    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -2410,6 +2481,11 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
                 if expression.kind != ExpressionKind.Leaf && expression.kind != ExpressionKind.Property { return false; }
                 let first, last, initializer = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
                 input = Span { start: first, end: last };
+                if !construct && first == last && expression.kind == ExpressionKind.Leaf &&
+                   checker.type_members[target.start].kind == TypeSyntaxKind.Function &&
+                   check_named_callback_count(checker, source, path, owner, value, initializer, expected, offset, argument) {
+                    return true;
+                }
                 if construct && first == last { function_value = if initializer >= 0 { initializer } else { value }; }
             }
         }

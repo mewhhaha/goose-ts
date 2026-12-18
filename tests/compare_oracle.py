@@ -4515,6 +4515,24 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"named_callback_count_{name}": source + ";\n"
+        for name, source in [
+            ("optional", "function f(n:number|undefined,m:string){} function take(cb:(n?:number)=>void){} take(f)"),
+            ("default", "function f(n=0,m:string){} const cb:(n?:number)=>void=f"),
+            ("void", "declare function f(x:void):void; const cb:()=>void=f"),
+            ("void_union", "function f(x:number,y:void|string){} const cb:(x:number)=>void=f"),
+            ("undefined", "function f(x:undefined){} const cb:()=>void=f"),
+            ("empty", "function f(n:number){} declare function take(cb:()=>void):void; take(f)"),
+            ("ambient", "declare function f(x:number,y:string):void; const cb:(x:number)=>void=f"),
+            ("return", "function f(n:number,m:string){return n} const cb:()=>void=f"),
+            ("arrow", "const f=(x:number,y:string)=>{}; const cb:(x:number)=>void=f"),
+            ("extra", "function f(x:number,y:number,z:number){} const cb:(x:number,y?:number)=>void=f"),
+            ("optional_source", "function f(x:number,y?:string){} const cb:(x:number)=>void=f"),
+            ("rest", "function f(x:number,y:string){} const cb:(x:number,...s:string[])=>void=f"),
+            ("shadow", "function f(x:number){} function g(f:()=>void){const cb:()=>void=f}"),
+        ]
+    },
+    **{
         f"nested_array_constructor_{name}": source + ";\n"
         for name, source in [
             ("length", "var a:number[]=new Array<number[]>(1)"),
