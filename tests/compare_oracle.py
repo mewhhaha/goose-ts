@@ -10294,6 +10294,36 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"wrapper_constraint_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2020", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in (
+            ("number", "function f<T extends Number>(x:T=1){}"),
+            ("string", "function f<T extends String>(x:T='s'){}"),
+            ("boolean", "function f<T extends Boolean>(x:T=true){}"),
+            ("symbol", "function f<T extends Symbol>(x:T=Symbol()){}"),
+            ("bigint", "function f<T extends BigInt>(x:T=1n){}"),
+            ("mismatch", "function f<T extends Number>(x:T='s'){}"),
+            ("shadow", "export {}; class Number {field!:string} function f<T extends Number>(x:T=1){}"),
+            ("object", "function f<T extends Object>(x:T,y:Object){ x=y; }"),
+            ("null", "function f<T extends Object>(x:T=null){}"),
+            ("primitive", "function f<T extends Object>(x:T=1){}"),
+            ("unconstrained", "function f<T>(x:T,y:Object){ x=y; }"),
+            ("empty", "function f<T extends Object>(x:T,y:{}){ x=y; }"),
+            ("wrapper", "function f<T extends object>(x:T,y:Number){ x=y; }"),
+            ("distinct", "function f<T extends Boolean>(x:T,y:Number){ x=y; }"),
+            ("subtype", "function f<T extends Number,U extends T>(x:T,y:U){ x=y; }"),
+        )
+    },
+    **{
         f"generic_diagnostic_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

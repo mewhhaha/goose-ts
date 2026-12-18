@@ -9700,10 +9700,14 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
     if start == end { return !argument && check_callback_parameter_source(checker, source, path, owner, target, first, index, offset); }
     if start < 0 || start + 1 != end { return false; }
     let input .= checker.type_members[start];
+    if target >= 0 && input.kind == TypeSyntaxKind.Object && !input.keyof {
+        return compare_parameter_source(checker, source, path, target, first, offset, "{}", "{}", argument);
+    }
     if input.kind != TypeSyntaxKind.Name || input.keyof { return false; }
     let parameter = assignment_type_parameter(checker, source, start, end);
     let actual = source[input.token.start..input.token.end];
-    if parameter < 0 && (target < 0 || (actual != "Object" && actual != "Date" && actual != "object")) { return false; }
+    if parameter < 0 && (target < 0 || (actual != "Object" && actual != "Date" && actual != "object" &&
+       (boxed_primitive(actual).len == 0 || !unshadowed_standard_type(checker, source, input.token)))) { return false; }
     var bound = actual;
     if parameter >= 0 {
         if !argument && target < 0 && check_constraint_union(checker, source, path, first, offset, source, checker.type_members, parameter) {
@@ -9738,11 +9742,15 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
     if target >= 0 {
         let constraint, _, known = assignment_constraint(checker, source, target, -1);
         if !known { return false; }
+        let instance = bound == "Date" || bound == "Object" || bound == "{}" || boxed_primitive(bound).len > 0;
         let compatible = constraint == "unknown" || (!unconstrained && (bound == constraint ||
-            ((constraint == "Object" || constraint == "{}") && (primitive || bound == "object" || bound == "Date")) ||
-            (constraint == "object" && bound == "Date")));
+            ((constraint == "Object" || constraint == "{}") && (primitive || bound == "object" || instance)) ||
+            (constraint == "object" && instance) || (primitive && boxed_primitive(constraint) == bound)));
         report_assignment_difference(checker, source, path, offset, actual, name, argument);
         append_parameter_mismatch(checker.diagnostics, actual, name, if compatible { constraint } else { "" });
+        if compatible && actual == "Object" && bound == actual {
+            checker.diagnostics.text.append("    The 'Object' type is assignable to very few other types. Did you mean to use the 'any' type instead?\n");
+        }
     } else {
         let object_constraint = name != "object" && (bound == "{}" || bound == "object" || bound == "Date" ||
                                                       bound == "RegExp" || bound == "Error");
@@ -9783,6 +9791,10 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
        actual == TYPE_UNKNOWN && check_parameter_source(checker, source, path, owner, parameter, first, index, offset,
                                                         last, argument) { return true; }
     if parameter < 0 || last != first + 1 { return false; }
+    if index >= 0 && actual == TYPE_UNKNOWN && !checker.expressions[index].construct &&
+       symbol_factory(checker, source, owner, index) {
+        return compare_parameter_source(checker, source, path, parameter, first, offset, "symbol", "symbol", argument);
+    }
     let empty = index >= 0 && checker.expressions[index].kind == ExpressionKind.Object && checker.expressions[index].left < 0;
     if argument && index >= 0 && !empty && actual == TYPE_UNKNOWN {
         var annotation = Span { start: -1, end: -1 };
@@ -9862,6 +9874,11 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
             constraint.text.append("unknown");
         } else if bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end && spells(source, bound.token, "object") {
             if empty { constraint.text.append("object"); }
+        } else if bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end &&
+                  (spells(source, bound.token, "Object") ||
+                   boxed_primitive(source[bound.token.start..bound.token.end]) == primitive_name(actual)) &&
+                  unshadowed_standard_type(checker, source, bound.token) {
+            if (actual & (TYPE_NULLISH | TYPE_VOID)) == 0 { append_token(source, bound.token, constraint.text); }
         } else if argument && bound.kind == TypeSyntaxKind.Name && start + 1 == formal.base_end &&
                   primitive_missing_class_field(checker, source, Span { start: start, end: formal.base_end }, actual) {
             // A missing class member also rules out assignment to its subtype.
