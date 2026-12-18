@@ -10246,6 +10246,38 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"generic_body_conflict_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": False},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in {
+            "interface": "function f<T>() { interface T {} }",
+            "nested": "function outer() { function f<T>() { interface T {} } }",
+            "alias": "function f<T>() { type T = number; }",
+            "class": "function f<T>() { class T {} }",
+            "enum": "function f<T>() { enum T { A } }",
+            "arrow": "const f = <T>() => { type T = number; };",
+            "method": "class C { f<T>() { interface T {} } }",
+            "expression": "const f = function<T>() { class T {} };",
+            "object": "const o = { f<T>() { enum T { A } } };",
+            "constraint": "function f<U, T extends U>() { interface T {} }",
+            "default": "function f<T = number>() { type T = {}; }",
+            "block": "function f<T>() { { interface T {} } }",
+            "value": "function f<T>() { let T = 3; }",
+            "shadow": "function f<T>() { function g<U>() { type T = number; } }",
+            "outer_class": "class C<T> { f() { interface T {} } }",
+            "local_class": "function outer() { class C<T> { f() { interface T {} } } }",
+            "method_parameter": "class C<T> { f<U>() { interface T {} interface U {} } }",
+        }.items()
+    },
+    **{
         f"file_var_duplicate_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

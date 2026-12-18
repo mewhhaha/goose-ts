@@ -43462,6 +43462,33 @@ fn direct_recursive_return(checker: Checker&, source: const u8[:], owner: i64, i
            result_function_target(checker, source, expressions, owner, call.left) == owner;
 }
 
+// Only declarations directly in the function body share its type
+// parameter scope. A nested block may introduce its own type of that name.
+fn check_body_type_conflict(checker: Checker&, source: const u8[:], path: const u8[:],
+                            owner: i64, body_index: i64, item: const Statement&) {
+    var start = checker.declarations[owner].generic_start;
+    var end = checker.declarations[owner].generic_end;
+    if checker.arrow_scopes.len > 0 {
+        let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
+        if scope.expression < 0 || checker.expressions[scope.expression].body != body_index { return; }
+        start = scope.generic_start;
+        end = scope.generic_end;
+        let function .= checker.expressions[scope.expression];
+        if function.generator_method && start < end && checker.type_members[start].token.start < function.token.start { return; }
+    } else if !checker.declarations[owner].function_declaration || checker.declarations[owner].generic_count == 0 ||
+              checker.declarations[owner].body != body_index { return; }
+    if start >= end { return; }
+    let token = if item.kind == StatementKind.TypeAlias { checker.local_type_aliases[item.child].name }
+                else if item.kind == StatementKind.Class { checker.local_classes[item.expression].name }
+                else { checker.locals[item.child].name };
+    let name = source[token.start..token.end];
+    let parameter = find_type_parameter(checker.type_members, source, name, start, end);
+    if parameter < 0 { return; }
+    let code = if item.kind == StatementKind.Enum { 2567 } else { 2300 };
+    export_error(checker, source, path, checker.type_members[parameter].token.start, name, code);
+    export_error(checker, source, path, token.start, name, code);
+}
+
 recursive fn check_statement(checker: Checker&, source: const u8[:], path: const u8[:],
                              declarations: const Declaration[:], expressions: const Expression[:],
                              owner: i64, index: i64, report: bool) -> ReturnFlow {
@@ -43734,6 +43761,10 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             grammar_error_at(checker, source, path, checker.statements[next].token.start, 1036);
         }
         while next >= 0 {
+            let item .= checker.statements[next];
+            if report && (item.kind == StatementKind.TypeAlias || item.kind == StatementKind.Class || item.kind == StatementKind.Enum) {
+                check_body_type_conflict(checker, source, path, owner, index, item);
+            }
             let child = check_statement(checker, source, path, declarations, expressions, owner, next, report);
             include_return_types(flow, child);
             next = checker.statements[next].next;
