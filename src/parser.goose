@@ -2835,6 +2835,22 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                                minimum != PRECEDENCE_DECORATOR && parser.expressions[left].kind == ExpressionKind.Leaf &&
                                spells(source, parser.expressions[left].token, "await");
             type_arguments = parse_call_type_arguments(parser, source, true, constructing, module_await && !heritage);
+            // A direct super reference cannot be instantiated. Report this
+            // during parsing, once the type argument lookahead has committed.
+            if !constructing && parser.current.start != opening.start &&
+               parser.expressions[left].kind == ExpressionKind.Leaf && spells(source, parser.expressions[left].token, "super") {
+                // TypeScript 7.1 reports only the missing member access
+                // before a tagged template. TS-Rust also reports TS2754.
+                if !parser.typescript || !spells(source, parser.current, "`") {
+                    parser.recovered.push(ParseIssue { start: parser.expressions[left].token.end,
+                        message: "TS2754: 'super' may not use type arguments." });
+                }
+                if !spells(source, parser.current, "(") && !spells(source, parser.current, ".") &&
+                   !spells(source, parser.current, "[") {
+                    recover_syntax(parser, "TS1034: 'super' must be followed by an argument list or member access.");
+                }
+                continue;
+            }
             if module_await && heritage && type_arguments > 0 {
                 parser.module_await_issues.push(ParseIssue { start: parser.previous_end - 1, message: "TS1005: ',' expected." });
                 if spells(source, parser.current, "(") {
@@ -7303,11 +7319,15 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
                 for &parameter in parser.parameters[member.parameter_start..member.parameter_end] {
                     // A binding pattern has no single name to add to the class.
                     if !parameter.property || parameter.binding >= 0 { continue; }
-                    names.push(parameter.name);
                     let property, _ = member_binding_key(source, parameter.name, bytes);
                     let field: ClassBinding& = get_or_insert(seen, property,
                                                             ClassBinding { first: parameter.name.start });
+                    if property == "constructor" {
+                        parser.grammar.push(GrammarIssue { start: parameter.name.start, code: 2398 });
+                    }
                     check_class_field_modifiers(parser, source, field.modifiers, parameter.property_start, parameter.name);
+                    if property == "constructor" { continue; }
+                    names.push(parameter.name);
                     field.fields += 1;
                 }
             }

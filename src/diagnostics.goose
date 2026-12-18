@@ -672,6 +672,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         2371 => { message.text.append("TS2371: A parameter initializer is only allowed in a function or constructor implementation.\n"); },
         2392 => { message.text.append("TS2392: Multiple constructor implementations are not allowed.\n"); },
         2393 => { message.text.append("TS2393: Duplicate function implementation.\n"); },
+        2398 => { message.text.append("TS2398: 'constructor' cannot be used as a parameter property name.\n"); },
         1262 => { message.text.append("TS1262: Identifier expected. 'await' is a reserved word at the top-level of a module.\n"); },
         2819 => {
             message.text.append("TS2819: Namespace name cannot be '");

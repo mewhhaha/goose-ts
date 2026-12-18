@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"class_syntax_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in {
+            "constructor_property": "class A { constructor(public constructor:string){} }",
+            "constructor_parameter": "class A { constructor(constructor:string){} }",
+            "constructor_optional": "class A { constructor(private constructor?){} }",
+            "constructor_rest": "class A { constructor(public ...constructor:string[]){} }",
+            "constructor_overload": "class A { constructor(public constructor:string); constructor(x:string){} }",
+            "constructor_local": "function f(){ class A {constructor(readonly constructor:string){}} }",
+            "super_method": "class C { m(){ super<T>(0); } }",
+            "super_base": "class B {} class C extends B { constructor(){ super <T> (x); } }",
+            "super_member": "class C { m(){ super.m<T>(0); } }",
+            "super_call": "class C { m(){ super(); } }",
+            "super_empty": "class C { m(){ super<>(0); } }",
+            "super_access": "class C { m(){ super<T>.x(); } }",
+            "super_bare": "class C { m(){ super<T>; } }",
+            "super_tag": "class C { m(){ super<T>`a`; } }",
+            "super_tag_derived": "class B{} class C extends B { constructor(){ super<T,U>`a${x}`; } }",
+            "super_recovery": "class C { m(){ super<T>(0); const x=; } }",
+        }.items()
+    },
+    **{
         f"unfinished_syntax_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
