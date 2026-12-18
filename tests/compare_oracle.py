@@ -4515,6 +4515,25 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"object_method_compat_{name}": source + ";\n"
+        for name, source in [
+            ("field", "let v={toString:1}; let o:Object=v"),
+            ("direct", "const o:Object={toString:1}"),
+            ("argument", "let v={toString:1}; declare function f(o:Object):void; f(v)"),
+            ("locale", "let v={toLocaleString:1}; let o:Object=v"),
+            ("value", "let v={valueOf:1}; let o:Object=v"),
+            ("empty_type", "let v={toString:1}; let o:{}=v"),
+            ("arrow", "let v={toString:()=>{}}; declare let o:Object; o=v; v=o"),
+            ("valid", "let v={toString:()=>'ok'}; let o:Object=v"),
+            ("interface", "interface I{toString():number} declare let v:I,o:Object; o=v; v=o"),
+            ("void", "interface I{toString():void} declare let v:I,o:Object; o=v; v=o"),
+            ("union", "interface I{toString():number|string} declare let v:I,o:Object; o=v; v=o"),
+            ("never", "interface I{toString():never} declare let v:I,o:Object; o=v; v=o"),
+            ("class", "class C{toString():number{return 1}} declare let v:C,o:Object; o=v; v=o"),
+            ("class_void", "class C{toString():void{}} declare let v:C,o:Object; o=v; v=o"),
+        ]
+    },
+    **{
         f"super_parameter_type_{name}": (
             f"class B{params} {{ constructor({formal}) {{}} }}\n"
             f"class D extends B{args} {{ constructor() {{ super({values}); }} }}\n"

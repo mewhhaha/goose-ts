@@ -6811,10 +6811,115 @@ fn check_void_input(checker: Checker&, source: const u8[:], path: const u8[:], o
     return true;
 }
 
+// Object's built-in methods are structural requirements. A declaration can
+// hide one of them even when all of its other members are unrelated.
+fn object_string_method(checker: Checker&, source: const u8[:], owner: i64, span: Span, name: const u8[:],
+                        reverse: bool) -> u8 {
+    let class, array, _ = assignment_class(checker, source, span);
+    if class >= 0 && !array {
+        let method = single_instance_method(checker, source, class, name);
+        if method < 0 || (reverse && checker.all_declarations[class].class_member_count != 1) { return TYPE_UNKNOWN; }
+        let result, callable = class_contract_type(checker, source, method);
+        return if callable { result } else { TYPE_UNKNOWN };
+    }
+    let record = annotated_record(checker, source, owner, span.start, span.end);
+    let field = single_record_method(checker, source, record, name);
+    if field < 0 || checker.type_members[field].optional { return TYPE_UNKNOWN; }
+    let end = checker.type_members[field].end;
+    if reverse && (field != record.fields.start || end != record.fields.end) { return TYPE_UNKNOWN; }
+    let signature, construct, _ = assignment_signature(checker, source, Span { start: field + 1, end: end });
+    let result = signature.returns;
+    if construct || signature.generic_count != 0 || signature.parameters.start < signature.parameters.end ||
+       result.start >= result.end { return TYPE_UNKNOWN; }
+    return ambient_primitive_type(source, checker.type_members, result.start, result.end);
+}
+
+fn check_object_methods(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        target: Span, value: i64, offset: i64, argument: bool) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[target.start];
+    if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != target.end { return false; }
+    let reverse = !spells(source, head.token, "Object");
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, value);
+    let direct = expressions[input].kind == ExpressionKind.Object;
+    if !direct && expressions[input].kind != ExpressionKind.Leaf { return false; }
+    if reverse && (direct || !contains(checker.aliases, source[head.token.start..head.token.end])) { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+    if reverse && (first + 1 != last || nodes[first].kind != TypeSyntaxKind.Name ||
+                   !spells(source, nodes[first].token, "Object")) { return false; }
+    if !unshadowed_standard_type(checker, source, if reverse { nodes[first].token } else { head.token }) { return false; }
+    let span = if reverse { target } else { Span { start: first, end: last } };
+    var result = TYPE_UNKNOWN;
+    var name = "toString";
+    var callable = true;
+    var display = Diagnostics {};
+    if span.start < span.end {
+        if span.start + 1 != span.end || nodes[span.start].kind != TypeSyntaxKind.Name { return false; }
+        result = object_string_method(checker, source, owner, span, name, reverse);
+        if result == TYPE_UNKNOWN { return false; }
+        append_token(source, nodes[span.start].token, display.text);
+    } else {
+        let init = if direct { input } else {
+            prior_variable_initializer(checker, source, expressions, owner, input, expressions[input].token.start, true, false, false, true)
+        };
+        if init < 0 || expressions[init].kind != ExpressionKind.Object || expressions[init].left < 0 { return false; }
+        let field .= expressions[expressions[init].left];
+        if field.right >= 0 || field.alternate >= 0 || field.left < 0 { return false; }
+        let key = object_member_name(source, field.token);
+        if key == "toLocaleString" { name = "toLocaleString"; }
+        else if key == "valueOf" { name = "valueOf"; }
+        else if key != "toString" { return false; }
+        let item .= expressions[ungroup(expressions, field.left)];
+        if item.kind == ExpressionKind.Arrow && item.right < 0 && !item.async_function &&
+           item.type_start == item.type_end && item.generic_start == item.generic_end {
+            if direct || name == "valueOf" { return false; }
+            result = if item.body >= 0 && checker.statements[item.body].child < 0 { TYPE_VOID }
+                     else { simple_arrow_result(checker, source, item) };
+        } else if item.kind == ExpressionKind.Leaf {
+            callable = false;
+            result = literal_type(source, item.token);
+        }
+        if result == TYPE_UNKNOWN || (!checker.strict_null_checks && (result & TYPE_NULLISH) != 0) { return false; }
+        if direct {
+            report_assignment_difference(checker, source, path, field.token.start, primitive_name(result),
+                                         if name == "valueOf" { "() => Object" } else { "() => string" }, false);
+            return true;
+        }
+        display.text.append("{ ");
+        display.text.append(name);
+        display.text.append(if callable { ": () => " } else { ": " });
+        append_type(display, result);
+        display.text.append("; }");
+    }
+    let from = if reverse { TYPE_STRING } else { result };
+    let to = if reverse { result } else { TYPE_STRING };
+    if callable && (to == TYPE_VOID || assignable(from, to, checker.strict_null_checks)) { return false; }
+    if reverse { report_assignment_difference(checker, source, path, offset, "Object", display.text, argument); }
+    else { report_assignment_difference(checker, source, path, offset, display.text, "Object", argument); }
+    let message = checker.diagnostics;
+    if reverse {
+        message.text.append("  The 'Object' type is assignable to very few other types. Did you mean to use the 'any' type instead?\n  ");
+    }
+    message.text.append(if callable { "  The types returned by '" } else { "  Types of property '" });
+    message.text.append(name);
+    message.text.append(if callable { "()' are incompatible between these types.\n" } else { "' are incompatible.\n" });
+    message.text.append(if reverse { "      Type '" } else { "    Type '" });
+    append_type(message, from);
+    message.text.append("' is not assignable to type '");
+    if !callable { message.text.append(if name == "valueOf" { "() => Object" } else { "() => string" }); }
+    else { append_type(message, to); }
+    message.text.append("'.\n");
+    if callable { append_union_mismatch(message, from, to, false, "", "    "); }
+    return true;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
     let nodes = checker.type_members;
+    if actual == TYPE_UNKNOWN && target.start + 1 == target.end &&
+       check_object_methods(checker, source, path, owner, target, value, offset, argument) { return true; }
     if actual == TYPE_UNKNOWN && !argument && target.start + 1 == target.end {
         let head = nodes[target.start];
         if undefined_query_target(checker, source, target.start) {
