@@ -2946,6 +2946,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if !spells(source, parser.current, "?") { return left; }
             let question = advance(parser, source);
             parser.has_flow = true;
+            if spells(source, parser.current, ":") {
+                recover_syntax(parser, "TS1109: Expression expected.");
+                advance(parser, source);
+                return parse_expression(parser, source, 1, allow_in);
+            }
             let consequent = parse_expression(parser, source, 1);
             if consequent < 0 { return -1; }
             if !spells(source, parser.current, ":") {
@@ -5132,6 +5137,13 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
             return syntax_error(parser, parser.current.start, "TS1005: '}' expected.");
         }
         if starts_misplaced_member(source, parser.current) {
+            // A function declaration can consume the modifier for a grammar
+            // diagnostic. A method-like statement requires syntax recovery.
+            if !class_body && spells(source, parser.current, "static") && scan_spells(source, parser.current.end, "function") {
+                parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1184 });
+                advance(parser, source);
+                continue;
+            }
             recover_syntax(parser, "TS1128: Declaration or statement expected.");
             // In a method the class parser can resume at the next member.
             if class_body { break; }
@@ -6706,17 +6718,21 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         parser.grammar.push(GrammarIssue { start: position, code: 1092 });
     }
     if !parse_declaration_type_parameters(parser, source, declaration) { return false; }
-    if !spells(source, parser.current, "(") {
+    // Keep a following body available for statement recovery when the
+    // entire parameter list was omitted.
+    let missing_parameters = !declaration.class_member && !object_method && spells(source, parser.current, "{");
+    if missing_parameters {
+        recover_syntax(parser, "TS1005: '(' expected.");
+    } else if !spells(source, parser.current, "(") {
         syntax_error(parser, parser.current.start, "TS1005: '(' expected.");
         return false;
-    }
-    advance(parser, source);
+    } else { advance(parser, source); }
     declaration.parameter_start = parser.parameters.len;
     declaration.local_start = parser.locals.len;
     parser.new_target_allowed = !declaration.class_member || constructor;
     var rest_comma = -1;
     var order = ParameterListGrammar {};
-    while !spells(source, parser.current, ")") {
+    while !missing_parameters && !spells(source, parser.current, ")") {
         if parser.current.kind == TokenKind.End { break; }
         if recover_empty_parameter(parser, source) || recover_parameter_start(parser, source) { continue; }
         let parameter_start = parser.previous_end;
@@ -6841,12 +6857,12 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         advance(parser, source);
     }
     declaration.parameter_end = parser.parameters.len;
-    if !spells(source, parser.current, ")") {
+    if !missing_parameters && !spells(source, parser.current, ")") {
         syntax_error(parser, parser.current.start, "TS1005: ')' expected.");
         return false;
     }
     check_parameter_names(parser, source, declaration.parameter_start, declaration.parameter_end);
-    let close = advance(parser, source);
+    let close = if missing_parameters { parser.current } else { advance(parser, source) };
     declaration.type_start = parser.type_members.len;
     let optional_after_parameters = declaration.class_member && spells(source, parser.current, "?") &&
                                     scan_spells(source, parser.current.end, ":");

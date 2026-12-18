@@ -10246,6 +10246,25 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"parameter_list_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","lib":["es5"]},"files":["main.ts"]}',
+                "main.ts": statement,
+            },
+        )
+        for name, statement in [
+            ("body", "function f { static m() }"),
+            ("overloads", "function f {\n static m()\n static m(x:string)\n static m(x?:any){}\n}"),
+            ("generic", "function f<T> { return 1; }"),
+            ("call", "function f() { m(x?:any){} }"),
+            ("modifier", "function f() { static function g(){} }"),
+            ("conditional", "function f() { return x ?: y; }"),
+            ("valid", "function f(x?:number) { return x ? x : 1; }"),
+        ]
+    },
+    **{
         f"regexp_property_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
