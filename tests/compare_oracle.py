@@ -10246,6 +10246,37 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"constructor_literal_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "strict": True, "skipLibCheck": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"class D {{ {field} constructor({params}) {{ this.a = {expr}; }} }}\n",
+            },
+        )
+        for name, field, params, expr in (
+            ("number", "readonly a = 1;", "", "5"),
+            ("same", "readonly a = 1;", "", "1"),
+            ("radix", "readonly a = 0x10;", "", "16"),
+            ("negative", "readonly a = -1;", "", "1"),
+            ("string", 'readonly a = "abc";', "", "'def'"),
+            ("boolean", "readonly a = true;", "", "false"),
+            ("other_kind", "readonly a = 1;", "", "'other'"),
+            ("constant", "a = 1 as const;", "", "2"),
+            ("parameter", "readonly a = 1;", "n: number", "n"),
+            ("literal_parameter", "readonly a = 1;", "n: 1", "n"),
+            ("parameter_property", "", "readonly a = 1", "2"),
+            ("mutable", "a = 1;", "", "2"),
+            ("annotated", "readonly a: number = 1;", "", "2"),
+            ("null", "readonly a = 1;", "", "null"),
+            ("undefined", "readonly a = 1;", "", "undefined"),
+            ("any", "readonly a = 1;", "n: any", "n"),
+        )
+    },
+    **{
         f"numeric_alias_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

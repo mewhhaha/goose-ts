@@ -8767,11 +8767,62 @@ fn check_intersection_write(checker: Checker&, source: const u8[:], path: const 
 // Compare the nullish constituents separately when the same structural type
 // occurs on both sides. Optional bindings and properties can contribute an
 // implicit undefined even when their annotation has no union syntax.
+// An initialized readonly field retains its literal type in the constructor.
+// A parameter property with a default instead uses the widened parameter type.
+fn check_constructor_literal_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   target: i64, value: i64, actual: u8, offset: i64) -> bool {
+    if owner < 0 || !is_constructor(source, checker.declarations[owner]) || checker.arrow_scopes.len > 0 ||
+       actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 ||
+       (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+    let expressions = checker.expressions;
+    let access .= expressions[target];
+    let receiver .= expressions[ungroup(expressions, access.left)];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "this") { return false; }
+    let parent = class_this_owner(checker, source, expressions, owner);
+    if parent < 0 { return false; }
+    let name = object_member_name(source, access.token);
+    for i in parent + 1..parent + 1 + checker.declarations[parent].class_member_count {
+        let field .= checker.declarations[i];
+        if field.static_member || field.static_block || field.function_declaration || field.computed_key >= 0 ||
+           field.type_start != field.type_end || field.initializer < 0 ||
+           object_member_name(source, field.name) != name { continue; }
+        let _, readonly = member_modifiers(source, field.statement_start, field.name.start);
+        let initial .= expressions[ungroup(expressions, field.initializer)];
+        let frozen = initial.kind == ExpressionKind.ConstAssertion;
+        if !readonly && !frozen { return false; }
+        let literal .= expressions[ungroup(expressions, if frozen { initial.left } else { field.initializer })];
+        let kind = if literal.kind == ExpressionKind.Unary { TYPE_NUMBER } else { literal_type(source, literal.token) };
+        if kind != TYPE_NUMBER && kind != TYPE_BOOLEAN && kind != TYPE_STRING { return false; }
+        var expected = Diagnostics {};
+        append_argument_literal(checker, source, i, field.initializer, kind, expected);
+        if expected.text.len == 0 { return false; }
+        var supplied = Diagnostics {};
+        append_argument_literal(checker, source, owner, value, actual, supplied);
+        if supplied.text.len == 0 {
+            let input = ungroup(expressions, value);
+            if expressions[input].kind != ExpressionKind.Leaf { return false; }
+            if actual != TYPE_UNDEFINED {
+                let span = literal_reference_annotation(checker, source, owner, input);
+                if !signature_atom(checker, span) || primitive_type(source, checker.type_members[span.start].token) != actual {
+                    return false;
+                }
+            }
+            append_type(supplied, actual);
+        }
+        if supplied.text == expected.text { return false; }
+        report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, false);
+        return true;
+    }
+    return false;
+}
+
 fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: i64, value: i64, actual: u8, offset: i64, expected_type: u8) -> bool {
     let expressions = checker.expressions;
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target);
-    if first <= 0 || first >= last { return false; }
+    if first <= 0 || first >= last {
+        return check_constructor_literal_write(checker, source, path, owner, target, value, actual, offset);
+    }
     let field .= checker.type_members[first - 1];
     if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 || field.end != last { return false; }
     let context = Span { start: first, end: last };
