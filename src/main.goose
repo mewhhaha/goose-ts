@@ -5609,7 +5609,8 @@ fn append_literal_method(checker: Checker&, source: const u8[:], first: i64, fie
 recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                         value: i64, frozen: bool, display: Diagnostics&, depth: i64,
                                         owner: i64 = -1, frozen_member: const u8[:] = "",
-                                        methods: bool = false, circular_method: i64 = -1) -> bool {
+                                        methods: bool = false, circular_method: i64 = -1,
+                                        contextual_booleans: bool = false) -> bool {
     if depth == 0 { return false; }
     var index = ungroup(expressions, value);
     var readonly = frozen;
@@ -5671,12 +5672,12 @@ recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], 
             if (types & TYPE_NULLISH) != 0 && !checker.strict_null_checks { return false; }
             if readonly && actual.token.kind == TokenKind.String {
                 if !append_jsx_string_literal(source, actual.token, display) { return false; }
-            } else if readonly {
+            } else if readonly || (contextual_booleans && literal_type(source, actual.token) == TYPE_BOOLEAN) {
                 append_token(source, actual.token, display.text);
             } else { append_type(display, types); }
         } else if !append_closed_index_object(checker, source, expressions, child,
                                               readonly || (frozen_member.len > 0 && name == frozen_member),
-                                              display, depth - 1, owner) {
+                                              display, depth - 1, owner, "", false, -1, contextual_booleans) {
             return false;
         }
         display.text.push(';');
@@ -19179,6 +19180,76 @@ fn begin_last_overload_error(checker: Checker&, source: const u8[:], path: const
     checker.failed = true;
 }
 
+// Array.concat elaborates the first failing array argument against the
+// receiver's element type, pointing at each incompatible element.
+recursive fn check_literal_concat(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  callee: const Expression&, call: const Expression&) {
+    let expressions = checker.expressions;
+    let receiver .= expressions[ungroup(expressions, callee.left)];
+    if receiver.kind != ExpressionKind.Array || !checker.strict_null_checks || checker.javascript { return; }
+    var expected = TYPE_UNKNOWN;
+    var item = receiver.left;
+    while item >= 0 {
+        let part .= expressions[item];
+        if part.left < 0 || spells(source, part.token, "...") { return; }
+        let value .= expressions[ungroup(expressions, part.left)];
+        if value.kind != ExpressionKind.Leaf { return; }
+        let kind = literal_type(source, value.token);
+        if kind == TYPE_UNKNOWN { return; }
+        expected |= kind;
+        item = part.right;
+    }
+    if receiver.left < 0 { expected = TYPE_NEVER; }
+    var argument = call.right;
+    while argument >= 0 {
+        let array .= expressions[ungroup(expressions, expressions[argument].left)];
+        if array.kind != ExpressionKind.Array { return; }
+        item = array.left;
+        var failed = false;
+        while item >= 0 {
+            let part .= expressions[item];
+            item = part.right;
+            if part.left < 0 { continue; }
+            if spells(source, part.token, "...") { return; }
+            let index = ungroup(expressions, part.left);
+            let value .= expressions[index];
+            var actual = TYPE_UNKNOWN;
+            var unknown = false;
+            if value.kind == ExpressionKind.Leaf || value.kind == ExpressionKind.Unary {
+                actual = check_expression(checker, source, "", checker.declarations, expressions, owner, index, false);
+                if actual == TYPE_UNKNOWN {
+                    if !unknown_array_element(checker, source, owner, index) { return; }
+                    unknown = true;
+                } else if (actual & (actual - 1)) != 0 { return; }
+                else if assignable(actual, expected) { continue; }
+            }
+            let target = if unknown { expected } else { argument_target(actual, expected) };
+            var display = Diagnostics {};
+            if unknown { display.text.append("unknown"); }
+            else if value.kind == ExpressionKind.Array {
+                if !append_nested_array(checker, source, value.left, true, display) { return; }
+            } else if value.kind == ExpressionKind.Object || value.kind == ExpressionKind.ConstAssertion {
+                if !append_closed_index_object(checker, source, expressions, index, false, display, 8, owner, "", false, -1, true) { return; }
+            } else {
+                if actual == TYPE_UNKNOWN { return; }
+                if (target & (TYPE_NEVER | TYPE_NULLISH)) != 0 && actual == TYPE_BOOLEAN {
+                    append_argument_literal(checker, source, owner, index, actual, display);
+                }
+                if display.text.len == 0 { append_type(display, actual); }
+            }
+            begin_last_overload_error(checker, source, path, expression_start(expressions, index));
+            checker.diagnostics.text.append("Type '");
+            checker.diagnostics.text.append(display.text);
+            checker.diagnostics.text.append("' is not assignable to type '");
+            append_type(checker.diagnostics, target);
+            checker.diagnostics.text.append("'.\n");
+            failed = true;
+        }
+        if failed { return; }
+        argument = expressions[argument].right;
+    }
+}
+
 fn check_typed_from_result(checker: Checker&, source: const u8[:], path: const u8[:], arrow: const Expression&,
                            context: const ArrayCallbackContext&, actual: u8) {
     let expected = context.typed_from_result;
@@ -25100,8 +25171,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
     }
     if report && callee.kind == ExpressionKind.Property && !callee.optional && !call.construct &&
-       !call.spread_arguments && call.alternate == 2 && call.type_arguments == 0 {
-        check_array_identity_callback(checker, source, path, owner, callee, call);
+       !call.spread_arguments && call.type_arguments == 0 {
+        if call.alternate == 2 { check_array_identity_callback(checker, source, path, owner, callee, call); }
+        if spells(source, callee.token, "concat") { check_literal_concat(checker, source, path, owner, callee, call); }
     }
     if parameter_start < 0 && !handled_callee && !call.construct {
         var first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, callee_index);

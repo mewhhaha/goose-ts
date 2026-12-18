@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"array_concat_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":'
+                                 + str(strict).lower() + '},"files":["index.ts"]}',
+                "index.ts": "const r=" + code + ";\n",
+            },
+        )
+        for name, (strict, code) in {
+            "empty_map": (True, "[].concat([{a:1}], [{a:2}]).map(b=>b.a)"),
+            "empty": (True, "[].concat([])"),
+            "non_strict": (False, "[].concat([{a:1}])"),
+            "multiple": (True, "[].concat([1,2], [3])"),
+            "later": (True, '[1].concat([2], ["x","y"])'),
+            "valid": (True, "[1].concat([2], [3])"),
+            "mixed": (True, '[1,"a"].concat([1, false, "b"])'),
+            "nested": (True, "[].concat([[1]])"),
+            "record": (True, "[1].concat([{a:true,b:1}])"),
+            "frozen": (True, "[].concat([{a:1} as const])"),
+            "booleans": (True, "[].concat([true,false])"),
+            "narrowed": (True, "(() => { let b=true; return [].concat([b]); })()"),
+            "nullable_target": (True, '[null,1].concat(["x",false])'),
+            "nullish": (True, "[].concat([null,undefined])"),
+        }.items()
+    },
+    **{
         f"namespace_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
