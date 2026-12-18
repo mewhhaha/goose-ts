@@ -7497,6 +7497,43 @@ fn check_function_object(checker: Checker&, source: const u8[:], path: const u8[
     return false;
 }
 
+// A naked any can select both branches, whereas a singleton tuple is
+// compared as a whole and the element follows ordinary assignability.
+fn conditional_literal_target(checker: Checker&, source: const u8[:], span: Span) -> Span {
+    let nodes = checker.type_members;
+    let at = nodes[span.start].end;
+    if at >= span.end || at <= span.start { return span; }
+    let test .= nodes[at];
+    if test.kind != TypeSyntaxKind.Conditional || test.end != span.end ||
+       test.base_end + 1 != test.arguments || test.arguments + 1 != test.end { return span; }
+    var left = span.start;
+    var right = at + 1;
+    let tuple = nodes[left].kind == TypeSyntaxKind.Tuple;
+    if tuple {
+        left = singleton_tuple_argument(nodes, Span { start: left, end: at });
+        right = singleton_tuple_argument(nodes, Span { start: right, end: test.base_end });
+        if left < 0 || right < 0 || (nodes[span.start].readonly_start >= 0 && nodes[at + 1].readonly_start < 0) { return span; }
+    }
+    if !signature_atom(checker, Span { start: left, end: at }) ||
+       !signature_atom(checker, Span { start: right, end: test.base_end }) { return span; }
+    let a = nodes[left].token;
+    let b = nodes[right].token;
+    let actual = primitive_type(source, a);
+    let expected = primitive_type(source, b);
+    let top = spells(source, b, "unknown") || spells(source, b, "any");
+    if !top && expected == TYPE_UNKNOWN { return span; }
+    var yes = top;
+    if spells(source, a, "any") {
+        if !tuple && !top { return span; }
+        yes = expected != TYPE_NEVER;
+    } else if actual != TYPE_UNKNOWN {
+        yes = top || assignable(actual, expected, checker.strict_null_checks);
+    } else if !spells(source, a, "unknown") { return span; }
+    let result = if yes { test.base_end } else { test.arguments };
+    if !plain_discriminant_literal(source, nodes[result].token) { return span; }
+    return Span { start: result, end: result + 1 };
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
@@ -7515,9 +7552,10 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
         if head.kind == TypeSyntaxKind.Name && !head.keyof &&
            check_void_input(checker, source, path, owner, value, offset, primitive_type(source, head.token)) { return true; }
     }
-    if nodes[target.start].kind != TypeSyntaxKind.Name { return false; }
-    let resolved = contextual_type_span(checker, source, target.start, target.end);
-    if resolved.start >= resolved.end { return false; }
+    if nodes[target.start].kind != TypeSyntaxKind.Name && nodes[target.start].kind != TypeSyntaxKind.Tuple { return false; }
+    let context = contextual_type_span(checker, source, target.start, target.end);
+    if context.start >= context.end { return false; }
+    let resolved = conditional_literal_target(checker, source, context);
     let head .= nodes[resolved.start];
     if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != resolved.start + 1 { return false; }
     let single = head.end == resolved.end;

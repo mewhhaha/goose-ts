@@ -4515,6 +4515,25 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"conditional_literal_target_{name}": (
+            f"type U = {left} extends {right} ? 1 : 0; let x:U; x=1; x=0;\n"
+        )
+        for name, left, right in (
+            ("both", "any", "number"),
+            ("wrapped", "[any]", "[number]"),
+            ("never", "[any]", "[never]"),
+            ("any_never", "any", "never"),
+            ("unknown", "unknown", "number"),
+            ("top", "any", "unknown"),
+            ("bottom", "never", "number"),
+            ("same", "number", "number"),
+            ("distinct", "number", "string"),
+            ("different_tuple", "[number]", "[string]"),
+            ("wrapped_bottom", "[never]", "[number]"),
+        )
+    },
+    "conditional_literal_target_string": 'let x:[any] extends [number] ? "a" : "b"; x="b";\n',
+    **{
         f"constructor_union_{name}": (
             "class A {prop!:number} class B extends A {other!:string}\n"
             f"declare let x:{union}; if({test}){{x.prop;}}else{{x.prop;}}\n"
