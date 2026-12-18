@@ -1012,6 +1012,8 @@ struct InferenceArgument {
 struct ContextualTypeArguments {
     pipeline_element: Span = Span { start: 0, end: 0 },
     inferred_element: Span = Span { start: 0, end: 0 },
+    sibling_record: Span = Span { start: 0, end: 0 },
+    sibling_parameters: i64 = -1,
     constraint: Span = Span { start: 0, end: 0 },
     callback_argument: i64 = -1,
     callback_local: i64 = -1,
@@ -20243,6 +20245,62 @@ fn annotated_callback_input(checker: Checker&, source: const u8[:], first: i64, 
     return Span { start: 0, end: 0 };
 }
 
+// In a generic array argument, infer from independently typed elements before
+// checking object literals whose callback parameters need contextual types.
+fn sibling_element_context(checker: Checker&, source: const u8[:], owner: i64, array: i64,
+                           generics: Span, parameter: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if generics.start + 1 != generics.end || parameter.start >= parameter.end { return empty; }
+    let nodes = checker.type_members;
+    if type_parameter_index(source, nodes, generics, parameter) < 0 {
+        let element = array_element_annotation(checker, source, parameter.start, parameter.end);
+        if type_parameter_index(source, nodes, generics, element) < 0 { return empty; }
+    }
+    let expressions = checker.expressions;
+    var inferred = empty;
+    var record = -1;
+    var literal = false;
+    var at = expressions[array].left;
+    while at >= 0 {
+        let item .= expressions[at];
+        at = item.right;
+        if item.left < 0 || spells(source, item.token, "...") { return empty; }
+        let index = ungroup(expressions, item.left);
+        let value .= expressions[index];
+        if value.kind == ExpressionKind.Object {
+            if value.left < 0 { return empty; }
+            literal = true;
+            continue;
+        }
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if start < 0 || start + 1 != end || nodes[start].kind != TypeSyntaxKind.Name { return empty; }
+        let annotation = Span { start: start, end: end };
+        let target = local_record_declaration(checker, source, annotation, owner);
+        if target < 0 || (record >= 0 && record != target) || !checker.declarations[target].interface_type { return empty; }
+        record = target;
+        inferred = annotation;
+    }
+    if !literal || record < 0 { return empty; }
+    // A literal with additional properties can introduce a distinct union arm.
+    at = expressions[array].left;
+    while at >= 0 {
+        let item .= expressions[at];
+        at = item.right;
+        let value .= expressions[ungroup(expressions, item.left)];
+        if value.kind != ExpressionKind.Object { continue; }
+        var field = value.left;
+        while field >= 0 {
+            let member .= expressions[field];
+            if member.alternate >= 0 || member.left < 0 || expressions[member.left].kind != ExpressionKind.Arrow { return empty; }
+            let name = object_member_name(source, member.token);
+            let start, end = property_annotation_named(checker, source, checker.declarations, name, inferred.start, inferred.end);
+            if start >= end { return empty; }
+            field = member.right;
+        }
+    }
+    return inferred;
+}
+
 // An explicit callback parameter fixes T before the sibling T[] argument
 // is checked, irrespective of argument order.
 fn callback_element_context(checker: Checker&, source: const u8[:], call: const Expression&, start: i64,
@@ -25481,6 +25539,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     } else if bound.start < bound.end {
                         input_context = bound;
                         if call.type_arguments == 0 { input_types.constraint = bound; }
+                    } else if kind == ExpressionKind.Array && local_signature && local_generic && !local_overload &&
+                              !call.construct && !rest_parameter && call.type_arguments == 0 && call.alternate == 1 &&
+                              input_types.callback_argument >= 0 {
+                        input_types.sibling_record = sibling_element_context(checker, source, owner,
+                            input_types.callback_argument, arrow_generic, parameter);
                     } else if kind == ExpressionKind.Arrow && imported_context.start < 0 && array_context.parameters == 0 &&
                               ((arrow_signature_known && context.start == context.end) ||
                                (local_generic && !call.construct && !local_overload && expected_result.start == expected_result.end)) {
@@ -31997,8 +32060,24 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     } else { child };
                 }
             }
+            let sibling = contextual_types.sibling_record;
             let actual = if shorthand {
                 check_leaf_expression(checker, source, path, declarations, expressions, owner, member.left, report, true)
+            } else if report && sibling.start < sibling.end && expression.kind == ExpressionKind.Object &&
+                      value.kind == ExpressionKind.Arrow && named && property_context.start == property_context.end &&
+                      callback_context.start < 0 {
+                // Siblings supply parameter types only. Different callback results
+                // can still produce a union of element types.
+                let first, last = property_annotation_named(checker, source, declarations, name, sibling.start, sibling.end);
+                let signature = callable_annotation(checker, source, first, last);
+                var inputs = contextual_types;
+                inputs.sibling_record = Span { start: 0, end: 0 };
+                if signature.generic_count == 0 && signature.parameters.start < signature.parameters.end &&
+                   !callback_arity_mismatch(checker, source, value, signature) {
+                    inputs.sibling_parameters = first_contextual_parameter(checker, source, signature.parameters.start);
+                }
+                check_expression(checker, source, path, declarations, expressions, owner, member.left, report,
+                                 property_context, tagged_context, callback_context, object_context, inputs, true, nested_array)
             } else if declared_object || (expression.kind == ExpressionKind.Object && contextual_types.declared_object >= 0) {
                 check_declared_object_child(checker, source, path, owner, member.left, member.token.start, name, object_annotation,
                                             report, property_context, tagged_context, callback_context, object_context,
@@ -35968,7 +36047,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         let arity = callback_arity_mismatch(checker, source, expression, callback);
         let contextual_start = if signature >= 0 && !arity && !contextual_types.declared_callback {
             first_contextual_parameter(checker, source, signature)
-        } else { -1 };
+        } else { contextual_types.sibling_parameters };
         var callback_context = if !arity && contextual_start < 0 && imported_context.start < 0 && context.start < context.end {
             materialize_annotated_callback(checker, source, context)
         } else { imported_context };
@@ -39666,9 +39745,12 @@ fn check_nullish_access(checker: Checker&, source: const u8[:], path: const u8[:
         known & TYPE_NULLISH
     } else if root.kind == ExpressionKind.Leaf && (known & TYPE_NULLISH) != 0 && checker.arrow_scopes.len > 0 {
         let parameter = arrow_parameter(checker, source, expressions, owner, source[root.token.start..root.token.end]);
+        let formal = if parameter >= 0 { contextual_parameter(checker, expressions, parameter) } else { -1 };
+        // The contextual parameter's flow type includes optionality, unions
+        // with undefined and any guards at the use site.
         if parameter >= 0 && expressions[parameter].binding < 0 &&
            expressions[parameter].left == expressions[parameter].alternate &&
-           contextual_primitive_parameter(checker, expressions, parameter) == known { known & TYPE_NULLISH }
+           (formal >= 0 || contextual_primitive_parameter(checker, expressions, parameter) == known) { known & TYPE_NULLISH }
         else if parameter >= 0 && expressions[parameter].binding >= 0 && checker.declared_context_scopes > 0 &&
                 expressions[expressions[parameter].binding].kind == ExpressionKind.Array &&
                 declared_binding_type(checker, source, parameter, source[root.token.start..root.token.end]) == known {

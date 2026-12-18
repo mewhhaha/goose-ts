@@ -10246,6 +10246,43 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"sibling_callback_{kind}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ESNext"},"files":["main.ts"]}',
+                "main.ts": f"interface Item {{ fn:({parameter})=>string }}\n"
+                           "declare const foo: Item; declare function wrap<T>(items:T[]):T[];\n"
+                           f"const v = wrap([foo, {{fn: x=>{body}}}]);\n",
+            },
+        )
+        for kind, parameter in [("optional", "x?:string"), ("union", "x:string|undefined")]
+        for name, body in [("access", "x.toString()"), ("guard", "x ? x.toString() : ''")]
+    },
+    **{
+        f"sibling_callback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"strict":true,"target":"ESNext"},"files":["main.ts"]}',
+                "main.ts": "interface Item { fn:(x:string)=>string }\n"
+                           "declare function make():Item; declare const foo: Item;\n"
+                           f"declare function wrap<T>(items:{parameter}):T[];\n"
+                           f"const v = wrap([{items}]);\n",
+            },
+        )
+        for name, parameter, items in [
+            ("call", "T[]", "make(), {fn: x=>x}"),
+            ("reverse", "T[]", "{fn: x=>x.missing}, make()"),
+            ("different_result", "T[]", "foo, {fn: x=>1}"),
+            ("arity", "T[]", "foo, {fn: (x,y)=>y.missing}"),
+            ("readonly", "readonly T[]", "foo, {fn: x=>x.toUpperCase()}"),
+            ("named", "Array<T>", "foo, {fn: x=>x.missing}"),
+            ("extra", "T[]", "foo, {fn: x=>x, extra:true}"),
+            ("unknown", "T[]", "{}, {fn: x=>x}"),
+        ]
+    },
+    **{
         f"immediate_return_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
