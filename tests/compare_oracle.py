@@ -4515,6 +4515,24 @@ CASES = {
                           'export const text: string = identity("hello");\n'
                           'export const count: number = identity(3);\n',
     **{
+        f"descriptor_setter_{name}": source + ";\n"
+        for name, source in [
+            ("function", "const p:PropertyDescriptor = {set:function(v){}}"),
+            ("arrow", "const p:PropertyDescriptor = {set:v=>{v.bad()}}"),
+            ("assert", "const p = <PropertyDescriptor>({get:function(){return 1;},set:function(v){}})"),
+            ("as", "const p = {set:v=>{}} as PropertyDescriptor"),
+            ("alias", "type Desc = PropertyDescriptor; const p:Desc = {set:v=>{}}"),
+            ("argument", "declare function f(p:PropertyDescriptor):void; f({set:v=>{}})"),
+            ("typed", "const p:TypedPropertyDescriptor<number> = {set:v=>{v.toFixed()}}"),
+            ("typed_error", "const p:TypedPropertyDescriptor<number> = {set:v=>{v.bad()}}"),
+            ("unknown", "const p:TypedPropertyDescriptor<unknown> = {set:v=>{v.bad()}}"),
+            ("unknown_assignment", "const p:TypedPropertyDescriptor<unknown> = {set:v=>{const x:string=v}}"),
+            ("arity", "const p = <PropertyDescriptor>({set:function(v,w){}})"),
+            ("getter", "const p = <PropertyDescriptor>({get:function(v){return 1;}})"),
+            ("untyped", "const p = {set:v=>{}}"),
+        ]
+    },
+    **{
         f"generic_variadic_argument_{name}": (
             f"declare function f<T>({params}): void;\nf{call};\n"
         )

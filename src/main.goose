@@ -5668,6 +5668,8 @@ fn arrow_parameter_is_unknown(checker: Checker&, source: const u8[:], expression
             contextual_unknown_type(checker, source, expressions, arrow, annotation)) ||
            (parameter.left == parameter.alternate && signature < 0 && parameter.default_value < 0 &&
             (contextual_unknown_array_parameter(checker, expressions, arrow) ||
+             (checker.callback_type_arguments.count > 0 &&
+              annotation_is_unknown(checker, source, method_parameter_annotation(checker, expressions, arrow))) ||
              imported_callback_parameter(checker, expressions, arrow, true).unknown_type));
 }
 
@@ -28810,6 +28812,30 @@ fn materialize_call_callback(checker: Checker&, source: const u8[:], signature: 
     return Span { start: start, end: checker.imported_context_types.len };
 }
 
+// The standard library types the setter's value as any, or T for TypedPropertyDescriptor<T>.
+fn descriptor_setter_context(checker: Checker&, source: const u8[:], annotation: Span, arrow: const Expression&) -> Span {
+    let missing = Span { start: -1, end: -1 };
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start >= span.end { return missing; }
+    let node .= checker.type_members[span.start];
+    let typed = node.kind == TypeSyntaxKind.Generic && node.arguments == 1 &&
+                spells(source, node.token, "TypedPropertyDescriptor");
+    if node.base_end != span.end || node.keyof ||
+       (!typed && (node.kind != TypeSyntaxKind.Name || !spells(source, node.token, "PropertyDescriptor"))) ||
+       !unshadowed_standard_type(checker, source, node.token) { return missing; }
+    let signature = arrow_call_signature(checker, source, checker.declarations, checker.expressions, arrow);
+    if !signature.known || signature.minimum > 1 { return missing; }
+    let start = checker.imported_context_types.len;
+    var parameter = CallbackParameter {};
+    if typed {
+        let argument = Span { start: span.start + 1, end: span.end };
+        set_callback_annotation(checker, source, argument, parameter);
+        insert(checker.callback_type_arguments, start, argument);
+    }
+    checker.imported_context_types.push(parameter);
+    return Span { start: start, end: start + 1 };
+}
+
 fn partial_operand(checker: Checker&, source: const u8[:], span: Span) -> Span {
     if span.start >= span.end || !spells(source, checker.type_members[span.start].token, "Partial") {
         return Span { start: 0, end: 0 };
@@ -29993,6 +30019,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         pick = property.pick;
                     } else if object_annotation.start < object_annotation.end {
                         callback_context, object_context = inherited_property_callback(checker, source, declarations, name, object_annotation);
+                        if callback_context.start < 0 && name == "set" && value.kind == ExpressionKind.Arrow {
+                            callback_context = descriptor_setter_context(checker, source, object_annotation, value);
+                        }
                     }
                 }
             }
