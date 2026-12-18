@@ -10246,6 +10246,35 @@ batch(new Sized(), new Sized());
         )
     },
     **{
+        f"jsx_intrinsic_tag_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "jsx": "preserve", "strict": True},
+                    "files": ["index.tsx"],
+                }),
+                "index.tsx": "declare namespace JSX { interface Element {} " + shape + " }\n" + body + "\n",
+            },
+        )
+        for name, shape, body in (
+            ("paired", "interface IntrinsicElements {div:any}", 'var customTag="h1"; <customTag>Hi</customTag>'),
+            ("literal", "interface IntrinsicElements {div:any}", 'var Tag:"h1"="h1"; <Tag>Hi</Tag>'),
+            ("const", "interface IntrinsicElements {div:any}", 'const Tag="h1"; <Tag/>'),
+            ("wide", "interface IntrinsicElements {div:any}", 'let Tag="h1"; <Tag/>'),
+            ("present", "interface IntrinsicElements {h1:any}", 'const Tag="h1"; <Tag/>'),
+            ("empty", "interface IntrinsicElements {}", "<h1/>"),
+            ("quoted", 'interface IntrinsicElements {"my-tag":any}', "<my-tag/>"),
+            ("index", "interface IntrinsicElements {[key:string]:any}", "<h1/>"),
+            ("alias", "type IntrinsicElements={div:any};", "<h1/>"),
+            ("merged", "interface IntrinsicElements {} interface IntrinsicElements {h1:any}", "<h1/>"),
+            ("base", "interface B{h1:any} interface IntrinsicElements extends B {div:any}", "<h1/>"),
+            ("base_missing", "interface B{h1:any} interface IntrinsicElements extends B {div:any}", "<my-tag/>"),
+            ("base_index", "interface B{[k:string]:any} interface IntrinsicElements extends B {div:any}", "<my-tag/>"),
+            ("fragment", "interface IntrinsicElements {div:any}", "<><div/><h1/></>"),
+        )
+    },
+    **{
         f"project_target_inherited_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

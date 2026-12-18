@@ -1727,6 +1727,7 @@ root struct Checker {
     jsx_fragment_factory: const u8[:] = "",
     missing_jsx_runtime_at: i64 = -1,
     missing_jsx_intrinsics: bool = false,
+    local_jsx_intrinsics: bool = false,
     jsx_intrinsic_callbacks: Span = Span { start: 0, end: 0 },
     check_jsx_excess_attributes: bool = false,
     jsx_type_displays: const u8[:],
@@ -34235,6 +34236,83 @@ fn check_jsx_factory(checker: Checker&, source: const u8[:], path: const u8[:], 
     }
 }
 
+// Only reject a tag if all contributions to the local intrinsic type have
+// finite, known names. An unresolved base or index signature can supply other tags.
+recursive fn missing_local_jsx_tag(checker: Checker&, source: const u8[:], name: const u8[:],
+                                    shape: const u8[:], budget: i64&) -> bool {
+    if budget <= 0 { return false; }
+    budget -= 1;
+    var found = false;
+    for &declaration in checker.declarations {
+        if declaration.namespace_owner < 0 || !spells(source, declaration.name, shape) { continue; }
+        let parent .= checker.declarations[declaration.namespace_owner];
+        if !spells(source, parent.name, "JSX") { continue; }
+        if parent.namespace_owner >= 0 || (!parent.ambient && !declaration.exported) { return false; }
+        var at = declaration.type_start;
+        let end = declaration.type_end;
+        if !declaration.interface_type {
+            if !declaration.alias || at >= end || checker.type_members[at].kind != TypeSyntaxKind.Object ||
+               checker.type_members[at].base_end != end { return false; }
+            at += 1;
+        }
+        found = true;
+        while at < end {
+            let field .= checker.type_members[at];
+            if field.end <= at { return false; }
+            if field.kind == TypeSyntaxKind.Name && field.end == at + 1 && declaration.interface_type {
+                if !missing_local_jsx_tag(checker, source, name, object_member_name(source, field.token), budget) {
+                    return false;
+                }
+            } else if field.kind != TypeSyntaxKind.ObjectProperty ||
+                      object_member_name(source, field.token) == name { return false; }
+            at = field.end;
+        }
+    }
+    return found;
+}
+
+fn check_local_jsx_tag(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       jsx: const Expression&, start: i64) {
+    let end = jsx_name_end(source, start);
+    let tag = source[start..end];
+    if tag.len == 0 { return; }
+    let direct = jsx_intrinsic_name(tag);
+    var name = tag;
+    if !direct {
+        if jsx.left < 0 { return; }
+        let root = checker.expressions[jsx.left].left;
+        if root < 0 || checker.expressions[root].kind != ExpressionKind.Leaf ||
+           checker.expressions[root].token.end != end { return; }
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, root);
+        var literal = checker.expressions[root].token;
+        if first < last {
+            if first + 1 != last || checker.type_members[first].kind != TypeSyntaxKind.Name { return; }
+            literal = checker.type_members[first].token;
+        } else {
+            let value = prior_const_initializer(checker, source, checker.expressions, owner, root, start);
+            if value < 0 || checker.expressions[value].kind != ExpressionKind.Leaf { return; }
+            literal = checker.expressions[value].token;
+        }
+        if literal.kind != TokenKind.String || !plain_projection_literal(source, literal) { return; }
+        name = object_member_name(source, literal);
+    }
+    var budget = 32;
+    if !missing_local_jsx_tag(checker, source, name, "IntrinsicElements", budget) { return; }
+    seek_diagnostic(checker, source, jsx.token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, "JSX.IntrinsicElements");
+    checker.failed = true;
+    if !direct {
+        seek_diagnostic(checker, source, start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2604: JSX element type '");
+        checker.diagnostics.text.append(tag);
+        checker.diagnostics.text.append("' does not have any construct or call signatures.\n");
+    } else if jsx.alternate >= 0 {
+        seek_diagnostic(checker, source, jsx.alternate);
+        report_missing_property(checker.diagnostics, path, checker.position, name, "JSX.IntrinsicElements");
+    }
+}
+
 fn check_jsx_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, expression: const Expression&, report: bool) {
@@ -34246,6 +34324,7 @@ fn check_jsx_expression(checker: Checker&, source: const u8[:], path: const u8[:
     let missing_intrinsic = report && checker.missing_jsx_intrinsics &&
                             jsx_intrinsic_name(source[tag..jsx_name_end(source, tag)]);
     if missing_intrinsic { check_jsx_intrinsic(checker, source, path, token.start); }
+    if report && checker.local_jsx_intrinsics { check_local_jsx_tag(checker, source, path, owner, expression, tag); }
     if report && checker.jsx_mode <= 0 { check_jsx_factory(checker, source, path, owner, token.start); }
     if report && expression.type_start < expression.type_end {
         check_type_names(checker, source, path, expression.type_start, expression.type_end);
@@ -49998,6 +50077,8 @@ fn parse_ambient_jsx_namespace(parser: Parser&, source: const u8[:], syntax: Fil
         token = scan(source, token.end);
     }
     if depth != 0 { return false; }
+    // JSX source files need the actual declarations for local tag lookup.
+    if intrinsics && parser.jsx_allowed && !parser.global_augmentation { return false; }
     if parser.global_augmentation {
         syntax.global_jsx_intrinsics = syntax.global_jsx_intrinsics || intrinsics;
         syntax.global_jsx_attributes = syntax.global_jsx_attributes || attributes;
@@ -67609,6 +67690,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     let locals = program.locals[parsed.locals.start..parsed.locals.end];
     let runtime_intrinsics = parsed.jsx_runtime_file >= 0 &&
         program.parsed[parsed.jsx_runtime_file].runtime_jsx_intrinsics == JsxIntrinsics.Present;
+    var local_intrinsics = parsed.has_jsx && parsed.global_jsx_intrinsics && !runtime_intrinsics;
+    if local_intrinsics {
+        for &other, index in program.parsed {
+            if index != file_id && other.global_jsx_intrinsics { local_intrinsics = false; break; }
+        }
+    }
     let has_directives = parsed.directives.start != parsed.directives.end;
     let check_effect = parsed.check_diagnostics && !file.external && !publish_only;
     var effect_directives: EffectDirective[>..] = [];
@@ -67759,6 +67846,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         jsx_mode: program.jsx_mode, jsx_factory: program.jsx_factory[..], jsx_fragment_factory: program.jsx_fragment_factory[..],
         missing_jsx_runtime_at: parsed.missing_jsx_runtime_at,
         missing_jsx_intrinsics: program.no_implicit_any && !global_jsx_intrinsics && !runtime_intrinsics,
+        local_jsx_intrinsics: local_intrinsics,
         jsx_intrinsic_callbacks: if runtime_intrinsics { program.parsed[parsed.jsx_runtime_file].jsx_intrinsic_callbacks }
                                  else { Span { start: 0, end: 0 } },
         check_jsx_excess_attributes: parsed.missing_jsx_runtime_at >= 0 && !global_jsx_attributes && program.strict_null_checks,
