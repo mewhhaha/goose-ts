@@ -40234,6 +40234,24 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 let actual = check_expression(checker, source, path, declarations, expressions,
                                               owner, parameter.default_value, report);
                 checker.parameter_default = saved_default;
+                if report && parameter.binding < 0 && !parameter.rest && parameter.left < parameter.alternate &&
+                   !(parameter.optional && actual == TYPE_UNDEFINED) {
+                    // The initializer must satisfy the written type even
+                    // when the function expression has a contextual signature.
+                    var expected = resolve_annotation(checker, source, declarations, checker.type_members,
+                                                      parameter.left, parameter.alternate);
+                    if parameter.optional && checker.strict_null_checks && expected != TYPE_UNKNOWN {
+                        expected = union_types(expected, TYPE_UNDEFINED);
+                    }
+                    let offset = parameter.token.start;
+                    if !check_annotated_assignment(checker, source, path, owner, parameter.left, parameter.alternate,
+                                                   parameter.default_value, actual, offset) &&
+                       expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+                        seek_diagnostic(checker, source, offset);
+                        report_expression_mismatch(checker, source, path, owner, parameter.default_value, actual, expected);
+                        checker.failed = true;
+                    }
+                }
                 if report && !context && parameter.binding >= 0 && parameter.left == parameter.alternate &&
                    expressions[parameter.binding].kind == ExpressionKind.Array {
                     check_iterator_operand(checker, source, path, expressions, owner, parameter.default_value, actual,

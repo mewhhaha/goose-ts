@@ -12813,6 +12813,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"expression_parameter_default_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": code + "\n",
+            },
+        )
+        for name, strict, code in [
+            ("named", False, "var b = {a: function foo(x: number, y?: number = '') {}};"),
+            ("anonymous", True, "const f = function(x: number = 's') {};"),
+            ("arrow", False, "const f = (x: number = '') => {};"),
+            ("property", True, "const o = {f: (x: string = true) => {}};"),
+            ("method", False, "const o = {f(x: boolean = 1) {}};"),
+            ("optional", True, "const f = (x?: number = '') => {};"),
+            ("optional_null", True, "const f = (x?: number = null) => {};"),
+            ("optional_undefined", True, "const f = (x?: number = undefined) => {};"),
+            ("required_undefined", True, "const f = (x: string = undefined) => {};"),
+            ("loose", False, "const f = (x: string = undefined) => {};"),
+            ("union", True, "const f = (x: number | string = false) => {};"),
+            ("reference", True, "declare const s: string; const f = (x: number = s) => {};"),
+            ("valid", True, "const f = function(x: number = 1) {};"),
+            ("implicit", True, "const f = (x = true) => {};"),
+            ("any", False, "const f = (x: any = 's') => {};"),
+            ("declaration", True, "function f(x: number = 's') {}"),
+            ("self_read", True, "const f = (x: string | undefined = x) => {};"),
+        ]
+    },
+    **{
         f"self_default_optionality_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
