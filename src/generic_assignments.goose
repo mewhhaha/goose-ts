@@ -7280,7 +7280,23 @@ fn incompatible_literal_choices(checker: Checker&, source: const u8[:], annotati
         if a.kind == TokenKind.Number && b.kind == TokenKind.Number { read_enum_number(source, a).number < read_enum_number(source, b).number }
         else { compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
     }
-    let alias = annotation.end == annotation.start + 1 && options.len == span.end - span.start;
+    var alias = annotation.end == annotation.start + 1 && options.len == span.end - span.start;
+    // A positive guard can select all members of the original alias.
+    if annotation.end == annotation.start + 1 && fact.literal_start < fact.literal_end && options.len > 1 {
+        let declared = contextual_type_span(checker, source, annotation.start, annotation.end);
+        if options.len == declared.end - declared.start &&
+           (string_literal_union_annotation(source, checker.type_members, declared.start, declared.end) ||
+            numeric_literal_union(checker, source, declared)) {
+            alias = true;
+            for i in options.len {
+                if (i > 0 && discriminant_literal_equal(source, options[i - 1], options[i])) ||
+                   !literal_target_accepts(checker, source, declared, options[i]) {
+                    alias = false;
+                    break;
+                }
+            }
+        }
+    }
     if alias { append_token(source, checker.type_members[annotation.start].token, supplied.text); }
     var invalid = false;
     for i in options.len {
@@ -9030,10 +9046,18 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
         if first < 0 || first + 1 != last || !spells(source, nodes[first].token, "any") { return false; }
     }
     var annotation = Span { start: 0, end: 0 };
-    if !never && expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier &&
+    var literal_source = !never;
+    if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier &&
        literal_type(source, expression.token) == TYPE_UNKNOWN && actual != TYPE_UNDEFINED && actual != TYPE_NULL {
         let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
         annotation = Span { start: first, end: last };
+        // A never target rejects each remaining union member. Keep the
+        // flow exclusions and first rejected literal in its diagnostic.
+        if never && first >= 0 && first < last && (actual == TYPE_STRING || actual == TYPE_NUMBER) {
+            let union = contextual_type_span(checker, source, first, last);
+            literal_source = string_literal_union_annotation(source, nodes, union.start, union.end) ||
+                             numeric_literal_union(checker, source, union);
+        }
         let predicate = predicate_flow_annotation(checker, source, checker.declarations[owner], checker.expressions, input);
         let narrowed = contextual_type_span(checker, source, predicate.start, predicate.end);
         if actual != TYPE_NEVER && !discriminant_literals(checker, source, annotation) &&
@@ -9049,7 +9073,7 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
             supplied.text.append("any");
         } else if actual == TYPE_UNDEFINED || actual == TYPE_NULL {
             append_type(supplied, actual);
-        } else if !never && literal_type(source, expression.token) == TYPE_UNKNOWN {
+        } else if literal_source && literal_type(source, expression.token) == TYPE_UNKNOWN {
             if !incompatible_literal_source(checker, source, owner, input, actual, annotation, resolved, supplied, detail) { return false; }
         } else {
             if literal_type(source, expression.token) == TYPE_UNKNOWN {

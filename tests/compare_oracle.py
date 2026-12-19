@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"never_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": f"type V={types}; function f(x:V){{{body}}}\n",
+            },
+        )
+        for name, types, body in [
+            ("excluded", '"a"|"b"|"c"|"d"', 'if(x==="a"||x==="b"){}else{const y:never=x;}'),
+            ("reversed", '"d"|"c"|"b"|"a"', 'if(x!=="a"&&x!=="b"){const y:never=x;}'),
+            ("included", '"a"|"b"|"c"|"d"', 'if(x==="a"||x==="b"){const y:never=x;}'),
+            ("singleton", '"a"|"b"|"c"', 'if(x==="a"||x==="b")return;const y:never=x;'),
+            ("declared", '"a"|"b"', 'const y:never=x;'),
+            ("written", '"a"|"b"|"c"', 'if(x!=="a"){x="a";const y:never=x;}'),
+            ("number", "1|2|3|4", 'if(x===1||x===2){}else{const y:never=x;}'),
+            ("numeric_alias", "3|2|1", 'const y:never=x;'),
+            ("numeric_included", "1|2|3|4", 'if(x===1||x===2){const y:never=x;}'),
+            ("numeric_chain", "1|2|3|4", 'if(x===1||x===2||x===3){const y:never=x;}'),
+            ("complete", '"a"|"b"', 'if(x==="b"||x==="a"){const y:never=x;}'),
+            ("wide", "string", 'if(x!=="a"){const y:never=x;}'),
+            ("valid", '"a"|"b"|"c"', 'if(x!=="a"){const y:"b"|"c"=x;}'),
+        ]
+    },
+    **{
         f"template_receiver_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

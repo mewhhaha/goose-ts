@@ -14483,7 +14483,7 @@ fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], func
         }
         if expressions[reference].kind == ExpressionKind.Leaf {
             narrow_reference(checker, source, function, expressions, reference, mask);
-            if mask == TYPE_STRING { remember_literal_choices(checker, selected, literals); }
+            if mask == TYPE_STRING || mask == TYPE_NUMBER { remember_literal_choices(checker, selected, literals); }
         } else if checker.strict_null_checks {
             narrow_member_reference(checker, source, function, expressions, reference, mask);
         }
@@ -14495,7 +14495,7 @@ fn narrow_discriminant_alternatives(checker: Checker&, source: const u8[:], func
     if key.kind == TokenKind.End || other_key.kind == TokenKind.End {
         if slot == other && key.kind == other_key.kind {
             narrow_reference(checker, source, function, expressions, access, literal_type(source, first) | literal_type(source, second));
-            if first.kind == TokenKind.String && second.kind == TokenKind.String {
+            if first.kind == second.kind && (first.kind == TokenKind.String || first.kind == TokenKind.Number) {
                 let start = checker.literal_guards.len;
                 checker.literal_guards.push(first);
                 checker.literal_guards.push(second);
