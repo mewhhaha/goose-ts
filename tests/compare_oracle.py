@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"scope_name_suggestion_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in {
+            "script": "class ELoc {} function f(){ loc; }",
+            "module": "export {}; class ELoc {} function f(){ loc; }",
+            "script_type": "class ELoc {} let a:loc;",
+            "namespace": "namespace N { class ELoc {} loc; }",
+            "namespace_type": "namespace N { class Parameter {} let a:TypeParameter; }",
+            "nested": "namespace N { interface Parameter {} namespace K { let a:TypeParameter; } }",
+            "later": "namespace N { let a:TypeParameter; class Parameter {} }",
+            "merged_export": "namespace N { export class Parameter {} } namespace N { let a:TypeParameter; }",
+            "merged_private": "namespace N { class Parameter {} } namespace N { let a:TypeParameter; }",
+            "unrelated": "namespace N { export class Parameter {} } namespace M { let a:TypeParameter; }",
+            "type_only": "namespace N { interface Parameter {} TypeParameter; }",
+            "value_only": "namespace N { const Parameter=1; let a:TypeParameter; }",
+        }.items()
+    },
+    **{
         f"constant_condition_position_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

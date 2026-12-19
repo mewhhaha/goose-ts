@@ -49,6 +49,35 @@ fn suggest_library_name(search: NameSuggestion&, libraries: i64, type_name: bool
     }
 }
 
+// The current namespace contributes private names as well as exports.
+// Other declarations of the same namespace contribute only visible exports.
+fn suggest_namespace_names(checker: Checker&, source: const u8[:], search: NameSuggestion&,
+                           parent: i64, type_name: bool) {
+    var scope = parent;
+    while scope >= 0 {
+        for &space, index in checker.declarations {
+            if !space.namespace_declaration || !same_namespace_scope(source, checker.declarations, scope, index) { continue; }
+            var next = index + 1;
+            while next < space.namespace_end {
+                let current = next;
+                let child .= checker.declarations[current];
+                next = if child.namespace_declaration { child.namespace_end } else { current + 1 };
+                if index != scope && !exported_namespace_child(checker.declarations, child) { continue; }
+                if child.class_member || child.export_list || child.export_assignment ||
+                   child.module_import || child.executable_statement { continue; }
+                if type_name {
+                    if !child.alias && !child.class_declaration && !child.enum_declaration { continue; }
+                } else if child.alias || (child.namespace_declaration && !instantiated_namespace(checker, source, current)) {
+                    continue;
+                }
+                consider_name(search, source[child.name.start..child.name.end]);
+            }
+        }
+        if search.best.len > 0 { return; }
+        scope = checker.declarations[scope].namespace_owner;
+    }
+}
+
 // Check the type namespace only after value lookup has failed. A variable
 // with the same name as a type is a normal value reference.
 fn type_only_name(checker: Checker&, source: const u8[:], owner: i64, name: const u8[:]) -> bool {
@@ -112,6 +141,16 @@ fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], ow
             }
         }
     }
+    if search.best.len == 0 && owner >= 0 && owner < checker.declarations.len {
+        suggest_namespace_names(checker, source, search, checker.declarations[owner].namespace_owner, type_name);
+    }
+    if search.best.len > 0 {
+        report_unknown_name(checker.diagnostics, path, checker.position, name, search.best, shorthand);
+        return;
+    }
+    // Script globals share a scope with the earlier library declarations.
+    // Module bindings instead live inside that scope.
+    if !checker.is_module { suggest_library_name(search, checker.libraries, type_name); }
     if type_name {
         for entry in checker.aliases.slots {
             if entry.tag != 0 { consider_name(search, entry.key); }
@@ -132,6 +171,6 @@ fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], ow
             consider_name(search, entry.key);
         }
     }
-    suggest_library_name(search, checker.libraries, type_name);
+    if checker.is_module && search.best.len == 0 { suggest_library_name(search, checker.libraries, type_name); }
     report_unknown_name(checker.diagnostics, path, checker.position, name, search.best, shorthand);
 }
