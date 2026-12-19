@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"fixed_callback_factory_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": "declare var run: <T>(x:T, cb:()=>(a:T)=>void, y:T)=>"
+                            + result + ";\n" + source + "\n",
+            },
+        )
+        for name, strict, result, source in (
+            ("string", False, "T", 'run("",()=>a=>a.foo,"");'),
+            ("mixed", False, "T", 'var v=run("",()=>(a=>a.foo),1);'),
+            ("number", False, "T", 'var v=run(1,()=>a=>a.foo,2);'),
+            ("reverse", False, "T", 'var v=run(1,()=>a=>a.foo,"s");'),
+            ("boolean", False, "T", 'var v=run(true,()=>a=>a.foo,false);'),
+            ("literal", False, "T", 'var v=run(true,()=>a=>a.foo,1);'),
+            ("suggest", True, "T", 'run("s",()=>a=>a.toFixed(),1);'),
+            ("strict", True, "T", 'run("s",()=>a=>a.foo,"t");'),
+            ("empty", True, "T", 'run("s",()=>a=>{},1);'),
+            ("valid", True, "T", 'run(1,()=>a=>a.toFixed(),2);'),
+            ("member", False, "T", 'run("",()=>a=>a.length,"");'),
+            ("widen", True, "void", 'run("s",()=>a=>a.foo,1);'),
+        )
+    },
+    **{
         f"literal_key_array_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

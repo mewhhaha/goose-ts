@@ -8977,6 +8977,97 @@ fn inferred_primitive_result(checker: Checker&, source: const u8[:], owner: i64,
     return types;
 }
 
+// A context-sensitive factory does not contribute a candidate for T.
+// Check the returned callback using the two direct arguments. Inference
+// failure retains the first literal when T occurs in the result.
+fn check_factory_parameter(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           call: const Expression&, base: i64) {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let callback = pipeline_argument(expressions, call, 1);
+    let outer .= expressions[callback];
+    if outer.kind != ExpressionKind.Arrow || outer.right >= 0 || outer.async_function || outer.generator ||
+       outer.type_start < outer.type_end || outer.generic_start < outer.generic_end { return; }
+    let body = sole_return_expression(checker, outer);
+    if body < 0 { return; }
+    let arrow .= expressions[ungroup(expressions, body)];
+    if arrow.kind != ExpressionKind.Arrow || arrow.right < 0 || arrow.async_function || arrow.generator ||
+       arrow.generic_start < arrow.generic_end { return; }
+    let input .= expressions[arrow.right];
+    if input.right >= 0 || input.type_start != input.type_end || input.rest || input.binding >= 0 ||
+       input.default_value >= 0 || input.optional { return; }
+    let left = pipeline_argument(expressions, call, 0);
+    let right = pipeline_argument(expressions, call, 2);
+    if expressions[left].kind != ExpressionKind.Leaf || expressions[right].kind != ExpressionKind.Leaf { return; }
+    let a = literal_type(source, expressions[left].token);
+    let b = literal_type(source, expressions[right].token);
+    if (a != TYPE_NUMBER && a != TYPE_STRING && a != TYPE_BOOLEAN) ||
+       (b != TYPE_NUMBER && b != TYPE_STRING && b != TYPE_BOOLEAN) { return; }
+    let target = module_value_reference(checker, source, expressions, owner, call.left);
+    if target < 0 || checker.values[target].first_overload >= 0 { return; }
+    let declaration .= checker.declarations[target];
+    var generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    var result = Span { start: declaration.type_start, end: declaration.type_end };
+    var factory = Span { start: 0, end: 0 };
+    if declaration.function_declaration {
+        if declaration.generic_count != 1 || generics.start + 1 != generics.end ||
+           declaration.parameter_start + 3 != declaration.parameter_end || declaration.rest_parameter { return; }
+        for i in declaration.parameter_start..declaration.parameter_end {
+            let parameter .= checker.parameters[i];
+            let span = Span { start: parameter.type_start, end: parameter.type_end };
+            if i == declaration.parameter_start + 1 { factory = span; }
+            else if type_parameter_index(source, nodes, generics, span) != 0 { return; }
+        }
+    } else {
+        let signature = callable_annotation(checker, source, result.start, result.end);
+        generics = signature.generics;
+        result = signature.returns;
+        if signature.generic_count != 1 || generics.start + 1 != generics.end { return; }
+        var index = signature.parameters.start;
+        for position in 3 {
+            if index >= signature.parameters.end || nodes[index].optional || nodes[index].rest { return; }
+            let span = Span { start: index + 1, end: nodes[index].end };
+            if position == 1 { factory = span; }
+            else if type_parameter_index(source, nodes, generics, span) != 0 { return; }
+            index = span.end;
+        }
+        if index != signature.parameters.end { return; }
+    }
+    let preserve = type_parameter_index(source, nodes, generics, result) == 0;
+    if !preserve && (!signature_atom(checker, result) || !spells(source, nodes[result.start].token, "void")) { return; }
+    let producer = callable_annotation(checker, source, factory.start, factory.end);
+    if producer.generic_count != 0 || producer.parameters.start != producer.parameters.end { return; }
+    let returned = callable_annotation(checker, source, producer.returns.start, producer.returns.end);
+    let first = returned.parameters.start;
+    if returned.generic_count != 0 || first >= returned.parameters.end || nodes[first].end != returned.parameters.end ||
+       type_parameter_index(source, nodes, generics, Span { start: first + 1, end: returned.parameters.end }) != 0 ||
+       !signature_atom(checker, returned.returns) || !spells(source, nodes[returned.returns.start].token, "void") { return; }
+    if checker.inference_arguments.len == base {
+        checker.inference_arguments.push(InferenceArgument { ordinal: 0, value: left,
+            offset: expressions[left].token.start, types: a, preserve: preserve });
+        checker.inference_arguments.push(InferenceArgument { ordinal: 0, value: right,
+            offset: expressions[right].token.start, types: b, preserve: preserve });
+    }
+    let expression = sole_return_expression(checker, arrow);
+    if expression < 0 { return; }
+    var access = ungroup(expressions, expression);
+    if expressions[access].kind == ExpressionKind.Call { access = ungroup(expressions, expressions[access].left); }
+    let member .= expressions[access];
+    if member.kind != ExpressionKind.Property || member.optional { return; }
+    let receiver .= expressions[ungroup(expressions, member.left)];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, object_member_name(source, input.token)) { return; }
+    let name = object_member_name(source, member.token);
+    if object_prototype_property(name) || contains_sorted_name(primitive_members(a), name) { return; }
+    var display = Diagnostics {};
+    if a != b && preserve {
+        if !assignment_literal_text(source, expressions[left].token, display) { return; }
+    } else { append_type(display, a); }
+    seek_diagnostic(checker, source, member.token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                            primitive_suggestion(name, primitive_members(a)));
+    checker.failed = true;
+}
+
 // Direct occurrences of T share a candidate set. Different literals of
 // one primitive form a union, but mixing primitive kinds makes inference
 // fall back to the first non-nullish primitive candidate.
