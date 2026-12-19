@@ -497,6 +497,7 @@ struct ValueState {
     earlier_file_local: i32 = -1,
     namespace_target: i32 = -1,
     circular_import: bool = false,
+    unresolved_import_root: bool = false,
     missing_module_reported: bool = false,
     references_alias: bool = false,
     variable_conflicts: u8 = 0,
@@ -69491,6 +69492,55 @@ fn check_qualified_import_shadow(checker: Checker&, source: const u8[:], path: c
     }
 }
 
+// A local export resolves its alias again, even for a type-only export.
+// Check value use separately once all references to the import are known.
+fn check_unresolved_import_uses(checker: Checker&, source: const u8[:], path: const u8[:],
+                                declaration: const Declaration&) {
+    let alias = module_export_name(checker, source, declaration.name);
+    let binding = get(checker.imports, alias);
+    if binding == null || !binding.unresolved { return; }
+    let root = checker.type_members[declaration.type_start].token;
+    let name = source[root.start..root.end];
+    let type_only = contains(checker.aliases, name);
+    var circular = false;
+    var used = binding.used;
+    for &item in checker.declarations {
+        if item.namespace_owner >= 0 || item.reexport || item.class_member { continue; }
+        if item.export_list {
+            for &spec in checker.namespace_specifiers[item.export_start..item.export_end] {
+                if module_export_name(checker, source, spec.local) != alias { continue; }
+                used = used || !spec.type_only;
+                // Forward exports are resolved before the import itself.
+                if type_only || spec.start < declaration.statement_start { continue; }
+                seek_diagnostic(checker, source, spec.start);
+                report_circular_module_alias(checker.diagnostics, path, checker.position,
+                                             module_export_name(checker, source, spec.public_name));
+                circular = true;
+            }
+        } else if (item.export_assignment || item.default_export) &&
+                  default_export_identifier(source, checker.expressions, item) >= 0 &&
+                  module_export_name(checker, source, checker.expressions[item.initializer].token) == alias {
+            used = true;
+            if type_only { continue; }
+            seek_diagnostic(checker, source, item.statement_start);
+            report_circular_module_alias(checker.diagnostics, path, checker.position, alias);
+            circular = true;
+        }
+    }
+    if circular {
+        seek_diagnostic(checker, source, declaration.statement_start);
+        report_circular_module_alias(checker.diagnostics, path, checker.position, alias);
+        checker.failed = true;
+    }
+    if used && !contains(checker.symbols, name) && !global_binding(checker, name).has_value &&
+       !standard_value(checker.libraries, name) {
+        seek_diagnostic(checker, source, root.start);
+        if type_only { report_invalid_import_value(checker.diagnostics, path, checker.position, name, false, false); }
+        else { report_unknown_name(checker.diagnostics, path, checker.position, name); }
+        checker.failed = true;
+    }
+}
+
 fn check_qualified_import(program: Program&, checker: Checker&, resolver: PackageResolver&,
                           source: const u8[:], path: const u8[:], declaration: Declaration) {
     let root = checker.type_members[declaration.type_start].token;
@@ -69558,6 +69608,11 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
     }
     if imported == null && space_root < 0 {
         if checker.type_owner >= 0 && checker.values[checker.type_owner].references_alias { return; }
+        if checker.type_owner >= 0 && declaration.namespace_owner < 0 && !declaration.exported &&
+           !declaration.ambient && !declaration.type_only_reference &&
+           (contains(checker.aliases, name) || !resolves_type_identifier(checker, source, root)) {
+            checker.values[checker.type_owner].unresolved_import_root = true;
+        }
         if declaration.exported && !declaration.ambient && !declaration.type_only_reference &&
            !contains(checker.symbols, name) && !resolves_type_identifier(checker, source, root) {
             seek_diagnostic(checker, source, root.start);
@@ -74441,6 +74496,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
         }
 
+    }
+    for index in qualified_imports {
+        if checker.values[index].unresolved_import_root {
+            check_unresolved_import_uses(checker, source, input_path, declarations[index]);
+        }
     }
     publish_pending_pipe_arguments(program, checker, source);
     publish_pending_call_arguments(program, checker, source, parsed.source.start);

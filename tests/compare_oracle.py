@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"qualified_import_export_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","module":"commonjs","declaration":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in {
+            "local": "import A=SomeMissing;",
+            "named": "import A=SomeMissing; export {A};",
+            "renamed": "import A=SomeMissing; export {A as B};",
+            "qualified": "import A=SomeMissing.x; export {A};",
+            "type_only": "import A=SomeMissing; export type {A as B};",
+            "specifier": "import A=SomeMissing; export {type A};",
+            "multiple": "import A=SomeMissing; export {A as B, A as C};",
+            "forward": "export {A}; import A=SomeMissing;",
+            "default": "import A=SomeMissing; export default A;",
+            "value_use": "import A=SomeMissing; A;",
+            "type_use": "import A=SomeMissing; type T=A;",
+            "type_root": "type M=number; import A=M; export {A};",
+            "value_root": "declare const M:number; import A=M; export {A};",
+            "self": "import A=A; export {A};",
+            "resolved": "namespace N {export const x=1;} import A=N.x; export {A};",
+            "missing_member": "namespace N {export const x=1;} import A=N.bad; export {A};",
+        }.items()
+    },
+    **{
         f"global_class_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
