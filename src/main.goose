@@ -5870,6 +5870,88 @@ fn check_named_literal_index(checker: Checker&, source: const u8[:], path: const
     checker.failed = true;
 }
 
+struct SpreadIndexField {
+    token: Token,
+    types: u8,
+    optional: bool = false,
+    spread: bool = false,
+}
+
+// An index signature survives a spread only when all operands contribute
+// it. An explicit property group contributes its own closed object type.
+fn append_closed_spread_index(checker: Checker&, source: const u8[:], owner: i64, value: i64,
+                              display: Diagnostics&, keys: Token[>..<]&) -> bool {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    var fields: SpreadIndexField[>..<] = [];
+    var closed = false;
+    var next = expressions[value].left;
+    while next >= 0 {
+        let member .= expressions[next];
+        if member.left < 0 || member.alternate >= 0 { return false; }
+        let input = ungroup(expressions, member.left);
+        let part .= expressions[input];
+        if part.kind != ExpressionKind.Leaf { return false; }
+        if spells(source, member.token, "...") {
+            let local = local_reference(checker, input);
+            let symbol = module_value_reference(checker, source, expressions, owner, input);
+            if local < 0 && symbol < 0 { return false; }
+            let first = if local >= 0 { checker.locals[local].type_start } else { checker.declarations[symbol].type_start };
+            let last = if local >= 0 { checker.locals[local].type_end } else { checker.declarations[symbol].type_end };
+            if first >= last { return false; }
+            let span = contextual_type_span(checker, source, first, last);
+            if span.start >= span.end { return false; }
+            let head .= nodes[span.start];
+            if head.kind != TypeSyntaxKind.Object || head.keyof || head.end != span.end || head.base_end != span.end { return false; }
+            var indexed = false;
+            var at = span.start + 1;
+            while at < span.end {
+                let field .= nodes[at];
+                if field.kind == TypeSyntaxKind.IndexSignature { indexed = true; }
+                else if field.kind == TypeSyntaxKind.ObjectProperty && field.end == at + 2 && !nodes[at + 1].keyof {
+                    let types = primitive_type(source, nodes[at + 1].token);
+                    if types != TYPE_NUMBER && types != TYPE_STRING && types != TYPE_BOOLEAN { return false; }
+                    fields.push(SpreadIndexField { token: field.token, types: types, optional: field.optional, spread: true });
+                } else { return false; }
+                if fields.len > 8 { return false; }
+                at = field.end;
+            }
+            if !indexed { closed = true; }
+        } else {
+            let types = literal_type(source, part.token);
+            if types != TYPE_NUMBER && types != TYPE_STRING && types != TYPE_BOOLEAN { return false; }
+            if object_member_name(source, member.token) == "__proto__" { return false; }
+            fields.push(SpreadIndexField { token: member.token, types: types });
+            if fields.len > 8 { return false; }
+            closed = true;
+        }
+        next = member.right;
+    }
+    if !closed { return false; }
+    display.text.push('{');
+    // Display copied properties first, followed by explicitly written ones.
+    for pass in 2 {
+        for field in fields {
+            if field.spread != (pass == 0) { continue; }
+            for prior in keys {
+                if object_member_name(source, prior) == object_member_name(source, field.token) { return false; }
+            }
+            keys.push(field.token);
+            display.text.push(' ');
+            if !append_index_property_name(source, field.token, display) { return false; }
+            display.text.append(if field.optional { "?: " } else { ": " });
+            append_type(display, field.types);
+            if field.optional && checker.strict_null_checks && !checker.exact_optional_property_types {
+                display.text.append(" | undefined");
+            }
+            display.text.push(';');
+        }
+    }
+    if keys.len > 0 { display.text.push(' '); }
+    display.text.push('}');
+    return true;
+}
+
 fn check_literal_object_index(checker: Checker&, source: const u8[:], path: const u8[:],
                               expressions: const Expression[:], owner: i64, access: i64, types: u8,
                               value: i64, literal: i64 = -1) {
@@ -5881,21 +5963,28 @@ fn check_literal_object_index(checker: Checker&, source: const u8[:], path: cons
     } else if !diagnostic_literal_key(source, expressions, element.right, types, key) { return; }
     if object_prototype_property(key[..]) { return; }
     var display = Diagnostics {};
-    if !append_closed_index_object(checker, source, expressions, value, false, display, 12, owner) { return; }
+    var keys: Token[>..<] = [];
+    if expressions[value].object_spread {
+        if value == base || !append_closed_spread_index(checker, source, owner, value, display, keys) { return; }
+    } else {
+        if !append_closed_index_object(checker, source, expressions, value, false, display, 12, owner) { return; }
+        var next = expressions[value].left;
+        while next >= 0 {
+            keys.push(expressions[next].token);
+            next = expressions[next].right;
+        }
+    }
     var best = (key.len * 2 / 5 + 1) * 10;
     var suggestion: u8[>..] = [];
-    var next = expressions[value].left;
-    while next >= 0 {
-        let member .= expressions[next];
+    for token in keys {
         var name: u8[>..] = [];
-        if !append_index_key(source, member.token, name) || name[..] == key[..] { return; }
+        if !append_index_key(source, token, name) || name[..] == key[..] { return; }
         let distance = property_spelling_distance(key[..], name[..], best);
         if distance < best {
             best = distance;
             suggestion.clear();
             suggestion.append(name[..]);
         }
-        next = member.right;
     }
     if value == base {
         seek_diagnostic(checker, source, expression_start(expressions, access));
@@ -6009,7 +6098,11 @@ fn check_object_index_signature(checker: Checker&, source: const u8[:], path: co
     var display = Diagnostics {};
     if object_members.start != 0 &&
        !append_jsx_object_annotation(checker, source, checker.declarations, object_members, display, 12) { return; }
-    if value >= 0 && !append_closed_index_object(checker, source, expressions, value, false, display, 12) { return; }
+    if value >= 0 && expressions[value].kind == ExpressionKind.Object && expressions[value].object_spread {
+        var keys: Token[>..<] = [];
+        if generic >= 0 || (types != TYPE_STRING && types != TYPE_NUMBER) ||
+           !append_closed_spread_index(checker, source, owner, value, display, keys) { return; }
+    } else if value >= 0 && !append_closed_index_object(checker, source, expressions, value, false, display, 12) { return; }
     let receiver = if display.text.len > 0 { display.text }
                    else if published.start < published.end { checker.indexed_type_displays[published.start..published.end] }
                    else if remote { checker.published_sources[named.start..named.end] }

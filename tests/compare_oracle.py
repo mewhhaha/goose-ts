@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"spread_object_index_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "declare let x: { [key: string]: number; alpha: number };\n"
+                            "declare let y: { [key: string]: boolean; beta: boolean };\n"
+                            "declare let z: { delta: string }, n: number;\n"
+                            "let s = { " + fields + " }; s[" + key + "];",
+            },
+        )
+        for name, fields, key in [
+            ("numeric", "...x, b: 2", "101"),
+            ("quoted", "...x, b: 2", "'101'"),
+            ("typo", "...x, b: 2", "'alpa'"),
+            ("wide", "...x, b: 2", "n"),
+            ("before", "b: 2, ...x", "101"),
+            ("copied", "...x, b: 2", "'alpha'"),
+            ("own", "...x, b: 2", "'b'"),
+            ("retained", "...x, ...y", "101"),
+            ("one", "...x", "101"),
+            ("closed", "...x, ...z", "101"),
+            ("explicit", "...x, ...y, b: true", "101"),
+            ("numeric_property", "...x, 101: true", "101"),
+            ("string_value", "...x, b: 'hi'", "101"),
+        ]
+    },
+    **{
         f"conditional_callable_parameter_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
