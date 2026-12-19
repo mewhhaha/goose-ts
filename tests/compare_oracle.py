@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"implements_builtin_array_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": target, "strict": True}, "files": ["index.ts"]}),
+                "index.ts": source,
+            },
+        )
+        for name, target, source in (
+            ("overloads", "ES2015", "export declare class A<T> implements Array<T> { concat<U extends T[]>(...items: U[]): T[]; concat(...items: T[]): T[]; }"),
+            ("empty", "ES2015", "declare class A<T> implements Array<T> {}"),
+            ("readonly", "ES2015", "declare class A<T> implements ReadonlyArray<T> {length:number;}"),
+            ("simple", "ES2015", "declare class A implements Array<number> {}"),
+            ("length", "ES2015", "declare class A<T> implements Array<T> {length:number;}"),
+            ("method", "ES2015", "declare class A<T> implements Array<T> {pop():T|undefined;}"),
+            ("static", "ES2015", "declare class A<T> implements Array<T> {static concat:any;}"),
+            ("properties", "ES2015", "declare class A<T> implements Array<T> {length:number;concat:any;push:any;pop:any;}"),
+            ("index", "ES2015", "declare class A<T> implements Array<T> {[i:number]:T;}"),
+            ("modern", "ES2023", "declare class A<T> implements Array<T> {push(...items:T[]):number;}"),
+            ("inherited", "ES2015", "declare class A<T> extends Array<T> implements Array<T> {}"),
+            ("local", "ES2015", "export interface Array<T>{} export declare class A<T> implements Array<T> {}"),
+        )
+    },
+    **{
         f"intl_number_format_grouping_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -1964,6 +1964,120 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+// A conflicting property takes precedence over the missing-member diagnostic.
+// Only count a method when its signature supplies the relevant array operation.
+fn array_contract_member(checker: Checker&, source: const u8[:], field: const Declaration&,
+                         name: const u8[:], element: const u8[:]) -> bool {
+    let nodes = checker.type_members;
+    let start = field.type_start;
+    let end = field.type_end;
+    if start >= end { return false; }
+    if !field.function_declaration {
+        return start + 1 == end && (spells(source, nodes[start].token, "any") ||
+               (name == "length" && spells(source, nodes[start].token, "number")));
+    }
+    if name == "pop" {
+        return field.parameter_start == field.parameter_end && spells(source, nodes[start].token, element) &&
+               (end == start + 1 || (end == start + 2 && spells(source, nodes[start + 1].token, "undefined")));
+    }
+    if name == "join" && start + 1 == end && spells(source, nodes[start].token, "string") {
+        if field.parameter_start == field.parameter_end { return true; }
+        let separator .= checker.parameters[field.parameter_start];
+        return field.parameter_start + 1 == field.parameter_end && separator.optional &&
+               separator.type_start + 1 == separator.type_end && spells(source, nodes[separator.type_start].token, "string");
+    }
+    if (name != "concat" && name != "push") || field.parameter_start + 1 != field.parameter_end { return false; }
+    let parameter .= checker.parameters[field.parameter_start];
+    if !parameter.rest { return false; }
+    let input = array_element_annotation(checker, source, parameter.type_start, parameter.type_end);
+    if input.start >= input.end { return false; }
+    if name == "push" {
+        return start + 1 == end && spells(source, nodes[start].token, "number") && signature_atom(checker, input) &&
+               (spells(source, nodes[input.start].token, element) || spells(source, nodes[input.start].token, "any"));
+    }
+    let result = array_element_annotation(checker, source, start, end);
+    if !signature_atom(checker, result) || !spells(source, nodes[result.start].token, element) { return false; }
+    if signature_atom(checker, input) {
+        if spells(source, nodes[input.start].token, "any") { return true; }
+        if field.generic_count != 1 || !spells(source, nodes[input.start].token,
+            object_member_name(source, nodes[field.generic_start].token)) { return false; }
+        let constraint = parameter_constraint(checker, field.generic_start);
+        let bound = array_element_annotation(checker, source, constraint.start, constraint.end);
+        return signature_atom(checker, bound) && spells(source, nodes[bound.start].token, element);
+    }
+    for i in input.start..input.end {
+        if nodes[i].kind == TypeSyntaxKind.Generic && spells(source, nodes[i].token, "ConcatArray") &&
+           nodes[i].end == i + 2 && spells(source, nodes[i + 1].token, element) { return true; }
+    }
+    return false;
+}
+
+fn check_builtin_array_contract(checker: Checker&, source: const u8[:], path: const u8[:],
+                                owner: i64, entry: i64, next: i64) {
+    let declaration .= checker.declarations[owner];
+    let node .= checker.type_members[entry];
+    let readonly = spells(source, node.token, "ReadonlyArray");
+    if (!readonly && !spells(source, node.token, "Array")) || declaration.initializer >= 0 ||
+       (checker.libraries & LIB_ES5) == 0 || node.kind != TypeSyntaxKind.Generic || node.arguments != 1 ||
+       node.keyof || node.intersection || next != entry + 2 { return; }
+    let target = object_member_name(source, node.token);
+    if contains(checker.imports, target) || global_binding(checker, target).has_type ||
+       type_view_target(checker, source, owner, target) >= 0 || local_type_alias(checker, target, node.token.start) >= 0 { return; }
+    let input = Span { start: entry + 1, end: next };
+    if !signature_atom(checker, input) { return; }
+    let element = object_member_name(source, checker.type_members[input.start].token);
+    let fields = ["length", "pop", "push", "concat", "join", "reverse", "shift", "slice", "sort", "splice",
+                  "unshift", "indexOf", "lastIndexOf", "every", "some", "forEach", "map", "filter", "reduce", "reduceRight"];
+    var missing: Span[4] = default<Span[4]>();
+    var names = Diagnostics {};
+    var shown = 0;
+    var count = array_member_count(checker.libraries, readonly);
+    let members = checker.declarations[owner + 1..owner + 1 + declaration.class_member_count];
+    for &field in members {
+        if field.static_member { continue; }
+        if field.computed_key >= 0 { return; }
+        let name = object_member_name(source, field.name);
+        if contains_sorted_name(ARRAY_MEMBERS, name) &&
+           !contains_sorted_name("concat every filter forEach indexOf join lastIndexOf length map pop push reduce reduceRight reverse shift slice some sort splice unshift", name) { return; }
+    }
+    for name in fields {
+        if readonly && contains_sorted_name("pop push reverse shift sort splice unshift", name) { continue; }
+        var found = false;
+        var compatible = false;
+        for &field in members {
+            if field.static_member || object_member_name(source, field.name) != name { continue; }
+            found = true;
+            compatible = compatible || array_contract_member(checker, source, field, name, element);
+        }
+        if found && !compatible { return; }
+        if found { count -= 1; }
+        else if shown < 4 {
+            let start = names.text.len;
+            names.text.append(name);
+            missing[shown] = Span { start: start, end: names.text.len };
+            shown += 1;
+        }
+    }
+    if shown != 4 || count <= 5 { return; }
+    var actual = Diagnostics {};
+    append_visibility_class(checker, checker.declaration_base + owner, actual.text);
+    var expected = Diagnostics {};
+    if readonly { expected.text.append("readonly "); }
+    if !append_signature_atom(checker, source, input, expected) { return; }
+    expected.text.append("[]");
+    seek_diagnostic(checker, source, declaration.name.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2420: Class '");
+    message.text.append(actual.text);
+    message.text.append("' incorrectly implements interface '");
+    message.text.append(expected.text);
+    message.text.append("'.\n");
+    report_missing_required_properties(message, path, checker.position, actual.text, expected.text, names.text,
+                                       missing[..shown], count - shown, true);
+    checker.failed = true;
+}
+
 // Missing members of the standard Function shape. Defer cases that would
 // need signature compatibility or an unresolved inherited/computed member.
 fn check_builtin_function_contract(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -2341,6 +2455,9 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
     while entry >= 0 && entry < declaration.type_end {
         let next = checker.type_members[entry].end;
         let target = local_record_declaration(checker, source, Span { start: entry, end: next }, owner);
+        if target < 0 && checker.type_members[entry].kind == TypeSyntaxKind.Generic {
+            check_builtin_array_contract(checker, source, path, owner, entry, next);
+        }
         if declaration.class_index_start >= 0 && target >= 0 && checker.declarations[target].interface_type {
             check_index_contract(checker, source, path, owner, target, Span { start: entry + 1, end: next });
         }
