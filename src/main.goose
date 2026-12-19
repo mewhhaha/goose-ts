@@ -69469,6 +69469,28 @@ fn pair_class_function(checker: Checker&, class: i64, function: i64) {
     checker.values[function].paired_class_function = class as i32;
 }
 
+// An exported declaration introduces a local export marker. The first local
+// type can join that marker, but a later duplicate conflicts with both.
+fn mixed_alias_export(checker: Checker&, source: const u8[:], name: const u8[:], first: i64, index: i64) -> bool {
+    let earlier .= checker.declarations[first];
+    let current .= checker.declarations[index];
+    if first >= index || !earlier.exported || earlier.namespace_owner != current.namespace_owner ||
+       !((earlier.alias && !earlier.interface_type) || (current.alias && !current.interface_type)) { return false; }
+    let mixed = checker.alias_states[first].inconsistent_export;
+    if !mixed && current.exported { return false; }
+    for at in first..index {
+        let part .= checker.declarations[at];
+        if part.namespace_owner != earlier.namespace_owner || part.class_member ||
+           !(part.alias || part.class_declaration || part.enum_declaration) ||
+           !spells(source, part.name, name) { continue; }
+        if mixed { checker.alias_states[at].duplicate_name = true; }
+        else { checker.alias_states[at].inconsistent_export = true; }
+    }
+    if mixed { checker.alias_states[index].duplicate_name = true; }
+    else { checker.alias_states[index].inconsistent_export = true; }
+    return true;
+}
+
 fn bind_type_declaration(checker: Checker&, source: const u8[:], name: const u8[:], index: i64) -> bool {
     let previous = get(checker.aliases, name);
     if previous == null {
@@ -69482,8 +69504,15 @@ fn bind_type_declaration(checker: Checker&, source: const u8[:], name: const u8[
         return false;
     }
     if declaration.interface_type && earlier.class_declaration { return true; }
+    // Classes are prebound for interface merging. Check a type alias against
+    // a later class once, when we reach the class in source order.
+    if index < previous && earlier.class_declaration && declaration.alias {
+        insert(checker.aliases, name, index);
+        return false;
+    }
     if declaration.interface_type && earlier.interface_type && declaration.member_start >= 0 &&
        declaration.member_start == earlier.member_start { return false; }
+    if mixed_alias_export(checker, source, name, previous, index) { return false; }
 
     if declaration.enum_declaration || earlier.enum_declaration {
         if declaration.enum_declaration && earlier.enum_declaration && declaration.const_enum == earlier.const_enum {
@@ -69574,7 +69603,8 @@ fn bind_namespace_conflicts(checker: Checker&, source: const u8[:], index: i64) 
         let prior = own_namespace_member(checker, source, parent, name, true);
         if prior >= 0 && prior < index {
             let earlier .= checker.declarations[prior];
-            if (earlier.alias && !earlier.interface_type) || (current.alias && !current.interface_type) {
+            if ((earlier.alias && !earlier.interface_type) || (current.alias && !current.interface_type)) &&
+               !mixed_alias_export(checker, source, name, prior, index) {
                 checker.alias_states[prior].duplicate_name = true;
                 checker.alias_states[index].duplicate_name = true;
             }

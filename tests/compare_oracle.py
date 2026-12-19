@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"mixed_alias_export_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","module":"commonjs"},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("local_after", "export type A = {}; type A = {};"),
+            ("export_after", "type A = {}; export type A = {};"),
+            ("both_local", "type A = {}; type A = string;"),
+            ("both_exported", "export type A = {}; export type A = string;"),
+            ("generic", "export type A = {}; type A<T> = T;"),
+            ("interface", "export interface A {} type A = string;"),
+            ("class", "export type A = {}; class A {}"),
+            ("class_first", "export class A {} type A = {};"),
+            ("class_local", "type A = {}; class A {}"),
+            ("class_export", "type A = {}; export class A {}"),
+            ("enum", "export enum A {} type A = string;"),
+            ("namespace", "namespace M { export type A = {}; type A = {}; }"),
+            ("third_local", "export type A = {}; type A = {}; type A = {};"),
+            ("third_export", "export type A = {}; type A = {}; export type A = {};"),
+            ("two_exports", "export type A = {}; export type A = {}; type A = {};"),
+            ("other_name", "export type A = {}; type B = A;"),
+            ("value", "export type A = {}; const A = 1;"),
+        ]
+    },
+    **{
         f"early_binding_read_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
