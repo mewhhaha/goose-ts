@@ -45207,7 +45207,7 @@ recursive fn check_method_function(checker: Checker&, source: const u8[:], path:
     checker.generator_class = previous_class;
 }
 
-fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> CallableArity, i64 {
+fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> CallableArity, i64, i64 {
     let index = ungroup(checker.expressions, value);
     let expression .= checker.expressions[index];
     if expression.kind == ExpressionKind.Call && !expression.construct {
@@ -45216,7 +45216,7 @@ fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value:
             let factory .= checker.declarations[binding];
             if factory.function_declaration && !factory.overload_signature && factory.type_start < factory.type_end &&
                lexical_namespace_member(checker, source, source[factory.name.start..factory.name.end], false) < 0 {
-                return annotated_callable_arity(checker, source, Span { start: factory.type_start, end: factory.type_end }), -1;
+                return annotated_callable_arity(checker, source, Span { start: factory.type_start, end: factory.type_end }), -1, -1;
             }
         }
     }
@@ -45231,7 +45231,7 @@ fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value:
                 let declaration .= checker.declarations[bound];
                 if declaration.function_declaration {
                     if declaration.overload_signature || checker.values[bound].first_overload >= 0 {
-                        return CallableArity {}, -1;
+                        return CallableArity {}, -1, -1;
                     }
                     let first = declaration.parameter_start;
                     let count = declaration.parameter_end - first;
@@ -45239,12 +45239,59 @@ fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value:
                     return CallableArity {
                         minimum: max(0, declaration.minimum_arguments - receiver) as i32,
                         maximum: if declaration.rest_parameter { -1 } else { (count - receiver) as i32 },
-                    }, if count > receiver && declaration.generic_count == 0 { first + receiver } else { -1 };
+                    }, if count > receiver && declaration.generic_count == 0 { first + receiver } else { -1 }, bound;
                 }
             }
         }
-    } else if expression.kind != ExpressionKind.Arrow { return CallableArity {}, -1; }
-    return inferred_callable_arity(checker, source, owner, index), -1;
+    } else if expression.kind != ExpressionKind.Arrow { return CallableArity {}, -1, -1; }
+    return inferred_callable_arity(checker, source, owner, index), -1, -1;
+}
+
+// Legacy method decorators return a descriptor or void. Even after an arity
+// error, the first argument can infer the result of an identity decorator.
+fn check_method_decorator_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 method: const Declaration&, function: const Declaration&, offset: i64) {
+    let result = Span { start: function.type_start, end: function.type_end };
+    if method.accessor != 0 || !signature_atom(checker, result) || function.rest_parameter ||
+       function.minimum_arguments < 1 || function.minimum_arguments > 3 { return; }
+    let class .= checker.declarations[owner];
+    let actual = primitive_type(source, checker.type_members[result.start].token);
+    if function.generic_count == 1 {
+        let generics = Span { start: function.generic_start, end: function.generic_end };
+        let first .= checker.parameters[function.parameter_start];
+        let target = Span { start: first.type_start, end: first.type_end };
+        let bound = parameter_constraint(checker, generics.start);
+        if bound.start < bound.end || spells(source, first.name, "this") ||
+           type_parameter_index(source, checker.type_members, generics, target) != 0 ||
+           type_parameter_index(source, checker.type_members, generics, result) != 0 { return; }
+        for i in function.parameter_start + 1..function.parameter_end {
+            let arg .= checker.parameters[i];
+            let span = Span { start: arg.type_start, end: arg.type_end };
+            if !signature_atom(checker, span) || type_parameter_index(source, checker.type_members, generics, span) >= 0 { return; }
+        }
+        // TypedPropertyDescriptor has only optional members. Rule out the
+        // receiver only when it has no properties in common with that type.
+        if !class.class_declaration || class.anonymous || class.generic_count != 0 || class.initializer >= 0 { return; }
+        for &member in checker.declarations[owner + 1..owner + 1 + class.class_member_count] {
+            if member.static_member != method.static_member || member.static_block { continue; }
+            if member.computed_key >= 0 || contains_sorted_name("configurable enumerable get set value writable",
+                                                               object_member_name(source, member.name)) { return; }
+        }
+    } else if function.generic_count != 0 || (actual != TYPE_NUMBER && actual != TYPE_STRING && actual != TYPE_BOOLEAN) { return; }
+    var required = Diagnostics {};
+    if !append_local_function_signature(checker, source, method, false, required, true) { return; }
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS1270: Decorator function return type '");
+    if function.generic_count == 1 {
+        if method.static_member { message.text.append("typeof "); }
+        append_token(source, class.name, message.text);
+    } else { append_type(message, actual); }
+    message.text.append("' is not assignable to type 'void | TypedPropertyDescriptor<");
+    message.text.append(required.text);
+    message.text.append(">'.\n");
+    checker.failed = true;
 }
 
 // Legacy instance decorators receive the prototype, typed as an instance
@@ -45388,7 +45435,7 @@ fn decorator_class(checker: Checker&, source: const u8[:], owner: i64, value: i6
 
 recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: const u8[:],
                                   declarations: const Declaration[:], expressions: const Expression[:],
-                                  owner: i64, head: i64, placement: i64, signature: i64,
+                                  owner: i64, declaration: const Declaration&, head: i64, placement: i64, signature: i64,
                                   field: bool = false, computed: bool = false, instance: bool = false,
                                   constructor_parameter: bool = false) {
     if head < 0 { return; }
@@ -45411,7 +45458,7 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
         // Legacy auto-accessors receive a descriptor even though they use
         // the property decorator diagnostic. Ordinary fields do not.
         let arguments = if !legacy || field { 2 } else if signature == 1238 { 1 } else { 3 };
-        let arity, first = decorator_callable(checker, source, owner, decorator.left);
+        let arity, first, binding = decorator_callable(checker, source, owner, decorator.left);
         if arity.minimum <= arguments && expressions[ungroup(expressions, decorator.left)].kind == ExpressionKind.Arrow {
             context.parameters = arguments;
             context.second_element = TYPE_UNKNOWN;
@@ -45463,6 +45510,10 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
             } else if legacy && constructor_parameter && first >= 0 && arity.maximum >= 3 {
                 check_constructor_decorator_key(checker, source, path, first + 1, expression_start(expressions, decorator.left));
             }
+            if legacy && signature == 1241 && binding >= 0 {
+                check_method_decorator_result(checker, source, path, owner, declaration, declarations[binding],
+                                              expression_start(expressions, decorator.left));
+            }
         }
         index = decorator.right;
     }
@@ -45493,7 +45544,7 @@ recursive fn check_declaration_decorators(checker: Checker&, source: const u8[:]
         }
         let signature = if declaration.class_declaration { 1238 }
                         else if declaration.function_declaration { 1241 } else { 1240 };
-        check_decorator_list(checker, source, path, declarations, expressions, owner, declaration.decorators, placement, signature,
+        check_decorator_list(checker, source, path, declarations, expressions, owner, declaration, declaration.decorators, placement, signature,
                              signature == 1240 && !declaration.auto_accessor, declaration.computed_key >= 0,
                              declaration.class_member && !declaration.static_member);
     }
@@ -45502,7 +45553,7 @@ recursive fn check_declaration_decorators(checker: Checker&, source: const u8[:]
         for &parameter in checker.parameters[declaration.parameter_start..declaration.parameter_end] {
             if parameter.decorators < 0 { continue; }
             let placement = if !allowed { 1206 } else { 0 };
-            check_decorator_list(checker, source, path, declarations, expressions, owner, parameter.decorators,
+            check_decorator_list(checker, source, path, declarations, expressions, owner, declaration, parameter.decorators,
                                  placement, 1239, false, false, false, decorated_constructor(source, declaration));
         }
     }

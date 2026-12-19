@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"legacy_method_decorator_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true,"experimentalDecorators":true},"files":["index.ts"]}',
+                "index.ts": f"declare function dec{signature};\nclass C {{ {members} }}",
+            },
+        )
+        for name, signature, members in (
+            ("arity", "<T>(o:T):T", "@dec m(){}"),
+            ("static", "<T>(o:T):T", "@dec static m(){}"),
+            ("typed", "<T>(o:T,k:string):T", "@dec m(x:number):string{return '';}"),
+            ("inferred", "<T>(o:T,k:string,d:any):T", "@dec m(){return 1;}"),
+            ("optional", "<T>(o:T,k:string,d:any):T", "@dec m(x?:string){}"),
+            ("number", "(o:any):number", "@dec m(){}"),
+            ("string", "(o:any,k:string):string", "@dec static m(){}"),
+            ("boolean", "(o:any,k:string,d:any):boolean", "@dec m(){}"),
+            ("value", "<T>(o:T,k:string):T", "@dec value(){}"),
+            ("getter", "<T>(o:T,k:string):T", "get=()=>()=>{}; @dec m(){}"),
+            ("void", "<T>(o:T):void", "@dec m(){}"),
+            ("any", "(o:any,k:string):any", "@dec m(){}"),
+            ("descriptor", "(o:any,k:string):TypedPropertyDescriptor<() => void>", "@dec m(){}"),
+        )
+    },
+    **{
         f"lexical_value_type_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
