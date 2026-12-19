@@ -824,6 +824,27 @@ fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], 
                      name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
     let first = variable_array_annotation(checker, source, left);
     let second = variable_array_annotation(checker, source, right);
+    if first.start < first.end && second.start == second.end && right.initializer >= 0 {
+        let call .= checker.expressions[ungroup(checker.expressions, right.initializer)];
+        let shape = inference_projection(checker, source, checker.type_members, first.start, first.end);
+        if call.kind == ExpressionKind.Call && shape.kind == InferenceShapeKind.Array &&
+           signature_atom(checker, Span { start: shape.start, end: shape.end }) {
+            let result = dictionary_array_call(checker, source, right.view.owner, call, second);
+            let element = checker.type_members[shape.start].token;
+            if result.element.len > 0 && !spells(source, element, result.element) &&
+               (result.missing != TYPE_UNKNOWN || primitive_type(source, element) != TYPE_UNKNOWN ||
+                spells(source, element, "unknown")) {
+                var previous = Diagnostics {};
+                var current = Diagnostics {};
+                append_token(source, element, previous.text);
+                previous.text.append("[]");
+                current.text.append(result.element);
+                current.text.append("[]");
+                report_redeclared_variable_type(checker, source, path, token, name, left.types, right.types, previous.text, current.text);
+                return;
+            }
+        }
+    }
     let inferred = left.initializer >= 0 && right.initializer >= 0 && first.start == first.end && second.start == second.end;
     if inferred && compare_typeof_variables(checker, source, path, token, name, left, right) { return; }
     var before = Diagnostics {};

@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"indexed_array_inference_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": f"interface From<T> {{[key: {given}]: T}}\n"
+                            f"interface To<V> {{[key: {wanted}]: V}}\n"
+                            "declare function values<U>(object: To<U>): U[];\n"
+                            f"declare var a: From<{item}>;\n{source}\n",
+            },
+        )
+        for name, given, wanted, item, source in (
+            ("functions", "number", "string", "Function", "var v:Function[]; var v=values(a);"),
+            ("numbers", "number", "string", "number", "var v:number[]; var v=values(a);"),
+            ("strings", "number", "string", "string", "var v:string[]; var v=values(a);"),
+            ("unknown", "number", "string", "number", "var v:unknown[]; var v=values(a);"),
+            ("array", "number", "string", "number", "var v:Array<number>; var v=values(a);"),
+            ("standalone", "number", "string", "number", "values(a);"),
+            ("explicit", "number", "string", "number", "values<string>(a);"),
+            ("context", "number", "string", "number", "let v:string[]=values(a);"),
+            ("symbol", "string", "symbol", "boolean", "var v:boolean[]; var v=values(a);"),
+            ("from_symbol", "symbol", "string", "Date", "var v:Date[]; var v=values(a);"),
+            ("numeric_key", "string", "number", "number", "var v:number[]; var v=values(a);"),
+            ("numeric_result", "string", "number", "number", "var v:string[]; var v=values(a);"),
+            ("matching", "number", "number", "Function", "var v:Function[]; var v=values(a);"),
+            ("dictionary", "string", "string", "number", "var v:unknown[]; var v=values(a);"),
+        )
+    },
+    **{
         f"call_construct_interface_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

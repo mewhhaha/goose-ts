@@ -218,7 +218,7 @@ fn check_computed_index_assignment(checker: Checker&, source: const u8[:], path:
 
 // Compare the declared signature itself. Looking up an inherited signature
 // here would compare the base with its own unsubstituted value type.
-fn own_contract_index(checker: Checker&, source: const u8[:], owner: i64) -> i64, u8 {
+fn own_contract_index(checker: Checker&, source: const u8[:], owner: i64, symbols: bool = false) -> i64, u8 {
     let declaration .= checker.declarations[owner];
     let nodes = checker.type_members;
     var index = declaration.class_index_start;
@@ -233,7 +233,7 @@ fn own_contract_index(checker: Checker&, source: const u8[:], owner: i64) -> i64
        signature.arguments != 1 || signature.base_end + 1 != signature.end ||
        !signature_atom(checker, Span { start: signature.base_end, end: signature.end }) { return -1, TYPE_UNKNOWN; }
     let key = broad_index_keys(source, nodes, index + 1, signature.base_end);
-    if key != TYPE_STRING && key != TYPE_NUMBER { return -1, TYPE_UNKNOWN; }
+    if key != TYPE_STRING && key != TYPE_NUMBER && !(symbols && key == INDEX_SYMBOL_KEY) { return -1, TYPE_UNKNOWN; }
     return signature.base_end, key;
 }
 
@@ -423,6 +423,97 @@ fn append_index_assignment_type(checker: Checker&, source: const u8[:], at: i64,
         append_token(source, nodes[value].token, message.text);
         message.text.push('>');
     }
+    return true;
+}
+
+// A single generic index signature supplies the element type of T[].
+// String indices also cover numeric keys. The converse does not hold.
+fn generic_dictionary_key(checker: Checker&, source: const u8[:], span: Span) -> u8 {
+    let nodes = checker.type_members;
+    if span.start + 2 != span.end || nodes[span.start].kind != TypeSyntaxKind.Generic { return TYPE_UNKNOWN; }
+    let origin, args = class_annotation_origin(checker, source, span.start, span.end);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || !signature_atom(checker, args) { return TYPE_UNKNOWN; }
+    let declaration .= checker.declarations[local];
+    if !declaration.interface_type || declaration.generic_count != 1 { return TYPE_UNKNOWN; }
+    let fields = declaration_type_shape(nodes, declaration);
+    if fields.start >= fields.end || nodes[fields.start].kind != TypeSyntaxKind.IndexSignature ||
+       nodes[fields.start].base_end != fields.start + 2 { return TYPE_UNKNOWN; }
+    let value, key = own_contract_index(checker, source, local, true);
+    if value < 0 || !spells(source, nodes[value].token, object_member_name(source, nodes[declaration.generic_start].token)) {
+        return TYPE_UNKNOWN;
+    }
+    return key;
+}
+
+struct DictionaryArray {
+    argument: i64 = -1,
+    parameter: i64 = -1,
+    element: const u8[:] = "",
+    missing: u8 = TYPE_UNKNOWN,
+}
+
+fn dictionary_array_call(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                         context: Span) -> DictionaryArray {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    if owner < 0 || call.kind != ExpressionKind.Call || call.construct || call.spread_arguments ||
+       call.alternate != 1 || call.type_arguments > 1 || call.right < 0 { return DictionaryArray {}; }
+    let origin = module_value_reference(checker, source, expressions, owner, call.left);
+    if origin < 0 || checker.values[origin].first_overload >= 0 { return DictionaryArray {}; }
+    let function .= checker.declarations[origin];
+    if !function.function_declaration || function.generic_count != 1 || function.generic_start + 1 != function.generic_end ||
+       function.parameter_start + 1 != function.parameter_end || function.rest_parameter { return DictionaryArray {}; }
+    let parameter .= checker.parameters[function.parameter_start];
+    let target = Span { start: parameter.type_start, end: parameter.type_end };
+    let key = generic_dictionary_key(checker, source, target);
+    if key == TYPE_UNKNOWN { return DictionaryArray {}; }
+    let type_name = object_member_name(source, nodes[function.generic_start].token);
+    let result = inference_projection(checker, source, nodes, function.type_start, function.type_end);
+    if result.kind != InferenceShapeKind.Array || result.start + 1 != result.end ||
+       !spells(source, nodes[result.start].token, type_name) ||
+       !spells(source, nodes[target.start + 1].token, type_name) { return DictionaryArray {}; }
+    let value = ungroup(expressions, expressions[call.right].left);
+    if expressions[value].kind != ExpressionKind.Leaf { return DictionaryArray {}; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, value);
+    let actual = generic_dictionary_key(checker, source, Span { start: first, end: last });
+    if actual == TYPE_UNKNOWN { return DictionaryArray {}; }
+    let fits = actual == key || (actual == TYPE_STRING && key == TYPE_NUMBER);
+    var inferred = -1;
+    if call.type_arguments == 1 {
+        let explicit = explicit_call_type_argument(nodes, call, 0);
+        if !signature_atom(checker, explicit) { return DictionaryArray {}; }
+        inferred = explicit.start;
+    } else if fits {
+        inferred = first + 1;
+    } else if context.start < context.end {
+        let expected = array_element_annotation(checker, source, context.start, context.end);
+        if !signature_atom(checker, expected) { return DictionaryArray {}; }
+        inferred = expected.start;
+    }
+    let element = if inferred < 0 { "unknown" } else { object_member_name(source, nodes[inferred].token) };
+    return DictionaryArray { argument: first, parameter: target.start, element: element,
+                             missing: if fits { TYPE_UNKNOWN } else { key } };
+}
+
+fn check_dictionary_array_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   call: const Expression&, context: Span, offset: i64) -> bool {
+    let inferred = dictionary_array_call(checker, source, owner, call, context);
+    if inferred.missing == TYPE_UNKNOWN { return false; }
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    if !append_index_assignment_type(checker, source, inferred.argument, inferred.argument + 1,
+                                     inferred.missing, supplied) { return false; }
+    append_token(source, checker.type_members[inferred.parameter].token, wanted.text);
+    wanted.text.push('<');
+    wanted.text.append(inferred.element);
+    wanted.text.push('>');
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    if inferred.missing == INDEX_SYMBOL_KEY {
+        checker.diagnostics.text.append("  Index signature for type 'symbol' is missing in type '");
+        checker.diagnostics.text.append(supplied.text);
+        checker.diagnostics.text.append("'.\n");
+    } else { append_missing_assignment_index(checker.diagnostics, inferred.missing, supplied.text); }
     return true;
 }
 

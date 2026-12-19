@@ -28288,6 +28288,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 }
             }
         }
+        if report && !rejected_argument && local_signature && !local_overload && !call.construct &&
+           call.alternate == 1 && parameter_count == 1 && !rest_parameter && actual == TYPE_UNKNOWN &&
+           checker.diagnostics.text.len == before_arguments && checker.parameters[parameter_start].type_start + 2 ==
+           checker.parameters[parameter_start].type_end {
+            rejected_argument = check_dictionary_array_argument(checker, source, path, owner, call, expected_result, argument.token.start);
+        }
         if report && !rejected_argument && single_input && local_generic && generic_count == 2 && parameter_count == 1 &&
            !rest_parameter && !local_overload && !invalid_arrow_constraint && checker.diagnostics.text.len == before_arguments {
             rejected_argument = check_indexed_object_argument(checker, source, path, owner, arrow_generic, context,
