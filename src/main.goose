@@ -16177,7 +16177,8 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                     narrow_reference(checker, source, function, expressions, compared, literal_type(source, operand.token),
                                      false, -1, false, -1, if strict { target as i32 } else { -1 });
                     narrow_optional_chain(checker, source, function, expressions, compared);
-                } else {
+                } else if operand.kind != ExpressionKind.Unary || !spells(source, operand.token, "typeof") {
+                    // In typeof x === tag only the result string is compared with tag.
                     narrow_equal_reference(checker, source, function, expressions, target, compared, strict);
                     narrow_equal_reference(checker, source, function, expressions, compared, target, strict);
                 }

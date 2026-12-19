@@ -7070,10 +7070,11 @@ fn check_template_array_literal(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
-// An erroneous read before definite assignment retains its declared type,
-// even in a branch that would otherwise exclude the primitive constituent.
-fn check_unassigned_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          target: Span, index: i64, offset: i64, argument: bool) -> bool {
+// An erroneous read before definite assignment retains its declared type.
+// So does a tracked ambient union when a comparison, such as typeof x ===
+// ("object" as string), supplies no narrowing information.
+fn check_module_union_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             target: Span, index: i64, offset: i64, argument: bool) -> bool {
     let nodes = checker.type_members;
     if owner < 0 || !checker.strict_null_checks || target.start + 1 != target.end ||
        nodes[target.start].kind != TypeSyntaxKind.Name || nodes[target.start].keyof { return false; }
@@ -7082,8 +7083,29 @@ fn check_unassigned_union(checker: Checker&, source: const u8[:], path: const u8
        checker.arrow_scopes.len > 0 || !runs_in_current_flow(checker, -1) { return false; }
     let input = checker.expressions[index].token;
     let binding = flow_value_binding(checker, source, checker.declarations[owner], source[input.start..input.end]);
-    if binding < 0 || checker.declarations[binding].type_start != start ||
-       !unassigned_module_read(checker, source, owner, binding, index, binding >= owner, false, false) { return false; }
+    if binding < 0 || checker.declarations[binding].type_start != start { return false; }
+    if checker.declarations[binding].ambient {
+        if !checker.values[binding].tracked_union || checker.declarations[binding].initializer >= 0 ||
+           index >= checker.saved_facts.len || checker.saved_facts[index].slot < 0 ||
+           !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, index) { return false; }
+        let member, scalar = class_primitive_pair(checker, source, Span { start: start, end: end });
+        if member < 0 { return false; }
+        if scalar == primitive_type(source, nodes[target.start].token) {
+            let instance = object_member_name(source, nodes[member].token);
+            let expected = primitive_name(scalar);
+            var display = Diagnostics {};
+            display.text.append(expected);
+            display.text.append(" | ");
+            display.text.append(instance);
+            report_assignment_difference(checker, source, path, offset, display.text, expected, argument);
+            checker.diagnostics.text.append("  Type '");
+            checker.diagnostics.text.append(instance);
+            checker.diagnostics.text.append("' is not assignable to type '");
+            checker.diagnostics.text.append(expected);
+            checker.diagnostics.text.append("'.\n");
+            return true;
+        }
+    } else if !unassigned_module_read(checker, source, owner, binding, index, binding >= owner, false, false) { return false; }
     for at in start..end {
         let part .= nodes[at];
         if part.kind != TypeSyntaxKind.Name || part.intersection || part.keyof || part.end != at + 1 { return false; }
@@ -7192,7 +7214,7 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     let index = ungroup(checker.expressions, value);
     let array .= checker.expressions[index];
     if array.kind == ExpressionKind.Leaf && inferred_element.start == inferred_element.end &&
-       check_unassigned_union(checker, source, path, owner, context, index, offset, argument) { return true; }
+       check_module_union_source(checker, source, path, owner, context, index, offset, argument) { return true; }
     if context.start + 1 == context.end && inferred_element.start == inferred_element.end &&
        (array.kind == ExpressionKind.Object || array.kind == ExpressionKind.Array) &&
        check_template_array_literal(checker, source, path, checker.type_members[context.start], array, offset) { return true; }

@@ -12799,6 +12799,28 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"typeof_wide_tag_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class C { private a!: number; } declare var x: C | " + scalar + ";\n"
+                "declare var tag: string; var out: C;\n"
+                "if (typeof x " + test + ") { out = x; } else { let z: " + scalar + " = x; }\n",
+            },
+        )
+        for name, scalar, test in [
+            ("cast", "string", '=== "Object" as string'),
+            ("object", "string", '=== "object" as string'),
+            ("variable", "string", "=== tag"),
+            ("number", "number", '!== "number" as string'),
+            ("boolean", "boolean", '=== "object" as string'),
+            ("literal", "string", '=== "object"'),
+            ("excluded", "number", '!== "number"'),
+            ("invalid", "string", '=== "Object"'),
+        ]
+    },
+    **{
         f"generic_bound_write_{kind}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
