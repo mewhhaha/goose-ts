@@ -1690,11 +1690,77 @@ fn report_callback_count_difference(checker: Checker&, source: const u8[:], path
     let attribute = JsxAttributeType { part: -1, types: TYPE_UNKNOWN, result: actual, result_any: actual == TYPE_UNKNOWN };
     if !append_jsx_inferred_arrow(checker, source, checker.declarations, checker.expressions, index, attribute, supplied, context) { return; }
     report_assignment_difference(checker, source, path, offset, supplied.text, wanted, argument);
+    append_callback_count_difference(checker, minimum, maximum);
+}
+
+fn append_callback_count_difference(checker: Checker&, minimum: i64, maximum: i64) {
     checker.diagnostics.text.append("  Target signature provides too few arguments. Expected ");
     format(checker.diagnostics.text, minimum);
     checker.diagnostics.text.append(" or more, but got ");
     format(checker.diagnostics.text, maximum);
     checker.diagnostics.text.append(".\n");
+}
+
+// Infer the input and result independently for a single callback property.
+// A generic arrow's own type parameters cannot escape into the target.
+fn check_inferred_callback_arity(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                generic: Span, context: Span, value: i64) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, value)];
+    if object.kind != ExpressionKind.Object || object.left < 0 || object.object_spread ||
+       generic.start + 2 != generic.end || nodes[generic.start].end != generic.start + 1 ||
+       context.start + 2 >= context.end || nodes[context.start].kind != TypeSyntaxKind.Object ||
+       nodes[context.start].base_end != context.end || nodes[context.start + 1].end != context.end { return false; }
+    let field .= expressions[object.left];
+    if field.right >= 0 || field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return false; }
+    let index = ungroup(expressions, field.left);
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function || arrow.right < 0 { return false; }
+    let start, end = property_annotation_named(checker, source, checker.declarations, object_member_name(source, field.token),
+                                                context.start, context.end);
+    if start >= end || nodes[start].kind != TypeSyntaxKind.Function || nodes[start].end != end ||
+       spells(source, nodes[start].token, "new") { return false; }
+    let target = callable_annotation(checker, source, start, end);
+    let result = type_parameter_index(source, nodes, generic, target.returns);
+    if result < 0 || !callback_arity_mismatch(checker, source, arrow, target) { return false; }
+    let inner = Span { start: arrow.generic_start, end: arrow.generic_end };
+    for at in inner.start..inner.end { if nodes[at].end != at + 1 { return false; } }
+    var supplied = Diagnostics {};
+    var returned = FunctionResultDisplay {};
+    if !append_function_value(checker, source, owner, index, supplied, returned, true) ||
+       returned.start < 0 || returned.literal_union { return false; }
+    var inferred = Diagnostics {};
+    let first .= expressions[arrow.right];
+    let annotation = Span { start: first.left, end: first.alternate };
+    if annotation.start == annotation.end { inferred.text.append("any"); }
+    else if type_parameter_index(source, nodes, inner, annotation) >= 0 { inferred.text.append("unknown"); }
+    else if !append_signature_atom(checker, source, annotation, inferred) { return false; }
+    var wanted = Diagnostics {};
+    wanted.text.push('(');
+    var at = target.parameters.start;
+    while at < target.parameters.end {
+        let formal .= nodes[at];
+        let input = Span { start: at + 1, end: formal.end };
+        let parameter = type_parameter_index(source, nodes, generic, input);
+        if formal.rest || formal.optional || parameter < 0 || parameter == result || spells(source, formal.token, "this") {
+            return false;
+        }
+        if at != target.parameters.start { wanted.text.append(", "); }
+        append_token(source, formal.token, wanted.text);
+        wanted.text.append(": ");
+        wanted.text.append(inferred.text);
+        at = formal.end;
+    }
+    wanted.text.append(") => ");
+    let output = supplied.text[returned.start..];
+    if find_type_parameter(nodes, source, output, inner.start, inner.end) >= 0 { wanted.text.append("unknown"); }
+    else { wanted.text.append(output); }
+    let signature = arrow_call_signature(checker, source, checker.declarations, expressions, arrow);
+    let _, maximum = factory_call_arity(nodes, source, target.parameters);
+    report_assignment_difference(checker, source, path, field.token.start, supplied.text, wanted.text, false);
+    append_callback_count_difference(checker, signature.minimum, maximum);
+    return true;
 }
 
 fn callback_arity_mismatch(checker: Checker&, source: const u8[:], arrow: const Expression&,

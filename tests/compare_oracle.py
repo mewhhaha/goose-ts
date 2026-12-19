@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_callback_property_arity_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": "declare function run<T,U>(arg:{cb:" + signature + "}):void;\n"
+                            "run({cb:" + arrow + "});\n",
+            },
+        )
+        for name, strict, signature, arrow in (
+            ("generic", True, "(t:T)=>U", "<V>(x:V,y:V)=>''"),
+            ("shadow", True, "(t:T)=>U", "<T>(x:T,y:string)=>true"),
+            ("string", True, "(t:T)=>U", "(x:string,y:number)=>''"),
+            ("number", False, "(t:T)=>U", "(x:number,y:number)=>true"),
+            ("boolean", True, "(t:T)=>U", "(x:boolean,y:number)=>123"),
+            ("unknown", False, "(t:T)=>U", "(x:unknown,y:string)=>false"),
+            ("any", False, "(t:T)=>U", "(x:any,y:string)=>''"),
+            ("three", True, "(t:T)=>U", "(x:string,y:number,z:number)=>false"),
+            ("zero", True, "()=>U", "(x:number)=>true"),
+            ("reverse", True, "(t:U)=>T", "(x:string,y:number)=>1"),
+            ("optional", True, "(t:T)=>U", "(x:string,y?:number)=>''"),
+            ("default", False, "(t:T)=>U", "(x:string,y=2)=>''"),
+            ("matching", True, "(t:T)=>U", "<V>(x:V)=>''"),
+            ("fewer", True, "(t:T)=>U", "()=>''"),
+            ("two", True, "(a:T,b:T)=>U", "(x:number,y:string,z:number)=>false"),
+        )
+    },
+    **{
         f"constructor_inference_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
