@@ -24991,6 +24991,124 @@ fn direct_bound_interface_shape(checker: Checker&, source: const u8[:], expressi
     return shape;
 }
 
+fn method_callback_atom(checker: Checker&, source: const u8[:], call: const Expression&,
+                        generics: Span, annotation: Span) -> Span {
+    let ordinal = type_parameter_index(source, checker.type_members, generics, annotation);
+    return if ordinal < 0 { annotation } else { explicit_call_type_argument(checker.type_members, call, ordinal) };
+}
+
+// Instantiate the callback of a generic interface method after explicit
+// type arguments select a unique overload. A contextually typed concise
+// arrow reports a bad return on the body, other callbacks on the argument.
+fn check_method_callback_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                call: const Expression&, callee: const Expression&, value: i64, offset: i64) {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let argument = ungroup(expressions, value);
+    var index = argument;
+    if expressions[argument].kind == ExpressionKind.Leaf {
+        let binding = module_value_reference(checker, source, expressions, owner, argument);
+        if binding < 0 { return; }
+        let variable .= checker.declarations[binding];
+        if variable.type_start != variable.type_end || variable.initializer < 0 ||
+           variable.name.start >= expressions[argument].token.start { return; }
+        index = ungroup(expressions, variable.initializer);
+    }
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function ||
+       arrow.generic_start != arrow.generic_end || arrow.type_start != arrow.type_end { return; }
+    let returned = sole_return_expression(checker, arrow);
+    if returned < 0 { return; }
+    let shape = direct_bound_interface_shape(checker, source, expressions, owner, callee.left);
+    let name = object_member_name(source, callee.token);
+    var method = CallableAnnotation {};
+    var at = shape.start;
+    while at < shape.end {
+        let field .= nodes[at];
+        if field.kind == TypeSyntaxKind.ObjectProperty && object_member_name(source, field.token) == name {
+            let signature = callable_annotation(checker, source, at + 1, field.end);
+            if signature.generic_count >= call.type_arguments &&
+               required_type_arguments(nodes, signature.generics) <= call.type_arguments {
+                if method.generic_count != 0 || signature.generic_count != call.type_arguments || field.optional { return; }
+                method = signature;
+            }
+        }
+        at = field.end;
+    }
+    if method.parameters.start >= method.parameters.end { return; }
+    let slot = nodes[method.parameters.start].end;
+    if slot >= method.parameters.end || nodes[slot].end != method.parameters.end || nodes[slot].rest ||
+       nodes[slot].optional || slot + 1 >= method.parameters.end || nodes[slot + 1].kind != TypeSyntaxKind.Function { return; }
+    let callback = callable_annotation(checker, source, slot + 1, method.parameters.end);
+    let output = method_callback_atom(checker, source, call, method.generics, callback.returns);
+    if callback.generic_count != 0 || !signature_atom(checker, output) { return; }
+    let token = nodes[output.start].token;
+    let expected = object_member_name(source, token);
+    let target = primitive_type(source, token);
+    if target != TYPE_NUMBER && target != TYPE_BOOLEAN && target != TYPE_STRING && expected != "object" &&
+       ((expected != "Date" && expected != "RegExp" && expected != "Error") ||
+        !unshadowed_standard_type(checker, source, token)) { return; }
+    var actual = if index < checker.arrow_return_types.len { checker.arrow_return_types[index].types } else { TYPE_UNKNOWN };
+    if actual == TYPE_UNKNOWN { actual = simple_arrow_result(checker, source, arrow); }
+    let body .= expressions[ungroup(expressions, returned)];
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    supplied.text.push('(');
+    wanted.text.push('(');
+    var concise = index == argument && arrow.body < 0;
+    var parameter = arrow.right;
+    at = callback.parameters.start;
+    while at < callback.parameters.end {
+        let formal .= nodes[at];
+        let input = method_callback_atom(checker, source, call, method.generics, Span { start: at + 1, end: formal.end });
+        if formal.rest || formal.optional || !signature_atom(checker, input) || spells(source, formal.token, "this") { return; }
+        let types = primitive_type(source, nodes[input.start].token);
+        if types != TYPE_NUMBER && types != TYPE_BOOLEAN && types != TYPE_STRING { return; }
+        if at != callback.parameters.start { wanted.text.append(", "); }
+        append_token(source, formal.token, wanted.text);
+        wanted.text.append(": ");
+        append_type(wanted, types);
+        if parameter >= 0 {
+            let item .= expressions[parameter];
+            if item.binding >= 0 || item.default_value >= 0 || item.rest || item.optional { return; }
+            if item.left < item.alternate {
+                if item.left + 1 != item.alternate || primitive_type(source, nodes[item.left].token) != types { return; }
+                concise = false;
+            } else if argument != index { return; }
+            if parameter != arrow.right { supplied.text.append(", "); }
+            append_token(source, item.token, supplied.text);
+            supplied.text.append(": ");
+            append_type(supplied, types);
+            if actual == TYPE_UNKNOWN && body.kind == ExpressionKind.Call && !body.construct &&
+               !body.optional && body.alternate == 0 && body.type_arguments == 0 {
+                let member .= expressions[ungroup(expressions, body.left)];
+                if member.kind == ExpressionKind.Property && !member.optional && types == TYPE_NUMBER &&
+                   !global_binding(checker, "Number").has_type &&
+                   (contains_sorted_name(NUMBER_MEMBERS, object_member_name(source, member.token)) ||
+                    spells(source, member.token, "toString")) {
+                    let receiver .= expressions[ungroup(expressions, member.left)];
+                    if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, object_member_name(source, item.token)) {
+                        actual = TYPE_STRING;
+                    }
+                }
+            }
+            parameter = item.right;
+        }
+        at = formal.end;
+    }
+    if parameter >= 0 || (actual != TYPE_NUMBER && actual != TYPE_BOOLEAN && actual != TYPE_STRING) || actual == target { return; }
+    if concise {
+        report_assignment_difference(checker, source, path, expression_start(expressions, returned), primitive_name(actual), expected, false);
+        return;
+    }
+    supplied.text.append(") => ");
+    append_type(supplied, actual);
+    wanted.text.append(") => ");
+    wanted.text.append(expected);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    append_assignment_detail(checker.diagnostics, primitive_name(actual), expected);
+}
+
 fn direct_method_type_arity(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                             owner: i64, callee: const Expression&) -> CallableArity {
     let empty = CallableArity {};
@@ -28153,6 +28271,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
            !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
            checker.diagnostics.text.len == before_arguments {
             check_method_callback_bound(checker, source, path, owner, callee, expressions[ungroup(expressions, argument.left)]);
+        }
+        if report && owner >= 0 && callee.kind == ExpressionKind.Property && !callee.optional && !call.construct &&
+           !call.optional && !call.spread_arguments && call.type_arguments > 0 && call.alternate == 2 && index == 1 &&
+           checker.diagnostics.text.len == before_arguments {
+            check_method_callback_result(checker, source, path, owner, call, callee, argument.left, argument.token.start);
         }
         if report && generic_method_start >= 0 && index == 0 && checker.strict_null_checks &&
            (actual == TYPE_NULL || actual == TYPE_UNDEFINED) && call.alternate >= minimum_arguments &&
@@ -44320,7 +44443,7 @@ recursive fn check_unknown_in_operand(checker: Checker&, source: const u8[:], pa
     }
 }
 
-fn append_in_member_error(message: Diagnostics&, actual: const u8[:], expected: const u8[:]) {
+fn append_assignment_detail(message: Diagnostics&, actual: const u8[:], expected: const u8[:]) {
     message.text.append("  Type '");
     message.text.append(actual);
     message.text.append("' is not assignable to type '");
@@ -44387,7 +44510,7 @@ fn check_object_in_key(checker: Checker&, source: const u8[:], path: const u8[:]
     let expected = "string | number | symbol";
     report_assignment_difference(checker, source, path, expression_start(expressions, index), actual.text, expected, false);
     if invalid.text.len > 0 && invalid.text[..] != actual.text[..] {
-        append_in_member_error(checker.diagnostics, invalid.text, expected);
+        append_assignment_detail(checker.diagnostics, invalid.text, expected);
     }
     if nullish != TYPE_UNKNOWN && checker.strict_null_checks {
         report_nullish_operand(checker.diagnostics, path, checker.position, object_member_name(source, item.token), nullish);
@@ -44467,10 +44590,10 @@ fn check_in_parameter_union(checker: Checker&, source: const u8[:], path: const 
     }
     report_assignment_difference(checker, source, path, token.start, actual.text, "object", false);
     if invalid.text[..] != actual.text[..] {
-        append_in_member_error(checker.diagnostics, invalid.text, "object");
+        append_assignment_detail(checker.diagnostics, invalid.text, "object");
         if detail.text.len > 0 { checker.diagnostics.text.append("  "); }
     }
-    if detail.text.len > 0 { append_in_member_error(checker.diagnostics, detail.text, "object"); }
+    if detail.text.len > 0 { append_assignment_detail(checker.diagnostics, detail.text, "object"); }
     return true;
 }
 

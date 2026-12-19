@@ -12799,6 +12799,44 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_method_callback_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": "interface Box<T>{value:T}\n"
+                            "interface C {\n"
+                            "  run<T>(b:Box<T>,f:(item:T)=>Date):void;\n"
+                            "  map<T>(b:Box<T>,f:(x:T)=>any):void;\n"
+                            "  map<T,U>(b:Box<T>,f:(x:T)=>U):void;\n"
+                            "  pair<T,U,V>(b:Box<T>,f:(x:T,y:U)=>V):void;\n"
+                            "}\ndeclare var c:C; declare var b:Box<number>;\n"
+                            + source + "\n",
+            },
+        )
+        for name, strict, source in (
+            ("named", False, "var f=(x:number)=>{return x.toFixed()}; c.run<number>(b,f);"),
+            ("inline", False, "c.run<number>(b,x=>{return x.toFixed()});"),
+            ("body", True, "c.run<number>(b,x=>x.toFixed());"),
+            ("annotated", True, "c.run<number>(b,(x:number)=>x.toFixed());"),
+            ("date", True, "c.run<number>(b,x=>new Date());"),
+            ("number", True, "c.run<number>(b,x=>1);"),
+            ("no_input", True, "c.run<number>(b,()=>true);"),
+            ("member", True, "c.run<number>(b,x=>x.foo());"),
+            ("overload", True, "c.map<number,Date>(b,x=>{return x.toFixed()});"),
+            ("any", False, "c.map<number>(b,x=>{return x.toFixed()});"),
+            ("void", False, "c.map<number,void>(b,x=>{return x.toFixed()});"),
+            ("regexp", False, "c.map<number,RegExp>(b,x=>{return true});"),
+            ("error", False, "c.map<number,Error>(b,x=>{return 123});"),
+            ("primitive", False, "c.map<number,string>(b,x=>{return true});"),
+            ("pair", True, "c.pair<number,string,Date>(b,(x,y)=>{return x.toFixed()});"),
+            ("pair_named", True, "var f=(x:number,y:string)=>{return x.toFixed()}; "
+                                 "c.pair<number,string,Date>(b,f);"),
+        )
+    },
+    **{
         f"generic_callback_property_arity_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
