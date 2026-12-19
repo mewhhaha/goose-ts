@@ -5731,6 +5731,57 @@ fn check_interface_array_elements(checker: Checker&, source: const u8[:], path: 
         declaration_type_shape(checker.type_members, item), false, context);
 }
 
+// A literal overload takes priority over an otherwise applicable primitive
+// signature, even if the broad signature precedes it in the interface.
+fn method_result_class(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&) -> i64 {
+    if owner < 0 || call.alternate != 1 || call.optional || call.type_arguments != 0 || call.spread_arguments { return -1; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let method .= expressions[ungroup(expressions, call.left)];
+    if method.kind != ExpressionKind.Property || method.optional { return -1; }
+    let fields = direct_bound_interface_shape(checker, source, expressions, owner, method.left);
+    if fields.start >= fields.end { return -1; }
+    let index = overload_literal_input(checker, source, owner, expressions[call.right].left);
+    if index < 0 || expressions[index].kind != ExpressionKind.Leaf { return -1; }
+    var token = expressions[index].token;
+    var types = literal_type(source, token);
+    if types == TYPE_UNKNOWN {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if !signature_atom(checker, Span { start: first, end: last }) { return -1; }
+        token = nodes[first].token;
+        types = primitive_type(source, token);
+        if types == TYPE_UNKNOWN { types = literal_type(source, token); }
+    }
+    if types != TYPE_STRING && types != TYPE_NUMBER && types != TYPE_BOOLEAN { return -1; }
+    let literal = plain_discriminant_literal(source, token);
+    if !literal && literal_type(source, token) != TYPE_UNKNOWN { return -1; }
+    let name = object_member_name(source, method.token);
+    var fallback = -1;
+    var at = fields.start;
+    while at < fields.end {
+        let field .= nodes[at];
+        let start = at + 1;
+        at = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty || object_member_name(source, field.token) != name { continue; }
+        let signature = callable_annotation(checker, source, start, field.end);
+        let slot = signature.parameters.start;
+        if field.optional || signature.generic_count != 0 || slot + 2 != signature.parameters.end ||
+           nodes[slot].rest || nodes[slot].optional || nodes[slot].end != signature.parameters.end ||
+           !signature_atom(checker, Span { start: slot + 1, end: nodes[slot].end }) { return -1; }
+        let expected = nodes[slot + 1].token;
+        let result, array, _ = assignment_class(checker, source, signature.returns);
+        if result < 0 || array { return -1; }
+        if plain_discriminant_literal(source, expected) {
+            if literal && discriminant_literal_equal(source, expected, token) { return result; }
+        } else {
+            let broad = primitive_type(source, expected);
+            if broad != TYPE_STRING && broad != TYPE_NUMBER && broad != TYPE_BOOLEAN { return -1; }
+            if broad == types && fallback < 0 { fallback = result; }
+        }
+    }
+    return fallback;
+}
+
 fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, offset: i64, argument: bool, inferred: i64 = -1) -> bool {
     if inferred < 0 && context.start >= 0 && context.start < context.end &&
@@ -5752,6 +5803,10 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     let node .= expressions[index];
     if (node.kind == ExpressionKind.TypeAssertion || context.start + 3 == context.end) &&
        check_instance_conversion(checker, source, path, owner, index, context, offset, argument, false) { return true; }
+    if node.kind == ExpressionKind.Call && !node.construct && !argument && !array && declared >= 0 && inferred < 0 {
+        let actual = method_result_class(checker, source, owner, node);
+        if actual >= 0 { return check_instance_assignment(checker, source, path, actual, target, offset, false); }
+    }
     if node.kind == ExpressionKind.Call && !node.construct && target < 0 && context.start + 2 == context.end {
         let expected, outputs = class_annotation_origin(checker, source, context.start, context.end);
         return check_instance_argument(checker, source, path, owner, expected,

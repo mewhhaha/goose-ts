@@ -12799,6 +12799,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"literal_overload_class_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015",
+                }, "files": ["index.ts"]}),
+                "index.ts": "class Base { root(){} }\nclass A extends Base { a(){} }\n"
+                            "class B extends Base { b(){} }\nclass Pair extends Base { a=1; b=2; }\n"
+                            "interface Factory { " + signatures + " }\ndeclare var f:Factory;\n"
+                            "declare var s:string; const literal='a';\n"
+                            "var value:" + target + "=f.make(" + key + ");\n",
+            },
+        )
+        for name, signatures, key, target in (
+            ("exact", "make(x:'a'):A;make(x:string):Base;", "'a'", "A"),
+            ("wrong", "make(x:'a'):A;make(x:string):Base;", "'a'", "B"),
+            ("fallback", "make(x:'a'):A;make(x:string):Base;", "'b'", "A"),
+            ("broad_first", "make(x:string):Base;make(x:'a'):A;", "'a'", "B"),
+            ("broad_match", "make(x:string):Base;make(x:'a'):A;", "'a'", "A"),
+            ("widened", "make(x:'a'):A;make(x:string):Base;", "s", "A"),
+            ("constant", "make(x:'a'):A;make(x:string):Base;", "literal", "B"),
+            ("many", "make(x:'a'):A;make(x:'b'):B;make(x:string):Base;", "'b'", "A"),
+            ("base", "make(x:'a'):A;make(x:string):Base;", "'a'", "Base"),
+            ("missing", "make(x:'a'):A;make(x:'b'):B;", "'c'", "A"),
+            ("number", "make(x:1):B;make(x:number):Base;", "1", "A"),
+            ("numeric_fallback", "make(x:2):B;make(x:number):Base;", "1", "A"),
+            ("boolean", "make(x:true):B;make(x:boolean):Base;", "true", "A"),
+            ("other_boolean", "make(x:true):B;make(x:boolean):Base;", "false", "A"),
+            ("fields", "make(x:'a'):B;make(x:string):Base;", "'b'", "Pair"),
+        )
+    },
+    **{
         f"generic_binding_parameter_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
