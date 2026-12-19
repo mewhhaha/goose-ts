@@ -49,6 +49,180 @@ fn indexed_argument_context(checker: Checker&, source: const u8[:], owner: i64, 
     return Span { start: start, end: end };
 }
 
+fn indexed_key_pair(checker: Checker&, source: const u8[:], generic: Span) -> bool {
+    let nodes = checker.type_members;
+    if generic.start + 3 != generic.end || nodes[generic.start].end != generic.start + 1 { return false; }
+    let constraint = parameter_constraint(checker, generic.start + 1);
+    let name = nodes[generic.start].token;
+    return constraint.start + 1 == constraint.end && nodes[constraint.start].keyof &&
+           spells(source, nodes[constraint.start].token, source[name.start..name.end]);
+}
+
+// Infer a homogeneous element type even if another property of the
+// argument is absent. Contextual boolean literals survive on the source
+// side, while the inferred element type widens them.
+fn indexed_object_array(checker: Checker&, source: const u8[:], array: const Expression&,
+                        element: Diagnostics&, supplied: Diagnostics&) -> bool {
+    if array.kind != ExpressionKind.Array { return false; }
+    if array.left < 0 {
+        if !checker.strict_null_checks { return false; }
+        element.text.append("never");
+        supplied.text.append("never");
+        return true;
+    }
+    let expressions = checker.expressions;
+    var at = array.left;
+    while at >= 0 {
+        let item .= expressions[at];
+        if item.left < 0 || spells(source, item.token, "...") || expressions[item.left].kind != ExpressionKind.Object { return false; }
+        var inferred = Diagnostics {};
+        var given = Diagnostics {};
+        if !append_closed_index_object(checker, source, expressions, item.left, false, inferred, 8) ||
+           !append_closed_index_object(checker, source, expressions, item.left, false, given, 8, -1, "", false, -1, true) { return false; }
+        if at == array.left {
+            element.text.append(inferred.text);
+            supplied.text.append(given.text);
+        } else if element.text != inferred.text || supplied.text != given.text { return false; }
+        at = item.right;
+    }
+    return true;
+}
+
+// A single object argument can supply both T (from T[]) and K (from
+// K extends keyof T). Check the inferred key before reporting missing
+// fields on the instantiated interface.
+fn check_indexed_object_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 generic: Span, input: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, value)];
+    if object.kind != ExpressionKind.Object || object.object_spread || input.start + 3 != input.end ||
+       !indexed_key_pair(checker, source, generic) { return false; }
+    let head .= nodes[input.start];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 2 || head.keyof || head.base_end != input.end { return false; }
+    for i in 2 {
+        let start = input.start + 1 + i;
+        if type_parameter_index(source, nodes, generic, Span { start: start, end: start + 1 }) != i { return false; }
+    }
+    let target = local_record_declaration(checker, source, input, owner);
+    if target < 0 { return false; }
+    let contract .= checker.declarations[target];
+    let parameters = Span { start: contract.generic_start, end: contract.generic_end };
+    if !contract.interface_type || contract.generic_count != 2 || !indexed_key_pair(checker, source, parameters) ||
+       interface_heritage_end(nodes, contract.type_start, contract.type_end) != contract.type_start { return false; }
+    let fields = declaration_type_shape(nodes, contract);
+    var missing: Span[>..] = [];
+    var array = -1;
+    var key = -1;
+    var count = 0;
+    var at = fields.start;
+    while at < fields.end {
+        let field .= nodes[at];
+        let annotation = Span { start: at + 1, end: field.end };
+        at = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier { return false; }
+        let name = object_member_name(source, field.token);
+        let actual = object_literal_property(source, expressions, object.left, name);
+        if actual < 0 {
+            if !field.optional { missing.push(Span { start: field.token.start, end: field.token.end }); }
+            continue;
+        }
+        count += 1;
+        if type_parameter_index(source, nodes, parameters, annotation) == 1 {
+            if key >= 0 { return false; }
+            key = actual;
+        } else {
+            let item = array_element_annotation(checker, source, annotation.start, annotation.end);
+            if type_parameter_index(source, nodes, parameters, item) == 0 {
+                if array >= 0 { return false; }
+                array = actual;
+            } else if !signature_atom(checker, annotation) || primitive_type(source, nodes[annotation.start].token) == TYPE_UNKNOWN {
+                return false;
+            }
+        }
+    }
+    if array < 0 || key < 0 || expressions[key].kind != ExpressionKind.Leaf ||
+       !plain_projection_literal(source, expressions[key].token) { return false; }
+    var element = Diagnostics {};
+    var items = Diagnostics {};
+    if !indexed_object_array(checker, source, expressions[array], element, items) { return false; }
+    var literal = Diagnostics {};
+    if !append_assignment_literal(source, expressions[key].token, literal) { return false; }
+    var given = Diagnostics {};
+    given.text.push('{');
+    var next = object.left;
+    while next >= 0 {
+        let member .= expressions[next];
+        next = member.right;
+        if member.left < 0 || member.alternate >= 0 || member.token.kind != TokenKind.Identifier || count <= 0 { return false; }
+        let name = object_member_name(source, member.token);
+        let first, last = own_property_annotation(checker, source, name, fields.start, fields.end);
+        if first >= last { return false; }
+        count -= 1;
+        given.text.push(' ');
+        given.text.append(name);
+        given.text.append(": ");
+        if member.left == array {
+            given.text.append(items.text);
+            given.text.append("[]");
+        } else if member.left == key {
+            given.text.append(literal.text);
+            let list .= expressions[array];
+            if list.left >= 0 {
+                let row .= expressions[expressions[list.left].left];
+                if object_literal_property(source, expressions, row.left, object_member_name(source, expressions[key].token)) < 0 {
+                    var keys = Diagnostics {};
+                    var field = row.left;
+                    while field >= 0 {
+                        let entry .= expressions[field];
+                        if entry.token.kind != TokenKind.Identifier { return false; }
+                        if keys.text.len > 0 { keys.text.append(" | "); }
+                        keys.text.push('"');
+                        append_token(source, entry.token, keys.text);
+                        keys.text.push('"');
+                        field = entry.right;
+                    }
+                    if keys.text.len == 0 { return false; }
+                    seek_diagnostic(checker, source, member.token.start);
+                    report_named_type_mismatch(checker.diagnostics, path, checker.position, literal.text, keys.text);
+                    checker.failed = true;
+                    return true;
+                }
+            }
+        } else {
+            let actual .= expressions[member.left];
+            if actual.kind != ExpressionKind.Leaf { return false; }
+            let types = literal_type(source, actual.token);
+            let expected = primitive_type(source, nodes[first].token);
+            if types == TYPE_UNKNOWN || expected == TYPE_UNKNOWN { return false; }
+            if !assignable(types, expected, checker.strict_null_checks) {
+                seek_diagnostic(checker, source, member.token.start);
+                report_type_mismatch(checker.diagnostics, path, checker.position, types, expected);
+                checker.failed = true;
+                return true;
+            }
+            if types == TYPE_BOOLEAN { append_token(source, actual.token, given.text); }
+            else { append_type(given, types); }
+        }
+        given.text.push(';');
+    }
+    if count != 0 || missing.len == 0 { return false; }
+    given.text.append(" }");
+    var expected = Diagnostics {};
+    append_token(source, head.token, expected.text);
+    expected.text.push('<');
+    expected.text.append(element.text);
+    expected.text.append(", ");
+    expected.text.append(literal.text);
+    expected.text.push('>');
+    let shown = if missing.len > 5 { 4 } else { missing.len };
+    seek_diagnostic(checker, source, offset);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, given.text, expected.text,
+                                       source, missing[..shown], missing.len - shown);
+    checker.failed = true;
+    return true;
+}
+
 // In <T, K extends keyof T>(obj: T, key: K, create: () => T[K]),
 // the first two arguments can supply the factory result before its body
 // is checked. Keep the full property type, including array element unions.

@@ -12799,6 +12799,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"indexed_object_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": f"interface Config<D,F extends keyof D> {{rows:{rows}; key:F; {extra}}}\n"
+                            "declare const render:<T,K extends keyof T>(x:Config<T,K>)=>void;\n"
+                            "declare function send<T,K extends keyof T>(x:Config<T,K>):void;\n"
+                            f"{callee}({{{properties}}});\n",
+            },
+        )
+        for name, callee, rows, extra, properties in (
+            ("missing", "render", "D[]", "size:number", "rows:[{name:'a'}],key:'name'"),
+            ("function", "send", "D[]", "size:number", "rows:[{id:1}],key:'id'"),
+            ("reverse", "render", "D[]", "size:number", "key:'id',rows:[{id:1}]"),
+            ("multiple", "send", "Array<D>", "size:number; open:boolean", "rows:[{id:1}],key:'id'"),
+            ("partial", "render", "D[]", "size:number; open:boolean", "rows:[{id:1}],key:'id',size:1"),
+            ("readonly", "render", "ReadonlyArray<D>", "size:number", "rows:[{id:1}],key:'id'"),
+            ("boolean", "render", "D[]", "size:number", "rows:[{name:'a',ok:true}],key:'ok'"),
+            ("empty", "render", "D[]", "size:number", "rows:[],key:'id'"),
+            ("repeated", "send", "D[]", "size:number", "rows:[{id:1},{id:2}],key:'id'"),
+            ("key", "render", "D[]", "size:number", "rows:[{id:1}],key:'missing'"),
+            ("keys", "send", "D[]", "size:number", "rows:[{id:1,title:2}],key:'missing'"),
+            ("value", "render", "D[]", "size:number", "rows:[{id:1}],key:'id',size:'x'"),
+            ("optional", "render", "D[]", "size?:number", "rows:[{id:1}],key:'id'"),
+            ("complete", "send", "D[]", "size:number", "rows:[{id:1}],key:'id',size:1"),
+        )
+    },
+    **{
         f"jsx_common_attributes_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
