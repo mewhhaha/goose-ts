@@ -553,6 +553,32 @@ fn binding_contains_key(checker: Checker&, source: const u8[:], owner: i64, patt
     return false;
 }
 
+// An invalid call or addition can yield the error type (displayed as any).
+// Do not treat every unknown expression as an error: valid calls can have
+// results that are not represented by the primitive mask.
+fn binding_key_is_any(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    let nodes = checker.expressions;
+    let key .= nodes[input];
+    if key.kind == ExpressionKind.Binary && spells(source, key.token, "+") {
+        let left = check_expression(checker, source, "", checker.declarations, nodes, owner, key.left, false);
+        let right = check_expression(checker, source, "", checker.declarations, nodes, owner, key.right, false);
+        return object_addend(checker, source, owner, key, left, right) >= 0;
+    }
+    if key.kind != ExpressionKind.Call || key.construct { return false; }
+    let target = ungroup(nodes, key.left);
+    let callee .= nodes[target];
+    let actual = check_expression(checker, source, "", checker.declarations, nodes, owner, target, false);
+    if actual == TYPE_STRING || actual == TYPE_NUMBER || actual == TYPE_BOOLEAN { return true; }
+    if untyped_call_value(checker, source, checker.declarations, nodes, owner, target, 16, false, false) { return true; }
+    if callee.kind != ExpressionKind.Property { return false; }
+    let receiver = check_expression(checker, source, "", checker.declarations, nodes, owner, callee.left, false);
+    if receiver != TYPE_STRING && receiver != TYPE_NUMBER { return false; }
+    let boxed = if receiver == TYPE_STRING { "String" } else { "Number" };
+    let name = object_member_name(source, callee.token);
+    return !global_binding(checker, boxed).has_type && !contains(checker.aliases, boxed) &&
+           !object_prototype_property(name) && !contains_sorted_name(primitive_members(receiver), name);
+}
+
 fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           item: const Expression&, annotation: Span, value: i64, frozen: bool = false,
                           catch_receiver: const u8[:] = "") {
@@ -566,7 +592,19 @@ fn check_computed_binding(checker: Checker&, source: const u8[:], path: const u8
             types = simple_arrow_result(checker, source, expressions[prior]);
         }
     }
-    if types == TYPE_UNKNOWN || (types & ~(TYPE_STRING | TYPE_NUMBER)) != 0 { return; }
+    if types == TYPE_UNKNOWN {
+        let fields = checker.type_members;
+        if annotation.start < annotation.end {
+            if fields[annotation.start].kind != TypeSyntaxKind.Object || fields[annotation.start].end != annotation.end ||
+               select_object_index(checker, source, checker.declarations, fields, TYPE_STRING, false, "",
+                                   annotation.start + 1, annotation.end) >= 0 { return; }
+        } else if value < 0 || expressions[value].kind != ExpressionKind.Object { return; }
+        if binding_key_is_any(checker, source, owner, input) {
+            invalid_index_key(checker, source, path, expression_start(expressions, item.alternate), "any");
+        }
+        return;
+    }
+    if (types & ~(TYPE_STRING | TYPE_NUMBER)) != 0 { return; }
     var resolved = resolved_binding_key(checker, source, owner, item);
     if resolved.kind == TokenKind.End {
         let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);

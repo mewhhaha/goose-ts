@@ -40000,6 +40000,21 @@ fn append_generic_addend(checker: Checker&, source: const u8[:], owner: i64, ind
     return false;
 }
 
+// The primitive mask does not distinguish an object literal from any.
+// Recover the literal before rejecting addition with a number or boolean.
+fn object_addend(checker: Checker&, source: const u8[:], owner: i64, expression: const Expression&,
+                  left: u8, right: u8) -> i64 {
+    if owner < 0 || (left == TYPE_UNKNOWN) == (right == TYPE_UNKNOWN) { return -1; }
+    let primitive = left | right;
+    if primitive != TYPE_NUMBER && primitive != TYPE_BOOLEAN { return -1; }
+    let nodes = checker.expressions;
+    var value = ungroup(nodes, if left == TYPE_UNKNOWN { expression.left } else { expression.right });
+    if nodes[value].kind == ExpressionKind.Leaf {
+        value = prior_variable_initializer(checker, source, nodes, owner, value, nodes[value].token.start, true, false, false, true);
+    }
+    return if value >= 0 && nodes[value].kind == ExpressionKind.Object { value } else { -1 };
+}
+
 // Addition diagnoses the pair of operands together. Either side can still
 // permit concatenation or an unchecked operation through string or any.
 fn check_generic_addition(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -40226,7 +40241,20 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     if precedence == PRECEDENCE_RELATIONAL || spells(source, token, "+") {
         let relational = precedence == PRECEDENCE_RELATIONAL;
         if !relational && report {
-            check_generic_addition(checker, source, path, owner, expression.left, expression.right, left, right, "+");
+            let object = object_addend(checker, source, owner, expression, left, right);
+            if object < 0 {
+                check_generic_addition(checker, source, path, owner, expression.left, expression.right, left, right, "+");
+            } else {
+                var display = Diagnostics {};
+                if append_collection_source(checker, source, object, display) {
+                    let primitive = primitive_name(left | right);
+                    seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+                    report_incompatible_operator(checker.diagnostics, path, checker.position, "+",
+                        if left == TYPE_UNKNOWN { display.text[..] } else { primitive },
+                        if right == TYPE_UNKNOWN { display.text[..] } else { primitive });
+                    checker.failed = true;
+                }
+            }
         }
         if !relational && report && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN &&
            standard_assignment_source(checker, source, owner, ungroup(expressions, expression.left)) == "Number" &&

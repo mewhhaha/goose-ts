@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"computed_pattern_error_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": 'let foo="bar"; declare let key:any; let good=()=>"bar";\n' + code,
+            },
+        )
+        for name, code in {
+            "call": "let {[foo()]: x}={bar:1};",
+            "method": "let [{[foo.toExponential()]: x}]=[{bar:1}];",
+            "assignment": "let x; [{[foo()]: x}]=[{bar:1}];",
+            "parameter": "function f({[foo()]: x}:{bar:string}){}",
+            "addition": "let x; [{[(1 + {})]: x}]=[{bar:1}];",
+            "addition_parameter": "function f({[(1 + {})]: x}:{bar:string}){}",
+            "addition_indexed": "function f({[(1 + {})]: x}:{[k:string]:string}){}",
+            "indexed": "function f({[foo()]: x}:{[k:string]:string}){}",
+            "dynamic": "let {[foo()]: x}=key;",
+            "valid_method": "let {[foo.toString()]: x}={bar:1};",
+            "valid_call": "let {[good()]: x}={bar:1};",
+            "left_object": "let x=({}) + 1;",
+            "right_object": "let x=1 + {a:1};",
+            "inferred_object": "let obj={}; let x=true + obj;",
+            "concat": "let x=foo + {};",
+            "any": "let x=key + {};",
+        }.items()
+    },
+    **{
         f"namespace_export_expression_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
