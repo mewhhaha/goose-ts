@@ -712,6 +712,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             append_token(source, scan(source, issue.start), message.text);
             message.text.append("' modifier cannot appear on an index signature.\n");
         },
+        1451 => { message.text.append("TS1451: Private identifiers are only allowed in class bodies and may only be used as part of a class member declaration, property access, or on the left-hand-side of an 'in' expression\n"); },
         18010 => { message.text.append("TS18010: An accessibility modifier cannot be used with a private identifier.\n"); },
         18012 => { message.text.append("TS18012: '#constructor' is a reserved word.\n"); },
         18016 => { message.text.append("TS18016: Private identifiers are not allowed outside class bodies.\n"); },

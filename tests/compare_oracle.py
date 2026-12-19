@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"private_identifier_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2022", "strict": True,
+                                                "noUnusedLocals": unused}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code, unused in (
+            ("missing", "class C{#x=1;f(v:any){return #y in v}}", False),
+            ("class", "class C{#x=1;f(v:C){return #y in v}}", False),
+            ("object", "class C{#x=1;f(v:object){return #y in v}}", False),
+            ("unknown", "class C{#x=1;f(v:unknown){return #y in v}}", False),
+            ("number", "class C{#x=1;f(v:number){return #y in v}}", False),
+            ("asserted", "class C{#x=1;f(v:any){return #y in (v as unknown)}}", False),
+            ("grouped", "class C{#x=1;f(v:any){return (#x) in v}}", False),
+            ("standalone", "class C{#x=1;f(){return #x}}", False),
+            ("iteration", "class C{#x=1;f(v:any){for(#x in v){}}}", False),
+            ("iteration_outside", "function f(v:any){for(#x in v){}}", False),
+            ("nested", "class C{#x=1;f(v:any){class D{m(){return #x in v}}return D}}", True),
+            ("outside", "function f(v:any){return #x in v}", False),
+            ("after_class", "class C{#x=1} function f(v:C){return #x in v}", False),
+            ("read", "class C{static #x(){} f(v:any){return #x /* gap */ in v}}", True),
+            ("unread", "class C{#x=1;f(v:any){return #y in v}}", True),
+            ("rhs", "class C{#x=1;f(v:any){for(let key in #x in v){}}}", False),
+            ("property", "class C{#x=1;f(v:any){return v.#x}}", False),
+        )
+    },
+    **{
         f"generic_interface_required_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

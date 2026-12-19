@@ -32088,19 +32088,39 @@ fn dynamic_private_receiver(checker: Checker&, source: const u8[:], expressions:
            name != "this" && name != "super";
 }
 
-fn check_dynamic_private_name(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, token: Token) {
+fn check_dynamic_private_name(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, token: Token,
+                              in_receiver: i64 = -1) {
     let name = source[token.start..token.end];
     if nested_private_name(checker, source, name) { return; }
     let parent = query_class_owner(checker, owner);
     if parent >= 0 {
         let last = parent + 1 + checker.declarations[parent].class_member_count;
-        if declares_private_name(source, checker.declarations[parent + 1..last], name) { return; }
+        let members = checker.declarations[parent + 1..last];
+        let index = private_name_index(source, members, name);
+        if index >= 0 {
+            if in_receiver >= 0 && checker.track_reads { insert(checker.read_bindings, members[index].name.start, true); }
+            return;
+        }
     } else if checker.local_class_scopes.len == 0 {
         grammar_error_at(checker, source, path, token.start, 18016);
         return;
     }
+    var display = Diagnostics {};
+    if in_receiver >= 0 {
+        let root = ungroup(checker.expressions, in_receiver);
+        let receiver .= checker.expressions[root];
+        let annotation = if receiver.kind == ExpressionKind.TypeAssertion {
+            Span { start: receiver.type_start, end: receiver.type_end }
+        } else if receiver.kind == ExpressionKind.Leaf && receiver.token.kind == TokenKind.Identifier {
+            literal_reference_annotation(checker, source, owner, root)
+        } else { Span { start: 0, end: 0 } };
+        if !append_signature_atom(checker, source, annotation, display) &&
+           !append_jsx_prop_annotation(checker, source, checker.declarations, annotation, false, display) {
+            display.text.clear();
+        }
+    }
     seek_diagnostic(checker, source, token.start);
-    report_missing_property(checker.diagnostics, path, checker.position, name, "any");
+    report_missing_property(checker.diagnostics, path, checker.position, name, if display.text.len > 0 { display.text } else { "any" });
     checker.failed = true;
 }
 
@@ -38090,14 +38110,12 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
             return TYPE_UNKNOWN;
         }
     }
-    if name.len > 0 && name[0] == '#' && checker.this_class >= 0 && scan_spells(source, token.end, "in") {
-        let parent = checker.this_class;
-        for &member in declarations[parent + 1..parent + 1 + declarations[parent].class_member_count] {
-            if spells(source, member.name, name) {
-                if report && checker.track_reads { insert(checker.read_bindings, member.name.start, true); }
-                return TYPE_UNKNOWN;
-            }
+    if name.len > 0 && name[0] == '#' {
+        if report {
+            let inside = checker.local_class_scopes.len > 0 || query_class_owner(checker, owner) >= 0;
+            grammar_error_at(checker, source, path, token.start, if inside { 1451 } else { 18016 });
         }
+        return TYPE_UNKNOWN;
     }
     if name == "arguments" && static_block_this(checker, source, expressions) {
         if report {
@@ -39339,7 +39357,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                   (expression.kind == ExpressionKind.Binary && spells(source, token, ","))) {
         checker.discarded_result = discarded_value(source, expressions, expression.left);
     }
-    let left = if expression.kind == ExpressionKind.NonNullAssertion && expressions[expression.left].kind == ExpressionKind.Leaf {
+    // Only the direct left operand is a private brand check. Parentheses
+    // around the private name instead put it in expression position.
+    let left = if expression.kind == ExpressionKind.Binary && spells(source, token, "in") &&
+                  expressions[expression.left].kind == ExpressionKind.Leaf && source[expressions[expression.left].token.start] == '#' {
+        if report { check_dynamic_private_name(checker, source, path, owner, expressions[expression.left].token, expression.right); }
+        TYPE_UNKNOWN
+    } else if expression.kind == ExpressionKind.NonNullAssertion && expressions[expression.left].kind == ExpressionKind.Leaf {
         check_leaf_expression(checker, source, path, declarations, expressions, owner, expression.left, report, false, true)
     } else if report && expression.kind == ExpressionKind.TypeAssertion &&
               expressions[ungroup(expressions, expression.left)].kind == ExpressionKind.Object &&
@@ -47187,6 +47211,17 @@ recursive fn check_iteration_head(checker: Checker&, source: const u8[:], path: 
         let property_iteration = statement.kind == StatementKind.ForIn;
         let asynchronous = statement.iteration_await != IterationAwait.None;
         let operand .= expressions[target];
+        if operand.kind == ExpressionKind.Leaf && source[operand.token.start] == '#' {
+            seek_diagnostic(checker, source, expression_start(expressions, statement.iteration_target));
+            report_iteration_head(checker.diagnostics, path, checker.position, 2406, property_iteration);
+            checker.failed = true;
+            if checker.local_class_scopes.len == 0 && query_class_owner(checker, owner) < 0 {
+                grammar_error_at(checker, source, path, operand.token.start, 18016);
+            } else if !property_iteration || target != statement.iteration_target {
+                grammar_error_at(checker, source, path, operand.token.start, 1451);
+            }
+            return;
+        }
         let optional = (operand.kind == ExpressionKind.Property || operand.kind == ExpressionKind.Element) &&
                        optional_assignment_target(expressions, target);
         let receiver = operand.kind == ExpressionKind.Leaf && spells(source, operand.token, "this");
