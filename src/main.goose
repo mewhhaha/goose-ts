@@ -40710,10 +40710,14 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 property = literal_result_member(checker, source, path, owner, call, token, report);
             }
         }
-        if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && checker.has_generic_object_result &&
-           expression.kind == ExpressionKind.Property &&
+        if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
+           (checker.has_generic_object_result || checker.namespace_declarations.count > 0) &&
            unrefined_object_receiver(checker, source, declarations, expressions, owner, expression.left) {
-            check_generic_result_property(checker, source, path, expressions, owner, expression.left, token);
+            if !(checker.has_generic_object_result &&
+                 check_generic_result_property(checker, source, path, expressions, owner, expression.left, token)) &&
+               checker.namespace_declarations.count > 0 {
+                check_namespace_factory_member(checker, source, path, owner, expression.left, token);
+            }
         }
         if property == TYPE_UNKNOWN {
             let builtin = builtin_string_property(checker, source, declarations, expressions, owner, expression);

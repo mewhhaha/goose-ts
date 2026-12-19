@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"namespace_factory_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True}, "files": ["index.ts"]}),
+                "index.ts": "declare namespace ns {export interface Box<T>{" + shape +
+                            "} export function box<T>(value:T):Box<T>;} " + statement,
+            },
+        )
+        for name, shape, statement in (
+            ("nested", "():T; (v:T):any; field:T", "var obj={name:ns.box('abc')};obj.name.d;"),
+            ("direct", "field:T", "ns.box(123).missing;"),
+            ("inferred", "():T; field:T", "const b=ns.box(true);b.d;"),
+            ("explicit", "():T; field:T", "const b=ns.box<string>('abc');b.d;"),
+            ("typo", "():T; field:T", "const obj={name:ns.box(1)};obj.name.fiel;"),
+            ("present", "():T; field:T", "var obj={name:ns.box(1)};obj.name.field;"),
+            ("function", "():T; field:T", "const obj={name:ns.box(1)};obj.name.bind;"),
+            ("plain", "field:T", "const obj={name:ns.box(1)};obj.name.bind;"),
+            ("open", "[key:string]:T", "const obj={name:ns.box(1)};obj.name.d;"),
+            ("guard", "():T; field:T", "const obj={name:ns.box(1)};if ('d' in obj.name) obj.name.d;"),
+            ("shadow", "():T; field:T", "function f(ns:any){const obj={name:ns.box(1)};obj.name.d;}"),
+            ("any", "():T; field:T", "const obj:any={name:ns.box(1)};obj.name.d;"),
+        )
+    },
+    **{
         f"namespace_placement_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

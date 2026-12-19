@@ -415,6 +415,76 @@ fn generic_array_result_source(checker: Checker&, source: const u8[:], owner: i6
     return ungroup(expressions, expressions[call.right].left);
 }
 
+// A namespace factory can return a callable interface. Its call signatures
+// and its declared fields both contribute members to the resulting value.
+fn check_namespace_factory_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                  receiver: i64, token: Token) {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) { return; }
+    var index = ungroup(expressions, receiver);
+    let access .= expressions[index];
+    if access.kind == ExpressionKind.Property && !access.optional {
+        let parent = ungroup(expressions, access.left);
+        let initial = prior_variable_initializer(checker, source, expressions, owner, parent, access.token.start,
+                                                 true, false, false, true);
+        if initial < 0 || expressions[initial].kind != ExpressionKind.Object { return; }
+        index = object_literal_property(source, expressions, expressions[initial].left, object_member_name(source, access.token));
+    } else if access.kind == ExpressionKind.Leaf {
+        index = prior_const_initializer(checker, source, expressions, owner, index, access.token.start);
+    }
+    if index < 0 { return; }
+    let call .= expressions[ungroup(expressions, index)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.alternate != 1 || call.type_arguments > 1 { return; }
+    let target = namespace_function_target(checker, source, owner, call);
+    if target < 0 || checker.values[target].first_overload >= 0 { return; }
+    let function .= checker.declarations[target];
+    if function.generic_count != 1 || !plain_generic_parameters(checker, function) ||
+       nodes[function.generic_start].const_parameter || function.parameter_start + 1 != function.parameter_end ||
+       function.type_start + 2 != function.type_end { return; }
+    let formal .= checker.parameters[function.parameter_start];
+    let generics = Span { start: function.generic_start, end: function.generic_end };
+    if formal.rest || type_parameter_index(source, nodes, generics, Span { start: formal.type_start, end: formal.type_end }) != 0 ||
+       type_parameter_index(source, nodes, generics, Span { start: function.type_start + 1, end: function.type_end }) != 0 { return; }
+    let result .= nodes[function.type_start];
+    if result.kind != TypeSyntaxKind.Generic || result.arguments != 1 || result.keyof || result.base_end != function.type_end { return; }
+    let label = object_member_name(source, result.token);
+    let local = scoped_namespace_member(checker, source, function.namespace_owner, label, true);
+    if local < 0 || contains(checker.augmentation_heads, checker.declaration_base + local) { return; }
+    let shape .= checker.declarations[local];
+    if !shape.interface_type || shape.generic_count != 1 { return; }
+    let fields = declaration_type_shape(nodes, shape);
+    if fields.start >= fields.end || inherited_property_may_exist(checker, source, checker.declarations, name, fields) { return; }
+    var display = Diagnostics {};
+    display.text.append(label);
+    display.text.push('<');
+    let argument = ungroup(expressions, expressions[call.right].left);
+    let value .= expressions[argument];
+    if call.type_arguments == 0 && value.kind == ExpressionKind.Object {
+        if !append_literal_result(checker, source, argument, false, display) { return; }
+    } else {
+        var kind = TYPE_UNKNOWN;
+        if call.type_arguments == 1 {
+            kind = instance_primitive_argument(checker, source, Span { start: call.type_start, end: call.type_end });
+        } else if value.kind == ExpressionKind.TypeAssertion {
+            kind = instance_primitive_argument(checker, source, Span { start: value.type_start, end: value.type_end });
+        } else if value.kind == ExpressionKind.Leaf {
+            kind = literal_type(source, value.token);
+            if !checker.strict_null_checks && (kind & TYPE_NULLISH) != 0 { return; }
+        }
+        if kind == TYPE_UNKNOWN || kind == TYPE_NEVER { return; }
+        display.text.append(primitive_name(kind));
+    }
+    display.text.push('>');
+    let close = field_suggestion(checker, source, fields, name);
+    let suggestion = if close >= 0 { object_member_name(source, nodes[close].token) } else { source[..0] };
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text, suggestion);
+    checker.failed = true;
+}
+
 fn literal_result_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          call: const Expression&, token: Token, report: bool) -> u8 {
     let name = object_member_name(source, token);
