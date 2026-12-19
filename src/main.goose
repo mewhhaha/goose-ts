@@ -46411,6 +46411,14 @@ fn bind_function_overload_modifiers(checker: Checker&, source: const u8[:]) {
             }
             next += 1;
         }
+        // A missing implementation still leaves a callable overload set.
+        // Bind it only after ordinary value declarations have been collected.
+        if implementation < 0 && head.overload_signature && head.namespace_owner < 0 &&
+           !contains(checker.symbols, name) && !contains(checker.imports, name) {
+            let last = next - 1;
+            insert(checker.symbols, name, last);
+            if first < last { checker.values[last].first_overload = first; }
+        }
         if next == first + 1 { continue; }
         let canonical .= declarations[if implementation >= 0 { implementation } else { first }];
         // The parser also marks bodyless non-ambient signatures as ambient.

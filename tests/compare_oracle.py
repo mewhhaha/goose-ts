@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"unimplemented_signature_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code in (
+            ("valid", "function f(x:number):void; f(1);"),
+            ("argument", "function f(x:number):void; f('x');"),
+            ("arity", "function f(x:string):void; f();"),
+            ("value", "function f(x:string):number; const g=f;"),
+            ("generic", "function f<T>(x:T):T; f({id:1});"),
+            ("optional", "function f(x:{id:number;name?:string}):void; f({id:1}); f({id:2,name:'x'});"),
+            ("wrong_field", "function f(x:{id:number;name?:string}):void; f({id:1,name:false});"),
+            ("missing", "function f(x:{id:number;name?:string}):void; f({name:'x'});"),
+            ("export", "export function f(x:number):void; f('x');"),
+            ("default", "export default function f(x:number):void; f(1);"),
+            ("other_name", "function f(x:number):void; function g(x:string){} f(1);"),
+            ("overloads", "function f(x:number):void; function f(x:string):void; f('x'); f(1);"),
+            ("no_match", "function f(x:number):void; function f(x:string):void; f(true);"),
+            ("ambient", "declare function f(x:number):void; f('x');"),
+            ("implemented", "function f(x:number):void; function f(x:number){} f(1);"),
+        )
+    },
+    **{
         f"computed_type_only_key_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
