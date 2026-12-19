@@ -12799,6 +12799,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"in_operand_structure_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": "class Foo {}\ninterface Row {x:number}\ndeclare var x:any;\n"
+                            + source + "\n",
+            },
+        )
+        for name, strict, source in (
+            ("empty", False, "const v={} in x;"),
+            ("both", False, 'const v={} in "";'),
+            ("annotated", True, "declare var k:{}; var v=k in x;"),
+            ("class", False, "declare var k:Foo; const v=k in x;"),
+            ("mixed", False, "declare var k:Foo|string; const v=k in x;"),
+            ("interface", True, "declare var k:Row; const v=k in x;"),
+            ("literal", False, "const v={x:1} in x;"),
+            ("constructor", False, "const v=new Foo() in x;"),
+            ("property_key", True, "declare var k:string|number|symbol; const v=k in x;"),
+            ("generic", False, "function f<T,U>(t:T|U){return x in t;}"),
+            ("strict", True, "function f<T,U>(t:T|U){return x in t;}"),
+            ("reverse", False, "function f<T,U>(t:U|T){return x in t;}"),
+            ("object", False, "function f<T>(t:T|object){return x in t;}"),
+            ("one_bound", True, "function f<T extends object,U>(t:T|U){return x in t;}"),
+            ("valid", True, "function f<T extends object>(t:T|object){return x in t;}"),
+            ("primitive", True, "function f<T extends string,U>(t:T|U){return x in t;}"),
+            ("any", False, "function f<T>(t:T|any){return x in t;}"),
+        )
+    },
+    **{
         f"fixed_callback_factory_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

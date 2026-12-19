@@ -41196,7 +41196,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                 context, array_context, imported_context, imported_object, contextual_types);
     }
     if spells(source, token, "in") {
-        if report { check_in_operand(checker, source, path, expressions, expression.left, left, true); }
+        if report {
+            check_in_operand(checker, source, path, expressions, expression.left, left, true);
+            if left == TYPE_UNKNOWN { check_object_in_key(checker, source, path, owner, expression.left); }
+        }
         let right = check_expression(checker, source, path, declarations, expressions, owner, expression.right, report);
         if report {
             check_in_operand(checker, source, path, expressions, expression.right, right, false);
@@ -44242,9 +44245,164 @@ recursive fn check_unknown_in_operand(checker: Checker&, source: const u8[:], pa
     } else if nullable_unknown_object(checker, source, owner, operand) {
         check_nullish_operand(checker, source, path, expressions, index, TYPE_NULL);
     } else if expressions[operand].kind != ExpressionKind.Leaf ||
-              !check_parameter_source(checker, source, path, owner, -1, -1, operand, expressions[operand].token.start) {
+              (!check_in_parameter_union(checker, source, path, owner, operand) &&
+               !check_parameter_source(checker, source, path, owner, -1, -1, operand, expressions[operand].token.start)) {
         check_unknown_receiver(checker, source, path, declarations, expressions, owner, index);
     }
+}
+
+fn append_in_member_error(message: Diagnostics&, actual: const u8[:], expected: const u8[:]) {
+    message.text.append("  Type '");
+    message.text.append(actual);
+    message.text.append("' is not assignable to type '");
+    message.text.append(expected);
+    message.text.append("'.\n");
+}
+
+// Primitive masks cannot represent a class, interface or object literal
+// used as a property key. Keep the invalid constituent for union details.
+fn check_object_in_key(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64) {
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, index);
+    let item .= expressions[root];
+    let nodes = checker.type_members;
+    var actual = Diagnostics {};
+    var invalid = Diagnostics {};
+    var nullish = TYPE_UNKNOWN;
+    if item.kind == ExpressionKind.Object {
+        let record = AssignmentRecord { literal: item.left, empty_literal: item.left < 0 };
+        if !append_assignment_record(checker, source, record, actual) { return; }
+    } else if item.kind == ExpressionKind.Call && item.construct && item.type_arguments == 0 &&
+              expressions[item.left].kind == ExpressionKind.Leaf {
+        let target = module_value_reference(checker, source, expressions, owner, item.left);
+        if target < 0 || !checker.declarations[target].class_declaration || checker.declarations[target].generic_count != 0 { return; }
+        append_token(source, checker.declarations[target].name, actual.text);
+    } else if item.kind == ExpressionKind.Leaf && item.token.kind == TokenKind.Identifier {
+        let binding = module_value_reference(checker, source, expressions, owner, root);
+        if binding < 0 || !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, root) { return; }
+        let declaration .= checker.declarations[binding];
+        if !declaration.ambient || declaration.function_declaration || declaration.class_declaration { return; }
+        let last = declaration.type_end;
+        var at = declaration.type_start;
+        var primitives = TYPE_UNKNOWN;
+        var symbol = false;
+        var objects = Diagnostics {};
+        while at < last {
+            let part .= nodes[at];
+            if part.intersection || part.keyof || part.end <= at || part.end > last || part.base_end != part.end { return; }
+            if part.kind == TypeSyntaxKind.Name {
+                let kind = primitive_type(source, part.token);
+                if kind == TYPE_NUMBER || kind == TYPE_STRING { primitives |= kind; at = part.end; continue; }
+                if kind == TYPE_NULL || kind == TYPE_UNDEFINED { nullish |= kind; at = part.end; continue; }
+                if spells(source, part.token, "symbol") { symbol = true; at = part.end; continue; }
+                let origin, _ = named_annotation_origin(checker, source, at, part);
+                if origin < 0 {
+                    if !spells(source, part.token, "object") && !unshadowed_standard_type(checker, source, part.token) { return; }
+                } else if !checker.all_declarations[origin].class_declaration &&
+                          !checker.all_declarations[origin].interface_type { return; }
+            } else if part.kind != TypeSyntaxKind.Object { return; }
+            if objects.text.len > 0 { objects.text.append(" | "); }
+            let start = objects.text.len;
+            if part.kind == TypeSyntaxKind.Name { append_token(source, part.token, objects.text); }
+            else if at + 1 == part.end { objects.text.append("{}"); }
+            else if !append_jsx_object_annotation(checker, source, checker.declarations,
+                        Span { start: at + 1, end: part.end }, objects, 8) { return; }
+            if invalid.text.len == 0 { invalid.text.append(objects.text[start..]); }
+            at = part.end;
+        }
+        if objects.text.len == 0 { return; }
+        if primitives != TYPE_UNKNOWN { append_type(actual, primitives); actual.text.append(" | "); }
+        if symbol { actual.text.append("symbol | "); }
+        actual.text.append(objects.text);
+    } else { return; }
+    let expected = "string | number | symbol";
+    report_assignment_difference(checker, source, path, expression_start(expressions, index), actual.text, expected, false);
+    if invalid.text.len > 0 && invalid.text[..] != actual.text[..] {
+        append_in_member_error(checker.diagnostics, invalid.text, expected);
+    }
+    if nullish != TYPE_UNKNOWN && checker.strict_null_checks {
+        report_nullish_operand(checker.diagnostics, path, checker.position, object_member_name(source, item.token), nullish);
+    }
+}
+
+// A union on the right must satisfy the object requirement for every
+// constituent. Type parameters are displayed in declaration order.
+fn check_in_parameter_union(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64) -> bool {
+    let token = checker.expressions[index].token;
+    if owner < 0 || token.kind != TokenKind.Identifier || checker.declarations[owner].generic_count == 0 ||
+       local_reference(checker, index) >= 0 || (checker.saved_facts.len > 0 && checker.saved_facts[index].fact.value >= 0) {
+        return false;
+    }
+    let declaration .= checker.declarations[owner];
+    let name = object_member_name(source, token);
+    let input = find_parameter(checker, source, declaration, name);
+    if input < 0 || arrow_parameter(checker, source, checker.expressions, owner, name) >= 0 { return false; }
+    let binding .= checker.parameters[input];
+    if binding.type_start + 1 >= binding.type_end || binding.optional { return false; }
+    let nodes = checker.type_members;
+    var parameters: i64[>..<] = [];
+    var object = false;
+    var primitives = TYPE_UNKNOWN;
+    var record = -1;
+    for at in binding.type_start..binding.type_end {
+        let part .= nodes[at];
+        if part.intersection || part.keyof || part.end != at + 1 { return false; }
+        if part.kind == TypeSyntaxKind.Object && record < 0 { record = at; continue; }
+        if part.kind != TypeSyntaxKind.Name { return false; }
+        if spells(source, part.token, "object") { object = true; continue; }
+        let kind = primitive_type(source, part.token);
+        if kind == TYPE_STRING || kind == TYPE_NUMBER { primitives |= kind; continue; }
+        let parameter = find_type_parameter(nodes, source, object_member_name(source, part.token),
+                                            declaration.generic_start, declaration.generic_end);
+        if parameter < 0 {
+            let origin, _ = named_annotation_origin(checker, source, at, part);
+            if origin < 0 || record >= 0 || (!checker.all_declarations[origin].class_declaration &&
+               !checker.all_declarations[origin].interface_type) { return false; }
+            record = at;
+        } else { parameters.push(parameter); }
+    }
+    if parameters.len == 0 { return false; }
+    sort(parameters) { a, b => a < b }
+    var actual = Diagnostics {};
+    var invalid = Diagnostics {};
+    var detail = Diagnostics {};
+    if primitives != TYPE_UNKNOWN {
+        append_type(actual, primitives);
+        append_type(invalid, if (primitives & TYPE_STRING) != 0 { TYPE_STRING } else { TYPE_NUMBER });
+    }
+    if object {
+        if actual.text.len > 0 { actual.text.append(" | "); }
+        actual.text.append("object");
+    }
+    var previous = -1;
+    for parameter in parameters {
+        if parameter == previous { continue; }
+        previous = parameter;
+        if actual.text.len > 0 { actual.text.append(" | "); }
+        append_token(source, nodes[parameter].token, actual.text);
+        if invalid.text.len > 0 { continue; }
+        let bound, _, known = assignment_constraint(checker, source, parameter, -1);
+        if !known { return false; }
+        if bound == "object" || bound == "never" { continue; }
+        if bound != "" && bound != "unknown" {
+            if bound != "string" && bound != "number" && bound != "boolean" { return false; }
+            detail.text.append(bound);
+        }
+        append_token(source, nodes[parameter].token, invalid.text);
+    }
+    if invalid.text.len == 0 { return false; }
+    if record >= 0 {
+        actual.text.append(" | ");
+        if nodes[record].kind == TypeSyntaxKind.Object { actual.text.append("{}"); }
+        else { append_token(source, nodes[record].token, actual.text); }
+    }
+    report_assignment_difference(checker, source, path, token.start, actual.text, "object", false);
+    if invalid.text[..] != actual.text[..] {
+        append_in_member_error(checker.diagnostics, invalid.text, "object");
+        if detail.text.len > 0 { checker.diagnostics.text.append("  "); }
+    }
+    if detail.text.len > 0 { append_in_member_error(checker.diagnostics, detail.text, "object"); }
+    return true;
 }
 
 fn check_in_operand(checker: Checker&, source: const u8[:], path: const u8[:],
