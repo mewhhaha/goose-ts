@@ -21946,20 +21946,29 @@ fn constraint_interface_fields(checker: Checker&, source: const u8[:], root: i64
     return true;
 }
 
-fn report_constraint_fields(checker: Checker&, source: const u8[:], path: const u8[:], input: i64,
-                            argument: Token, bound: Token, missing: const Span[:], count: i64) -> bool {
-    if count == 0 { return false; }
-    // An empty subclass is compared through its base, but the outer
-    // constraint failure still names the original type argument.
+// In missing-member explanations, a subclass with no instance declarations
+// is compared through its base. An explicit constructor counts as a declaration.
+fn instance_comparison_origin(checker: Checker&, input: i64) -> i64 {
     var origin = input;
     for _ in checker.declarations.len {
         let current .= checker.all_declarations[origin];
-        if !current.class_declaration || current.class_member_count != 0 || current.initializer < 0 { break; }
+        if !current.class_declaration || current.initializer < 0 || current.generic_count != 0 ||
+           current.class_index_start >= 0 || contains(checker.augmentation_heads, origin) { break; }
+        for &member in checker.all_declarations[origin + 1..origin + 1 + current.class_member_count] {
+            if !member.static_member && !member.static_block { return origin; }
+        }
         let base = direct_class_base(checker, origin, false);
         if base < checker.declaration_base || base >= checker.declaration_base + checker.declarations.len ||
            checker.all_declarations[base].generic_count != 0 || checker.all_declarations[base].anonymous { break; }
         origin = base;
     }
+    return origin;
+}
+
+fn report_constraint_fields(checker: Checker&, source: const u8[:], path: const u8[:], input: i64,
+                            argument: Token, bound: Token, missing: const Span[:], count: i64) -> bool {
+    if count == 0 { return false; }
+    let origin = instance_comparison_origin(checker, input);
     let message = checker.diagnostics;
     seek_diagnostic(checker, source, argument.start);
     if origin != input {

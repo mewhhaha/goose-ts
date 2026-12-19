@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"empty_subclass_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class A { " + fields + " }\n" + classes + "\n" + body,
+            },
+        )
+        for name, fields, classes, body in [
+            ("private", "private x=1;", "class C implements A {} class D extends A {}", "declare let a:D; declare const b:C; a=b;"),
+            ("public", "x=1;", "class C {} class D extends A {}", "declare const b:C; const a:D=b;"),
+            ("method", "m(){}", "class C {} class D extends A {}", "declare const b:C; const a:D=b;"),
+            ("multiple", "x=1; y=2;", "class C {} class D extends A {}", "declare const b:C; const a:D=b;"),
+            ("static", "x=1;", "class C {} class D extends A {static x=1}", "declare const b:C; const a:D=b;"),
+            ("constructor", "x=1;", "class C {} class D extends A {constructor(){super()}}", "declare const b:C; const a:D=b;"),
+            ("own", "x=1;", "class C {} class D extends A {z=1}", "declare const b:C; const a:D=b;"),
+            ("chain", "x=1;", "class C {} class B extends A {} class D extends B {}", "declare const b:C; const a:D=b;"),
+            ("both", "x=1;", "class B {} class C extends B {} class D extends A {}", "declare const b:C; const a:D=b;"),
+            ("array", "x=1;", "class C {} class D extends A {}", "declare const b:C[]; const a:D[]=b;"),
+            ("argument", "x=1;", "class C {} class D extends A {}", "declare const b:C; declare function f(a:D):void; f(b);"),
+            ("present", "x=1;", "class C {x=1} class D extends A {}", "declare const b:C; const a:D=b;"),
+            ("sibling", "x=1;", "class C extends A {} class D extends A {}", "declare const b:C; const a:D=b;"),
+        ]
+    },
+    **{
         f"class_argument_method_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

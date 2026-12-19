@@ -5358,7 +5358,10 @@ fn check_instance_assignment(checker: Checker&, source: const u8[:], path: const
     }
     seek_diagnostic(checker, source, offset);
     let message = checker.diagnostics;
-    if array || count == 0 {
+    let source_base = if count > 0 && derived < 0 { instance_comparison_origin(checker, instance) } else { instance };
+    let target_base = if count > 0 && derived < 0 { instance_comparison_origin(checker, target) } else { target };
+    let through_base = source_base != instance || target_base != target;
+    if array || count == 0 || through_base {
         append_diagnostic_position(message, path, checker.position);
         message.text.append(if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
         if derived >= 0 {
@@ -5394,7 +5397,14 @@ fn check_instance_assignment(checker: Checker&, source: const u8[:], path: const
             message.text.append("'.\n    ");
         }
     }
-    append_class_field_difference(checker, source, path, comparison, instance, target, array);
+    if array && through_base {
+        message.text.append("  Type '");
+        append_token(source, from, message.text);
+        message.text.append("' is not assignable to type '");
+        append_token(source, to, message.text);
+        message.text.append("'.\n  ");
+    }
+    append_class_field_difference(checker, source, path, comparison, source_base, target_base, array || through_base);
     checker.failed = true;
     return true;
 }
