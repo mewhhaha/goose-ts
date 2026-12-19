@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"component_argument_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": f'interface Exact {{value:{field}}} interface F<P> {{ (p:P):any }} '
+                            'interface G<P> { new(p:P):any } type W<P> = ((p:P)=>any) | (new(p:P)=>any); '
+                            f'declare function create<P extends {{}}>(kind:{kind},props?:P|null):void; '
+                            f'declare let w:W<Exact>; create(w,{value});',
+            },
+        )
+        for name, kind, value, strict, field in [
+            ("wide", "F<P> | G<P> | string", '{value:"B",other:1}', True, "string"),
+            ("wide_callback", "F<P> | G<P> | string", '{value:"A",apply:x=>x.miss()}', True, "string"),
+        ] + [(name, kind, value, strict, '"A"|"B"') for name, kind, value, strict in [
+            ("invalid", "F<P> | G<P> | string", '{value:"C"}', True),
+            ("valid", "F<P> | G<P>", '{value:"A"}', True),
+            ("reversed", "G<P> | F<P> | string", '{value:"C"}', True),
+            ("alias", "W<P>", '{value:"C"}', True),
+            ("number", "F<P> | G<P>", "{value:3}", True),
+            ("extra", "F<P> | G<P>", '{value:"B",other:1}', True),
+            ("missing", "F<P> | G<P>", "{}", True),
+            ("null", "F<P> | G<P>", "null", True),
+            ("duplicate", "F<P> | G<P>", '{value:"C",value:"B"}', True),
+            ("loose", "F<P> | G<P>", '{value:"C"}', False),
+        ]]
+    },
+    **{
         f"indexed_factory_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

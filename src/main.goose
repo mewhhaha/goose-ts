@@ -26441,7 +26441,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                                      !call.construct && (kind == ExpressionKind.Arrow || kind == ExpressionKind.Object) {
                         indexed_argument_context(checker, source, owner, call, arrow_generic, parameter, parameter_start, parameter_count)
                     } else { Span { start: 0, end: 0 } };
-                    if kind == ExpressionKind.Yield && type_parameter_index(source, checker.type_members, arrow_generic, parameter) >= 0 {
+                    let component = if kind == ExpressionKind.Object && index == 1 && local_signature && local_generic &&
+                                       !local_overload && !call.construct && call.type_arguments == 0 && call.alternate == 2 &&
+                                       parameter_count == 2 && !rest_parameter && input_types.callback_argument >= 0 {
+                        component_argument_context(checker, source, owner, call, arrow_generic, parameter_start,
+                                                   parameter, input_types.callback_argument)
+                    } else { Span { start: 0, end: 0 } };
+                    if component.start < component.end {
+                        input_context = component;
+                        let input = input_types.callback_argument;
+                        if expressions[input].left < 0 {
+                            let offset = expressions[input].token.start;
+                            let _ = check_contextual_record_fields(checker, source, path, owner, component, input, offset, offset);
+                        }
+                    } else if kind == ExpressionKind.Yield && type_parameter_index(source, checker.type_members, arrow_generic, parameter) >= 0 {
                         input_context = bound;
                     } else if indexed.start < indexed.end {
                         input_context = indexed;

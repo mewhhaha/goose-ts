@@ -1,3 +1,122 @@
+// A component can be callable or constructable. For inference from its
+// input, every signature must take the same type parameter directly.
+struct ComponentInputs {
+    call_result: Span = Span { start: 0, end: 0 },
+    construct_result: Span = Span { start: 0, end: 0 },
+}
+
+fn component_inputs(checker: Checker&, source: const u8[:], syntax: Span, inputs: ComponentInputs&) -> bool {
+    let target = generic_callable_target(checker, source, syntax);
+    if target < 0 { return false; }
+    let declaration .= checker.declarations[target];
+    if declaration.generic_count != 1 || (!declaration.alias && !declaration.interface_type) { return false; }
+    let generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    let nodes = checker.type_members;
+    let fields = declaration_type_shape(nodes, declaration);
+    var at = fields.start;
+    while at < fields.end {
+        let part .= nodes[at];
+        if part.intersection || part.end <= at || part.end > fields.end { return false; }
+        let start = if part.kind == TypeSyntaxKind.Group { at + 1 } else { at };
+        if start + 3 >= part.end || nodes[start].kind != TypeSyntaxKind.Function ||
+           nodes[start].base_end != part.end || nodes[start].end != part.end { return false; }
+        let parameter .= nodes[start + 1];
+        if parameter.kind != TypeSyntaxKind.SignatureParameter || parameter.end >= part.end || parameter.optional || parameter.rest ||
+           spells(source, parameter.token, "this") || nodes[parameter.end].kind == TypeSyntaxKind.SignatureParameter ||
+           type_parameter_index(source, nodes, generics, Span { start: start + 2, end: parameter.end }) != 0 { return false; }
+        let result = Span { start: parameter.end, end: part.end };
+        if spells(source, nodes[start].token, "new") {
+            if inputs.construct_result.end > 0 { return false; }
+            inputs.construct_result = result;
+        } else {
+            if inputs.call_result.end > 0 { return false; }
+            inputs.call_result = result;
+        }
+        at = part.end;
+    }
+    return fields.start < fields.end;
+}
+
+fn component_result_matches(checker: Checker&, source: const u8[:], actual: Span, expected: Span) -> bool {
+    if actual.start >= actual.end { return true; }
+    if expected.start >= expected.end { return false; }
+    let nodes = checker.type_members;
+    if signature_atom(checker, expected) && (spells(source, nodes[expected.start].token, "any") ||
+       spells(source, nodes[expected.start].token, "unknown") || spells(source, nodes[expected.start].token, "void")) { return true; }
+    if signature_atom(checker, actual) && spells(source, nodes[actual.start].token, "any") { return true; }
+    if actual.end - actual.start != expected.end - expected.start { return false; }
+    for i in actual.end - actual.start {
+        let a .= nodes[actual.start + i];
+        let b .= nodes[expected.start + i];
+        let any_argument = i == 1 && actual.start + 2 == actual.end && nodes[actual.start].kind == TypeSyntaxKind.Generic &&
+                           a.kind == TypeSyntaxKind.Name && spells(source, a.token, "any");
+        if a.kind != b.kind || (!any_argument && !spells(source, a.token, source[b.token.start..b.token.end])) { return false; }
+    }
+    return true;
+}
+
+// For (component: F<P> | G<P>, props: P | null), the contravariant
+// candidate from the component gives the literal its contextual type.
+fn component_argument_context(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                              generics: Span, first: i64, props: Span, literal: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.type_members;
+    if !checker.strict_function_types || nodes[generics.start].end != generics.end ||
+       props.start >= props.end || first < 0 || first >= checker.parameters.len { return empty; }
+    let head .= nodes[props.start];
+    if type_parameter_index(source, nodes, generics, Span { start: props.start, end: head.end }) != 0 { return empty; }
+    if head.end != props.end && (head.end + 1 != props.end || nodes[head.end].intersection ||
+       !spells(source, nodes[head.end].token, "null")) { return empty; }
+    let parameter .= checker.parameters[first];
+    var expected = ComponentInputs {};
+    var at = parameter.type_start;
+    while at < parameter.type_end {
+        let part .= nodes[at];
+        if part.intersection || part.end <= at || part.end > parameter.type_end { return empty; }
+        if !spells(source, part.token, "string") {
+            let syntax = Span { start: at, end: part.end };
+            let arg = type_argument_view(checker, TypeView { syntax: syntax, owner: owner }, 0).syntax;
+            if type_parameter_index(source, nodes, generics, arg) != 0 ||
+               !component_inputs(checker, source, syntax, expected) { return empty; }
+        }
+        at = part.end;
+    }
+    if expected.call_result.end == 0 || expected.construct_result.end == 0 { return empty; }
+    let expressions = checker.expressions;
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner,
+                                             pipeline_argument(expressions, call, 0));
+    let syntax = Span { start: start, end: end };
+    var actual = ComponentInputs {};
+    if !component_inputs(checker, source, syntax, actual) ||
+       !component_result_matches(checker, source, actual.call_result, expected.call_result) ||
+       !component_result_matches(checker, source, actual.construct_result, expected.construct_result) { return empty; }
+    let arg = type_argument_view(checker, TypeView { syntax: syntax, owner: owner }, 0).syntax;
+    if !signature_atom(checker, arg) { return empty; }
+    // With a broad string field the widened literal can itself be the
+    // inferred type, including extra keys. Only project a literal union.
+    let fields = annotated_record(checker, source, owner, arg.start, arg.end).fields;
+    var member = fields.start;
+    while member < fields.end {
+        let property .= nodes[member];
+        if property.kind == TypeSyntaxKind.ObjectProperty &&
+           string_literal_union_annotation(source, nodes, member + 1, property.end) { break; }
+        member = property.end;
+    }
+    if member >= fields.end { return empty; }
+    // An overwritten property does not contribute to the inferred props.
+    var seen = HashTable<const u8[:], bool> {};
+    var next = expressions[literal].left;
+    while next >= 0 {
+        let field .= expressions[next];
+        if field.alternate >= 0 || spells(source, field.token, "...") { return empty; }
+        let key = object_member_name(source, field.token);
+        if contains(seen, key) { return empty; }
+        insert(seen, key, true);
+        next = field.right;
+    }
+    return arg;
+}
+
 struct ContainerArgumentSource {
     container: DelegationContainer = DelegationContainer {},
     position: i32 = -1,
