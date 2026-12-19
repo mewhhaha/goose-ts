@@ -27546,8 +27546,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                     // Keep the outcome of the structural check so the primitive
                     // argument pass doesn't repeat the same object requirement.
+                    let signature = if local_signature && generic_count == 0 { imported_origin - checker.declaration_base } else { -1 };
                     let mismatch = check_array_assignment(checker, source, path, owner, context, argument.left, actual, offset, true,
-                                                         contextual_types.inferred_element);
+                                                         contextual_types.inferred_element, signature);
                     if mismatch && actual != TYPE_UNKNOWN { rejected_argument = true; }
                     if !mismatch && !rejected_argument && actual == TYPE_UNKNOWN && local_signature &&
                        call.alternate == 1 && call.type_arguments == 0 && !rest_parameter && !call.construct &&
@@ -52210,16 +52211,18 @@ fn append_quoted_module_path(directory: const u8[:], path: const u8[:], output: 
 }
 
 recursive fn append_namespace_path(checker: Checker&, source: const u8[:], path: const u8[:],
-                                   index: i64, display: u8[>..]&) {
+                                   index: i64, display: u8[>..]&, import_type: bool = false) {
     let space .= checker.declarations[index];
     if exported_namespace_child(checker.declarations, space) {
-        append_namespace_path(checker, source, path, space.namespace_owner, display);
+        append_namespace_path(checker, source, path, space.namespace_owner, display, import_type);
         display.push('.');
     } else if space.namespace_owner < 0 && space.exported && checker.is_module {
         var cwd: u8[>..] = [];
         if checker.cwd.len == 0 && !absolute_path(path) { append_working_directory(cwd); }
         let directory = if cwd.len > 0 { cwd[..] } else { checker.cwd };
+        if import_type { display.append("import("); }
         append_quoted_module_path(directory, path, display);
+        if import_type { display.push(')'); }
         display.push('.');
     }
     append_token(source, space.name, display);

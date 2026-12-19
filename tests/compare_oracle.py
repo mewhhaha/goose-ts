@@ -12799,6 +12799,49 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"namespace_class_parameter_scope_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": f"{prefix}namespace m {{ export namespace n {{ export class C {{ s=1 }} "
+                            "export function fn(p:C){} } }\n"
+                            f"class C {{ t=1 }}\n{binding}m.n.fn(v);\n",
+            },
+        )
+        for name, prefix, binding in (
+            ("nested", "", "let v!:C;"),
+            ("module", "export ", "let v!:C;"),
+            ("inferred", "", "const v=new C();"),
+            ("same", "", "const v=new m.n.C();"),
+            ("same_typed", "", "let v:m.n.C=new m.n.C();"),
+            ("any", "", "let v:any;"),
+        )
+    },
+    **{
+        f"namespace_class_parameter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": f"namespace m {{ export class C {{ {fields} }} export function fn(p:{param}){{}} }}\n"
+                            f"class {actual} {{ {members} }}\nlet v:{actual}=new {actual}();m.fn({arg});\n",
+            },
+        )
+        for name, fields, param, actual, members, arg in (
+            ("qualified", "s:string;", "m.C", "C", "t:number;", "v"),
+            ("local", "s=1", "C", "C", "t=1", "v"),
+            ("distinct", "s=1", "m.C", "D", "t=1", "v"),
+            ("constructor", "s=1", "m.C", "C", "t=1", "new C()"),
+            ("multiple", "s=1; b=2", "C", "C", "t=1", "v"),
+            ("incompatible", "s=1", "m.C", "C", "s=''", "v"),
+            ("private", "s=1", "C", "C", "private s=1", "v"),
+            ("identical", "s=1", "m.C", "C", "t=1", "new m.C()"),
+            ("compatible", "s=1", "C", "C", "s=1;t=2", "v"),
+            ("empty", "", "C", "C", "t=1", "v"),
+        )
+    },
+    **{
         f"verbatim_qualified_import_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

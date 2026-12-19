@@ -5720,12 +5720,18 @@ fn check_instance_assignment(checker: Checker&, source: const u8[:], path: const
     if derived >= 0 && count == 0 { return false; }
     let from = checker.all_declarations[instance].name;
     let to = checker.all_declarations[target].name;
+    var qualified: u8[>..] = [];
+    let local = target - checker.declaration_base;
+    if instance != target && local >= 0 && local < checker.declarations.len &&
+       checker.declarations[local].namespace_owner >= 0 && spells(source, to, source[from.start..from.end]) {
+        append_namespace_path(checker, source, path, local, qualified, true);
+    }
+    let label = if qualified.len > 0 { qualified[..] } else { object_member_name(source, to) };
     if count == 0 && comparison.incompatible < 0 && comparison.restriction.supplied < 0 {
         if array || comparison.optional_source < 0 { return false; }
         let required = comparison.optional_source;
         let field = AssignmentField { types: class_field_primitive(checker, source, required) };
-        report_assignment_difference(checker, source, path, offset, object_member_name(source, from),
-                                     object_member_name(source, to), argument);
+        report_assignment_difference(checker, source, path, offset, object_member_name(source, from), label, argument);
         append_record_field_difference(checker.diagnostics, object_member_name(source, checker.all_declarations[required].name),
                                        field, field, true);
         return true;
@@ -5750,7 +5756,7 @@ fn check_instance_assignment(checker: Checker&, source: const u8[:], path: const
         }
         message.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
         if frozen { message.text.append("readonly "); }
-        append_token(source, to, message.text);
+        message.text.append(label);
         if array { message.text.append("[]"); }
         message.text.append("'.\n");
     }
@@ -5778,20 +5784,23 @@ fn check_instance_assignment(checker: Checker&, source: const u8[:], path: const
         append_token(source, to, message.text);
         message.text.append("'.\n  ");
     }
-    append_class_field_difference(checker, source, path, comparison, source_base, target_base, array || through_base);
+    append_class_field_difference(checker, source, path, comparison, source_base, target_base, array || through_base,
+                                  if through_base { "" } else { label });
     checker.failed = true;
     return true;
 }
 
 fn append_class_field_difference(checker: Checker&, source: const u8[:], path: const u8[:],
-                                 comparison: const ClassFieldComparison&, instance: i64, target: i64, nested: bool) {
+                                 comparison: const ClassFieldComparison&, instance: i64, target: i64, nested: bool,
+                                 label: const u8[:] = "") {
     let from = checker.all_declarations[instance].name;
     let to = checker.all_declarations[target].name;
     let message = checker.diagnostics;
     let count = comparison.count;
     if count > 0 {
         let shown = if count > 5 { 4 } else { count };
-        report_missing_required_properties(message, path, checker.position, source[from.start..from.end], source[to.start..to.end],
+        report_missing_required_properties(message, path, checker.position, source[from.start..from.end],
+                                           if label.len > 0 { label } else { source[to.start..to.end] },
                                            source, comparison.missing[..shown], count - shown, nested);
     } else {
         if nested {
@@ -7624,9 +7633,27 @@ fn check_array_from_records(checker: Checker&, source: const u8[:], path: const 
                                        RecordContainer { array: target.kind });
 }
 
+fn namespace_parameter_class(checker: Checker&, source: const u8[:], signature: i64, context: Span) -> i64 {
+    if signature < 0 || signature >= checker.declarations.len || checker.declarations[signature].namespace_owner < 0 {
+        return -1;
+    }
+    let kind = checker.type_members[context.start].kind;
+    if kind != TypeSyntaxKind.Name && kind != TypeSyntaxKind.Qualified { return -1; }
+    // Resolve the parameter in its declaring namespace, then the argument at the call site.
+    let previous = checker.type_owner;
+    checker.type_owner = signature;
+    let required, _ = class_annotation_origin(checker, source, context.start, context.end);
+    checker.type_owner = previous;
+    let index = required - checker.declaration_base;
+    if index < 0 || index >= checker.declarations.len { return -1; }
+    let item .= checker.declarations[index];
+    if item.namespace_owner < 0 || !item.class_declaration || item.generic_count > 0 { return -1; }
+    return required;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
-                          inferred_element: Span = Span { start: 0, end: 0 }) -> bool {
+                          inferred_element: Span = Span { start: 0, end: 0 }, signature: i64 = -1) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
     let index = ungroup(checker.expressions, value);
     let array .= checker.expressions[index];
@@ -7674,7 +7701,8 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
                 return check_buffer_target(checker, source, path, owner, value, offset, name, argument);
             }
         }
-        return check_class_assignment(checker, source, path, owner, context, value, offset, argument);
+        let scoped = namespace_parameter_class(checker, source, signature, context);
+        return check_class_assignment(checker, source, path, owner, context, value, offset, argument, scoped);
     }
     var supplied = AssignmentArray { types: actual };
     var tuple = -1;
