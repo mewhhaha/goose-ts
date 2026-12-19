@@ -97,6 +97,40 @@ fn append_type(message: Diagnostics&, types: u8, boolean_label: const u8[:] = ""
     }
 }
 
+fn append_concat_mismatch(message: Diagnostics&, actual: const u8[:], wanted: const u8[:], union: bool, bottom: bool) {
+    message.text.append("Argument of type '");
+    message.text.append(actual);
+    message.text.append("[]' is not assignable to parameter of type '");
+    if !bottom {
+        message.text.append(wanted);
+        message.text.append(" | ConcatArray<");
+        message.text.append(wanted);
+        message.text.append(">'.\n      Type '");
+        message.text.append(actual);
+        message.text.append("[]' is not assignable to type '");
+    }
+    message.text.append("ConcatArray<");
+    message.text.append(wanted);
+    message.text.append(">'.\n");
+    let indent = if bottom { "      " } else { "        " };
+    message.text.append(indent);
+    message.text.append("The types returned by 'slice(...)' are incompatible between these types.\n");
+    message.text.append(indent);
+    message.text.append("  Type '");
+    message.text.append(actual);
+    message.text.append("[]' is not assignable to type '");
+    if union { message.text.push('('); }
+    message.text.append(wanted);
+    if union { message.text.push(')'); }
+    message.text.append("[]'.\n");
+    message.text.append(indent);
+    message.text.append("    Type '");
+    message.text.append(actual);
+    message.text.append("' is not assignable to type '");
+    message.text.append(wanted);
+    message.text.append("'.\n");
+}
+
 fn append_source_type(message: Diagnostics&, actual: u8, literal: const u8[:], fallback: u8,
                       boolean_label: const u8[:] = "") {
     if literal.len == 0 { append_type(message, actual, boolean_label); return; }

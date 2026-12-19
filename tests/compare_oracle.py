@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"concat_iterator_spread_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": f"class Items {{ next() {{ return {{ value: {value}, done: false }} }} "
+                            "[Symbol.iterator]() { return this } }\n"
+                            f"declare const xs: {receiver}; xs.concat([...new Items]);",
+            },
+        )
+        for name, receiver, value, strict in (
+            ("symbol", "number[]", "Symbol()", False),
+            ("number", "string[]", "1", True),
+            ("boolean", "symbol[]", "true", True),
+            ("readonly", "readonly boolean[]", "'x'", True),
+            ("generic", "Array<number>", "'x'", False),
+            ("generic_readonly", "ReadonlyArray<number>", "true", True),
+            ("union", "(number | string)[]", "Symbol()", True),
+            ("symbol_union", "(boolean | symbol)[]", "1", True),
+            ("never", "never[]", "1", True),
+            ("same", "symbol[]", "Symbol()", True),
+            ("included", "(number | string)[]", "1", True),
+            ("any", "any[]", "1", True),
+            ("unknown", "unknown[]", "true", True),
+            ("custom", "{ concat(a: symbol[]): void }", "Symbol()", True),
+        )
+    },
+    **{
         f"redeclared_signature_union_{kind}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

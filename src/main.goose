@@ -19936,13 +19936,55 @@ fn begin_last_overload_error(checker: Checker&, source: const u8[:], path: const
     checker.failed = true;
 }
 
+// A spread from an iterator has no individual element to underline. Explain
+// the failure of the array argument through ConcatArray's slice result.
+fn check_iterator_concat(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         receiver: i64, call: const Expression&) {
+    let expressions = checker.expressions;
+    if call.alternate != 1 || call.right < 0 || expressions[call.right].left < 0 { return; }
+    let input = ungroup(expressions, expressions[call.right].left);
+    let array .= expressions[input];
+    if array.kind != ExpressionKind.Array || array.left < 0 { return; }
+    let spread .= expressions[array.left];
+    if spread.right >= 0 || spread.left < 0 || !spells(source, spread.token, "...") { return; }
+    let operand = ungroup(expressions, spread.left);
+    if expressions[operand].kind != ExpressionKind.Call || !expressions[operand].construct { return; }
+    let item = spread_argument_element(checker, source, owner, operand, true);
+    if (!item.symbol && item.types == TYPE_UNKNOWN) || (item.types & (TYPE_NULLISH | TYPE_NEVER)) != 0 { return; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
+    let span = contextual_array_type_span(checker, source, first, last);
+    let element = inference_projection(checker, source, checker.type_members, span.start, span.end);
+    if element.kind != InferenceShapeKind.Array && element.kind != InferenceShapeKind.ReadonlyArray { return; }
+    let target = spread_element_annotation(checker, source, Span { start: element.start, end: element.end });
+    if (!target.symbol && target.types == TYPE_UNKNOWN) || (target.types & (TYPE_NULLISH | TYPE_VOID)) != 0 ||
+       (item.types & target.types) != 0 || (item.symbol && target.symbol) { return; }
+    let bottom = target.types == TYPE_NEVER && !target.symbol;
+    if !bottom && (target.types & TYPE_NEVER) != 0 { return; }
+    var actual = Diagnostics {};
+    append_spread_type(actual, item.types, item.symbol);
+    var wanted = Diagnostics {};
+    append_spread_type(wanted, target.types & ~TYPE_BOOLEAN, target.symbol);
+    if (target.types & TYPE_BOOLEAN) != 0 {
+        if wanted.text.len > 0 { wanted.text.append(" | "); }
+        wanted.text.append("boolean");
+    }
+    let union = (target.types & (target.types - 1)) != 0 || (target.symbol && target.types != TYPE_UNKNOWN);
+    begin_last_overload_error(checker, source, path, expression_start(expressions, input));
+    append_concat_mismatch(checker.diagnostics, actual.text, wanted.text, union, bottom);
+}
+
 // Array.concat elaborates the first failing array argument against the
 // receiver's element type, pointing at each incompatible element.
 recursive fn check_literal_concat(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                   callee: const Expression&, call: const Expression&) {
     let expressions = checker.expressions;
     let receiver .= expressions[ungroup(expressions, callee.left)];
-    if receiver.kind != ExpressionKind.Array || !checker.strict_null_checks || checker.javascript { return; }
+    if checker.javascript { return; }
+    if receiver.kind == ExpressionKind.Leaf {
+        check_iterator_concat(checker, source, path, owner, ungroup(expressions, callee.left), call);
+        return;
+    }
+    if receiver.kind != ExpressionKind.Array || !checker.strict_null_checks { return; }
     var expected = TYPE_UNKNOWN;
     var item = receiver.left;
     while item >= 0 {
