@@ -45003,6 +45003,52 @@ fn remember_switch_strings(checker: Checker&, source: const u8[:], function: con
     remember_literal_choices(checker, slot, start);
 }
 
+// A discriminant can exhaust all the alternatives of a destructured union.
+// A literal union on a single object, by itself, says nothing about its siblings.
+fn narrow_exhausted_bindings(checker: Checker&, source: const u8[:], function: const Declaration&,
+                              expressions: const Expression[:], target: i64) {
+    let slot = local_reference(checker, target);
+    if slot < 0 || checker.type_owner < 0 || slot >= checker.flow_facts.len { return; }
+    let binding .= checker.locals[slot];
+    let member = simple_object_binding_member(source, expressions, binding);
+    if member < 0 || expressions[member].alternate >= 0 { return; }
+    let name = object_member_name(source, expressions[member].token);
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions,
+                                              checker.type_owner, binding.binding_source);
+    if start >= end { return; }
+    let span = contextual_type_span(checker, source, start, end);
+    let nodes = checker.type_members;
+    var at = span.start;
+    var first = Span { start: 0, end: 0 };
+    var distinct = false;
+    while at < span.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Object || part.intersection || part.end <= at ||
+           part.base_end != part.end || part.end > span.end { return; }
+        let key, last = own_property_annotation(checker, source, name, at + 1, part.end);
+        let tags = Span { start: key, end: last };
+        if !discriminant_literals(checker, source, tags) || nodes[key - 1].optional { return; }
+        if first.start == first.end { first = tags; }
+        else if !matches_discriminant(checker, source, tags, DiscriminantFilter { literals: first }) ||
+                !matches_discriminant(checker, source, first, DiscriminantFilter { literals: tags }) {
+            distinct = true;
+        }
+        at = part.end;
+    }
+    if !distinct { return; }
+    let limit = min(function.local_end, checker.flow_facts.len);
+    for index in function.local_start..limit {
+        let sibling .= checker.locals[index];
+        if index == slot || sibling.binding_root != binding.binding_root ||
+           simple_object_binding_member(source, expressions, sibling) < 0 { continue; }
+        var fact = checker.flow_facts[index];
+        let next = checker.flow_values.len;
+        checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, mask: TYPE_NEVER, asserts_type: true });
+        fact.value = next;
+        write_flow(checker, index, fact);
+    }
+}
+
 recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: const Declaration&,
                             expressions: const Expression[:], index: i64, reachable: bool) -> ControlFlow {
     let statement .= checker.statements[index];
@@ -45052,6 +45098,7 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
                     narrow_enum_remainder(checker, source, function, expressions, target, remaining, nullish);
                 } else if switch_is_exhaustive(checker, source, function, expressions, target, statement.child) {
                     narrow_reference(checker, source, function, expressions, target, TYPE_NEVER);
+                    narrow_exhausted_bindings(checker, source, function, expressions, target);
                 }
                 var other = statement.child;
                 while other >= 0 {

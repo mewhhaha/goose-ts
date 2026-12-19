@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"exhaustive_switch_binding_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": f"type X={shape};\nfunction f(x:X){{{binding}switch(k){{{cases}const [n]=v;}}}}\n",
+            },
+        )
+        for name, shape, binding, cases in (
+            ("tuple", '{k:"a",v:[1]}|{k:"b",v:[2]}', "const {k,v}=x;", 'case "a":return;case "b":return;default:'),
+            ("array", '{k:"a",v:number[]}|{k:"b",v:number[]}', "const {k,v}=x;", 'case "a":break;case "b":break;default:'),
+            ("rename", '{tag:"a",a:[1]}|{tag:"b",a:[2]}', "const {tag:k,a:v}=x;", 'case "a":return;case "b":return;default:'),
+            ("single", '{k:"a"|"b",v:[1]}', "const {k,v}=x;", 'case "a":return;case "b":return;default:'),
+            ("reordered", '{k:"a"|"b",v:[1]}|{k:"b"|"a",v:[2]}', "const {k,v}=x;", 'case "a":return;case "b":return;default:'),
+            ("subset", '{k:"a"|"b",v:[1]}|{k:"a",v:[2]}', "const {k,v}=x;", 'case "a":return;case "b":return;default:'),
+            ("superset", '{k:"a",v:[1]}|{k:"a"|"b",v:[2]}', "const {k,v}=x;", 'case "a":return;case "b":return;default:'),
+            ("mutable", '{k:"a",v:[1]}|{k:"b",v:[2]}', "let {k,v}=x;", 'case "a":return;case "b":return;default:'),
+            ("separate", '{k:"a",v:[1]}|{k:"b",v:[2]}', "const {k}=x;const {v}=x;", 'case "a":return;case "b":return;default:'),
+            ("partial", '{k:"a",v:[1]}|{k:"b",v:[2]}', "const {k,v}=x;", 'case "a":return;default:'),
+            ("fallthrough", '{k:"a",v:[1]}|{k:"b",v:[2]}', "const {k,v}=x;", 'case "a":return;case "b":default:'),
+            ("default", '{k:"a",v:[1]}|{k:"b",v:[2]}', "const {k,v=[]}=x;", 'case "a":return;case "b":return;default:'),
+        )
+    },
+    **{
         f"inferred_symbol_excess_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
