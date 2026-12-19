@@ -522,6 +522,54 @@ recursive fn merged_spread_array(checker: Checker&, source: const u8[:], express
     return known, types;
 }
 
+// Resolve a guaranteed later write to a contextual property. A setter with
+// no matching getter contributes undefined when the spread reads its value.
+recursive fn spread_overwrite_type(checker: Checker&, source: const u8[:], owner: i64,
+                                   next: i64, name: const u8[:]) -> u8 {
+    let expressions = checker.expressions;
+    let declarations = checker.declarations;
+    var writer = -1;
+    var at = next;
+    while at >= 0 {
+        let entry .= expressions[at];
+        if spells(source, entry.token, "...") {
+            let presence = spread_field_presence(checker, source, declarations, expressions, owner, entry.left, name);
+            if presence == SpreadField.Required { writer = entry.left; }
+            else if presence != SpreadField.Missing { writer = -1; }
+        } else if entry.alternate >= 0 || object_member_name(source, entry.token) == name { writer = -1; }
+        at = entry.right;
+    }
+    if writer < 0 { return TYPE_UNKNOWN; }
+    let first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, writer);
+    if first < last {
+        let start, end = property_annotation_named(checker, source, declarations, name, first, last);
+        if start >= end { return TYPE_UNKNOWN; }
+        return resolve_annotation(checker, source, declarations, checker.type_members, start, end);
+    }
+    let object .= expressions[ungroup(expressions, if initializer >= 0 { initializer } else { writer })];
+    if object.kind != ExpressionKind.Object || object.object_spread { return TYPE_UNKNOWN; }
+    var result = TYPE_UNKNOWN;
+    at = object.left;
+    while at >= 0 {
+        let member .= expressions[at];
+        if member.alternate >= 0 { return TYPE_UNKNOWN; }
+        if object_member_name(source, member.token) == name {
+            let value .= expressions[ungroup(expressions, member.left)];
+            if value.kind == ExpressionKind.ObjectMethod {
+                if checker.local_classes[value.alternate].accessor != 's' { return TYPE_UNKNOWN; }
+                result = TYPE_UNDEFINED;
+            } else if value.kind == ExpressionKind.Leaf {
+                result = literal_type(source, value.token);
+                if spells(source, value.token, "undefined") {
+                    result = check_expression(checker, source, "", declarations, expressions, owner, member.left, false);
+                }
+            } else { return TYPE_UNKNOWN; }
+        }
+        at = member.right;
+    }
+    return result;
+}
+
 recursive fn check_spread_overwrites(checker: Checker&, source: const u8[:], path: const u8[:],
                                      declarations: const Declaration[:], expressions: const Expression[:], owner: i64,
                                      first: i64) {

@@ -33496,6 +33496,16 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     (checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.ObjectProperty ||
                      checker.type_members[property_context.start - 1].kind == TypeSyntaxKind.TupleElement));
                 let accepted = if optional && expected != TYPE_UNKNOWN { expected | TYPE_UNDEFINED } else { expected };
+                var supplied = actual;
+                if expression.kind == ExpressionKind.Object && expression.object_spread && simple && checker.strict_null_checks &&
+                   expected != TYPE_UNKNOWN && part.kind == TypeSyntaxKind.Name && property_context.start + 1 == property_context.end &&
+                   primitive_type(source, part.token) != TYPE_UNKNOWN {
+                    let final_type = spread_overwrite_type(checker, source, owner, member.right, name);
+                    // When both writes fail, TypeScript reports the first mismatch.
+                    if final_type != TYPE_UNKNOWN && (assignable(final_type, accepted, true) || assignable(actual, accepted, true)) {
+                        supplied = final_type;
+                    }
+                }
                 if selected_union.start < selected_union.end && !optional &&
                    (nested_union_object || expected == TYPE_UNKNOWN || !assignable(actual, expected, checker.strict_null_checks)) &&
                    check_shared_union_field(checker, source, path, owner, expression, member, selected_union,
@@ -33511,18 +33521,18 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                     append_type(display, expected);
                     report_named_type_mismatch(checker.diagnostics, path, checker.position, "unknown", display.text);
                     checker.failed = true;
-                } else if check_contextual_literal(checker, source, path, item, property_context, actual, item_offset, optional) {
+                } else if supplied == actual && check_contextual_literal(checker, source, path, item, property_context, actual, item_offset, optional) {
                     incompatible = true;
                 } else if expected != TYPE_UNKNOWN {
-                    if !assignable(actual, accepted, checker.strict_null_checks) {
+                    if !assignable(supplied, accepted, checker.strict_null_checks) {
                         if !incompatible && member.alternate >= 0 {
                             index_mismatch = check_computed_index_assignment(checker, source, path, owner, expression,
                                                                              object_annotation, computed_type);
                         }
                         incompatible = true;
-                        if !index_mismatch && !report_callback_record_return(checker, source, path, member, property_context, actual) {
+                        if !index_mismatch && !report_callback_record_return(checker, source, path, member, property_context, supplied) {
                             seek_diagnostic(checker, source, item_offset);
-                            report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+                            report_type_mismatch(checker.diagnostics, path, checker.position, supplied, expected);
                             checker.failed = true;
                         }
                     }

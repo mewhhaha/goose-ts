@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"spread_write_type_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ESNext","strict":true},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("setter", "const o:{a:undefined}={a:1,...{set a(v:number){}}};"),
+            ("explicit_undefined", "const o:{a:undefined}={a:1,...{a:undefined}};"),
+            ("setter_mismatch", "const o:{a:number}={a:1,...{set a(v:number){}}};"),
+            ("both_wrong", "const o:{a:string}={a:1,...{set a(v:number){}}};"),
+            ("paired", "const o:{a:number}={a:1,...{set a(v:number){},get a(){return 1}}};"),
+            ("named", "const b={set a(v:number){}}; const o:{a:undefined}={a:1,...b};"),
+            ("multiple", "const o:{a:number}={a:1,...{set a(v:string){}},...{a:1}};"),
+            ("different", "const o:{a:number}={a:1,...{set b(v:number){}}};"),
+            ("reversed", "const o:{a:number}={...{set a(v:string){}},a:1};"),
+            ("primitive", "const o:{a:string}={a:1,...{a:'s'}};"),
+            ("primitive_mismatch", "const o:{a:number}={a:1,...{a:'s'}};"),
+            ("union", "const o:{a:number|undefined}={a:1,...{set a(v:number){}}};"),
+            ("optional", "declare const b:{a?:number};const o:{a:number}={a:1,...b};"),
+            ("required", "declare const b:{a:number};const o:{a:number}={a:'s',...b};"),
+        ]
+    },
+    **{
         f"symbol_namespace_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
