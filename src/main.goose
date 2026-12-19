@@ -16845,7 +16845,20 @@ recursive fn save_assignment_flow(checker: Checker&, source: const u8[:], functi
     }
     let slot = flow_slot(checker, source, function, expressions, left);
     if slot < 0 || (slot < checker.locals.len && !checker.locals[slot].mutable) { return; }
-    if is_module_flow_slot(checker, slot) && !mutable_module_slot(checker, slot) { return; }
+    if is_module_flow_slot(checker, slot) && !evolving_module_slot(checker, slot) {
+        let binding = checker.module_flow_declarations[slot - checker.module_flow_slots.start];
+        if binding >= 0 {
+            let declaration .= checker.declarations[binding];
+            // Even a rejected write to a constant ends a typeof refinement.
+            if declaration.type_start + 1 == declaration.type_end &&
+               spells(source, checker.type_members[declaration.type_start].token, "any") {
+                checker.expression_writes += 1;
+                write_flow(checker, slot, FlowFact { assigned: true });
+                return;
+            }
+        }
+        if !mutable_module_slot(checker, slot) { return; }
+    }
     checker.expression_writes += 1;
     if evolving_slot(checker, slot) {
         let previous = get(checker.bare_last_writes, slot);
@@ -74051,6 +74064,18 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
+                // A primitive typeof test refines explicit any until the next write.
+                if test.kind == ExpressionKind.Unary && annotation.start + 1 == annotation.end &&
+                   spells(source, type_members[annotation.start].token, "any") {
+                    if spells(source, declaration.keyword, "const") {
+                        checker.values[symbol].tracked_union = true;
+                        checker.module_const_unions = true;
+                    } else if spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var") {
+                        checker.values[symbol].guarded_receiver = true;
+                        checker.module_assignment_flow = true;
+                    }
+                    continue;
+                }
                 if declaration.ambient && declaration.initializer < 0 && test.kind == ExpressionKind.Unary {
                     let member, _ = class_primitive_pair(checker, source, annotation);
                     if member >= 0 {

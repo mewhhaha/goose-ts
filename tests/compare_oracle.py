@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"typeof_any_guard_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": source,
+            },
+        )
+        for name, strict, source in (
+            ("object_init", False, 'var x:any={p:1}; if(typeof x==="string"){x.p;}else{x.p;}'),
+            ("number", True, 'let x:any={p:1}; if(typeof x==="number"){x.toFixed();x.p;}'),
+            ("boolean", True, 'const x:any={p:1}; if(typeof x==="boolean"){x.p;}'),
+            ("ambient", True, 'declare var x:any; if(typeof x==="number"){x.p;}'),
+            ("ambient_const", True, 'declare const x:any; if(typeof x==="string"){x.p;}'),
+            ("reversed", True, 'let x:any=1; if("string"!=typeof x){x.p;}else{x.p;}x.p;'),
+            ("exported", True, 'export let x:any=1; if(typeof x==="boolean"){x.p;}'),
+            ("write", True, 'let x:any=0; if(typeof x==="number"){x.p;x=1;x.p;}'),
+            ("const_write", True, 'const x:any={p:1}; if(typeof x==="number"){x.foo;x=0;x.foo;}'),
+            ("prior_write", True, 'var x:any=""; x=1; if(typeof x==="string"){x.p;}'),
+            ("instance", True, 'var x:any={p:1}; if(x instanceof Object){x.p;}else{x.p;} if(typeof x==="string"){x.p;}'),
+            ("object", True, 'var x:any={p:1}; if(typeof x==="object"){x.p;}else{x.p;}'),
+            ("function", True, 'let x:any=0; if(typeof x==="function"){x.p;}else{x.p;}'),
+            ("valid", True, 'const x:any=0; if(typeof x==="string"){x.toUpperCase();}else{x.p;}x.p;'),
+            ("shadow", True, 'var x:any=0; function f(x:any){if(typeof x==="number"){x.p;}}x.p;'),
+        )
+    },
+    **{
         f"primitive_intersection_guard_access_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
