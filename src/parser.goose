@@ -3027,7 +3027,9 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             }
             let name = advance(parser, source);
             if name.kind != TokenKind.Identifier { return missing_identifier(parser, name, separator_end); }
-            if optional && source[name.start] == '#' {
+            // A plain dot can continue an optional receiver chain. Grouping
+            // ends that chain, even if the inner expression uses '?.'.
+            if source[name.start] == '#' && (optional || optional_assignment_target(parser.expressions, left)) {
                 parser.recovered.push(ParseIssue { start: name.start,
                     message: "TS18030: An optional chain cannot contain private identifiers." });
             }

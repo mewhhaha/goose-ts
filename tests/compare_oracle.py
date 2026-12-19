@@ -12813,6 +12813,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"optional_private_chain_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ESNext", "useDefineForClassFields": False, "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "class A { a:A=this; #b:A=this; getA(x?:A):A { return this; }\n"
+                            "  test() { " + expression + "; }\n}\n",
+            },
+        )
+        for name, expression in [
+            ("property", "this?.a.#b"),
+            ("call", "this?.getA().#b"),
+            ("element", 'this?.["a"].#b'),
+            ("optional_call", "this.getA?.().#b"),
+            ("assertion", "this?.a!.#b"),
+            ("assertion_property", "this?.a!.a.#b"),
+            ("direct", "this?.#b"),
+            ("multiple", "this?.a.#b.#b"),
+            ("direct_multiple", "this?.#b.#b"),
+            ("argument", "this.getA(this?.a).#b"),
+            ("receiver", "this?.getA(this.a).#b"),
+            ("grouped", "(this?.a).#b"),
+            ("grouped_assertion", "(this?.a)!.#b"),
+            ("restart", "(this?.a)?.#b"),
+            ("plain", "this.getA().#b"),
+            ("unknown", "this?.a.#missing"),
+            ("write", "this?.a.#b = this"),
+            ("delete", "delete this?.a.#b"),
+        ]
+    },
+    **{
         f"alias_literal_spelling_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
