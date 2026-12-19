@@ -9936,6 +9936,109 @@ recursive fn builtin_instance_receiver(checker: Checker&, source: const u8[:], d
     return false;
 }
 
+fn number_format_grouping_value(source: const u8[:], token: Token) -> bool {
+    if token.kind != TokenKind.String { return false; }
+    let text = object_member_name(source, token);
+    return text == "true" || text == "false" || text == "always" || text == "auto" || text == "min2";
+}
+
+fn grouping_literal_error(checker: Checker&, source: const u8[:], value: i64, modern: bool,
+                          annotation: Span, supplied: Diagnostics&, detail: Diagnostics&, owner: i64) -> bool {
+    property_literal_union(checker, source, annotation, supplied);
+    if supplied.text.len == 0 { return false; }
+    let local = local_reference(checker, value);
+    let binding = module_const_reference(checker, source, checker.expressions, owner, value);
+    let initializer = if local >= 0 && !checker.locals[local].mutable { checker.locals[local].initializer }
+                      else if binding >= 0 { checker.declarations[binding].initializer } else { -1 };
+    if initializer >= 0 && annotation.start + 1 < annotation.end {
+        let init .= checker.expressions[ungroup(checker.expressions, initializer)];
+        if init.kind == ExpressionKind.Leaf && literal_target_accepts(checker, source, annotation, init.token) {
+            if modern && number_format_grouping_value(source, init.token) { return false; }
+            supplied.text.clear();
+            return assignment_literal_text(source, init.token, supplied);
+        }
+    }
+    // The second diagnostic line names the first incompatible union member in display order.
+    var first = -1;
+    for i in annotation.start..annotation.end {
+        let token = checker.type_members[i].token;
+        if modern && number_format_grouping_value(source, token) { continue; }
+        if first < 0 { first = i; continue; }
+        let previous = checker.type_members[first].token;
+        if token.kind == TokenKind.String {
+            if compare(object_member_name(source, token), object_member_name(source, previous)) < 0 { first = i; }
+        } else if tuple_index_position(source, token) < tuple_index_position(source, previous) { first = i; }
+    }
+    if first < 0 { return false; }
+    if annotation.start + 1 < annotation.end { assignment_literal_text(source, checker.type_members[first].token, detail); }
+    return true;
+}
+
+fn check_number_format_grouping(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, options: i64) {
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, options)];
+    if object.kind != ExpressionKind.Object { return; }
+    let value = object_literal_property(source, expressions, object.left, "useGrouping");
+    if value < 0 { return; }
+    let actual = check_expression(checker, source, "", checker.declarations, expressions, owner, value, false);
+    let input, _, frozen = const_literal_source(checker, source, expressions, owner, value);
+    let item .= expressions[input];
+    let modern = (checker.libraries & LIB_INTL_2023) != 0;
+    var supplied = Diagnostics {};
+    var detail = Diagnostics {};
+    if item.kind == ExpressionKind.Leaf && item.token.kind == TokenKind.String && modern {
+        if number_format_grouping_value(source, item.token) { return; }
+        if !append_assignment_literal(source, item.token, supplied) { return; }
+    } else if item.kind == ExpressionKind.Object && item.left < 0 {
+        supplied.text.append("{}");
+    } else if item.kind == ExpressionKind.Array && item.left < 0 && checker.strict_null_checks {
+        supplied.text.append("never[]");
+    } else {
+        if actual == TYPE_UNKNOWN || assignable(actual, TYPE_BOOLEAN | TYPE_UNDEFINED, checker.strict_null_checks) { return; }
+        let index = ungroup(expressions, value);
+        if expressions[index].kind == ExpressionKind.Leaf && expressions[index].token.kind == TokenKind.Identifier {
+            let annotation = literal_reference_annotation(checker, source, owner, index);
+            if annotation.start >= 0 && annotation.start < annotation.end {
+                let token = checker.type_members[annotation.start].token;
+                if token.kind == TokenKind.String || token.kind == TokenKind.Number {
+                    if !grouping_literal_error(checker, source, index, modern, annotation, supplied, detail, owner) { return; }
+                } else if modern && (actual & TYPE_STRING) != 0 && !spells(source, token, "string") { return; }
+            }
+        }
+        if frozen && checker.strict_null_checks && item.kind == ExpressionKind.Leaf {
+            assignment_literal_text(source, item.token, supplied);
+        }
+        if supplied.text.len == 0 { append_type(supplied, actual); }
+    }
+    var key = object.left;
+    while key >= 0 && expressions[key].left != value { key = expressions[key].right; }
+    if key < 0 { return; }
+    let offset = expressions[key].token.start;
+    var expected = Diagnostics {};
+    if modern { expected.text.append("\"false\" | \"true\" | boolean | keyof NumberFormatOptionsUseGroupingRegistry"); }
+    else { expected.text.append("boolean"); }
+    if checker.strict_null_checks { expected.text.append(" | undefined"); }
+    // ES2020 added another NumberFormat overload, changing how the error is presented.
+    if (checker.libraries & LIB_INTL_2020) == 0 {
+        report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, false);
+    } else {
+        begin_last_overload_error(checker, source, path, offset);
+        checker.diagnostics.text.append("Type '");
+        checker.diagnostics.text.append(supplied.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+    }
+    if detail.text.len > 0 {
+        if (checker.libraries & LIB_INTL_2020) != 0 { checker.diagnostics.text.append("    "); }
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(detail.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(expected.text);
+        checker.diagnostics.text.append("'.\n");
+    }
+}
+
 fn intl_formatter_method(libraries: i64, formatter: const u8[:], method: const u8[:]) -> bool {
     let date = formatter == "DateTimeFormat";
     if !date && formatter != "NumberFormat" { return false; }
@@ -27054,6 +27157,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 array_context.observer = kind;
                 array_context.nested_element = InferenceShape { kind: InferenceShapeKind.Array };
             }
+        }
+        if report && index == 1 && call.alternate == 2 && !call.spread_arguments && !signature_known && !handled_callee &&
+           callee.kind == ExpressionKind.Property && spells(source, token, "NumberFormat") &&
+           (checker.libraries & LIB_INTL_BASE) != 0 &&
+           standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Intl") {
+            check_number_format_grouping(checker, source, path, owner, argument.left);
         }
         if index == 0 && forwarded_parameter >= 0 {
             imported_context = immediate_call_context(checker, source, path, owner, call, forwarded_parameter, report, true);

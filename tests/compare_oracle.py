@@ -12799,6 +12799,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"intl_number_format_grouping_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": target, "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": source,
+            },
+        )
+        for name, target, strict, source in (
+            ("boolean", "ES2015", True, 'new Intl.NumberFormat("en",{useGrouping:true});'),
+            ("string", "ES2015", True, 'new Intl.NumberFormat("en",{useGrouping:"true"});'),
+            ("always", "ES2015", True, 'new Intl.NumberFormat("en",{useGrouping:"always"});'),
+            ("loose", "ES2019", False, 'new Intl.NumberFormat("en",{useGrouping:"auto"});'),
+            ("number", "ES2015", True, 'new Intl.NumberFormat("en",{useGrouping:1});'),
+            ("null", "ES2015", True, 'new Intl.NumberFormat("en",{useGrouping:null});'),
+            ("undefined", "ES2015", True, 'new Intl.NumberFormat("en",{useGrouping:undefined});'),
+            ("overload", "ES2020", True, 'new Intl.NumberFormat("en",{useGrouping:"always"});'),
+            ("quoted", "ES2022", True, 'new Intl.NumberFormat("en",{"useGrouping":"true"});'),
+            ("shorthand", "ES2022", True, 'const useGrouping="yes";new Intl.NumberFormat("en",{useGrouping});'),
+            ("call", "ES2022", False, 'Intl.NumberFormat(undefined,{useGrouping:"min2"});'),
+            ("modern", "ES2023", True, 'new Intl.NumberFormat("en",{useGrouping:"always"});'),
+            ("invalid", "ES2023", True, 'new Intl.NumberFormat("en",{useGrouping:"invalid"});'),
+            ("alias", "ES2023", True, 'const v="auto";Intl.NumberFormat(undefined,{useGrouping:v});'),
+            ("literal", "ES2015", True, 'declare const v:"never";Intl.NumberFormat(undefined,{useGrouping:v});'),
+            ("union", "ES2015", True, 'declare let v:"min2"|"auto";Intl.NumberFormat(undefined,{useGrouping:v});'),
+            ("narrowed", "ES2015", True, 'const v:"auto"|"always"="auto";Intl.NumberFormat(undefined,{useGrouping:v});'),
+            ("mixed", "ES2023", True, 'declare let v:"never"|"always";Intl.NumberFormat(undefined,{useGrouping:v});'),
+            ("compatible", "ES2023", True, 'declare let v:"min2"|"auto";Intl.NumberFormat(undefined,{useGrouping:v});'),
+            ("numeric", "ES2022", True, 'declare let v:1|2;Intl.NumberFormat(undefined,{useGrouping:v});'),
+            ("shadow", "ES2015", True, 'function f(Intl:any){new Intl.NumberFormat("en",{useGrouping:"true"});}'),
+        )
+    },
+    **{
         f"promise_try_config_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
