@@ -1055,18 +1055,25 @@ fn constructed_primitive_argument(checker: Checker&, source: const u8[:], local:
 }
 
 // A type parameter used only by a constructor does not distinguish instances.
-// A parameter property, field or return type exposes it on the instance itself.
+// A parameter property, field or method signature exposes it on the instance.
 fn instance_exposes_parameter(checker: Checker&, source: const u8[:], local: i64) -> bool {
     let class .= checker.declarations[local];
     let generic = Span { start: class.generic_start, end: class.generic_end };
     for &member in checker.declarations[local + 1..local + 1 + class.class_member_count] {
         if member.static_member || member.static_block || member.generic_count > 0 { continue; }
-        if member.function_declaration && spells(source, member.name, "constructor") {
+        if member.function_declaration {
+            let constructor = spells(source, member.name, "constructor");
             for &param in checker.parameters[member.parameter_start..member.parameter_end] {
-                if param.property && type_parameter_index(source, checker.type_members, generic,
-                    Span { start: param.type_start, end: param.type_end }) == 0 { return true; }
+                if constructor && !param.property { continue; }
+                var span = Span { start: param.type_start, end: param.type_end };
+                if span.start + 2 == span.end && checker.type_members[span.start + 1].kind == TypeSyntaxKind.ArraySuffix {
+                    span.end -= 1;
+                }
+                if type_parameter_index(source, checker.type_members, generic, span) == 0 { return true; }
             }
-        } else if type_parameter_index(source, checker.type_members, generic,
+            if constructor { continue; }
+        }
+        if type_parameter_index(source, checker.type_members, generic,
                       Span { start: member.type_start, end: member.type_end }) == 0 { return true; }
         else if member.type_start + 2 == member.type_end &&
                 checker.type_members[member.type_start + 1].kind == TypeSyntaxKind.ArraySuffix &&
@@ -2666,11 +2673,86 @@ fn append_instantiated_signatures(display: Diagnostics&, name: const u8[:], alia
     }
 }
 
+fn append_instance_operand(checker: Checker&, source: const u8[:], origin: i64, input: Span, display: Diagnostics&) -> bool {
+    let primitive = instance_primitive_argument(checker, source, input);
+    if (primitive & (TYPE_STRING | TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN)) != 0 {
+        append_type(display, primitive);
+        return true;
+    }
+    if input.start + 2 != input.end || checker.type_members[input.start].kind != TypeSyntaxKind.Generic { return false; }
+    let nested, args = class_annotation_origin(checker, source, input.start, input.end);
+    return nested == origin && assignment_class_label(checker, source, nested, args, display);
+}
+
+// An assertion has two independent checks. Its operand must overlap the
+// asserted instance, and the destination receives the asserted type.
+fn check_instance_conversion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             index: i64, target: Span, offset: i64, argument: bool, assertion: bool) -> bool {
+    if target.start < 0 || target.start >= target.end { return false; }
+    let head .= checker.type_members[target.start];
+    if head.kind != TypeSyntaxKind.Generic || head.arguments != 1 || head.base_end != target.end { return false; }
+    let origin, wanted = class_annotation_origin(checker, source, target.start, target.end);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len { return false; }
+    let class .= checker.declarations[local];
+    if !class.class_declaration || class.generic_count != 1 || class.initializer >= 0 { return false; }
+    let expressions = checker.expressions;
+    let node .= expressions[index];
+    var annotation = Span { start: 0, end: 0 };
+    var initial = -1;
+    if node.kind == ExpressionKind.TypeAssertion {
+        annotation = Span { start: node.type_start, end: node.type_end };
+    } else if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        annotation = literal_reference_annotation(checker, source, owner, index);
+        if annotation.start >= annotation.end {
+            initial = prior_variable_initializer(checker, source, expressions, owner, index, node.token.start, false);
+        }
+    } else if node.construct { initial = index; }
+    var supplied = Span { start: 0, end: 0 };
+    if initial >= 0 {
+        let call .= expressions[ungroup(expressions, initial)];
+        if !call.construct || call.type_arguments != 1 ||
+           class_value_origin(checker, source, expressions, owner, call.left) != origin { return false; }
+        supplied = Span { start: call.type_start, end: call.type_end };
+    } else {
+        if annotation.start < 0 || annotation.start >= annotation.end { return false; }
+        let other, inputs = class_annotation_origin(checker, source, annotation.start, annotation.end);
+        if other != origin { return false; }
+        supplied = inputs;
+    }
+    // Two nested instances require a recursive comparison of their arguments.
+    if supplied.start >= supplied.end || wanted.start >= wanted.end ||
+       (supplied.start + 1 != supplied.end && wanted.start + 1 != wanted.end) ||
+       !instance_exposes_parameter(checker, source, local) { return false; }
+    var a = Diagnostics {};
+    var b = Diagnostics {};
+    if !append_instance_operand(checker, source, origin, supplied, a) ||
+       !append_instance_operand(checker, source, origin, wanted, b) || a.text[..] == b.text[..] { return false; }
+    var from = Diagnostics {};
+    var to = Diagnostics {};
+    append_token(source, class.name, from.text);
+    append_token(source, class.name, to.text);
+    from.text.push('<'); from.text.append(a.text); from.text.push('>');
+    to.text.push('<'); to.text.append(b.text); to.text.push('>');
+    if assertion {
+        seek_diagnostic(checker, source, offset);
+        report_unrelated_assertion(checker.diagnostics, path, checker.position, TYPE_UNKNOWN, TYPE_UNKNOWN, from.text, to.text);
+        checker.failed = true;
+    } else { report_assignment_difference(checker, source, path, offset, from.text, to.text, argument); }
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(a.text);
+    checker.diagnostics.text.append(if assertion { "' is not comparable to type '" } else { "' is not assignable to type '" });
+    checker.diagnostics.text.append(b.text);
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_instantiation_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                  index: i64, target: Span, offset: i64) {
     let nodes = checker.type_members;
     let head .= nodes[target.start];
     if head.arguments != 1 || head.base_end != target.end || head.keyof { return; }
+    if check_instance_conversion(checker, source, path, owner, index, target, offset, false, true) { return; }
     let actual = literal_reference_annotation(checker, source, owner, index);
     if actual.start >= actual.end { return; }
     let input .= nodes[actual.start];
@@ -5385,6 +5467,8 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         index = ungroup(expressions, expressions[index].right);
     }
     let node .= expressions[index];
+    if (node.kind == ExpressionKind.TypeAssertion || context.start + 3 == context.end) &&
+       check_instance_conversion(checker, source, path, owner, index, context, offset, argument, false) { return true; }
     if node.kind == ExpressionKind.Call && !node.construct && target < 0 && context.start + 2 == context.end {
         let expected, outputs = class_annotation_origin(checker, source, context.start, context.end);
         return check_instance_argument(checker, source, path, owner, expected,

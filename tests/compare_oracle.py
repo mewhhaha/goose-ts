@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"instance_assertion_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": f"class A<T> {{ {body} }}\nvar a = new A<number>();\n{code}",
+            },
+        )
+        for name, body, code in (
+            ("assignment", "foo(x:T){}", "var x:A<string> = <A<number>>new A();"),
+            ("nested", "foo(x:T){}", "var x:A<number> = <A<A<number>>>a;"),
+            ("as", "foo(x:T){}", "var x:A<number> = a as A<string>;"),
+            ("method", "foo(x:T){}", "var x:A<string> = a;"),
+            ("field", "x!:T;", "var x=a as A<boolean>;"),
+            ("return", "foo():T{throw 0;}", "var x=a as A<string>;"),
+            ("same", "foo(x:T){}", "var x:A<number> = a as A<number>;"),
+            ("unknown", "foo(x:T){}", "var x=a as unknown as A<string>;"),
+            ("any", "foo(x:T){}", "var x=a as A<any>;"),
+            ("unused", "foo(x:number){}", "var x:A<number> = a as A<string>;"),
+            ("constructor", "constructor(x?:T){}", "var x:A<string> = a;"),
+            ("shadow", "foo<T>(x:T){}", "var x:A<string> = a;"),
+        )
+    },
+    **{
         f"template_intersection_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
