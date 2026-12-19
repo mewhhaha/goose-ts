@@ -12799,6 +12799,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"recursive_call_bound_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015",
+                }, "files": ["index.ts"]}),
+                "index.ts": "interface C<U>{" + member + "}\n"
+                            "interface F{<T extends C<T>>(x:T,y:T):T;}\n"
+                            "declare var pick:F;\n" + source + "\n",
+            },
+        )
+        for name, member, source in (
+            ("initialized", "eq(x:U):boolean", "var f:F=(x,y)=>x; var z=f(1,2);"),
+            ("number", "eq(x:U):boolean", "pick(2,1);"),
+            ("negative", "eq(x:U):boolean", "pick(-1,2);"),
+            ("same", "value:U", "pick(1,1);"),
+            ("string", "value:U", "pick('b','a');"),
+            ("boolean", "value:U", "pick(true,false);"),
+            ("true", "value:U", "pick(true,true);"),
+            ("mixed", "value:U", "pick(1,'x');"),
+            ("weak", "value?:U", "pick(1,2);"),
+            ("weak_string", "value?:U", "pick('a','b');"),
+            ("prototype", "toString():string", "pick(1,2);"),
+            ("member", "toFixed():string", "pick(1,2);"),
+            ("missing", "toFixed():string", "pick('a','b');"),
+            ("length", "length:number", "pick('a','b');"),
+            ("empty", "", "pick(1,2);"),
+            ("function", "eq(x:U):boolean", "declare function f<T extends C<T>>(x:T,y:T):T; f(1,2);"),
+            ("void", "value:U", "interface G{<T extends C<T>>(x:T,y:T):void} declare var g:G; g(1,2);"),
+        )
+    },
+    **{
         f"generic_method_callback_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

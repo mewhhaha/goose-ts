@@ -8977,6 +8977,109 @@ fn inferred_primitive_result(checker: Checker&, source: const u8[:], owner: i64,
     return types;
 }
 
+// In a self constraint such as T extends Comparable<T>, the diagnostic
+// displays the constraint instantiated with the inferred candidates.
+fn check_recursive_call_bound(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                              call: const Expression&, callee: i64) {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let first = pipeline_argument(expressions, call, 0);
+    if first < 0 { return; }
+    let initial .= expressions[first];
+    if initial.kind != ExpressionKind.Leaf && initial.kind != ExpressionKind.Unary { return; }
+    let binding = module_value_reference(checker, source, expressions, owner, callee);
+    if binding < 0 { return; }
+    let declaration .= checker.declarations[binding];
+    var generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+    var result = Span { start: declaration.type_start, end: declaration.type_end };
+    if declaration.function_declaration {
+        if declaration.generic_count != 1 || declaration.parameter_end - declaration.parameter_start != call.alternate { return; }
+        for &formal in checker.parameters[declaration.parameter_start..declaration.parameter_end] {
+            if formal.rest || formal.optional || formal.default_value >= 0 ||
+               type_parameter_index(source, nodes, generics, Span { start: formal.type_start, end: formal.type_end }) != 0 { return; }
+        }
+    } else {
+        if !signature_atom(checker, result) { return; }
+        let start, end = object_member_span(checker, source, checker.declarations, result.start, result.end);
+        if start >= end || nodes[start].kind != TypeSyntaxKind.GenericFunction || nodes[start].end != end { return; }
+        let signature = callable_annotation(checker, source, start, end);
+        if signature.generic_count != 1 { return; }
+        generics = signature.generics;
+        result = signature.returns;
+        var at = signature.parameters.start;
+        for i in call.alternate {
+            if at >= signature.parameters.end || nodes[at].optional || nodes[at].rest ||
+               type_parameter_index(source, nodes, generics, Span { start: at + 1, end: nodes[at].end }) != 0 { return; }
+            at = nodes[at].end;
+        }
+        if at != signature.parameters.end { return; }
+    }
+    let bound = parameter_constraint(checker, generics.start);
+    if bound.start + 2 != bound.end || nodes[generics.start].const_parameter ||
+       type_parameter_index(source, nodes, generics, Span { start: bound.start + 1, end: bound.end }) != 0 { return; }
+    let target = generic_callable_target(checker, source, bound);
+    if target < 0 || !checker.declarations[target].interface_type || checker.declarations[target].generic_count != 1 { return; }
+    let fields = declaration_type_shape(nodes, checker.declarations[target]);
+    if fields.start >= fields.end { return; }
+    let preserve = type_parameter_index(source, nodes, generics, result) == 0;
+    if !preserve && (!signature_atom(checker, result) || !spells(source, nodes[result.start].token, "void")) { return; }
+    var types = TYPE_UNKNOWN;
+    var numbers: f64[>..<] = [];
+    var strings: Token[>..<] = [];
+    var booleans = 0;
+    var input = call.right;
+    while input >= 0 {
+        let argument .= expressions[input];
+        let index = ungroup(expressions, argument.left);
+        let item .= expressions[index];
+        let negative = item.kind == ExpressionKind.Unary && spells(source, item.token, "-");
+        let literal .= expressions[if negative { item.left } else { index }];
+        if literal.kind != ExpressionKind.Leaf || (negative && literal.token.kind != TokenKind.Number) { return; }
+        let actual = literal_type(source, literal.token);
+        if actual != TYPE_STRING && actual != TYPE_NUMBER && actual != TYPE_BOOLEAN { return; }
+        if types == TYPE_UNKNOWN { types = actual; }
+        if types != actual { break; }
+        if actual == TYPE_NUMBER {
+            let number = read_enum_number(source, literal.token);
+            if !number.known { return; }
+            numbers.push(if negative { -number.number } else { number.number });
+        } else if actual == TYPE_STRING { strings.push(literal.token); }
+        else { booleans |= if spells(source, literal.token, "true") { 1 } else { 2 }; }
+        input = argument.right;
+    }
+    var weak = true;
+    var field = fields.start;
+    while field < fields.end {
+        let member .= nodes[field];
+        if member.kind != TypeSyntaxKind.ObjectProperty || member.token.kind != TokenKind.Identifier { return; }
+        let name = object_member_name(source, member.token);
+        if object_prototype_property(name) || contains_sorted_name(primitive_members(types), name) { return; }
+        if !member.optional { weak = false; }
+        field = member.end;
+    }
+    var expected = Diagnostics {};
+    append_token(source, nodes[bound.start].token, expected.text);
+    expected.text.push('<');
+    if !preserve || booleans == 3 { append_type(expected, types); }
+    else if types == TYPE_NUMBER {
+        sort(numbers) { a, b => a < b }
+        for i in numbers.len {
+            if i > 0 && numbers[i - 1] == numbers[i] { continue; }
+            if i > 0 { expected.text.append(" | "); }
+            emit_enum_number(numbers[i], expected.text);
+        }
+    } else if types == TYPE_STRING {
+        if !append_sorted_string_literals(source, strings, expected) { return; }
+    } else { append_token(source, initial.token, expected.text); }
+    expected.text.push('>');
+    let offset = expressions[call.right].token.start;
+    if weak {
+        var supplied = Diagnostics {};
+        append_argument_literal(checker, source, owner, first, types, supplied);
+        if supplied.text.len > 0 { report_no_shared_properties(checker, source, path, offset, supplied.text, expected.text); }
+    } else { report_assignment_difference(checker, source, path, offset, primitive_name(types), expected.text, true); }
+}
+
 // A context-sensitive factory does not contribute a candidate for T.
 // Check the returned callback using the two direct arguments. Inference
 // failure retains the first literal when T occurs in the result.

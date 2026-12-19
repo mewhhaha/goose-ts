@@ -28836,6 +28836,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         }
         while checker.inference_arguments.len > inference_start { checker.inference_arguments.pop(); }
     }
+    if report && owner >= 0 && !call.construct && !call.optional && !call.spread_arguments &&
+       call.type_arguments == 0 && call.alternate > 0 && callee.kind == ExpressionKind.Leaf &&
+       !local_overload && checker.diagnostics.text.len == before_arguments {
+        check_recursive_call_bound(checker, source, path, owner, call, callee_index);
+    }
     if receiver >= 0 { checker.call_pipeline_depth -= 1; }
     if report && call.construct && call.alternate == 1 && !call.spread_arguments && spells(source, token, "Map") {
         check_map_entries(checker, source, path, owner, call);
