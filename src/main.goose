@@ -3755,6 +3755,60 @@ fn contextual_array_element_annotation(checker: Checker&, expressions: const Exp
     return Span { start: 0, end: 0 };
 }
 
+// A tuple union has no single element annotation. Project a common field
+// from all its element types and retain the optional slots separately.
+fn optional_tuple_callback_field(checker: Checker&, source: const u8[:], owner: i64,
+                                 receiver: i64, key: const u8[:]) -> u8 {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, receiver);
+    let base .= expressions[index];
+    if base.kind != ExpressionKind.Leaf || base.token.kind != TokenKind.Identifier || local_reference(checker, index) >= 0 {
+        return TYPE_UNKNOWN;
+    }
+    let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
+    let context = scope.array_context;
+    let first = scope.first_parameter;
+    if scope.owner != owner || context.parameters != 3 || context.literal_source < 0 || first < 0 ||
+       expressions[first].binding >= 0 || expressions[first].left != expressions[first].alternate ||
+       expressions[first].rest || expressions[first].default_value >= 0 || !spells(source, expressions[first].token,
+       source[base.token.start..base.token.end]) { return TYPE_UNKNOWN; }
+    let input = ungroup(expressions, context.literal_source);
+    if expressions[input].kind != ExpressionKind.Leaf && expressions[input].kind != ExpressionKind.TypeAssertion {
+        return TYPE_UNKNOWN;
+    }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+    if start >= end { return TYPE_UNKNOWN; }
+    let nodes = checker.type_members;
+    let span = contextual_type_span(checker, source, start, end);
+    var cursor = span.start;
+    var optional = false;
+    var types = TYPE_NEVER;
+    while cursor < span.end {
+        let next = nodes[cursor].end;
+        if next <= cursor || next > span.end || nodes[cursor].intersection { return TYPE_UNKNOWN; }
+        let tuple = contextual_array_type_span(checker, source, cursor, next);
+        if tuple.start >= tuple.end || nodes[tuple.start].kind != TypeSyntaxKind.Tuple ||
+           nodes[tuple.start].base_end != tuple.end { return TYPE_UNKNOWN; }
+        var pos = tuple.start + 1;
+        while pos < tuple.end {
+            let item .= nodes[pos];
+            if item.kind != TypeSyntaxKind.TupleElement || item.rest || item.end <= pos + 1 { return TYPE_UNKNOWN; }
+            optional = optional || item.optional;
+            let field, last = property_annotation_named(checker, source, checker.declarations, key, pos + 1, item.end);
+            if field <= 0 || field + 1 != last || nodes[field - 1].optional || nodes[field].keyof { return TYPE_UNKNOWN; }
+            let actual = primitive_type(source, nodes[field].token);
+            if actual != TYPE_NUMBER && actual != TYPE_STRING && actual != TYPE_BOOLEAN { return TYPE_UNKNOWN; }
+            types = union_types(types, actual);
+            pos = item.end;
+        }
+        cursor = next;
+    }
+    if !optional || types == TYPE_NEVER { return TYPE_UNKNOWN; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    let flow = if slot >= 0 { flow_at(checker, slot, index).value } else { -1 };
+    return types | narrow_nullish_type(checker, source, owner, flow, TYPE_UNDEFINED);
+}
+
 recursive fn contextual_row_property(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                                      parameter: i64, key: const u8[:], nested: const u8[:] = "") -> u8 {
     if nested.len == 0 && checker.callback_literal_rows.count > 0 {
@@ -39238,6 +39292,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         }
         if property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property {
             property = augmented_array_member(checker, source, owner, expression.left, source[token.start..token.end], -1);
+        }
+        if property == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property && expression.optional &&
+           checker.strict_null_checks && checker.arrow_scopes.len > 0 {
+            let field = optional_tuple_callback_field(checker, source, owner, expression.left, source[token.start..token.end]);
+            if field != TYPE_UNKNOWN {
+                property = member_value_after_narrowing(checker, source, expressions, owner, index, field, true);
+            }
         }
         if property != TYPE_UNKNOWN && expression.optional && (left & TYPE_NULLISH) != 0 {
             property |= TYPE_UNDEFINED;

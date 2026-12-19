@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"tuple_callback_optional_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface A { id: number; a: string } interface B { id: number; b: string }\n"
+                            "declare const arr: " + annotation + "; arr." + method + "(x => " + body + ");",
+            },
+        )
+        for name, annotation, method, body in [
+            ("readonly", "[A] | readonly [B?]", "filter", "x?.id < 5"),
+            ("reverse", "[A?] | [B]", "some", "x?.id < 5"),
+            ("optional", "[A?]", "map", "x?.id + 1"),
+            ("both", "[A?] | [B?]", "every", "x?.id < 5"),
+            ("all_required", "[A] | [B]", "find", "x?.id < 5"),
+            ("equality", "[A] | [B?]", "filter", "x?.id === 0"),
+            ("fallback", "[A] | [B?]", "filter", "(x?.id ?? 0) < 5"),
+            ("guard", "[A] | [B?]", "filter", "x && x?.id < 5"),
+            ("field_guard", "[A] | [B?]", "filter", "x?.id !== undefined && x?.id < 5"),
+            ("read", "[A] | [B?]", "map", "x?.id"),
+        ]
+    },
+    **{
         f"spread_object_index_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
