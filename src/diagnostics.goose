@@ -2009,21 +2009,38 @@ fn report_missing_export(message: Diagnostics&, path: const u8[:], position: Dia
     message.text.push('\n');
 }
 
+fn report_type_as_value(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                        name: const u8[:], mapped: bool) {
+    append_diagnostic_position(message, path, position);
+    if mapped { message.text.append("TS2690: '"); }
+    else { message.text.append("TS2693: '"); }
+    message.text.append(name);
+    message.text.append("' only refers to a type, but is being used as a value here.");
+    if mapped {
+        message.text.append(" Did you mean to use '");
+        if name == "K" { message.text.append("P in "); }
+        else { message.text.append("K in "); }
+        message.text.append(name);
+        message.text.append("'?");
+    }
+    message.text.append("\n");
+}
+
 fn report_invalid_import_value(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                name: const u8[:], is_type_import: bool, is_type_export: bool) {
+    if !is_type_import && !is_type_export {
+        report_type_as_value(message, path, position, name, false);
+        return;
+    }
     append_diagnostic_position(message, path, position);
     if is_type_import {
         message.text.append("TS1361: '");
         message.text.append(name);
         message.text.append("' cannot be used as a value because it was imported using 'import type'.\n");
-    } else if is_type_export {
+    } else {
         message.text.append("TS1362: '");
         message.text.append(name);
         message.text.append("' cannot be used as a value because it was exported using 'export type'.\n");
-    } else {
-        message.text.append("TS2693: '");
-        message.text.append(name);
-        message.text.append("' only refers to a type, but is being used as a value here.\n");
     }
 }
 

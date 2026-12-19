@@ -12799,6 +12799,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"computed_type_only_key_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ESNext"}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code in (
+            ("union", "type K=number|string; type U={[K]:number};"),
+            ("strings", "type Key='a'|'b'; type U={readonly [Key]?:number};"),
+            ("numbers", "type N=1|2; let x:{[N]:string};"),
+            ("mixed", "type Key='a'|1; type U={[Key]:()=>void};"),
+            ("keyof", "type Key=keyof {a:number;b:string}; type U={[Key]:number};"),
+            ("named", "interface A{a:number;b?:string} type Key=keyof A; type U={[Key]:number};"),
+            ("indexed", "interface A{[s:string]:number} type Key=keyof A; type U={[Key]:number};"),
+            ("one_key", "interface A{a:number} type Key=keyof A; type U={[Key]:number};"),
+            ("primitive", "type K=string; type U={[K]:number};"),
+            ("collapsed", "type K=string|'x'; type U={[K]:number};"),
+            ("symbol", "type K=symbol|number; type U={[K]:number};"),
+            ("sibling", "type K=1|2; type U={[K]:number; b:string};"),
+            ("method", "type K=1|2; type U={[K]():number};"),
+            ("interface", "type K=1|2; interface U{[K]:number}"),
+            ("interface_key", "interface K{} type U={[K]:number};"),
+            ("local", "function f(){type K=1|2; type U={[K]:number}}"),
+            ("parameter", "type K=1|2; type U<K>={[K]:number};"),
+            ("value", "type K=1|2; const K=Symbol(); type U={[K]:number};"),
+            ("unknown", "type U={[K]:number};"),
+        )
+    },
+    **{
         f"array_constructor_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

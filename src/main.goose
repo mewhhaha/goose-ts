@@ -51521,6 +51521,68 @@ fn check_namespace_key(checker: Checker&, source: const u8[:], path: const u8[:]
     }
 }
 
+// A mapped type can replace a lone property signature when the key type
+// resolves to a union of string or number keys. A primitive absorbs its
+// own literals, so string | "x" by itself is not a union here.
+fn mapped_property_keys(checker: Checker&, source: const u8[:], input: Span) -> bool {
+    let span = contextual_type_span(checker, source, input.start, input.end);
+    if span.start >= span.end { return false; }
+    let head .= checker.type_members[span.start];
+    if head.keyof && head.base_end == span.end {
+        var first = span.start + 1;
+        var last = span.end;
+        if head.kind == TypeSyntaxKind.Name {
+            let name = source[head.token.start..head.token.end];
+            let target = type_view_target(checker, source, annotation_scope(checker, head.token), name);
+            if target < 0 { return false; }
+            let part .= checker.declarations[target];
+            if part.interface_type {
+                let shape = declaration_type_shape(checker.type_members, part);
+                first = shape.start;
+                last = shape.end;
+            } else {
+                first, last = object_member_span(checker, source, checker.declarations, part.type_start, part.type_end);
+            }
+        } else if head.kind != TypeSyntaxKind.Object { return false; }
+        var distinct = false;
+        var numeric_index = false;
+        var named = false;
+        var index = first;
+        while index < last {
+            let field .= checker.type_members[index];
+            if field.kind == TypeSyntaxKind.IndexSignature {
+                if index + 1 >= field.end { return false; }
+                let key = checker.type_members[index + 1].token;
+                if spells(source, key, "string") { return true; }
+                if !spells(source, key, "number") { return false; }
+                numeric_index = true;
+            } else if field.kind == TypeSyntaxKind.ObjectProperty {
+                if field.token.kind != TokenKind.Number { named = true; }
+                if object_member_name(source, field.token) != object_member_name(source, checker.type_members[first].token) {
+                    distinct = true;
+                }
+            } else { return false; }
+            index = field.end;
+        }
+        return if numeric_index { named } else { distinct };
+    }
+    var kinds: u8 = 0;
+    var broad = false;
+    var distinct = false;
+    for index in span.start..span.end {
+        let item .= checker.type_members[index];
+        if item.kind != TypeSyntaxKind.Name || item.end != index + 1 || item.intersection || item.keyof { return false; }
+        let token = item.token;
+        if token.kind == TokenKind.String { kinds |= 1; }
+        else if token.kind == TokenKind.Number { kinds |= 2; }
+        else if spells(source, token, "string") { kinds |= 1; broad = true; }
+        else if spells(source, token, "number") { kinds |= 2; broad = true; }
+        else { return false; }
+        if object_member_name(source, token) != object_member_name(source, head.token) { distinct = true; }
+    }
+    return kinds == 3 || (!broad && distinct);
+}
+
 fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                     start: i64, end: i64, ambient_module: bool = false, modules: const AmbientModule[:] = []) {
     let members = checker.type_members[start..end];
@@ -51932,7 +51994,30 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                     continue;
                 }
                 seek_diagnostic(checker, source, token.start);
-                report_unknown_name(checker.diagnostics, path, checker.position, name);
+                let local = local_type_alias(checker, name, token.start);
+                let target = type_view_target(checker, source, checker.type_owner, name);
+                let parameter = declared_type_parameter(checker, source, name);
+                if parameter || local >= 0 || (target >= 0 && checker.declarations[target].alias) {
+                    var keys = Span { start: 0, end: 0 };
+                    if !parameter && local >= 0 {
+                        let alias .= checker.local_type_aliases[local];
+                        keys = Span { start: alias.type_start, end: alias.type_end };
+                    } else if !parameter && target >= 0 {
+                        let alias .= checker.declarations[target];
+                        keys = Span { start: alias.type_start, end: alias.type_end };
+                    }
+                    let close = scan(source, token.end);
+                    var next = scan(source, close.end);
+                    if syntax.optional { next = scan(source, next.end); }
+                    let mapped = index > 0 && members[index - 1].kind == TypeSyntaxKind.Object &&
+                                 spells(source, members[index - 1].token, "{") && members[index - 1].base_end == syntax.end &&
+                                 syntax.object_accessor == 0 && spells(source, close, "]") &&
+                                 !spells(source, next, "(") && !spells(source, next, "<") &&
+                                 mapped_property_keys(checker, source, keys);
+                    report_type_as_value(checker.diagnostics, path, checker.position, name, mapped);
+                } else {
+                    report_unknown_name(checker.diagnostics, path, checker.position, name);
+                }
                 checker.failed = true;
             }
             continue;
