@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"variable_in_type_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("generic", "interface Foo<T> { var x: T<>; }"),
+            ("interface", "interface I { var x: number; }"),
+            ("let", "interface I { let x: number; }"),
+            ("initialized", "interface I { var x = 1; }"),
+            ("nested", "interface I { var x: { y: number }; }"),
+            ("multiple", "interface I { var x: number; var y: string; }"),
+            ("later", "interface I { x: string; var y: number; }"),
+            ("literal", "let x: { var y: string; };"),
+            ("alias", "type I = { let x: number; };"),
+            ("property", "interface I { var: number; let: string; }"),
+            ("optional", "interface I { var?: number; }"),
+            ("method", "interface I { var(): number; let(): string; }"),
+            ("newline", "interface I { var\nx: number; }"),
+            ("const", "interface I { const x: number; }"),
+        ]
+    },
+    **{
         f"export_suggestion_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -4324,6 +4324,16 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             parser.recovered.push(ParseIssue { start: property.start, message: "TS1131: Property or signature expected." });
             continue;
         }
+        // A variable declaration ends the member list. Continue parsing its
+        // annotation for syntax errors, leaving legal members named var or let alone.
+        if (spells(source, property, "var") || spells(source, property, "let")) &&
+           !parser.current.line_break && parser.current.kind == TokenKind.Identifier {
+            if !ended_early {
+                parser.recovered.push(ParseIssue { start: property.start, message: "TS1131: Property or signature expected." });
+                ended_early = true;
+            }
+            continue;
+        }
         // A return statement inside a type literal ends the member list.
         // A property named return (including a method) is still legal.
         if spells(source, property, "return") && !parser.current.line_break &&
