@@ -27331,6 +27331,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                Span { start: checker.parameters[parameter_start].type_start, end: checker.parameters[parameter_start].type_end }) == 0 {
             rejected_argument = check_template_key_constraint(checker, source, path, owner, arrow_generic, argument.left, argument.token.start);
         }
+        if report && !rejected_argument && local_signature && !local_overload && !call.construct && !call.spread_arguments &&
+           call.type_arguments == 0 && call.alternate >= minimum_arguments && call.alternate <= parameter_count &&
+           context.start < context.end && checker.diagnostics.text.len == before_arguments {
+            let callback .= expressions[ungroup(expressions, argument.left)];
+            if callback.kind == ExpressionKind.Arrow && callback.generator {
+                rejected_argument = check_generator_callback_return(checker, source, path, arrow_generic,
+                                                                     context, callback, argument.token.start);
+            }
+        }
         if report && !rejected_argument && signature_known && !invalid_arrow_types && !invalid_arrow_constraint && !call.spread_arguments &&
            call.alternate >= minimum_arguments &&
            (rest_parameter || call.alternate <= parameter_count) {

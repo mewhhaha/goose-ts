@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generator_callback_return_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface State { foo:number; } declare function take<T>(fn:(a:T)=>"
+                + iterator + "):void; take(function*(s:State){" + body + "});",
+            },
+        )
+        for name, iterator, body in [
+            ("parameter", "IterableIterator<T | undefined, void>", "return s;"),
+            ("empty_yield", "IterableIterator<T | undefined, void>", "yield;return s;"),
+            ("both", "IterableIterator<T | undefined, void>", "yield 1;return s;"),
+            ("yielded", "IterableIterator<T | undefined, void>", "yield s;return 1;"),
+            ("number", "IterableIterator<T | undefined, void>", "return 1;"),
+            ("undefined", "IterableIterator<T | undefined, void>", "yield s;return undefined;"),
+            ("yield_only", "IterableIterator<T | undefined, void>", "yield s;"),
+            ("bare", "IterableIterator<T, void>", "return;"),
+            ("empty", "IterableIterator<T, void>", ""),
+            ("plain", "IterableIterator<T, void>", "return s;"),
+            ("generator", "Generator<T, void, any>", "yield s;return 1;"),
+            ("explicit_next", "IterableIterator<T, void, any>", "return s;"),
+            ("unrestricted", "IterableIterator<T>", "return s;"),
+            ("compatible", "IterableIterator<T, number>", "return 1;"),
+        ]
+    },
+    **{
         f"constructor_return_shape_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

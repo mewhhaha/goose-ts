@@ -957,26 +957,150 @@ fn check_group_types(checker: Checker&, source: const u8[:], path: const u8[:], 
 }
 
 fn append_iterator_yield_difference(message: Diagnostics&, element: u8, expected: u8, returned: const u8[:]) {
+    var actual = Diagnostics {};
+    var wanted = Diagnostics {};
+    append_type(actual, element);
+    append_type(wanted, expected);
+    append_iterator_result_difference(message, actual.text, wanted.text, returned, "any", false);
+}
+
+fn append_iterator_result_difference(message: Diagnostics&, element: const u8[:], expected: const u8[:],
+                                      returned: const u8[:], result: const u8[:], returning: bool) {
+    let variant = if returning { "IteratorReturnResult<" } else { "IteratorYieldResult<" };
+    let from = if returning { returned } else { element };
+    let to = if returning { result } else { expected };
     for level in 3 {
+        if returning { message.text.append("  "); }
         message.text.append("    ");
         for i in level { message.text.append("  "); }
-        message.text.append(if level == 0 { "Type 'IteratorResult<" } else { "Type 'IteratorYieldResult<" });
-        append_type(message, element);
+        message.text.append("Type '");
+        message.text.append(if level == 0 { "IteratorResult<" } else { variant });
+        message.text.append(if level == 0 { element } else { from });
         if level == 0 {
             message.text.append(", ");
             message.text.append(returned);
         }
         message.text.append(">' is not assignable to type '");
-        message.text.append(if level == 2 { "IteratorYieldResult<" } else { "IteratorResult<" });
-        append_type(message, expected);
-        if level != 2 { message.text.append(", any"); }
+        message.text.append(if level == 2 { variant } else { "IteratorResult<" });
+        message.text.append(if level == 2 { to } else { expected });
+        if level != 2 {
+            message.text.append(", ");
+            message.text.append(result);
+        }
         message.text.append(">'.\n");
     }
+    if returning { message.text.append("  "); }
     message.text.append("          Type '");
-    append_type(message, element);
+    message.text.append(from);
     message.text.append("' is not assignable to type '");
-    append_type(message, expected);
+    message.text.append(to);
     message.text.append("'.\n");
+}
+
+// A generator callback returns an iterator. Its final return value must
+// satisfy the iterator's TReturn even when the caller ignores yielded values.
+fn check_generator_callback_return(checker: Checker&, source: const u8[:], path: const u8[:], generics: Span,
+                                   context: Span, arrow: const Expression&, offset: i64) -> bool {
+    if !arrow.generator || arrow.async_function || arrow.body < 0 || arrow.right < 0 ||
+       arrow.type_start < arrow.type_end || arrow.generic_start < arrow.generic_end || !checker.strict_null_checks {
+        return false;
+    }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let input .= expressions[arrow.right];
+    if input.right >= 0 || input.binding >= 0 || input.optional || input.rest || input.default_value >= 0 ||
+       !signature_atom(checker, Span { start: input.left, end: input.alternate }) { return false; }
+    let token = nodes[input.left].token;
+    let name = object_member_name(source, token);
+    if token.kind != TokenKind.Identifier || name == "any" || name == "unknown" || name == "void" ||
+       name == "never" || name == "undefined" || name == "null" { return false; }
+    let signature = callable_annotation(checker, source, context.start, context.end);
+    let start = signature.parameters.start;
+    if start < 0 || signature.generic_count != 0 || start + 2 != signature.parameters.end ||
+       nodes[start].optional || nodes[start].rest || nodes[start].end != start + 2 { return false; }
+    let param = Span { start: start + 1, end: start + 2 };
+    if !signature_atom(checker, param) || (type_parameter_index(source, nodes, generics, param) < 0 &&
+       !spells(source, nodes[start + 1].token, name)) { return false; }
+    let channels = generator_channels(checker, source, signature.returns);
+    if !signature_atom(checker, channels.returned) || !spells(source, nodes[channels.returned.start].token, "void") ||
+       (channels.next.start < channels.next.end && (!signature_atom(checker, channels.next) ||
+        !spells(source, nodes[channels.next.start].token, "any"))) { return false; }
+    let iterator = object_member_name(source, nodes[signature.returns.start].token);
+    if iterator != "IterableIterator" && iterator != "Generator" { return false; }
+    let yield_type = channels.yielded;
+    let optional = yield_type.start + 2 == yield_type.end;
+    if yield_type.start < 0 || (!optional && yield_type.start + 1 != yield_type.end) ||
+       !signature_atom(checker, Span { start: yield_type.start, end: yield_type.start + 1 }) ||
+       !spells(source, nodes[yield_type.start].token, object_member_name(source, nodes[start + 1].token)) ||
+       (optional && (nodes[yield_type.start + 1].intersection || !spells(source, nodes[yield_type.start + 1].token, "undefined"))) {
+        return false;
+    }
+    let body .= checker.statements[arrow.body];
+    if body.kind != StatementKind.Block { return false; }
+    var yielded = Diagnostics {};
+    var returned = Diagnostics {};
+    var next = body.child;
+    while next >= 0 {
+        let statement .= checker.statements[next];
+        next = statement.next;
+        var index = statement.expression;
+        let returning = statement.kind == StatementKind.Return;
+        if returning {
+            if next >= 0 || index < 0 { return false; }
+        } else {
+            if statement.kind != StatementKind.Expression || index < 0 || yielded.text.len > 0 { return false; }
+            let item .= expressions[index];
+            if item.kind != ExpressionKind.Yield || item.delegated_yield { return false; }
+            index = item.left;
+            if index < 0 { yielded.text.append("undefined"); continue; }
+        }
+        let value .= expressions[ungroup(expressions, index)];
+        if value.kind != ExpressionKind.Leaf { return false; }
+        let parameter = spells(source, value.token, object_member_name(source, input.token));
+        let literal = literal_type(source, value.token);
+        if !parameter && literal == TYPE_UNKNOWN { return false; }
+        let text = if parameter { name } else { primitive_name(literal) };
+        if returning { returned.text.append(text); } else { yielded.text.append(text); }
+    }
+    if returned.text.len == 0 || returned.text == "undefined" { return false; }
+    if yielded.text.len == 0 { yielded.text.append("never"); }
+    var expected = Diagnostics {};
+    expected.text.append(name);
+    if optional { expected.text.append(" | undefined"); }
+    var actual = Diagnostics {};
+    actual.text.append("Generator<");
+    actual.text.append(yielded.text);
+    actual.text.append(", ");
+    actual.text.append(returned.text);
+    actual.text.append(", any>");
+    var wanted = Diagnostics {};
+    wanted.text.append(iterator);
+    wanted.text.push('<');
+    wanted.text.append(expected.text);
+    wanted.text.append(if iterator == "Generator" { ", void, any>" } else { ", void>" });
+    var supplied = Diagnostics {};
+    var target = Diagnostics {};
+    supplied.text.push('(');
+    append_token(source, input.token, supplied.text);
+    target.text.push('(');
+    append_token(source, nodes[start].token, target.text);
+    supplied.text.append(": ");
+    supplied.text.append(name);
+    supplied.text.append(") => ");
+    supplied.text.append(actual.text);
+    target.text.append(": ");
+    target.text.append(name);
+    target.text.append(") => ");
+    target.text.append(wanted.text);
+    report_assignment_difference(checker, source, path, offset, supplied.text, target.text, true);
+    let message = checker.diagnostics;
+    message.text.append("  Type '");
+    message.text.append(actual.text);
+    message.text.append("' is not assignable to type '");
+    message.text.append(wanted.text);
+    message.text.append("'.\n    The types returned by 'next(...)' are incompatible between these types.\n");
+    append_iterator_result_difference(message, yielded.text, expected.text, returned.text, "void", true);
+    return true;
 }
 
 fn check_group_key(checker: Checker&, source: const u8[:], path: const u8[:], arrow: const Expression&,
