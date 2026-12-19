@@ -1019,6 +1019,7 @@ struct ContextualTypeArguments {
     numeric_method_inputs: Span = Span { start: 0, end: 0 },
     conditional_parameter: i64 = -1,
     conditional_subject: u8 = TYPE_UNKNOWN,
+    promise_value: u8 = TYPE_UNKNOWN,
     pipeline_element: Span = Span { start: 0, end: 0 },
     inferred_element: Span = Span { start: 0, end: 0 },
     sibling_record: Span = Span { start: 0, end: 0 },
@@ -25747,6 +25748,81 @@ fn indexed_callee_signature(checker: Checker&, source: const u8[:], owner: i64, 
     return single_object_call_signature(checker, source, fields, true);
 }
 
+fn executor_value_type(checker: Checker&, source: const u8[:], call: const Expression&, context: Span) -> u8 {
+    var value = Span { start: call.type_start, end: call.type_end };
+    if call.type_arguments == 0 {
+        let expected = contextual_type_span(checker, source, context.start, context.end);
+        if expected.start >= expected.end || checker.type_members[expected.start].end != expected.end ||
+           !promise_return_type(source, checker.type_members[expected.start..expected.end]) ||
+           !unshadowed_standard_type(checker, source, checker.type_members[expected.start].token) { return TYPE_UNKNOWN; }
+        value = Span { start: expected.start + 1, end: expected.end };
+    } else if call.type_arguments != 1 { return TYPE_UNKNOWN; }
+    if !signature_atom(checker, value) { return TYPE_UNKNOWN; }
+    let primitive = primitive_type(source, checker.type_members[value.start].token);
+    if primitive == TYPE_VOID || primitive == TYPE_UNDEFINED || primitive == TYPE_NUMBER ||
+       primitive == TYPE_STRING || primitive == TYPE_BOOLEAN {
+        return primitive;
+    }
+    return TYPE_UNKNOWN;
+}
+
+// Resolve by parameter identity so a nested callback can invoke the outer
+// resolver without borrowing the inner executor's value type.
+fn check_promise_resolution(checker: Checker&, source: const u8[:], path: const u8[:],
+                            owner: i64, callee: i64, call: const Expression&) {
+    let expressions = checker.expressions;
+    let token = expressions[callee].token;
+    let name = source[token.start..token.end];
+    var expected = TYPE_UNKNOWN;
+    var scope = checker.arrow_scopes.len;
+    while scope > 0 {
+        scope -= 1;
+        let frame .= checker.arrow_scopes[scope];
+        if frame.owner != owner { break; }
+        let first = frame.first_parameter;
+        if frame.contextual_types.promise_value == TYPE_UNKNOWN || first < 0 ||
+           frame.imported_context != checker.promise_executor_context || !spells(source, expressions[first].token, name) { continue; }
+        let param .= expressions[first];
+        if param.left != param.alternate || param.binding >= 0 || param.rest || param.default_value >= 0 ||
+           local_reference(checker, callee) >= 0 || arrow_parameter(checker, source, expressions, owner, name) != first { return; }
+        expected = frame.contextual_types.promise_value;
+        break;
+    }
+    if expected == TYPE_UNKNOWN { return; }
+    if call.alternate == 0 {
+        if expected == TYPE_VOID { return; }
+        seek_diagnostic(checker, source, token.start);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        checker.diagnostics.text.append("TS2794: Expected 1 arguments, but got 0. Did you forget to include 'void' in your type argument to 'Promise'?\n");
+        checker.failed = true;
+        return;
+    }
+    let argument .= expressions[call.right];
+    let input = ungroup(expressions, argument.left);
+    let value .= expressions[input];
+    let signed = value.kind == ExpressionKind.Unary && (spells(source, value.token, "-") || spells(source, value.token, "+")) &&
+                 expressions[value.left].kind == ExpressionKind.Leaf && expressions[value.left].token.kind == TokenKind.Number;
+    if !signed && value.kind != ExpressionKind.Leaf { return; }
+    let actual = if signed { TYPE_NUMBER }
+    else if undefined_guard(checker, source, checker.declarations[owner], expressions, input) {
+        TYPE_UNDEFINED
+    } else { literal_type(source, value.token) };
+    if actual == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { return; }
+    var wanted = Diagnostics {};
+    if expected != TYPE_UNDEFINED {
+        append_type(wanted, expected);
+        wanted.text.append(" | ");
+    }
+    wanted.text.append("PromiseLike<");
+    append_type(wanted, expected);
+    wanted.text.push('>');
+    if expected == TYPE_UNDEFINED && actual == TYPE_NULL { wanted.text.append(" | undefined"); }
+    var supplied = Diagnostics {};
+    if expected == TYPE_BOOLEAN { append_argument_literal(checker, source, owner, input, actual, supplied); }
+    if supplied.text.len == 0 { append_type(supplied, actual); }
+    report_assignment_difference(checker, source, path, argument.token.start, supplied.text, wanted.text, true);
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -25763,6 +25839,11 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if report && checker.function_tests.len > 0 {
         record_tested_reference(checker, source, expressions, owner, callee_index);
+    }
+    if report && checker.promise_executor_context.start < checker.promise_executor_context.end &&
+       checker.arrow_scopes.len > 0 && callee.kind == ExpressionKind.Leaf && callee.token.kind == TokenKind.Identifier &&
+       !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 && call.alternate <= 1 {
+        check_promise_resolution(checker, source, path, owner, callee_index, call);
     }
     if report && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Leaf) {
         check_union_property_call(checker, source, path, owner, call, callee_index);
@@ -27621,6 +27702,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             var input_types = contextual_types;
             if report && overload < 0 && !call.spread_arguments {
                 input_types.callback_argument = ungroup(expressions, argument.left);
+                if builtin_promise && call.alternate == 1 && expressions[input_types.callback_argument].kind == ExpressionKind.Arrow {
+                    input_types.promise_value = executor_value_type(checker, source, call, expected_result);
+                }
                 input_types.local_overload = local_overload;
                 // A super call takes its type arguments from the extends clause.
                 // Substitute them before checking the callback body.

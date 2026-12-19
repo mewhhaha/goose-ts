@@ -12799,6 +12799,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"promise_resolver_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code, strict in (
+            ("return", "function f():Promise<void>{return new Promise(r=>{r(null)})}", True),
+            ("nested_class", "class A{static B=class B{static f():Promise<void>{return new Promise(r=>{r(null)})}}}", True),
+            ("variable", "const p:Promise<void>=new Promise(r=>r(1));", True),
+            ("function", "new Promise<void>(function(r){r(null)});", True),
+            ("void", "new Promise<void>(r=>{r();r(undefined);r(Promise.resolve())});", True),
+            ("ignore_reject", "new Promise<string>((done,reject)=>{reject(null);done('ok')});", True),
+            ("number", "new Promise<number>(done=>done('x'));", True),
+            ("boolean", "new Promise<boolean>(done=>done(1));", True),
+            ("signed", "new Promise<boolean>(done=>done(-1));", True),
+            ("text", "new Promise<boolean>(done=>done('x'));", True),
+            ("only_undefined", "new Promise<undefined>(done=>{done();done(1);done(null);done(undefined)});", True),
+            ("missing", "new Promise<string>(done=>done());", True),
+            ("undefined", "new Promise<number>(done=>done(undefined));", True),
+            ("nested", "new Promise<void>(r=>{new Promise<string>(s=>{r(null);s('x')})});", True),
+            ("captured", "new Promise<void>((r)=>{const f=()=>r(null)});", True),
+            ("shadow", "new Promise<void>((r)=>{const a=(r:any)=>r(null)});", True),
+            ("explicit", "new Promise<void>((r:any)=>{r(null)});", True),
+            ("unconstrained", "new Promise(r=>r(null));", True),
+            ("loose", "new Promise<void>(r=>r(null));", False),
+        )
+    },
+    **{
         f"explicit_nullish_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
