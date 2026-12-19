@@ -37290,7 +37290,7 @@ fn append_jsx_contextual_arrow(checker: Checker&, source: const u8[:], declarati
 fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
                    expressions: const Expression[:], props: Span, fields: Span, remote: JsxProps, tag: i64,
                    extra: i64, missing: const JsxMissingProps&, attributes_start: i64,
-                   children: JsxChildrenType) {
+                   children: JsxChildrenType, intrinsic: bool = false) {
     let imported = remote.display.start < remote.display.end;
     if children.count > 0 {
         if children.explicit || (!children.any && (children.unresolved || (children.any_array && children.count > 1))) { return; }
@@ -37304,7 +37304,8 @@ fn check_jsx_shape(checker: Checker&, source: const u8[:], path: const u8[:], de
            (children.count > 1 || children.any_array || (!children.any && !assignable(children.types, expected, checker.strict_null_checks))) { return; }
     }
     var expected = Diagnostics {};
-    if !imported && !render_jsx_props(checker, source, declarations, props, fields, expected) { return; }
+    if intrinsic { expected.text.append("IntrinsicAttributes"); }
+    else if !imported && !render_jsx_props(checker, source, declarations, props, fields, expected) { return; }
     var supplied = Diagnostics {};
     supplied.text.push('{');
     var supplied_width = 0;
@@ -37588,6 +37589,97 @@ fn check_jsx_spread_props(checker: Checker&, source: const u8[:], path: const u8
     check_record_assignment(checker, source, path, owner, -1, value, start, props.start, props.end);
 }
 
+fn jsx_component_input(checker: Checker&, source: const u8[:], owner: i64, root: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let target = module_value_reference(checker, source, checker.expressions, owner, root);
+    if target < 0 || checker.values[target].first_overload >= 0 { return empty; }
+    let component .= checker.declarations[target];
+    if component.generic_count != 0 || component.overload_signature { return empty; }
+    if component.function_declaration { return jsx_declared_props(checker, component); }
+    if component.class_declaration {
+        var input = empty;
+        for &member in checker.declarations[target + 1..target + 1 + component.class_member_count] {
+            if !is_constructor(source, member) { continue; }
+            if member.parameter_start == member.parameter_end || input.start < input.end { return empty; }
+            let first .= checker.parameters[member.parameter_start];
+            if first.rest { return empty; }
+            input = Span { start: first.type_start, end: first.type_end };
+        }
+        return input;
+    }
+    let annotation = Span { start: component.type_start, end: component.type_end };
+    if !signature_atom(checker, annotation) { return empty; }
+    let local = local_record_declaration(checker, source, annotation, target);
+    if local < 0 || !checker.declarations[local].interface_type { return empty; }
+    let fields = declaration_type_shape(checker.type_members, checker.declarations[local]);
+    let ctor = single_object_call_signature(checker, source, fields, true);
+    if ctor.start >= ctor.end { return empty; }
+    let signature = construct_signature_at(checker, source, ctor.start);
+    if signature.generic_count != 0 || signature.maximum < 1 { return empty; }
+    let first = signature.parameters.start;
+    return Span { start: first + 1, end: checker.type_members[first].end };
+}
+
+// With both JSX attribute interfaces present, missing common attributes
+// are diagnosed against IntrinsicAttributes before class-specific ones.
+fn jsx_intrinsic_requirements(checker: Checker&, source: const u8[:], owner: i64, jsx: Expression,
+                              missing: JsxMissingProps&) {
+    if jsx.left < 0 || jsx.type_start != jsx.type_end || jsx.body >= 0 { return; }
+    let root = checker.expressions[jsx.left].left;
+    let start = jsx_name_start(source, jsx.token.start + 1);
+    if root < 0 || checker.expressions[root].token.start != start ||
+       checker.expressions[root].token.end != jsx_name_end(source, start) { return; }
+    var attributes = -1;
+    var class_attributes = false;
+    for &item, index in checker.declarations {
+        if item.namespace_owner < 0 || (!item.interface_type && !item.alias) { continue; }
+        let parent .= checker.declarations[item.namespace_owner];
+        if parent.namespace_owner >= 0 || (!parent.ambient && !item.exported) || !spells(source, parent.name, "JSX") { continue; }
+        if spells(source, item.name, "IntrinsicAttributes") {
+            if attributes >= 0 || !item.interface_type { return; }
+            attributes = index;
+        }
+        if spells(source, item.name, "IntrinsicClassAttributes") { class_attributes = true; }
+        if spells(source, item.name, "ElementAttributesProperty") || spells(source, item.name, "LibraryManagedAttributes") { return; }
+    }
+    if attributes < 0 || !class_attributes { return; }
+    let nodes = checker.type_members;
+    let common = jsx_own_fields(nodes, declaration_type_shape(nodes, checker.declarations[attributes]));
+    if common.start >= common.end { return; }
+    let input = jsx_component_input(checker, source, owner, root);
+    if input.start >= input.end { return; }
+    let known, _, count = jsx_shape_attributes(checker, source, checker.expressions, jsx, common, JsxProps {});
+    if !known { return; }
+    // Unknown or any inputs can absorb the intersection. For object
+    // inputs, excess attributes and incompatible values take priority.
+    let scalar = if signature_atom(checker, input) { primitive_type(source, nodes[input.start].token) } else { TYPE_UNKNOWN };
+    if scalar != TYPE_STRING && scalar != TYPE_NUMBER && scalar != TYPE_BOOLEAN {
+        let fields = jsx_props_fields(checker, source, checker.declarations, input);
+        if fields.start >= fields.end { return; }
+        var next = checker.expressions[jsx.left].right;
+        while next >= 0 {
+            let part .= checker.expressions[next];
+            next = part.right;
+            if part.alternate < 0 { continue; }
+            let name = source[part.alternate..jsx_name_end(source, part.alternate)];
+            let first, last = own_property_annotation(checker, source, name, fields.start, fields.end);
+            if first >= last {
+                let begin, end = own_property_annotation(checker, source, name, common.start, common.end);
+                if begin >= end { return; }
+                continue;
+            }
+            let required = primitive_property_type(checker, source, checker.declarations, Span { start: first, end: last });
+            let actual = if part.kind == ExpressionKind.JsxAttribute {
+                if part.token.kind == TokenKind.String { TYPE_STRING } else { TYPE_BOOLEAN }
+            } else if part.left >= 0 && checker.expressions[part.left].kind == ExpressionKind.Leaf {
+                literal_type(source, checker.expressions[part.left].token)
+            } else { TYPE_UNKNOWN };
+            if required == TYPE_UNKNOWN || actual == TYPE_UNKNOWN || !assignable(actual, required, checker.strict_null_checks) { return; }
+        }
+    }
+    jsx_missing_props(checker, source, checker.declarations, checker.expressions, owner, jsx, common, JsxProps {}, count, missing);
+}
+
 recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const u8[:],
                              declarations: const Declaration[:], expressions: const Expression[:],
                              owner: i64, jsx: Expression, report: bool) {
@@ -37600,6 +37692,10 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
     let attributes_start = checker.jsx_attribute_count;
     var extra = -1;
     var missing = JsxMissingProps {};
+    if report && checker.local_jsx_intrinsics && !checker.check_jsx_excess_attributes {
+        jsx_intrinsic_requirements(checker, source, owner, jsx, missing);
+    }
+    let intrinsic = missing.count > 0;
     var next = jsx.left;
     while next >= 0 {
         let part = expressions[next];
@@ -37710,7 +37806,7 @@ recursive fn check_jsx_parts(checker: Checker&, source: const u8[:], path: const
     if (extra >= 0 || missing.count > 0) && !prop_mismatch {
         let children = jsx_children_type(checker, source, declarations, expressions, owner, jsx);
         check_jsx_shape(checker, source, path, declarations, expressions, props, fields, remote, jsx_name_start(source, jsx.token.start + 1),
-                        extra, missing, attributes_start, children);
+                        extra, missing, attributes_start, children, intrinsic);
     }
     checker.jsx_attribute_count = attributes_start;
 }

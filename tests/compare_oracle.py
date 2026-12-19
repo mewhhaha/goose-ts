@@ -12799,6 +12799,45 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"jsx_common_attributes_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "jsx": "preserve",
+                }, "files": ["index.tsx"]}),
+                "index.tsx": "declare namespace JSX {\n"
+                             "  interface Element {} interface ElementClass {render:any}\n"
+                             f"  interface IntrinsicAttributes {{ {attributes} }}\n"
+                             "  interface IntrinsicClassAttributes<T> {ref?:T}\n"
+                             "  interface IntrinsicElements { div:any }\n"
+                             "}\n"
+                             "interface Factory { new(s:string): {x:number;render():void} }\n"
+                             "declare var View: Factory;\n"
+                             "declare class Widget { constructor(props:{x:number});render():void; }\n"
+                             "declare function Item(props:{x:number}):JSX.Element;\n"
+                             "declare function Loose(props:any):JSX.Element;\n"
+                             "declare const dynamicProps: any;\n"
+                             f"{element};\n",
+            },
+        )
+        for name, attributes, element in (
+            ("constructor", "key:string|number", "<View x={10}/>"),
+            ("empty", "key:string", "<View/>"),
+            ("class", "id:string", "<Widget x={10}/>"),
+            ("function", "id:string", "<Item x={10}/>"),
+            ("optional", "key?:string", "<Item x={10}/>"),
+            ("both", "label:string;key:number", "<Item x={10}/>"),
+            ("partial", "label:string;key:number", "<Widget x={10} key={1}/>"),
+            ("literal", "label:string;key:number", '<Item x={10} label="ok"/>'),
+            ("provided", "key:number", "<Item x={10} key={1}/>"),
+            ("spread", "key:string", "<Item {...dynamicProps} x={10}/>"),
+            ("untyped", "key:string", "<Loose x={10}/>"),
+            ("intrinsic", "key:string", "<div x={10}/>"),
+            ("wrong_value", "key:string", '<Item x="bad"/>'),
+        )
+    },
+    **{
         f"decorator_constructor_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
