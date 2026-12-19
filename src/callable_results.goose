@@ -3889,6 +3889,87 @@ fn check_callback_alias_result(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+// For a target with both signatures the call result is compared first.
+// Only diagnose the missing constructor once the factory result fits.
+fn factory_result_fits(checker: Checker&, source: const u8[:], owner: i64, value: i64, result: Span) -> bool {
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, value);
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let first, last, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if first != last || initializer < 0 { return false; }
+        index = ungroup(expressions, initializer);
+    }
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function ||
+       arrow.right >= 0 || arrow.generic_start != arrow.generic_end { return false; }
+    let name = object_member_name(source, checker.type_members[result.start].token);
+    if arrow.type_start < arrow.type_end {
+        return signature_atom(checker, Span { start: arrow.type_start, end: arrow.type_end }) &&
+               spells(source, checker.type_members[arrow.type_start].token, name);
+    }
+    let returned = sole_return_expression(checker, arrow);
+    if returned < 0 { return false; }
+    let body .= expressions[ungroup(expressions, returned)];
+    if body.kind != ExpressionKind.Call || !body.construct || body.type_arguments > 0 { return false; }
+    let origin = module_value_reference(checker, source, expressions, owner, body.left);
+    if origin < 0 { return false; }
+    let class .= checker.declarations[origin];
+    if !class.class_declaration || class.anonymous || class.generic_count != 0 { return false; }
+    if spells(source, class.name, name) { return true; }
+    let first, last = object_member_span(checker, source, checker.declarations, result.start, result.end);
+    if first >= last { return false; }
+    collect_class_members(checker, checker.declaration_base + origin);
+    let fields = checker.class_members_range;
+    var at = first;
+    while at < last {
+        let required .= checker.type_members[at];
+        if required.kind != TypeSyntaxKind.ObjectProperty || required.token.kind != TokenKind.Identifier ||
+           required.optional { return false; }
+        let expected = ambient_primitive_type(source, checker.type_members, at + 1, required.end);
+        if expected != TYPE_NUMBER && expected != TYPE_STRING && expected != TYPE_BOOLEAN { return false; }
+        var found = false;
+        for &field in checker.class_members[fields.start..fields.end] {
+            if field.static_member || !spells(source, required.token, field.name) { continue; }
+            if field.visibility != 0 || field.declaration < checker.declaration_base ||
+               field.declaration >= checker.declaration_base + checker.declarations.len ||
+               scan_spells(source, checker.all_declarations[field.declaration].name.end, "?") ||
+               class_field_primitive(checker, source, field.declaration) != expected { return false; }
+            found = true;
+            break;
+        }
+        if !found { return false; }
+        at = required.end;
+    }
+    return true;
+}
+
+fn factory_constructor(checker: Checker&, source: const u8[:], owner: i64, target: Span, value: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let first, last = object_member_span(checker, source, checker.declarations, target.start, target.end);
+    var call = empty;
+    var construct = empty;
+    var at = first;
+    while at < last {
+        let item .= checker.type_members[at];
+        if item.kind == TypeSyntaxKind.Function {
+            if spells(source, item.token, "new") {
+                if construct.start < construct.end { return empty; }
+                construct = Span { start: at, end: item.end };
+            } else {
+                if call.start < call.end { return empty; }
+                call = Span { start: at, end: item.end };
+            }
+        } else if item.kind != TypeSyntaxKind.IndexSignature || item.arguments != 1 ||
+                  broad_index_keys(source, checker.type_members, at + 1, item.base_end) != TYPE_NUMBER { return empty; }
+        at = item.end;
+    }
+    if call.start == call.end || construct.start == construct.end { return empty; }
+    let signature = callable_annotation(checker, source, call.start, call.end);
+    if signature.parameters.start != signature.parameters.end || !signature_atom(checker, signature.returns) ||
+       !factory_result_fits(checker, source, owner, value, signature.returns) { return empty; }
+    return construct;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -3900,7 +3981,14 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
        check_callback_array_results(checker, source, path, owner, target, value) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && element.start == element.end &&
        check_record_signature_target(checker, source, path, owner, target, value, offset, argument) { return true; }
-    let expected, construct, abstract_target = assignment_signature(checker, source, target);
+    var expected, construct, abstract_target = assignment_signature(checker, source, target);
+    if expected.returns.start == expected.returns.end && !argument && actual == TYPE_UNKNOWN &&
+       value >= 0 && owner >= 0 && element.start == element.end && signature_atom(checker, target) {
+        let missing = factory_constructor(checker, source, owner, target, value);
+        if missing.start < missing.end {
+            expected, construct, abstract_target = assignment_signature(checker, source, missing);
+        }
+    }
     if construct && actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 &&
        check_class_expression_result(checker, source, path, owner, target, value, expected,
                                      abstract_target, offset, argument) { return true; }

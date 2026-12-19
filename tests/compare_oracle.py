@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"call_construct_interface_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": "interface Row { x: number }\nclass Item { public x = 1 }\n"
+                            f"interface Shape {{ {shape} }}\n{source}\n",
+            },
+        )
+        for name, strict, shape, source in (
+            ("arrow", False, "():Row; new ():Row;", "var s:Shape = () => new Item();"),
+            ("function", False, "():Row; new ():Row;", "var s:Shape = function(){return new Item()};"),
+            ("indexed", False, "():Row; new ():Row; [i:number]:string;", "var s:Shape = function(){return new Item()};"),
+            ("named", False, "():Row; new ():Row;", "const make = () => new Item(); var s:Shape = make;"),
+            ("reverse", False, "new ():Row; ():Row;", "var s:Shape = () => new Item();"),
+            ("assign", True, "():Row; new ():Row;", "let s:Shape; s = () => new Item();"),
+            ("reverse_assign", True, "new ():Row; ():Row;", "let s:Shape; s = function(){return new Item()};"),
+            ("annotated", True, "():Row; new ():Row;", "let s:Shape; s = ():Row => new Item();"),
+            ("indexed_assign", True, "():Row; new ():Row; [i:number]:string;", "let s:Shape; s = () => new Item();"),
+            ("call_only", True, "():Row;", "let s:Shape; s = () => new Item();"),
+            ("construct_only", False, "new ():Row;", "var s:Shape = () => new Item();"),
+        )
+    },
+    **{
         f"implements_wrapper_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
