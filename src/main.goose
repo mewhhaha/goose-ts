@@ -1910,6 +1910,7 @@ root struct Checker {
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
     atomics_pause: bool = false,
+    symbol_weak_keys: bool = false,
     no_implicit_any: bool = true,
     no_implicit_this: bool = true,
     no_unchecked_indexed_access: bool = false,
@@ -25863,6 +25864,98 @@ fn check_promise_resolution(checker: Checker&, source: const u8[:], path: const 
     report_assignment_difference(checker, source, path, argument.token.start, supplied.text, wanted.text, true);
 }
 
+// Before ES2023 the built-in WeakKey constraint is object. Failed inference
+// from symbol entries falls back to this constraint for subsequent calls.
+fn weak_symbol_entries(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       creation: const Expression&, pairs: bool, report: bool) -> bool {
+    let expressions = checker.expressions;
+    if creation.right < 0 { return true; }
+    let array .= expressions[ungroup(expressions, expressions[creation.right].left)];
+    if array.kind != ExpressionKind.Array { return false; }
+    var next = array.left;
+    while next >= 0 {
+        let item .= expressions[next];
+        if item.left < 0 || spells(source, item.token, "...") { return false; }
+        var key = item.left;
+        if pairs {
+            let pair .= expressions[ungroup(expressions, key)];
+            if pair.kind != ExpressionKind.Array || pair.left < 0 { return false; }
+            let first .= expressions[pair.left];
+            if first.left < 0 || first.right < 0 || expressions[first.right].right >= 0 ||
+               spells(source, first.token, "...") { return false; }
+            key = first.left;
+        }
+        if symbol_source(checker, source, owner, key) == SymbolSource.None { return false; }
+        if report {
+            let offset = expression_start(expressions, key);
+            if (checker.libraries & LIB_ITERABLE) != 0 {
+                begin_last_overload_error(checker, source, path, offset);
+                checker.diagnostics.text.append("Type 'symbol' is not assignable to type 'object'.\n");
+            } else {
+                report_assignment_difference(checker, source, path, offset, "symbol", "object", false);
+            }
+        }
+        next = item.right;
+    }
+    return true;
+}
+
+fn check_weak_key(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                  call: const Expression&, callee: const Expression&) {
+    let expressions = checker.expressions;
+    let method = object_member_name(source, callee.token);
+    var index = ungroup(expressions, call.left);
+    if !call.construct {
+        if callee.kind != ExpressionKind.Property || callee.optional || call.type_arguments != 0 ||
+           !contains_sorted_name("add delete get has register set unregister", method) { return; }
+        index = ungroup(expressions, callee.left);
+        if expressions[index].kind == ExpressionKind.Leaf {
+            index = prior_const_initializer(checker, source, expressions, owner, index, callee.token.start);
+            if index < 0 { return; }
+        }
+    }
+    let creation = if !call.construct { expressions[index] } else { call };
+    if creation.kind != ExpressionKind.Call { return; }
+    if !creation.construct || creation.spread_arguments || creation.alternate > 1 { return; }
+    let target = ungroup(expressions, creation.left);
+    let token = expressions[target].token;
+    let name = source[token.start..token.end];
+    if !contains_sorted_name("FinalizationRegistry WeakMap WeakRef WeakSet", name) ||
+       !standard_static_receiver(checker, source, checker.declarations, expressions, owner, target, name) ||
+       lexical_namespace_member(checker, source, name, false) >= 0 ||
+       (!checker.is_module && contains(checker.interface_heads, "WeakKeyTypes")) ||
+       global_binding(checker, "WeakKeyTypes").has_type { return; }
+    if name == "WeakMap" || name == "WeakSet" {
+        let pairs = name == "WeakMap";
+        if creation.type_arguments > 0 {
+            let first .= checker.type_members[creation.type_start];
+            if first.kind != TypeSyntaxKind.Name || first.argument_end != creation.type_start + 1 ||
+               !spells(source, first.token, "object") { return; }
+        }
+        if call.construct || creation.type_arguments == 0 {
+            if !weak_symbol_entries(checker, source, path, owner, creation, pairs, call.construct) || call.construct { return; }
+        }
+        if method != "has" && method != "delete" && (if pairs { method != "get" && method != "set" } else { method != "add" }) { return; }
+    } else if name == "WeakRef" {
+        if !call.construct || creation.type_arguments != 0 { return; }
+    } else if call.construct || (method != "register" && method != "unregister") { return; }
+    var argument = call.right;
+    for position in 2 {
+        if argument < 0 { return; }
+        let key = expressions[argument].left;
+        let kind = symbol_source(checker, source, owner, key);
+        if kind != SymbolSource.None {
+            var actual = Diagnostics {};
+            symbol_operand_name(checker, source, key, kind, TYPE_UNKNOWN, true, actual);
+            report_assignment_difference(checker, source, path, expression_start(expressions, key), actual.text, "object", true);
+            return;
+        }
+        // register(target, heldValue, unregisterToken) checks two weak keys.
+        if method != "register" || position > 0 || call.alternate != 3 { return; }
+        argument = expressions[expressions[argument].right].right;
+    }
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -25886,6 +25979,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         check_promise_resolution(checker, source, path, owner, callee_index, call);
     }
     if report && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Leaf) {
+        if !checker.symbol_weak_keys && call.right >= 0 && !call.spread_arguments && !call.optional {
+            check_weak_key(checker, source, path, owner, call, callee);
+        }
         check_union_property_call(checker, source, path, owner, call, callee_index);
     }
     if report && checker.strict_null_checks && !call.construct && callee.kind == ExpressionKind.Leaf &&
@@ -55297,6 +55393,7 @@ root struct Program {
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
     atomics_pause: bool = false,
+    symbol_weak_keys: bool = true,
     generator_libraries: i64 = 0,
     supplied_iterators: i64 = 0,
     iterator_suggestion: Span = Span { start: 0, end: 0 },
@@ -56037,6 +56134,7 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
             if !program.no_lib && ascii_equal_folded(name, "es2024.sharedmemory") {
                 program.libraries |= library_option("es2024.sharedmemory");
             }
+            if !program.no_lib && provides_symbol_weak_keys(name) { program.symbol_weak_keys = true; }
             continue;
         }
         var resolved: u8[>..] = [];
@@ -73641,6 +73739,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         import_options: program.import_options,
         libraries: program.libraries, disposable_library: program.disposable_library,
         atomics_pause: program.atomics_pause,
+        symbol_weak_keys: program.symbol_weak_keys,
         no_implicit_any: program.no_implicit_any,
         no_implicit_this: program.no_implicit_this,
         no_unchecked_indexed_access: program.no_unchecked_indexed_access,
@@ -76443,6 +76542,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
             program.libraries = library_for_target(year) | LIB_DOM | LIB_SCRIPT_HOST;
             program.disposable_library = year == 9999;
             program.atomics_pause = year == 9999;
+            program.symbol_weak_keys = year >= 2023;
             program.top_level_await_options = year >= 2022;
             index += 1;
             continue;
@@ -76468,7 +76568,12 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         else if argument == "--strictBindCallApply" { options.strict_bind_call_apply = if flag { 1 } else { 0 }; }
         else if argument == "--noLib" {
             program.no_lib = flag;
-            if flag { program.libraries = 0; program.disposable_library = false; program.atomics_pause = false; }
+            if flag {
+                program.libraries = 0;
+                program.disposable_library = false;
+                program.atomics_pause = false;
+                program.symbol_weak_keys = false;
+            }
         }
         else if argument == "--noImplicitThis" { options.no_implicit_this = if flag { 1 } else { 0 }; }
         else if argument == "--skipLibCheck" { program.skip_lib_check = flag; }
@@ -76937,6 +77042,8 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
         (config.options.disposable_library < 0 && target == 9999));
     program.atomics_pause = !program.no_lib && (if config.options.has_libraries { config.options.atomics_pause }
                                                else { target == 9999 });
+    program.symbol_weak_keys = !program.no_lib && (if config.options.has_libraries { config.options.symbol_weak_keys }
+                                                  else { target >= 2023 });
     program.libraries = if program.no_lib { 0 }
                         else if config.options.has_libraries { config.options.libraries }
                         else { library_for_target(target) | LIB_DOM | LIB_SCRIPT_HOST };

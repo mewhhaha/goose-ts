@@ -12799,6 +12799,40 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"weak_symbol_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2022", "lib": libs}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, libs, code in (
+            ("set", ["es2022"], "const s:symbol=Symbol();const a=new WeakSet([s]);a.add(s);a.has(s);a.delete(s);"),
+            ("map", ["es2022"], "const s:symbol=Symbol();const a=new WeakMap([[s,0]]);a.set(s,1);a.has(s);a.get(s);a.delete(s);"),
+            ("unique", ["es2022"], "const s=Symbol();new WeakSet([s]);new WeakMap().has(s);new WeakRef(s);"),
+            ("registry", ["es2022"], "declare const s:symbol;const a=new FinalizationRegistry(()=>{});a.register(s,0);a.unregister(s);"),
+            ("unregister_token", ["es2022"], "declare const s:symbol;new FinalizationRegistry(()=>{}).register({},0,s);"),
+            ("ordinary_value", ["es2022"], "const s=Symbol();new WeakMap().set({},s);new FinalizationRegistry(()=>{}).register({},s);"),
+            ("shadow", ["es2022"], "function f(WeakSet:any){new WeakSet([Symbol()]).add(Symbol())}"),
+            ("augmentation", ["es2022"], "interface WeakKeyTypes{custom:symbol} new WeakSet([Symbol()]);"),
+            ("triple_slash", ["es2022"], '/// <reference lib="es2023.collection" />\nnew WeakSet([Symbol()]);'),
+            ("objects", ["es2022"], "const s={};const a=new WeakSet([s]);a.has(s);new WeakMap([[s,0]]);new WeakRef(s);"),
+            ("any", ["es2022"], "declare const s:symbol;new WeakSet<any>().add(s);"),
+            *(
+                (name, libs, "declare const s:symbol;const a=new WeakSet([s]);a.add(s);")
+                for name, libs in (
+                    ("fragment", ["es2022", "ES2023.Collection"]),
+                    ("array_only", ["es2022", "es2023.array"]),
+                    ("later_fragment", ["es2022", "es2024.collection"]),
+                    ("no_iterable", ["es5", "es2015.collection", "es2015.symbol"]),
+                    ("modern", ["es2023"]),
+                    ("next", ["esnext"]),
+                )
+            ),
+        )
+    },
+    **{
         f"mapped_method_local_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
