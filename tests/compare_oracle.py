@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"indexed_intersection_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": (
+                    f"let x: {{ [key: string]: {{ a: {a} }} }} & {{ [key: string]: {{ b: {b} }} }};\n"
+                    f"x = {{ y: {{ {fields} }} }};"
+                ),
+            },
+        )
+        for name, a, b, fields in [
+            ("missing_right", "0", "0", "a: 0"),
+            ("missing_left", "0", "0", "b: 0"),
+            ("empty", "0", "0", ""),
+            ("widen", "number", "string", "a: 1"),
+            ("extra", "0", "0", "a: 0, b: 0, c: 0"),
+            ("extra_first", "number", "number", "c: 0"),
+            ("literal", "0", "0", "a: 1, b: 0"),
+            ("both_wrong", "0", "1", "a: 1, b: 0"),
+            ("primitive", "number", "string", "a: 0, b: 0"),
+            ("widen_boolean", "boolean", "string", "a: false, b: false"),
+            ("literal_boolean", '"x"', "number", "a: true, b: 1"),
+            ("ok", "0", "0", "a: 0, b: 0"),
+            ("reverse", "0", "number", "b: 1, a: 0"),
+            ("mixed", "number", "string", 'a: 1, b: "x"'),
+        ]
+    },
+    **{
         f"receiver_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

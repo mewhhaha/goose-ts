@@ -730,10 +730,128 @@ fn check_record_map_key(checker: Checker&, source: const u8[:], path: const u8[:
     return true;
 }
 
+// Extract the required property of a string index whose value is a
+// single-field record. Shared keys need a separate value intersection.
+fn indexed_value_property(checker: Checker&, source: const u8[:], at: i64) -> i64 {
+    let nodes = checker.type_members;
+    let part .= nodes[at];
+    if part.kind != TypeSyntaxKind.Object || part.keyof || part.base_end != part.end || at + 1 >= part.end { return -1; }
+    let signature .= nodes[at + 1];
+    if signature.kind != TypeSyntaxKind.IndexSignature || signature.arguments != 1 || signature.invalid_index_parameter ||
+       signature.end != part.end || signature.base_end >= part.end ||
+       broad_index_keys(source, nodes, at + 2, signature.base_end) != TYPE_STRING { return -1; }
+    let value .= nodes[signature.base_end];
+    let field = signature.base_end + 1;
+    if value.kind != TypeSyntaxKind.Object || value.keyof || value.end != part.end || value.base_end != value.end ||
+       field >= value.end || nodes[field].end != value.end || !index_data_property(source, nodes[field]) ||
+       nodes[field].optional || nodes[field].token.kind != TokenKind.Identifier ||
+       !signature_atom(checker, Span { start: field + 1, end: value.end }) { return -1; }
+    let kind = annotation_member_type(source, nodes[field + 1].token);
+    if kind != TYPE_NUMBER && kind != TYPE_STRING && kind != TYPE_BOOLEAN { return -1; }
+    return field;
+}
+
+fn check_indexed_value_literal(checker: Checker&, source: const u8[:], path: const u8[:], entry: const Expression&,
+                               first: i64, second: i64, target: const u8[:]) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let object .= expressions[ungroup(expressions, entry.left)];
+    if object.kind != ExpressionKind.Object || object.object_spread { return false; }
+    var excess = -1;
+    var found = -1;
+    var both = false;
+    var mismatch = false;
+    var next = object.left;
+    while next >= 0 {
+        let index = next;
+        let field .= expressions[index];
+        next = field.right;
+        if field.left < 0 || field.alternate >= 0 { return mismatch; }
+        let key = object_member_name(source, field.token);
+        let member = if spells(source, nodes[first].token, key) { first }
+                     else if spells(source, nodes[second].token, key) { second } else { -1 };
+        if member < 0 {
+            if excess < 0 { excess = index; }
+            continue;
+        }
+        if found >= 0 && found != member { both = true; }
+        found = member;
+        let value .= expressions[ungroup(expressions, field.left)];
+        if value.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, value.token) ||
+           spells(source, value.token, "null") { return mismatch; }
+        let wanted = nodes[member + 1].token;
+        let actual = literal_type(source, value.token);
+        let same = actual == annotation_member_type(source, wanted);
+        if same && (primitive_type(source, wanted) == actual ||
+           literal_target_accepts(checker, source, Span { start: member + 1, end: member + 2 }, value.token)) { continue; }
+        var left = Diagnostics {};
+        var right = Diagnostics {};
+        if !append_signature_atom(checker, source, Span { start: member + 1, end: member + 2 }, left) { return mismatch; }
+        if same || (actual == TYPE_BOOLEAN && literal_type(source, wanted) != TYPE_UNKNOWN) {
+            if !assignment_literal_text(source, value.token, right) { return mismatch; }
+        } else { append_type(right, actual); }
+        report_assignment_difference(checker, source, path, field.token.start, right.text, left.text, false);
+        mismatch = true;
+    }
+    if mismatch { return true; }
+    if excess >= 0 {
+        let token = expressions[excess].token;
+        seek_diagnostic(checker, source, token.start);
+        report_excess_property(checker.diagnostics, path, checker.position, source[token.start..token.end], target, "");
+        checker.failed = true;
+        return true;
+    }
+    if both { return false; }
+    // Keep contextual literal types from the matching constituent in the
+    // outer diagnostic, then explain the first unsatisfied constituent.
+    let missing = if found == first { second } else { first };
+    let other = if missing == first { second } else { first };
+    let record = AssignmentRecord { literal: object.left, empty_literal: object.left < 0, contextual_literal: true };
+    var actual = Diagnostics {};
+    var expected = Diagnostics {};
+    if !append_assignment_record(checker, source, record, actual, Span { start: other, end: nodes[other].end }) ||
+       !append_jsx_object_annotation(checker, source, checker.declarations,
+                                     Span { start: missing, end: nodes[missing].end }, expected, 8) { return false; }
+    report_assignment_difference(checker, source, path, entry.token.start, actual.text, target, false);
+    let name = nodes[missing].token;
+    let names = [Span { start: name.start, end: name.end }];
+    report_missing_required_properties(checker.diagnostics, path, checker.position, actual.text, expected.text,
+                                       source, names, 0, true);
+    return true;
+}
+
+fn check_indexed_intersection(checker: Checker&, source: const u8[:], path: const u8[:],
+                              wanted: Span, object: const Expression&) -> bool {
+    let nodes = checker.type_members;
+    let split = nodes[wanted.start].end;
+    if split <= wanted.start || split >= wanted.end || !nodes[split].intersection || nodes[split].end != wanted.end { return false; }
+    let first = indexed_value_property(checker, source, wanted.start);
+    let second = indexed_value_property(checker, source, split);
+    if first < 0 || second < 0 || spells(source, nodes[first].token, object_member_name(source, nodes[second].token)) { return false; }
+    var display = Diagnostics {};
+    if !append_jsx_object_annotation(checker, source, checker.declarations,
+                                     Span { start: first, end: nodes[first].end }, display, 8) { return false; }
+    display.text.append(" & ");
+    if !append_jsx_object_annotation(checker, source, checker.declarations,
+                                     Span { start: second, end: nodes[second].end }, display, 8) { return false; }
+    var error = false;
+    var next = object.left;
+    while next >= 0 {
+        let entry .= checker.expressions[next];
+        next = entry.right;
+        if entry.left < 0 || entry.alternate >= 0 || spells(source, entry.token, "...") { continue; }
+        if check_indexed_value_literal(checker, source, path, entry, first, second, display.text) { error = true; }
+    }
+    return error;
+}
+
 fn check_index_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           wanted: Span, input: i64, offset: i64) -> bool {
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
+    if expressions[index].kind == ExpressionKind.Object {
+        return check_indexed_intersection(checker, source, path, wanted, expressions[index]);
+    }
     if expressions[index].kind != ExpressionKind.Leaf || expressions[index].token.kind != TokenKind.Identifier {
         return false;
     }
