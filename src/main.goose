@@ -51673,6 +51673,19 @@ recursive fn resolve_annotation_member(checker: Checker&, source: const u8[:],
     if syntax.kind == TypeSyntaxKind.Predicate { return if syntax.assertion_predicate { TYPE_VOID } else { TYPE_BOOLEAN }; }
     if syntax.kind == TypeSyntaxKind.WidenedLiteral { return literal_type(source, syntax.token); }
     if syntax.kind == TypeSyntaxKind.Tuple {
+        // A tuple may contain itself, but its shape depends immediately on
+        // the types it spreads. Resolve those on the current alias stack.
+        if syntax.end == syntax.base_end {
+            var at = child_start;
+            while at < syntax.base_end {
+                let item = members[at];
+                if item.kind != TypeSyntaxKind.TupleElement || item.end <= at + 1 { break; }
+                if item.rest {
+                    resolve_annotation(checker, source, declarations, members, at + 1, item.end);
+                }
+                at = item.end;
+            }
+        }
         return resolve_tuple_index(checker, source, declarations, members, syntax, child_start);
     }
     let index_suffix = syntax.end > syntax.base_end && members[syntax.base_end].kind == TypeSyntaxKind.IndexSuffix &&

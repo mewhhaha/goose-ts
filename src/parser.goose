@@ -3654,18 +3654,20 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                 let element = parser.type_members.len;
                 parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.TupleElement, token: token });
                 if !parse_type_members(parser, source, true, TypeContext.Other, false, true) { return false; }
+                if misplaced_rest { parser.type_members[element].arguments = 5087; }
                 if spells(source, parser.current, "?") {
-                    if labeled {
+                    // After a misplaced spread the '?' belongs to the inner
+                    // type, so report its modifier as well as the spread.
+                    if labeled && !misplaced_rest {
                         parser.grammar.push(GrammarIssue { start: parser.type_members[element + 1].token.start, code: 5086 });
                         parser.type_members[element].arguments = 5086;
-                    } else if rest {
+                    } else if rest || misplaced_rest {
                         parser.type_members[element].arguments = 17019;
                     } else {
                         optional = true;
                     }
                     advance(parser, source);
                 }
-                if misplaced_rest { parser.type_members[element].arguments = 5087; }
                 if optional && rest { parser.grammar.push(GrammarIssue { start: token.start, code: 5085 }); }
                 parser.type_members[element].end = parser.type_members.len;
                 parser.type_members[element].optional = optional;

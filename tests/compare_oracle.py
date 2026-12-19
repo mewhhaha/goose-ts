@@ -12813,6 +12813,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"tuple_rest_declaration_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict, "declaration": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": code + "\n",
+            },
+        )
+        for name, strict, code in [
+            ("cycle", True, "export type X = [...X];"),
+            ("named", False, "export type X = [first: string, ...rest: X];"),
+            ("leading", True, "type X = [...X, string];"),
+            ("readonly", True, "type X = readonly [string, ...X];"),
+            ("group", True, "type X = [...(X)];"),
+            ("mutual", True, "type A = [...B]; type B = [...A];"),
+            ("alias", True, "type A = B; type B = [...A];"),
+            ("ordinary", True, "type X = [X];"),
+            ("array", True, "type X = [first: string, ...rest: X[]];"),
+            ("array_alias", True, "type A = number[]; type X = [string, ...A];"),
+            ("variadic", True, "type X<T extends unknown[]> = [string, ...T];"),
+            ("misplaced", False, "export type X = [first: string, rest: ...string[]?];"),
+            ("strict", True, "type X = [rest: ...number[]?];"),
+            ("any", True, "type X = [rest: ...any?];"),
+            ("optional_label", True, "type X = [rest?: ...string[]?];"),
+            ("ordinary_optional", True, "type X = [rest: string[]?];"),
+            ("ordinary_spread", True, "type X = [rest: ...string[]];"),
+            ("unlabeled", True, "type X = [...number[]?];"),
+        ]
+    },
+    **{
         f"rest_tuple_index_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
