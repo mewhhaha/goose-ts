@@ -3591,28 +3591,29 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
         } else if spells(source, member, "(") {
             let first = if spells(source, parser.current, "...") { scan(source, parser.current.end) } else { parser.current };
             var parameter = spells(source, first, ")") || spells(source, first, "{") || spells(source, first, "[");
+            var grouped_readonly = false;
             if first.kind == TokenKind.Identifier {
                 let next = scan(source, first.end);
+                grouped_readonly = spells(source, first, "readonly") && next.kind == TokenKind.Identifier &&
+                                   !scan_spells(source, next.end, ":");
                 parameter = (parameter_modifier(source, first) && next.kind == TokenKind.Identifier) ||
                             spells(source, next, "=") ||
                             spells(source, next, ":") || spells(source, next, "?") || spells(source, next, ",") ||
                             (spells(source, next, ")") && scan_spells(source, next.end, "=>"));
             }
             let following = if parameter { token_after_parentheses(source, parser.current) } else { first };
-            if parameter && first.kind == TokenKind.Identifier && !spells(source, following, "=>") {
-                let question = scan(source, first.end);
-                if spells(source, question, "?") && scan_spells(source, question.end, ")") {
-                    syntax_error(parser, following.start, "TS1005: '=>' expected.");
-                    return false;
-                }
-            }
             let wrong_colon = parameter && spells(source, following, ":") &&
                               (spells(source, first, ")") || scan_spells(source, first.end, ":"));
-            if parameter && (spells(source, following, "=>") || wrong_colon) {
+            // A record, tuple or readonly array may be a grouped type until we see the arrow.
+            if parameter && ((first.kind == TokenKind.Identifier && !grouped_readonly) || spells(source, first, ")") ||
+                             spells(source, following, "=>") || wrong_colon) {
                 parser.type_members[index].kind = TypeSyntaxKind.Function;
                 if !parse_signature_parameters(parser, source) { return false; }
                 if wrong_colon { recover_syntax(parser, "TS1005: '=>' expected."); }
-                else if !spells(source, parser.current, "=>") { return false; }
+                else if !spells(source, parser.current, "=>") {
+                    syntax_error(parser, parser.current.start, "TS1005: '=>' expected.");
+                    return false;
+                }
                 advance(parser, source);
                 if !parse_return_type(parser, source, index) { return false; }
             } else {

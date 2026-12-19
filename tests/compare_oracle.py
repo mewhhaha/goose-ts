@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"function_type_arrow_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("empty", "function f(x: ()) {}"),
+            ("typed", "type T = (a: number);"),
+            ("comma", "let x: (a, b);"),
+            ("rest", "interface A { f: (...a: number[]) }"),
+            ("optional", "type T = (a?);"),
+            ("initializer", "let x: (a = 1);"),
+            ("nested", "type T = [(a: number)];"),
+            ("field", "class C { f: (this: C); }"),
+            ("trivia", "type T = (a: number // note\n)[];"),
+            ("colon", "type T = (a: number): string;"),
+            ("group", "type T = (string) | (number);"),
+            ("record", "type T = ({ x: number });"),
+            ("tuple", "type T = ([number]);"),
+            ("readonly_array", "type T = (readonly number[]);"),
+            ("valid", "type T = (a?: string) => number;"),
+            ("signatures", "type T = { (); new () };"),
+        ]
+    },
+    **{
         f"array_literal_end_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
