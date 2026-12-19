@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_record_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "function f<T extends Record<string,string>>(k:keyof T,s:string,n:number){"
+                            'const o={} as Record<keyof T|"knownKey",number>;' + statement + "}",
+            },
+        )
+        for name, statement, strict in (
+            ("dot", "o.absent=1", True),
+            ("suggest", "o.unknownKey=1", True),
+            ("string", "o[s]=1", True),
+            ("asserted", 'o["" as string]=1', True),
+            ("literal", 'o["unknownKey"]=1', True),
+            ("number", "o[n]=1", True),
+            ("loose", "o[s]=1", False),
+            ("keyof", "o[k]=1", True),
+            ("known", 'o.knownKey=1;o["knownKey"]=1', True),
+            ("read", "return o[s]", True),
+            ("key_value", 'o[k]="x"', True),
+            ("known_value", 'o.knownKey="x"', True),
+        )
+    },
+    **{
         f"parameter_object_literal_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

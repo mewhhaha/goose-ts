@@ -44409,8 +44409,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     var write_receiver = Span { start: 0, end: 0 };
     var indexed_receiver = Span { start: 0, end: 0 };
     if report && property && index_signature < 0 {
-        let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner,
-                                                        target_expression.left);
+        let start, end, initializer = expression_annotation(checker, source, declarations, expressions, owner,
+                                                           target_expression.left);
         let dot = target_expression.kind == ExpressionKind.Property;
         let key = if dot { TYPE_STRING } else {
             check_expression(checker, source, path, declarations, expressions, owner, target_expression.right, false)
@@ -44429,6 +44429,12 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             let types, found, indexed = record_property(checker, source, declarations, start, end, key, literal, name);
             record_types = types;
             record_target = found;
+            if !found && operator == '=' && !projected && !for_in && statement.expression >= 0 &&
+               checker.generic_start < checker.generic_end {
+                record_types = generic_record_write(checker, source, path, owner, target_expression, start, end,
+                                                     initializer, literal, name);
+                record_target = record_types != TYPE_UNKNOWN;
+            }
         }
     }
     var expected = TYPE_UNKNOWN;

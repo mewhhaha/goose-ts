@@ -1759,6 +1759,13 @@ fn report_readonly_property(message: Diagnostics&, path: const u8[:], position: 
     }
 }
 
+fn report_generic_index_write(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition, receiver: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2862: Type '");
+    message.text.append(receiver);
+    message.text.append("' is generic and can only be indexed for reading.\n");
+}
+
 fn report_readonly_index_signature(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                                    name: const u8[:], key: const u8[:], key_type: u8, value_type: u8) {
     append_diagnostic_position(message, path, position);

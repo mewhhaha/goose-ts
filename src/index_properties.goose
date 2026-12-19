@@ -624,6 +624,86 @@ fn mapped_intersection_receiver(checker: Checker&, source: const u8[:], owner: i
            spells(source, domain.token, object_member_name(source, nodes[alias.generic_start].token));
 }
 
+// In Record<keyof T | "fixed", V>, the string index of T's constraint
+// permits reads. Only a key of T or a fixed member guarantees a write.
+fn generic_record_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        target: const Expression&, start: i64, end: i64, initializer: i64,
+                        literal: bool, name: const u8[:]) -> u8 {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    var span = Span { start: start, end: end };
+    if start == end && initializer >= 0 {
+        let value .= expressions[ungroup(expressions, initializer)];
+        if value.kind != ExpressionKind.TypeAssertion { return TYPE_UNKNOWN; }
+        span = Span { start: value.type_start, end: value.type_end };
+    }
+    if span.start < 0 || span.start + 3 > span.end { return TYPE_UNKNOWN; }
+    let head .= nodes[span.start];
+    if !builtin_record(checker, source, head) || head.base_end != span.end { return TYPE_UNKNOWN; }
+    let value = nodes[span.start + 1].argument_end;
+    if value + 1 != span.end || nodes[value].kind != TypeSyntaxKind.Name || nodes[value].keyof { return TYPE_UNKNOWN; }
+    let types = primitive_type(source, nodes[value].token);
+    if types == TYPE_UNKNOWN { return TYPE_UNKNOWN; }
+    var domain = -1;
+    var closest = -1;
+    var distance = (name.len * 2 / 5 + 1) * 10;
+    var known = false;
+    for at in span.start + 1..value {
+        let member .= nodes[at];
+        if member.kind != TypeSyntaxKind.Name || member.end != at + 1 || member.intersection { return TYPE_UNKNOWN; }
+        if member.keyof {
+            if domain >= 0 { return TYPE_UNKNOWN; }
+            domain = at;
+        } else {
+            if member.token.kind != TokenKind.String || !plain_discriminant_literal(source, member.token) { return TYPE_UNKNOWN; }
+            let key = object_member_name(source, member.token);
+            if literal && key == name { known = true; }
+            let score = property_spelling_distance(name, key, distance);
+            if score < distance { closest = at; distance = score; }
+        }
+    }
+    if domain < 0 { return TYPE_UNKNOWN; }
+    let parameter = object_member_name(source, nodes[domain].token);
+    let binding = index_parameter_binding(checker, source, parameter);
+    if binding < 0 { return TYPE_UNKNOWN; }
+    let bound = parameter_constraint(checker, binding);
+    if bound.start + 3 > bound.end || !builtin_record(checker, source, nodes[bound.start]) ||
+       nodes[bound.start].base_end != bound.end || nodes[bound.start + 1].argument_end != bound.start + 2 ||
+       !spells(source, nodes[bound.start + 1].token, "string") { return TYPE_UNKNOWN; }
+    if known { return types; }
+    if !literal {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, target.right);
+        if first < 0 || first + 1 != last || nodes[first].kind != TypeSyntaxKind.Name { return TYPE_UNKNOWN; }
+        let key .= nodes[first];
+        if key.keyof && spells(source, key.token, parameter) { return types; }
+        if key.keyof || (!spells(source, key.token, "string") && !spells(source, key.token, "number")) {
+            return TYPE_UNKNOWN;
+        }
+    }
+    var display = Diagnostics {};
+    display.text.append("Record<");
+    for at in span.start + 1..value {
+        if at == domain { continue; }
+        if !append_jsx_string_literal(source, nodes[at].token, display) { return TYPE_UNKNOWN; }
+        display.text.append(" | ");
+    }
+    display.text.append("keyof ");
+    display.text.append(parameter);
+    display.text.append(", ");
+    append_type(display, types);
+    display.text.push('>');
+    if target.kind == ExpressionKind.Property {
+        seek_diagnostic(checker, source, target.token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                                if closest >= 0 { object_member_name(source, nodes[closest].token) } else { "" });
+    } else {
+        seek_diagnostic(checker, source, expression_start(expressions, target.left));
+        report_generic_index_write(checker.diagnostics, path, checker.position, display.text);
+    }
+    checker.failed = true;
+    return TYPE_UNKNOWN;
+}
+
 fn check_mapped_intersection_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                    span: Span, index: i64, input: i64, actual: u8, offset: i64) -> bool {
     if owner < 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 ||
