@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"object_fallback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in [
+            ("both_extra", "let r: {a:string} = {a:'', b:1} || {a:'', b:true};"),
+            ("right_extra", "let r: {a:string} = {a:''} || {a:'', b:1};"),
+            ("right_value", "let r: {a:string} = {a:''} || {a:1};"),
+            ("coalesce", "let r: {a:string} = {a:''} ?? {a:1};"),
+            ("missing_name", "let r: {a:string} = {a:''} || {a:1, b:unknownName};"),
+            ("duplicate", "let r: {a:string} = {a:''} || {a:1, a:2};"),
+            ("spread", "let r: {a:string} = {a:''} || {a:1, ...1};"),
+            ("argument", "declare function f(p:{a:string}):void; f({a:''} || {a:1});"),
+            ("return", "function f(): {a:string} {return {a:''} ?? {a:1};}"),
+            ("satisfies", "const q = ({a:''} || {a:1}) satisfies {a:string};"),
+            ("context", "let r: {a:string,m?:(x:number)=>number} = {a:''} || {a:'', m:x=>x};"),
+            ("callback", "let r: {a:string,m?:(x:number)=>number} = {a:''} ?? {a:'', m:x=>x.invalid};"),
+            ("and", "let r: {a:string} = {a:''} && {a:'', b:1};"),
+        ]
+    },
+    **{
         f"reserved_parameter_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

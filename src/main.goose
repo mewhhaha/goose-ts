@@ -27828,6 +27828,7 @@ fn literal_token_truthiness(source: const u8[:], token: Token) -> i64 {
 
 recursive fn syntactic_nullishness(source: const u8[:], expressions: const Expression[:], index: i64) -> i64 {
     let expression = expressions[ungroup(expressions, index)];
+    if expression.kind == ExpressionKind.Object { return 0; }
     if expression.kind == ExpressionKind.Leaf {
         let token = expression.token;
         if spells(source, token, "null") || spells(source, token, "undefined") { return 1; }
@@ -38145,6 +38146,17 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
 
 // Return the expression type and the type that can pass through an
 // enclosing ||. The short-circuit branch of && is always falsy.
+fn simple_fallback_fields(expressions: const Expression[:], first: i64) -> bool {
+    var next = first;
+    while next >= 0 {
+        let field .= expressions[next];
+        if field.left < 0 || field.alternate >= 0 ||
+           expressions[ungroup(expressions, field.left)].kind != ExpressionKind.Leaf { return false; }
+        next = field.right;
+    }
+    return true;
+}
+
 recursive fn check_logical_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                       declarations: const Declaration[:], expressions: const Expression[:],
                                       owner: i64, index: i64, operator: LogicalOperator,
@@ -38200,7 +38212,13 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
     }
     if report && fallback && context.start < context.end {
         let literal .= expressions[ungroup(expressions, expression.right)];
-        if literal.kind == ExpressionKind.Object && literal.left >= 0 && !literal.object_spread {
+        // An object on the left always supplies the result of || or ??.
+        // Check a plain fallback independently of the assignment target.
+        // Callbacks and nested literals still need their contextual types.
+        if expressions[lhs].kind == ExpressionKind.Object && literal.kind == ExpressionKind.Object &&
+           simple_fallback_fields(expressions, literal.left) {
+            right_context = Span { start: 0, end: 0 };
+        } else if literal.kind == ExpressionKind.Object && literal.left >= 0 && !literal.object_spread {
             let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
             let branch = nonnull_union_constituent(checker, source, Span { start: first, end: last });
             if branch.start < branch.end && matching_fallback_record(checker, source, owner, branch, literal.left, context) {
