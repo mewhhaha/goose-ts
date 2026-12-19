@@ -12799,6 +12799,28 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"template_receiver_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in {
+            "asserted_return": r'const f=()=>"" as `${string}:\t${number}\r\n`; f().foo;',
+            "parameter": 'function f(x:`head${string}tail`){x.foo;}',
+            "declared": 'declare function f():`x${number}`; f().foo;',
+            "constant": 'const x="" as `x${number}`; x.foo;',
+            "assertion": '("" as `${number}`).foo;',
+            "normalized": 'declare const x:`${ string }:${ number }`; x.foo;',
+            "plain": 'declare const x:`${string}`; x.foo;',
+            "fixed": 'declare const x:`foo`; x.foo;',
+            "suggestion": 'function f(x:`${bigint}`){x.toUppercase();}',
+            "valid": 'declare const x:`x${number}`; x.toUpperCase();',
+        }.items()
+    },
+    **{
         f"self_referencing_binding_key_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

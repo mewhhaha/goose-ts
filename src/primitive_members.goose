@@ -1072,6 +1072,77 @@ fn numeric_method_display(checker: Checker&, source: const u8[:], owner: i64, re
     return 0;
 }
 
+// A string mask alone loses the fixed parts of a template literal type.
+// Recover a direct annotation or a single asserted arrow return, without
+// expanding aliases or interpolating unresolved type parameters.
+fn template_receiver_display(checker: Checker&, source: const u8[:], owner: i64,
+                             receiver: i64, annotation: Span, display: Diagnostics&) -> bool {
+    let expressions = checker.expressions;
+    let node .= expressions[receiver];
+    var span = annotation;
+    if span.start >= span.end && node.kind == ExpressionKind.Call && !node.construct {
+        let callee = ungroup(expressions, node.left);
+        let init = prior_const_initializer(checker, source, expressions, owner, callee, node.token.start);
+        let arrow .= expressions[if init >= 0 { ungroup(expressions, init) } else { callee }];
+        if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function ||
+           arrow.type_start != arrow.type_end { return false; }
+        let result = sole_return_expression(checker, arrow);
+        if result < 0 { return false; }
+        let value .= expressions[ungroup(expressions, result)];
+        if value.kind != ExpressionKind.TypeAssertion { return false; }
+        span = Span { start: value.type_start, end: value.type_end };
+    }
+    if span.start < 0 || span.start >= span.end { return false; }
+    let head .= checker.type_members[span.start];
+    if head.kind != TypeSyntaxKind.Template || head.base_end != span.end || head.end != span.end { return false; }
+    var at = head.token.end;
+    var next = span.start + 1;
+    var plain_string = true;
+    display.text.push('`');
+    loop {
+        let end = template_delimiter(source, at);
+        if end < 0 { return false; }
+        if next == span.start + 1 && source[end] == '`' {
+            display.text.clear();
+            display.text.push('"');
+            if !append_comparison_text(source[at..end], display, true) { return false; }
+            display.text.push('"');
+            return true;
+        }
+        var chunk: u8[>..] = [];
+        if !append_escaped_export_name(source[at..end], chunk, true) { return false; }
+        if chunk.len > 0 { plain_string = false; }
+        for byte, index in chunk {
+            if byte == '\t' { display.text.append("\\t"); }
+            else if byte == '\r' { display.text.append("\\r"); }
+            else if byte == '\n' && index > 0 && chunk[index - 1] == '\r' { display.text.append("\\n"); }
+            else {
+                if byte == '`' || byte == '\\' || (byte == '$' && index + 1 < chunk.len && chunk[index + 1] == '{') {
+                    display.text.push('\\');
+                }
+                display.text.push(byte);
+            }
+        }
+        if source[end] == '`' {
+            display.text.push('`');
+            return !plain_string && next == span.end;
+        }
+        if next >= span.end { return false; }
+        let part .= checker.type_members[next];
+        if part.kind != TypeSyntaxKind.Name || part.end != next + 1 || part.keyof { return false; }
+        let name = source[part.token.start..part.token.end];
+        if name != "string" && name != "number" && name != "bigint" && name != "any" { return false; }
+        if name != "string" { plain_string = false; }
+        let close = scan(source, part.token.end);
+        if !spells(source, close, "}") { return false; }
+        display.text.append("${");
+        display.text.append(name);
+        display.text.push('}');
+        at = close.end;
+        next += 1;
+    }
+}
+
 fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           receiver: i64, types: u8, token: Token, constraint: Span = Span { start: 0, end: 0 },
                           optional: bool = false) {
@@ -1140,7 +1211,10 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     } else if !enum_type && !comparison_literal(checker, source, owner, receiver, annotation, display) &&
               (forwarded < 0 || !comparison_literal(checker, source, owner, forwarded, Span { start: 0, end: 0 }, display)) {
         display.text.clear();
-        append_type(display, types);
+        if types != TYPE_STRING || !template_receiver_display(checker, source, owner, receiver, annotation, display) {
+            display.text.clear();
+            append_type(display, types);
+        }
     }
     let literal = if types == TYPE_NUMBER && checker.arrow_scopes.len > 0 {
         numeric_method_display(checker, source, owner, receiver, display)
