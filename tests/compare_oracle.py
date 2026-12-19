@@ -12799,6 +12799,41 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"array_related_source_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": False,
+                }, "files": ["index.ts"]}),
+                "index.ts": "class Base {run(){return 1;}} class Child extends Base {}\n"
+                            "class Derived extends Base {name='';} class List extends Array<string> {}\n"
+                            "class View {run(){return 1;} value='';}\n"
+                            "interface Row {id:number;} declare const rows:Row[];\n"
+                            "interface Item {run():number;} declare const items:Item[];\n"
+                            "var obj={one:1}; const sized={length:1}; var derived:Derived=new Derived();\n"
+                            "var factory=function(){return new Base();};\n"
+                            f"let dst:{array}=[];\ndst={value};\n",
+            },
+        )
+        for name, array, value in (
+            ("interface", "Base[]", "rows"),
+            ("partial", "View[]", "items"),
+            ("multiple", "View[]", "rows"),
+            ("compatible", "Base[]", "items"),
+            ("factory", "any[]", "factory"),
+            ("inline_factory", "any[]", "function(){return new Base();}"),
+            ("arrow", "readonly string[]", "()=>new Derived()"),
+            ("object", "any[]", "obj"),
+            ("sized", "string[]", "sized"),
+            ("annotated", "any[]", "derived"),
+            ("derived", "any[]", "new Derived()"),
+            ("empty_subclass", "any[]", "new Child()"),
+            ("array_subclass", "any[]", "new List()"),
+            ("instances", "Base[]", "[new Child()]"),
+        )
+    },
+    **{
         f"array_named_source_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -2143,6 +2143,17 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
             }
             if returned >= 0 {
                 let body .= expressions[ungroup(expressions, returned)];
+                if owner >= 0 && body.kind == ExpressionKind.Call && body.construct && !arrow.async_function &&
+                   body.type_arguments == 0 && expressions[body.left].kind == ExpressionKind.Leaf {
+                    let origin = module_value_reference(checker, source, expressions, owner, body.left);
+                    if origin >= 0 {
+                        let class .= checker.declarations[origin];
+                        if class.class_declaration && class.generic_count == 0 && !class.anonymous {
+                            append_token(source, class.name, display.text);
+                            return true;
+                        }
+                    }
+                }
                 if record_result && body.kind == ExpressionKind.Object && !arrow.async_function {
                     let record = AssignmentRecord { literal: body.left, empty_literal: body.left < 0 };
                     return append_assignment_record(checker, source, record, display);

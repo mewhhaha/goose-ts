@@ -5236,7 +5236,7 @@ fn check_generic_interface_fields(checker: Checker&, source: const u8[:], path: 
 // diagnostic, and a redeclaration replaces the corresponding base member.
 fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                             instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:], shape: Span,
-                            implementation: bool = false) -> bool {
+                            implementation: bool = false, array: bool = false) -> bool {
     let members = checker.type_members;
     let first = if contract < 0 { shape.start } else { interface_heritage_end(members, shape.start, shape.end) };
     var parent = -1;
@@ -5332,7 +5332,16 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
             if !member.static_member && !member.static_block { nested = false; break; }
         }
     }
-    if implementation {
+    if array {
+        if nested { return false; }
+        var left = Diagnostics {};
+        var right = Diagnostics {};
+        left.text.append(from);
+        left.text.append("[]");
+        right.text.append(to);
+        right.text.append("[]");
+        report_assignment_difference(checker, source, path, offset, left.text, right.text, false);
+    } else if implementation {
         seek_diagnostic(checker, source, offset);
         let message = checker.diagnostics;
         append_diagnostic_position(message, path, checker.position);
@@ -5346,7 +5355,7 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
     let supplied = if nested && !to_class { class_display_name(checker, base) } else { from };
     let expected = if nested && to_class { class_display_name(checker, base) } else { to };
     report_missing_required_properties(checker.diagnostics, path, checker.position, supplied, expected, source,
-                                       result.missing[..shown], result.count - shown, nested || implementation);
+                                       result.missing[..shown], result.count - shown, nested || implementation || array);
     checker.failed = true;
     return true;
 }
@@ -5734,6 +5743,23 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         return check_class_method_assignment(checker, source, path, offset, actual, expected, inputs, outputs, argument);
     }
     var instance, many, readonly = assignment_class(checker, source, supplied);
+    if array && !frozen && instance < 0 && !node.construct && !argument && start >= 0 && start < end {
+        let list = inference_projection(checker, source, checker.type_members, start, end);
+        if list.kind == InferenceShapeKind.Array && list.start + 1 == list.end &&
+           checker.type_members[list.start].kind == TypeSyntaxKind.Name {
+            // A suffix array shares its first syntax node with the element.
+            // Resolve the name without requiring the suffix to end there.
+            let contract, _ = named_annotation_origin(checker, source, list.start, checker.type_members[list.start]);
+            let limit = checker.declaration_base + checker.declarations.len;
+            if contract >= checker.declaration_base && contract < limit && target >= checker.declaration_base && target < limit {
+                let item .= checker.all_declarations[contract];
+                if item.interface_type && item.generic_count == 0 && !contains(checker.augmentation_heads, contract) &&
+                   missing_interface_fields(checker, source, path, offset, target, contract, true,
+                       object_member_name(source, item.name), object_member_name(source, checker.all_declarations[target].name),
+                       declaration_type_shape(checker.type_members, item), false, true) { return true; }
+            }
+        }
+    }
     if array && instance < 0 && !node.construct && start >= 0 && start + 2 == end &&
        checker.type_members[start + 1].kind == TypeSyntaxKind.Name {
         let item, immutable = inherited_array_element(checker, source, supplied);
@@ -7804,7 +7830,34 @@ fn check_named_array_source(checker: Checker&, source: const u8[:], path: const 
     if primitive_type(source, element) == TYPE_UNKNOWN && !spells(source, element, "any") &&
        !spells(source, element, "unknown") { return false; }
     var annotation = Span { start: 0, end: 0 };
-    let instance, _ = class_instance_origin(checker, source, checker.expressions, owner, value, annotation);
+    let instance, _ = class_instance_origin(checker, source, checker.expressions, owner, value, annotation, false, true);
+    var wanted = Diagnostics {};
+    if frozen { wanted.text.append("readonly "); }
+    append_token(source, element, wanted.text);
+    wanted.text.append("[]");
+    // A variable initialized from an object no longer undergoes the
+    // excess-property check that applies to a fresh literal.
+    if instance < 0 && annotation.start == annotation.end && checker.expressions[value].kind == ExpressionKind.Leaf {
+        let init = prior_variable_initializer(checker, source, checker.expressions, owner, value,
+            checker.expressions[value].token.start, true, false, false, true);
+        if init < 0 || checker.expressions[init].kind != ExpressionKind.Object { return false; }
+        var display = Diagnostics {};
+        if !append_closed_index_object(checker, source, checker.expressions, init, false, display, 8) { return false; }
+        var member = checker.expressions[init].left;
+        var sized = false;
+        while member >= 0 {
+            let field .= checker.expressions[member];
+            let key = object_member_name(source, field.token);
+            if key == "length" { sized = true; }
+            else if contains_sorted_name(ARRAY_MEMBERS, key) { return false; }
+            member = field.right;
+        }
+        seek_diagnostic(checker, source, offset);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        append_missing_array_properties(checker, checker.diagnostics, display.text, wanted.text, frozen, false, sized);
+        checker.failed = true;
+        return true;
+    }
     let local = instance - checker.declaration_base;
     if local < 0 || local >= checker.declarations.len { return false; }
     let declaration .= checker.declarations[local];
@@ -7812,7 +7865,7 @@ fn check_named_array_source(checker: Checker&, source: const u8[:], path: const 
     var length = false;
     var iterable = false;
     if declaration.class_declaration {
-        if declaration.initializer >= 0 { return false; }
+        if declaration.initializer >= 0 && direct_class_base(checker, instance, false) < 0 { return false; }
         let known, sized = instance_array_members(checker, source, instance);
         if !known { return false; }
         length = sized;
@@ -7832,14 +7885,15 @@ fn check_named_array_source(checker: Checker&, source: const u8[:], path: const 
             index = field.end;
         }
     }
-    var wanted = Diagnostics {};
-    if frozen { wanted.text.append("readonly "); }
-    append_token(source, element, wanted.text);
-    wanted.text.append("[]");
-    let name = checker.declarations[local].name;
-    seek_diagnostic(checker, source, offset);
-    append_diagnostic_position(checker.diagnostics, path, checker.position);
-    append_missing_array_properties(checker, checker.diagnostics, source[name.start..name.end], wanted.text, frozen, false, length, iterable);
+    let base = instance_comparison_origin(checker, instance);
+    if base != instance {
+        report_assignment_difference(checker, source, path, offset, object_member_name(source, declaration.name), wanted.text, false);
+    } else {
+        seek_diagnostic(checker, source, offset);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+    }
+    let name = checker.all_declarations[base].name;
+    append_missing_array_properties(checker, checker.diagnostics, source[name.start..name.end], wanted.text, frozen, base != instance, length, iterable);
     checker.failed = true;
     return true;
 }
