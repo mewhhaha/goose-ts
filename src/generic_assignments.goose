@@ -9393,41 +9393,75 @@ fn check_typeof_target(checker: Checker&, source: const u8[:], path: const u8[:]
     return true;
 }
 
+// A plain substring cannot supply the extra properties in a branded
+// string. Leave members already present on strings to structural checking.
+fn branded_template_hole(checker: Checker&, source: const u8[:], index: i64) -> bool {
+    let span = contextual_type_span(checker, source, index, index + 1);
+    let nodes = checker.type_members;
+    if span.start >= span.end { return false; }
+    let split = nodes[span.start].end;
+    if split <= span.start || split >= span.end || !nodes[split].intersection || nodes[split].end != span.end { return false; }
+    let reverse = nodes[span.start].kind == TypeSyntaxKind.Object;
+    let primitive = if reverse { split } else { span.start };
+    let shape = if reverse { span.start } else { split };
+    if nodes[primitive].kind != TypeSyntaxKind.Name || nodes[primitive].end != primitive + 1 ||
+       nodes[primitive].keyof || !spells(source, nodes[primitive].token, "string") ||
+       nodes[shape].kind != TypeSyntaxKind.Object || nodes[shape].keyof || nodes[shape].base_end != nodes[shape].end ||
+       contains(checker.interface_heads, "String") { return false; }
+    var field = shape + 1;
+    while field < nodes[shape].end {
+        let item .= nodes[field];
+        if item.kind != TypeSyntaxKind.ObjectProperty || item.end <= field { return false; }
+        let name = object_member_name(source, item.token);
+        if !object_prototype_property(name) && !contains_sorted_name(STRING_MEMBERS, name) { return true; }
+        field = item.end;
+    }
+    return false;
+}
+
+enum StringTemplateMatch { Unknown, Accept, Reject }
+
 // Each fixed part of a string template must consume its own part of the input.
 // Match the prefix and suffix at their respective ends and take the earliest
 // possible intervening separators, leaving the most room for later parts.
-fn check_string_template_literal(checker: Checker&, source: const u8[:], path: const u8[:], target: Span,
-                                 token: Token, offset: i64, argument: bool) -> bool {
+fn match_string_template(checker: Checker&, source: const u8[:], target: Span, token: Token,
+                         wanted: Diagnostics&) -> StringTemplateMatch {
     let nodes = checker.type_members;
     let head .= nodes[target.start];
     if head.kind != TypeSyntaxKind.Template || head.keyof || head.end != target.end ||
-       head.base_end != target.end || target.end <= target.start + 1 { return false; }
+       head.base_end != target.end || target.end <= target.start + 1 { return StringTemplateMatch.Unknown; }
     let text = object_member_name(source, token);
-    for byte in text { if byte == '\\' || byte == '"' || byte < 32 { return false; } }
+    for byte in text { if byte == '\\' || byte == '"' || byte < 32 { return StringTemplateMatch.Unknown; } }
     var cursor = 0;
     var fixed = false;
     var matches = true;
     var start = head.token.end;
-    var wanted = Diagnostics {};
     wanted.text.push('`');
     for part in target.start + 1..target.end + 1 {
         let delimiter = template_delimiter(source, start);
-        if delimiter < 0 { return false; }
+        if delimiter < 0 { return StringTemplateMatch.Unknown; }
         let literal = source[start..delimiter];
-        for byte in literal { if byte == '\\' || byte < 32 { return false; } }
+        for byte in literal { if byte == '\\' || byte < 32 { return StringTemplateMatch.Unknown; } }
         if literal.len > 0 { fixed = true; }
         wanted.text.append(literal);
         if part == target.end {
-            if source[delimiter] != '`' { return false; }
+            if source[delimiter] != '`' { return StringTemplateMatch.Unknown; }
             if cursor + literal.len > text.len || text[text.len - literal.len..] != literal { matches = false; }
             break;
         }
         let hole .= nodes[part];
         if source[delimiter] != '$' || hole.kind != TypeSyntaxKind.Name || hole.end != part + 1 ||
-           hole.keyof || !spells(source, hole.token, "string") { return false; }
+           hole.keyof { return StringTemplateMatch.Unknown; }
         let close = scan(source, hole.token.end);
-        if !spells(source, close, "}") { return false; }
-        wanted.text.append("${string}");
+        if !spells(source, close, "}") { return StringTemplateMatch.Unknown; }
+        if !spells(source, hole.token, "string") {
+            if !branded_template_hole(checker, source, part) { return StringTemplateMatch.Unknown; }
+            matches = false;
+            fixed = true;
+        }
+        wanted.text.append("${");
+        append_token(source, hole.token, wanted.text);
+        wanted.text.push('}');
         start = close.end;
         if !matches { continue; }
         if part == target.start + 1 {
@@ -9435,7 +9469,7 @@ fn check_string_template_literal(checker: Checker&, source: const u8[:], path: c
         } else if literal.len == 0 {
             // Adjacent holes split off a UTF-16 code unit. Leave multibyte
             // splits to the general checker.
-            if cursor < text.len && text[cursor] >= 128 { return false; }
+            if cursor < text.len && text[cursor] >= 128 { return StringTemplateMatch.Unknown; }
             cursor += 1;
         } else {
             while cursor + literal.len <= text.len && text[cursor..cursor + literal.len] != literal { cursor += 1; }
@@ -9444,11 +9478,55 @@ fn check_string_template_literal(checker: Checker&, source: const u8[:], path: c
         if cursor > text.len { matches = false; }
     }
     // A template made entirely of string placeholders reduces to string.
-    if !fixed || matches { return false; }
+    if !fixed { return StringTemplateMatch.Unknown; }
     wanted.text.push('`');
+    return if matches { StringTemplateMatch.Accept } else { StringTemplateMatch.Reject };
+}
+
+fn check_string_template_literal(checker: Checker&, source: const u8[:], path: const u8[:], target: Span,
+                                 token: Token, offset: i64, argument: bool, original: Span) -> bool {
+    let nodes = checker.type_members;
+    let split = nodes[target.start].end;
+    var wanted = Diagnostics {};
+    var detail = Diagnostics {};
+    if split == target.end {
+        if match_string_template(checker, source, target, token, wanted) != StringTemplateMatch.Reject { return false; }
+    } else {
+        if split <= target.start || split >= target.end || !nodes[split].intersection || nodes[split].end != target.end {
+            return false;
+        }
+        let left = contextual_type_span(checker, source, target.start, split);
+        let right = contextual_type_span(checker, source, split, target.end);
+        if left.start >= left.end || right.start >= right.end { return false; }
+        var a = Diagnostics {};
+        var b = Diagnostics {};
+        let x = match_string_template(checker, source, left, token, a);
+        let y = match_string_template(checker, source, right, token, b);
+        if x == StringTemplateMatch.Unknown || y == StringTemplateMatch.Unknown ||
+           (x == StringTemplateMatch.Accept && y == StringTemplateMatch.Accept) { return false; }
+        if a.text[..] == b.text[..] { wanted.text.append(a.text); }
+        else {
+            if original.start + 1 == original.end && nodes[original.start].kind == TypeSyntaxKind.Name {
+                append_token(source, nodes[original.start].token, wanted.text);
+            } else {
+                wanted.text.append(a.text);
+                wanted.text.append(" & ");
+                wanted.text.append(b.text);
+            }
+            if x == StringTemplateMatch.Reject { detail.text.append(a.text); }
+            else { detail.text.append(b.text); }
+        }
+    }
     var supplied = Diagnostics {};
     if !append_assignment_literal(source, token, supplied) { return false; }
     report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    if detail.text.len > 0 {
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(supplied.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(detail.text);
+        checker.diagnostics.text.append("'.\n");
+    }
     return true;
 }
 
@@ -9508,7 +9586,7 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
         if query.kind == ExpressionKind.Leaf && query.token.kind == TokenKind.String {
             let pattern = contextual_type_span(checker, source, target.start, target.end);
             if pattern.start < pattern.end &&
-               check_string_template_literal(checker, source, path, pattern, query.token, offset, argument) { return true; }
+               check_string_template_literal(checker, source, path, pattern, query.token, offset, argument, target) { return true; }
         }
         if query.kind == ExpressionKind.Unary && spells(source, query.token, "typeof") &&
            check_typeof_target(checker, source, path, target, offset, argument) { return true; }

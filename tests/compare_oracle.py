@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"template_intersection_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "type S = `a${string}`; type E = `${string}a`; type Both = S & E;\n"
+                "type Path = string & { brand: any }; type Pair = `${Path}/${Path}`;\n"
+                f"declare function f(value: {target}): void;\n{code}",
+            },
+        )
+        for name, target, code in (
+            ("both_fail", "S & E", 'f("");'),
+            ("suffix", "S & E", 'f("ab");'),
+            ("prefix", "E & S", 'f("ba");'),
+            ("same", "S & S", 'f("ba");'),
+            ("overlap", "S & E", 'f("a"); f("aba");'),
+            ("direct", "`a${string}` & `${string}a`", 'f("b");'),
+            ("alias", "Both", 'f("ab");'),
+            ("assignment", "Both", 'const v: Both = "ba";'),
+            ("union", "S | E", 'f("ab"); f("ba");'),
+            ("branded", "Pair", 'f("foo/bar");'),
+            ("brand_value", "Pair", "declare const a: Path; f(`${a}/${a}`);"),
+            ("empty_shape", "string", 'type A = string & {}; const v: `${A}/${A}` = "foo/bar";'),
+        )
+    },
+    **{
         f"mapped_key_constraint_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
