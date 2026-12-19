@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"inherited_constructor_access_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class A { " + definition + " } class B extends A {} " + use,
+            },
+        )
+        for name, definition, use in [
+            ("protected", "protected constructor() {}", "new B();"),
+            ("private", "private constructor() {}", "new B();"),
+            ("public", "public constructor() {}", "new B();"),
+            ("implicit", "", "new B();"),
+            ("chain", "protected constructor() {}", "class C extends B {} new C();"),
+            ("inside", "protected constructor() {}", "class C extends B { f() { new B(); } }"),
+            ("sibling", "protected constructor() {}", "class C extends A { f() { new B(); } }"),
+            ("outside", "protected constructor() {}", "class C { f() { new B(); } }"),
+            ("explicit", "protected constructor() {}", "class C extends B { constructor() { super(); } } new C();"),
+            ("precedence", "protected constructor(x: number) {}", "new B();"),
+            ("argument", "protected constructor() {}", "new B(missing);"),
+            ("overload", "protected constructor(x: number); protected constructor(x: string); "
+                         "protected constructor(x: unknown) {}", "new B(1);"),
+            ("shadow", "protected constructor() {}", "function f(B: new () => unknown) { new B(); }"),
+        ]
+    },
+    **{
         f"super_callback_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
