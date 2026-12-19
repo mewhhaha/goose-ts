@@ -48179,6 +48179,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
         let has_expression = statement.expression >= 0;
         let recursive_return = !report && has_expression && !arrow &&
                                direct_recursive_return(checker, source, owner, statement.expression);
+        if !report && has_expression && !arrow && declarations[owner].accessor == 'g' {
+            infer_getter_spread(checker, source, owner, statement.expression);
+        }
         // Setter annotations and valued returns are grammar errors. A setter
         // has no return contract, but its expression still needs checking.
         let setter = !arrow && declarations[owner].accessor == 's';

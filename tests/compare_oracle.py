@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"getter_spread_cycle_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True}, "files": ["index.ts"]}),
+                "index.ts": f"interface P {{x{field}}} declare const p:P; class C {{ {member} }}",
+            },
+        )
+        for name, field, member in (
+            ("optional", "?:C", "get v(){return {x:this,...p}}"),
+            ("asserted", "?:C", "get v(){return {x:this,...p} as P}"),
+            ("satisfies", "?:C", "get v(){return {x:this,...p} satisfies P}"),
+            ("reverse", "?:C", "get v(){return {...p,x:this}}"),
+            ("required", ":C", "get v(){return {x:this,...p}}"),
+            ("method", "?:C", "v(){return {x:this,...p}}"),
+            ("typed", "?:C", "get v():P{return {x:this,...p}}"),
+            ("setter", "?:C", "get v(){return {x:this,...p}} set v(value:P){}"),
+            ("other", "?:C", "get v(){return {y:this,...p}}"),
+            ("unknown", "?:unknown", "get v(){return {x:this,...p}}"),
+            ("any", "?:any", "get v(){return {x:this,...p}}"),
+            ("never", "?:never", "get v(){return {x:this,...p}}"),
+            ("undefined", "?:undefined", "get v(){return {x:this,...p}}"),
+            ("primitive", "?:number", "get v(){return {x:this,...p}}"),
+            ("repeated", "?:C", "get v(){return {x:this,...p,...p}}"),
+        )
+    },
+    **{
         f"parameter_tuple_query_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -659,6 +659,63 @@ recursive fn spread_overwrite_type(checker: Checker&, source: const u8[:], owner
     return result;
 }
 
+// An optional spread field keeps the earlier value in a union. Reducing
+// that union can ask for the type of the very getter being inferred.
+recursive fn infer_getter_spread(checker: Checker&, source: const u8[:], owner: i64, input: i64) {
+    let getter .= checker.declarations[owner];
+    let stack = checker.values[owner].stack_index;
+    if stack < 0 || !getter.class_member || getter.type_start < getter.type_end { return; }
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, input);
+    while expressions[index].kind == ExpressionKind.TypeAssertion || expressions[index].kind == ExpressionKind.ConstAssertion ||
+          expressions[index].kind == ExpressionKind.Satisfies {
+        index = ungroup(expressions, expressions[index].left);
+    }
+    if expressions[index].kind != ExpressionKind.Object || !expressions[index].object_spread { return; }
+    let pair = paired_accessor(checker, source, query_class_owner(checker, owner), getter);
+    if pair >= 0 && checker.declarations[pair].parameter_start < checker.declarations[pair].parameter_end {
+        let param .= checker.parameters[checker.declarations[pair].parameter_end - 1];
+        if param.type_start < param.type_end || param.default_value >= 0 { return; }
+    }
+    var next = expressions[index].left;
+    while next >= 0 {
+        let member .= expressions[next];
+        next = member.right;
+        if member.left < 0 || spells(source, member.token, "...") { continue; }
+        let value .= expressions[ungroup(expressions, member.left)];
+        if value.kind != ExpressionKind.Leaf || !spells(source, value.token, "this") { continue; }
+        let key = object_literal_member_key(expressions, member);
+        if key.kind == TokenKind.End { continue; }
+        let name = object_member_name(source, key);
+        var later = next;
+        while later >= 0 {
+            let entry .= expressions[later];
+            later = entry.right;
+            if !spells(source, entry.token, "...") {
+                let other = object_literal_member_key(expressions, entry);
+                if other.kind != TokenKind.End && object_member_name(source, other) == name { break; }
+                continue;
+            }
+            let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, entry.left);
+            if first >= last { continue; }
+            let span = contextual_type_span(checker, source, first, last);
+            if span.start >= span.end || checker.type_members[span.start].end != span.end { continue; }
+            let start, end = object_member_span(checker, source, checker.declarations, span.start, span.end);
+            let field, stop = object_member_annotation(checker, source, checker.declarations, name, start, end);
+            if field >= stop { continue; }
+            if !checker.type_members[field - 1].optional { break; }
+            let annotation = contextual_type_span(checker, source, field, stop);
+            if annotation.start + 1 == annotation.end {
+                let token = checker.type_members[annotation.start].token;
+                if spells(source, token, "any") || spells(source, token, "unknown") { break; }
+                if spells(source, token, "undefined") || spells(source, token, "never") { continue; }
+            }
+            mark_inference_cycle(checker, stack);
+            return;
+        }
+    }
+}
+
 recursive fn check_spread_overwrites(checker: Checker&, source: const u8[:], path: const u8[:],
                                      declarations: const Declaration[:], expressions: const Expression[:], owner: i64,
                                      first: i64) {
