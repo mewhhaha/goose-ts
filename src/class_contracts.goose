@@ -362,20 +362,88 @@ fn interface_symbol_key(checker: Checker&, source: const u8[:], item: const Type
     return key, SymbolSource.Widened;
 }
 
-fn check_implemented_method_count(checker: Checker&, source: const u8[:], path: const u8[:],
-                                  owner: i64, base: i64, property: i64, supplied: i64,
-                                  expected: CallableAnnotation) -> bool {
+// A method returning its own type parameter must accept every instantiation
+// of the interface method. Compare the interface bound to the implementation
+// bound first. The reverse relation determines the explanation on failure.
+fn generic_method_result_difference(checker: Checker&, source: const u8[:], owner: i64, base: i64,
+                                    method: const Declaration&, expected: CallableAnnotation,
+                                    actual: Diagnostics&, detail: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let provided = Span { start: method.generic_start, end: method.generic_end };
+    let required = expected.generics;
+    let result = Span { start: method.type_start, end: method.type_end };
+    if method.generic_count != 1 || expected.generic_count != 1 ||
+       method.parameter_start != method.parameter_end || expected.parameters.start != expected.parameters.end ||
+       provided.end != provided.start + 2 || required.end > required.start + 2 ||
+       nodes[provided.start].base_end != provided.end || nodes[required.start].base_end != required.end ||
+       type_parameter_index(source, nodes, provided, result) != 0 ||
+       type_parameter_index(source, nodes, required, expected.returns) != 0 { return false; }
+    let bound = Span { start: provided.start + 1, end: provided.end };
+    let target = Span { start: required.start + 1, end: required.end };
+    if !signature_atom(checker, bound) { return false; }
+    let token = nodes[bound.start].token;
+    let name = object_member_name(source, token);
+    let primitive = primitive_type(source, token);
+    if primitive == TYPE_NEVER { return false; }
+    let origin = local_record_declaration(checker, source, bound, owner);
+    if primitive == TYPE_UNKNOWN &&
+       (origin < 0 || !checker.declarations[origin].class_declaration || checker.declarations[origin].generic_count != 0) {
+        return false;
+    }
+    var subtype = false;
+    if target.start < target.end {
+        if !signature_atom(checker, target) { return false; }
+        let wanted = nodes[target.start].token;
+        if spells(source, wanted, name) { return false; }
+        if primitive != TYPE_UNKNOWN {
+            let other = primitive_type(source, wanted);
+            if other == TYPE_UNKNOWN || assignable(other, primitive, checker.strict_null_checks) { return false; }
+            subtype = assignable(primitive, other, checker.strict_null_checks);
+        } else {
+            let input = local_record_declaration(checker, source, target, base);
+            if input < 0 || !checker.declarations[input].class_declaration || checker.declarations[input].generic_count != 0 {
+                return false;
+            }
+            let a = checker.declaration_base + input;
+            let b = checker.declaration_base + origin;
+            let forward = compare_class_fields(checker, source, a, b);
+            let reverse = compare_class_fields(checker, source, b, a);
+            collect_class_members(checker, checker.declaration_base + owner);
+            if forward.count == 0 && forward.incompatible < 0 && forward.optional_source < 0 &&
+               forward.restriction.supplied < 0 { return false; }
+            subtype = reverse.count == 0 && reverse.incompatible < 0 && reverse.optional_source < 0 &&
+                      reverse.restriction.supplied < 0;
+        }
+    }
+    let signature = CallableAnnotation { parameters: expected.parameters, generics: provided, returns: result, generic_count: 1 };
+    let _, size = append_simple_signature(checker, source, signature, actual);
+    if size < 0 { return false; }
+    let parameter = object_member_name(source, nodes[required.start].token);
+    detail.text.append("  Type '");
+    detail.text.append(name);
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(parameter);
+    detail.text.append("'.\n    ");
+    append_parameter_mismatch(detail, name, parameter, if subtype { object_member_name(source, nodes[target.start].token) } else { "" });
+    return true;
+}
+
+fn check_implemented_method(checker: Checker&, source: const u8[:], path: const u8[:],
+                            owner: i64, base: i64, property: i64, supplied: i64,
+                            expected: CallableAnnotation) -> bool {
     let method .= checker.all_declarations[supplied];
-    if !method.function_declaration || method.body < 0 || method.accessor != 0 || method.generic_count != 0 ||
-       method.minimum_arguments == 0 || method.computed_key >= 0 ||
-       spells(source, checker.parameters[method.parameter_start].name, "this") ||
-       expected.generic_count != 0 || expected.returns.start >= expected.returns.end { return false; }
-    let minimum = minimum_callback_arguments(checker, source, method);
-    if minimum == 0 { return false; }
+    if !method.function_declaration || method.body < 0 || method.accessor != 0 || method.computed_key >= 0 ||
+       expected.returns.start >= expected.returns.end { return false; }
+    let generic = method.generic_count > 0 || expected.generic_count > 0;
+    if !generic && (method.minimum_arguments == 0 ||
+       spells(source, checker.parameters[method.parameter_start].name, "this")) { return false; }
     var wanted = Diagnostics {};
     let _, count = append_simple_signature(checker, source, expected, wanted, false, true);
     var detail = Diagnostics {};
-    if count < 0 || !signature_count_difference(checker, expected, minimum, count, detail) { return false; }
+    if count < 0 { return false; }
+    if !generic && !signature_count_difference(checker, expected, minimum_callback_arguments(checker, source, method), count, detail) {
+        return false;
+    }
     // An overload set must be compared as a whole.
     let class .= checker.declarations[owner];
     let parent .= checker.declarations[base];
@@ -393,7 +461,10 @@ fn check_implemented_method_count(checker: Checker&, source: const u8[:], path: 
         i = other.end;
     }
     var actual = Diagnostics {};
-    if !append_local_function_signature(checker, source, method, false, actual, true) { return false; }
+    if generic {
+        if checker.type_members[property].optional ||
+           !generic_method_result_difference(checker, source, owner, base, method, expected, actual, detail) { return false; }
+    } else if !append_local_function_signature(checker, source, method, false, actual, true) { return false; }
     begin_contract_error(checker, source, path, method.name, class.name, parent.name);
     let message = checker.diagnostics;
     message.text.append(actual.text);
@@ -480,15 +551,15 @@ fn check_implemented_interface(checker: Checker&, source: const u8[:], path: con
         if supplied > origin && supplied <= origin + declaration.class_member_count {
             var expected = ambient_primitive_type(source, members, item.base_end, item.end);
             let method = item.base_end < item.end && members[item.base_end].kind == TypeSyntaxKind.Function;
-            if method {
+            if method || (item.base_end < item.end && members[item.base_end].kind == TypeSyntaxKind.GenericFunction) {
                 let signature = callable_annotation(checker, source, item.base_end, item.end);
                 if !computed && restricted < 0 &&
-                   check_implemented_method_count(checker, source, path, owner, base, property, supplied, signature) {
+                   check_implemented_method(checker, source, path, owner, base, property, supplied, signature) {
                     incompatible = true;
                     common = true;
                     continue;
                 }
-                if signature.parameters.start == signature.parameters.end {
+                if method && signature.parameters.start == signature.parameters.end {
                     expected = ambient_primitive_type(source, members, signature.returns.start, signature.returns.end);
                     if expected == TYPE_UNKNOWN && check_object_result(checker, source, path, declaration.name,
                                                                        parent.name, supplied, signature.returns) {

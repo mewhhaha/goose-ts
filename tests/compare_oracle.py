@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_method_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": classes + f"\ninterface I {{ f{expected} }}\n"
+                            f"class X implements I {{ f{actual} {{ throw 0 }} }}\n",
+            },
+        )
+        for name, strict, classes, expected, actual in [
+            ("disjoint", False, "class A{a} class B{b}", "<T extends A>():T", "<T extends B>():T"),
+            ("renamed", True, "class A{a!:number} class B{b!:number}", "<T extends A>():T", "<U extends B>():U"),
+            ("narrow", True, "class A{a!:number} class B extends A{b!:string}", "<T extends A>():T", "<U extends B>():U"),
+            ("wide", True, "class A{a!:number} class B extends A{b!:string}", "<T extends B>():T", "<U extends A>():U"),
+            ("equivalent", True, "class A{a!:number} class B{a!:number}", "<T extends A>():T", "<T extends B>():T"),
+            ("field", True, "class A{a!:number} class B{a!:string}", "<T extends A>():T", "<T extends B>():T"),
+            ("same", True, "class A{a!:number}", "<T extends A>():T", "<T extends A>():T"),
+            ("free", True, "class A{a!:number}", "<T extends A>():T", "<T>():T"),
+            ("primitive", True, "", "<T extends number>():T", "<U extends string>():U"),
+            ("universal", True, "", "<T>():T", "<U extends string>():U"),
+            ("never", True, "", "<T>():T", "<U extends never>():U"),
+            ("private_target", True, "class A{private a!:number} class B{a!:number;b!:string}", "<T extends A>():T", "<U extends B>():U"),
+            ("private_source", True, "class A{a!:number} class B{private a!:number;b!:string}", "<T extends A>():T", "<U extends B>():U"),
+        ]
+    },
+    **{
         f"parameter_heritage_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
