@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"predicate_optional_chain_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface Animal{breed?:Breed} interface Breed{size?:string;name:string} "
+                            "declare function isNil(v:unknown):v is " + target + ";"
+                            "function f(a:Animal,b:Animal){" + body + "}",
+            },
+        )
+        for name, target, body in [
+            ("negated", "undefined | null", "if(!isNil(a?.breed?.size))return a.breed.size;"),
+            ("early_return", "null | undefined", "if(isNil(a?.breed?.size))return;return a.breed.size;"),
+            ("receiver", "undefined", "if(!isNil(a.breed?.size))return a.breed.name;"),
+            ("leaf", "undefined", "if(!isNil(a.breed?.size))return a.breed.size.length;"),
+            ("null", "null", "if(!isNil(a.breed?.size))return a.breed.size.length;"),
+            ("positive", "undefined | null", "if(isNil(a?.breed?.size))return a.breed.size;"),
+            ("other", "undefined | null", "if(!isNil(a?.breed?.size))return b.breed.name;"),
+            ("write", "undefined | null", "if(!isNil(a?.breed?.size)){a.breed=undefined;return a.breed.size;}"),
+            ("grouped", "undefined | null", "if(!isNil((a?.breed?.size)))return a.breed.size;"),
+            ("mixed", "undefined | string", "if(!isNil(a?.breed?.size))return a.breed.name;"),
+            ("void", "void", "if(!isNil(a?.breed?.size))return a.breed.name;"),
+            ("string", "string", "if(!isNil(a?.breed?.size))return a.breed.size;"),
+        ]
+    },
+    **{
         f"namespace_reexport_import_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -15179,6 +15179,15 @@ fn callback_guard_class(checker: Checker&, source: const u8[:], expressions: con
     return if origin >= 0 && checker.all_declarations[origin].class_declaration { origin as i32 } else { -1 as i32 };
 }
 
+fn predicate_narrows_chain(argument: const Expression&, truthy: bool, types: u8, mask: u8) -> bool {
+    if (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 { return true; }
+    // On the false branch of a nullish predicate TypeScript narrows the
+    // receivers of a direct optional chain. The final member keeps its
+    // own mask, so excluding null alone can still leave it undefined.
+    return !truthy && types != TYPE_UNKNOWN && (types & ~TYPE_NULLISH) == 0 &&
+           argument.kind != ExpressionKind.Group;
+}
+
 fn narrow_call_predicate(checker: Checker&, source: const u8[:], function: const Declaration&,
                           expressions: const Expression[:], call: const Expression&, predicate: PublishedPredicate,
                           truthy: bool, marker: i64 = -1) {
@@ -15218,7 +15227,7 @@ fn narrow_call_predicate(checker: Checker&, source: const u8[:], function: const
         if actual >= 0 && expressions[actual].kind == ExpressionKind.Leaf &&
            expressions[actual].token.kind == TokenKind.String { key = actual as i32; }
     }
-    if (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
+    if predicate_narrows_chain(expressions[expressions[argument].left], truthy, types, mask) {
         narrow_optional_chain(checker, source, function, expressions, expressions[argument].left);
     }
     narrow_reference(checker, source, function, expressions, expressions[argument].left, mask,
@@ -15732,7 +15741,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                 }
             } else {
                 let mask = if truthy { predicate.predicate_types } else { TYPE_ALL & ~predicate.predicate_types };
-                if (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
+                if predicate_narrows_chain(expressions[expressions[argument].left], truthy, predicate.predicate_types, mask) {
                     narrow_optional_chain(checker, source, function, expressions, expressions[argument].left);
                 }
                 // The mask describes the primitive, but a literal predicate
