@@ -21487,9 +21487,9 @@ fn callback_inference_source(checker: Checker&, source: const u8[:], call: const
 // typing would expose the callee's type parameters in the caller's scope.
 fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: const Expression&,
                               generics: Span, formal: Span, argument: i64, target: i64, expected: Span,
-                              owner: i64, parameter_start: i64, method: bool) -> Span {
+                              owner: i64, parameter_start: i64, method: bool, base_class: i64 = -1) -> Span {
     let empty = Span { start: -1, end: -1 };
-    let infer_inputs = call.type_arguments == 0 && call.alternate != 1;
+    let infer_inputs = base_class < 0 && call.type_arguments == 0 && call.alternate != 1;
     if infer_inputs && parameter_start < 0 { return empty; }
     let signature = contextual_callable_span(checker, source, formal.start, formal.end);
     if signature.start + 1 >= signature.end { return empty; }
@@ -21525,7 +21525,9 @@ fn instantiate_arrow_callback(checker: Checker&, source: const u8[:], call: cons
             index = parameter.end;
             continue;
         }
-        if ordinal >= 0 {
+        if ordinal >= 0 && base_class >= 0 {
+            annotation = class_parameter_annotation(checker, source, base_class, call, annotation);
+        } else if ordinal >= 0 {
             var variable = generics.start;
             for previous in ordinal { variable = nodes[variable].end; }
             let entry .= nodes[variable];
@@ -25730,9 +25732,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     let generic_signature = local_generic || arrow_signature_known || (construct_type.marker >= 0 && !construct_type.abstract) ||
                             (imported_construct && !imported_constructor.abstract);
-    let invalid_arrow_types = generic_signature && generic_count > 0 && call.type_arguments > 0 &&
-                              (call.type_arguments < minimum_arrow_types || call.type_arguments > generic_count);
-    if invalid_arrow_types { result = TYPE_UNKNOWN; }
+    let invalid_generic_arity = generic_signature && generic_count > 0 && call.type_arguments > 0 &&
+                                (call.type_arguments < minimum_arrow_types || call.type_arguments > generic_count);
+    if invalid_generic_arity { result = TYPE_UNKNOWN; }
     let property_call = parameter_start < 0 && annotation_parameter < 0 && !arrow_signature_known &&
                         !handled_callee && !call.construct && callee.kind == ExpressionKind.Property;
     let map_method = property_call && spells(source, callee.token, "get");
@@ -25776,6 +25778,10 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     let signature_known = parameter_start >= 0 || annotation_parameter >= 0 || arrow_signature_known || map_signature ||
                           conversion_parameter != TYPE_UNKNOWN;
+    // Explicit type arguments rule out a non-generic signature before its
+    // value parameters are matched. The argument expressions still get checked.
+    let invalid_arrow_types = invalid_generic_arity ||
+        (!dynamic_import && !call.construct && signature_known && generic_count == 0 && call.type_arguments > 0);
     var builtin_method = BuiltinMethodSignature {};
     if !signature_known && !handled_callee && !call.construct && call.type_arguments == 0 &&
        (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Element) && (checker.libraries & LIB_ES5) != 0 {
@@ -25985,7 +25991,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                   callee.kind == ExpressionKind.Property && checker.has_class_binding {
             invalid_arrow_constraint = check_method_type_constraints(checker, source, path, owner, callee, call);
         }
-        if invalid_arrow_types {
+        if invalid_generic_arity {
             let lower = if constructor_type_limit >= 0 { constructor_type_limit } else { minimum_arrow_types };
             let upper = if constructor_type_limit >= 0 { constructor_type_limit } else { generic_count };
             report_generic_call_argument_count(checker.diagnostics, path, position, lower, upper, call.type_arguments);
@@ -26545,6 +26551,20 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if report && overload < 0 && !call.spread_arguments {
                 input_types.callback_argument = ungroup(expressions, argument.left);
                 input_types.local_overload = local_overload;
+                // A super call takes its type arguments from the extends clause.
+                // Substitute them before checking the callback body.
+                if super_reference >= 0 && local_signature && context.start < context.end &&
+                   imported_context.start < 0 && array_context.parameters == 0 &&
+                   expressions[input_types.callback_argument].kind == ExpressionKind.Arrow {
+                    let base .= declarations[constructed_class];
+                    let reference .= expressions[super_reference];
+                    if reference.type_start < reference.type_end {
+                        let generics = Span { start: base.generic_start, end: base.generic_end };
+                        imported_context = instantiate_arrow_callback(checker, source, reference, generics, context,
+                            input_types.callback_argument, -1, Span { start: 0, end: 0 }, owner, -1, false, constructed_class);
+                        if imported_context.start >= 0 { input_types.declared_callback = true; }
+                    }
+                }
                 if context.start == context.end && !call.construct && call.alternate == 1 && call.type_arguments == 0 &&
                    callee.kind == ExpressionKind.Property && !checker.javascript &&
                    expressions[input_types.callback_argument].kind == ExpressionKind.Object {

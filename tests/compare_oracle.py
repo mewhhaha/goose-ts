@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"super_callback_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class A<T, U> { constructor(private map: (value: T) => U) {} } "
+                            "class C extends A<" + annotation + ", string> { constructor() { super(" + callback + "); } }",
+            },
+        )
+        for name, annotation, callback in [
+            ("explicit_call", "number", "v => String(v<string>())"),
+            ("arity", "((x: number) => string)", "v => String(v())"),
+            ("type_arity", "((x: number) => string)", "v => String(v<string>())"),
+            ("object_call", "{(x: string): void}", "v => String(v<string>())"),
+            ("excess", "((x: number) => string)", "v => String(v<string>(1, 2))"),
+            ("wrong_type", "((x: number) => string)", "v => String(v('s'))"),
+            ("argument_error", "((x: number) => string)", "v => String(v<string>(missing))"),
+            ("call", "number", "v => String(v())"),
+            ("method", "number", "v => String(v.toFixed())"),
+            ("missing", "number", "v => String(v.toUpperCase())"),
+            ("string", "string", "v => v.toUpperCase()"),
+            ("boolean", "boolean", "v => String(v())"),
+            ("block", "number", "v => { return String(v()); }"),
+            ("any", "any", "v => String(v())"),
+            ("callable", "(() => string)", "v => v()"),
+            ("identity", "string", "v => v"),
+        ]
+    },
+    **{
         f"optional_index_signature_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
