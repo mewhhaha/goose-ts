@@ -12813,6 +12813,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"function_separator_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code in [
+            ("successive", "function f() ¬ {}\n4+:5\nnamespace M {function a(:T){}}\nvar x ="),
+            ("body", "function f() ¬ {}"),
+            ("return_type", 'function f(): string ¬ {return "";}'),
+            ("repeated", "function f() ¬¬ {}\nvar x ="),
+            ("semicolon", "function f() ¬ ;"),
+            ("eof", "function f() ¬"),
+            ("comma", "function f() ¬,"),
+            ("newline", "function f() ¬\n{}"),
+            ("other_character", "function f() ⚡ {}"),
+            ("body_error", "function f() ¬ {let y=;}"),
+            ("late_type", "function f() ¬ :string {return '';}"),
+            ("binary", "4+:5;"),
+            ("object", "let a={v:2+:5};"),
+            ("conditional", "4?4+:5;"),
+            ("valid", "function f() { return 4?4+1:5; }"),
+            ("initializer", "let a=4+:5;"),
+            ("later_error", "4* :true;\nvar x ="),
+        ]
+    },
+    **{
         f"accessor_membership_key_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

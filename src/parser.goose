@@ -2709,6 +2709,13 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if head < 0 { head = member; }
             else { parser.expressions[tail].right = member; }
             tail = member;
+            // A missing operand may leave a colon at the end of the value.
+            // Resume the property list after that misplaced separator.
+            if spells(source, parser.current, ":") && parser.recovered.len > 0 &&
+               parser.recovered[parser.recovered.len - 1].start == parser.current.start {
+                advance(parser, source);
+                continue;
+            }
             if spells(source, parser.current, ";") {
                 if parser.current.line_break { break; }
                 recover_syntax(parser, "TS1005: ',' expected.");
@@ -3199,7 +3206,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         let right_minimum = if precedence == PRECEDENCE_EXPONENT { precedence } else { precedence + 1 };
         // A statement keyword cannot supply the missing operand. Leave it
         // for the next statement, just as we leave delimiters for the caller.
-        if statement_keyword(source, parser.current) ||
+        if statement_keyword(source, parser.current) || spells(source, parser.current, ":") ||
            spells(source, parser.current, ",") || spells(source, parser.current, ";") ||
            spells(source, parser.current, ")") || spells(source, parser.current, "]") || spells(source, parser.current, "}") {
             recover_syntax(parser, "TS1109: Expression expected.");
@@ -7519,6 +7526,18 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             recover_syntax(parser, "TS1005: ':' expected.");
         }
     }
+    // An invalid token after a function signature already carries a scanner
+    // diagnostic. Resume at the body or let the next statement recover.
+    let invalid_separator = !declaration.class_member && !object_method &&
+                            recover_invalid_character(parser, source, "TS1144: '{' or ';' expected.");
+    if invalid_separator {
+        while recover_invalid_character(parser, source) {}
+        if spells(source, parser.current, ":") {
+            recover_syntax(parser, "TS1128: Declaration or statement expected.");
+            advance(parser, source);
+        }
+        if !spells(source, parser.current, "{") { declaration.ambient = true; }
+    }
     if overload_generator_start >= 0 && !declaration.ambient && !spells(source, parser.current, "{") {
         parser.grammar.push(GrammarIssue { start: overload_generator_start, code: 1222 });
     }
@@ -7557,7 +7576,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
        !spells(source, parser.current, "{") { declaration.ambient = true; }
     if !object_method && spells(source, parser.current, ",") {
         // A line break can terminate the signature before the comma.
-        if !parser.current.line_break {
+        if !parser.current.line_break && !invalid_separator {
             recover_syntax(parser, if declaration.accessor != 0 && !declaration.ambient { "TS1005: '{' expected." }
                            else { "TS1144: '{' or ';' expected." });
         }
@@ -7584,7 +7603,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             advance(parser, source);
             return true;
         }
-        return parser.current.kind == TokenKind.End || parser.current.line_break ||
+        return invalid_separator || parser.current.kind == TokenKind.End || parser.current.line_break ||
                (object_method && spells(source, parser.current, ",")) ||
                ((declaration.class_member || parser.global_augmentation || parser.namespace_body) &&
                 spells(source, parser.current, "}"));
