@@ -8301,6 +8301,111 @@ fn instance_assignable(checker: Checker&, source: const u8[:], instance: i64, ta
     return diff.count == 0 && diff.incompatible < 0 && diff.restriction.supplied < 0;
 }
 
+// A well-known symbol is a distinct key, even when a string field has the
+// same spelling. Collect direct inference candidates before naming the target.
+fn check_inferred_symbol_excess(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                shape: Span, generics: Span, value: i64) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[shape.start];
+    if head.kind != TypeSyntaxKind.Generic || head.end != shape.end || head.base_end != shape.end ||
+       head.keyof || head.arguments < 1 || head.arguments != generics.end - generics.start { return false; }
+    let expressions = checker.expressions;
+    let first = expressions[ungroup(expressions, value)].left;
+    var entry = first;
+    var has_symbol = false;
+    while entry >= 0 {
+        let property .= expressions[entry];
+        if property.left < 0 || spells(source, property.token, "...") { return false; }
+        if property.alternate >= 0 {
+            let key .= expressions[ungroup(expressions, property.alternate)];
+            if key.kind != ExpressionKind.Property || key.optional ||
+               !standard_static_receiver(checker, source, checker.declarations, expressions, owner, key.left, "Symbol") {
+                return false;
+            }
+            has_symbol = true;
+        }
+        entry = property.right;
+    }
+    if !has_symbol { return false; }
+    let alias = local_generic_object(checker, source, head);
+    if alias < 0 { return false; }
+    let declaration .= checker.declarations[alias];
+    if declaration.interface_type && merged_assignment_record(checker, source, AssignmentRecord { interface_index: alias }) {
+        return false;
+    }
+    let fields = generic_object_fields(checker, declaration);
+    if fields.start < 0 || fields.start >= fields.end { return false; }
+    let parameters = Span { start: declaration.generic_start, end: declaration.generic_end };
+    var inputs: i64[>..] = [];
+    for index in generics.start..generics.end {
+        if nodes[index].end != index + 1 || nodes[index].const_parameter { return false; }
+        inputs.push(-1);
+    }
+    var argument = shape.start + 1;
+    while argument < shape.end {
+        let next = nodes[argument].argument_end;
+        let slot = type_parameter_index(source, nodes, generics, Span { start: argument, end: next });
+        if slot < 0 || inputs[slot] >= 0 { return false; }
+        inputs[slot] = argument;
+        argument = next;
+    }
+    for i in inputs.len { inputs[i] = -1; }
+    var excess = -1;
+    var missing = 0;
+    entry = first;
+    while entry >= 0 {
+        let property .= expressions[entry];
+        let computed = property.alternate >= 0;
+        let key = if computed { property_name_token(source, property.token.start) } else { property.token };
+        if computed && key.end <= key.start + 1 { return false; }
+        let name, symbol = property_binding_key(source, key);
+        if symbol != computed { return false; }
+        var matched = false;
+        var at = fields.start;
+        while at < fields.end {
+            let field .= nodes[at];
+            if field.kind != TypeSyntaxKind.ObjectProperty && field.kind != TypeSyntaxKind.ComputedProperty { return false; }
+            if entry == first && !field.optional { missing += 1; }
+            let candidate, known = property_binding_key(source, type_property_token(source, field));
+            if field.kind == TypeSyntaxKind.ComputedProperty && !known { return false; }
+            if known == symbol && candidate == name {
+                let slot = type_parameter_index(source, nodes, parameters, Span { start: at + 1, end: field.end });
+                if slot < 0 || inputs[slot] >= 0 { return false; }
+                inputs[slot] = property.left;
+                if !field.optional { missing -= 1; }
+                matched = true;
+            }
+            at = field.end;
+        }
+        if !matched {
+            if !symbol { return false; }
+            if excess < 0 { excess = entry; }
+        }
+        entry = property.right;
+    }
+    if excess < 0 { return false; }
+    var display = Diagnostics {};
+    append_token(source, head.token, display.text);
+    display.text.push('<');
+    for input, ordinal in inputs {
+        if ordinal > 0 { display.text.append(", "); }
+        // Missing required fields invalidate inference for the whole argument.
+        // An absent optional field contributes no candidate for its own slot.
+        if missing > 0 || input < 0 { display.text.append("unknown"); continue; }
+        let literal .= expressions[ungroup(expressions, input)];
+        if literal.kind != ExpressionKind.Leaf { return false; }
+        let types = literal_type(source, literal.token);
+        if types == TYPE_UNKNOWN || (!checker.strict_null_checks && types == TYPE_NULL) { return false; }
+        append_type(display, types);
+    }
+    display.text.push('>');
+    let key = property_name_token(source, expressions[excess].token.start);
+    seek_diagnostic(checker, source, key.start);
+    report_excess_property(checker.diagnostics, path, checker.position, source[key.start..key.end], display.text, "");
+    checker.failed = true;
+    return true;
+}
+
 // For an object argument, collect all direct candidates before checking
 // any property. A later property can supply the common base of earlier ones.
 fn check_inferred_properties(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

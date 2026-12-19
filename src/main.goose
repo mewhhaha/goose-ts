@@ -27582,6 +27582,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         rejected_argument = check_inferred_properties(checker, source, path, owner, context, arrow_generic,
                                                                       argument.left, call, parameter_start);
                     }
+                    if local_signature && local_generic && !rest_parameter && !call.construct && !invalid_arrow_types &&
+                       !invalid_arrow_constraint && call.type_arguments == 0 && call.alternate == 1 &&
+                       checker.diagnostics.text.len == argument_start {
+                        rejected_argument = check_inferred_symbol_excess(checker, source, path, owner, context, arrow_generic,
+                                                                         argument.left);
+                    }
                     check_record_assignment(checker, source, path, owner, -1, argument.left, offset, context.start, context.end, true);
                 }
             }

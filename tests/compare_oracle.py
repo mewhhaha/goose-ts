@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"inferred_symbol_excess_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": f"{declaration}\ndeclare function foo<X,Y>(p:I<Y,X>):void;\nfoo({{{fields}}});\n",
+            },
+        )
+        for name, declaration, fields in (
+            ("symbols", "interface I<T,U>{[Symbol.unscopables]:T;[Symbol.isConcatSpreadable]:U;}",
+             "[Symbol.isConcatSpreadable]:'',[Symbol.toPrimitive]:0,[Symbol.unscopables]:true"),
+            ("first", "interface I<T,U>{a:T;b:U;}", "[Symbol.iterator]:1,a:2,b:'s'"),
+            ("last", "interface I<T,U>{a:T;b:U;}", "a:1,b:'s',[Symbol.toStringTag]:1"),
+            ("alias", "type I<T,U>={[Symbol.iterator]:T;b:U};", "[Symbol.iterator]:false,b:1,[Symbol.toPrimitive]:0"),
+            ("two", "interface I<T,U>{a:T;b:U;}", "[Symbol.iterator]:1,[Symbol.toStringTag]:2,a:false,b:1"),
+            ("valid", "interface I<T,U>{[Symbol.iterator]:T;b:U;}", "b:2,[Symbol.iterator]:true"),
+            ("missing", "interface I<T,U>{a:T;b:U;}", "a:1,[Symbol.iterator]:1"),
+            ("required", "interface I<T,U>{a:T;b:U;c:number;}", "a:1,b:'s',[Symbol.iterator]:1"),
+            ("optional", "interface I<T,U>{a:T;b?:U;}", "a:1,[Symbol.iterator]:1"),
+            ("spelling", "interface I<T,U>{a:T;b:U;iterator?:number;}", "a:1,b:'s',[Symbol . iterator]:1"),
+            ("indexed", "interface I<T,U>{a:T;b:U;[s:symbol]:number;}", "a:1,b:'s',[Symbol.iterator]:1"),
+            ("base", "interface Base{[Symbol.iterator]:number;} interface I<T,U> extends Base {a:T;b:U;}",
+             "a:1,b:'s',[Symbol.iterator]:1"),
+            ("merged", "interface I<T,U>{a:T;b:U;} interface I<T,U>{[Symbol.iterator]:number;}",
+             "a:1,b:'s',[Symbol.iterator]:1"),
+        )
+    },
+    **{
         f"nullable_parameter_default_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
