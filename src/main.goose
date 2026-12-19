@@ -3147,6 +3147,14 @@ fn report_expression_mismatch(checker: Checker&, source: const u8[:], path: cons
         return;
     }
     if !distinct && label.len == 0 {
+        let asserted, intersection = guarded_primitive_intersection(checker, source, owner, value);
+        if intersection.start < intersection.end && append_guarded_intersection(checker, source, asserted, intersection, literal) {
+            var target = Diagnostics {};
+            append_type(target, expected);
+            report_named_type_mismatch(checker.diagnostics, path, checker.position, literal.text, target.text);
+            return;
+        }
+        literal.text.clear();
         fallback = argument_literal_display(checker, source, owner, value, actual, expected, literal);
     }
     report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected, distinct, label, literal.text, fallback);
@@ -3687,6 +3695,59 @@ fn asserted_exclusion(source: const u8[:], members: const TypeSyntax[:], start: 
     return if (excluded & ~TYPE_NULLISH) == 0 { excluded } else { TYPE_UNKNOWN };
 }
 
+// An intersection of a primitive and a marker excludes undefined, but
+// failing the guard does not exclude other values of the same primitive.
+fn predicate_intersection(checker: Checker&, source: const u8[:], input: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let span = contextual_type_span(checker, source, input.start, input.end);
+    if span.start >= span.end { return empty; }
+    let second = checker.type_members[span.start].end;
+    if second <= span.start || second >= span.end || !checker.type_members[second].intersection ||
+       checker.type_members[second].end != span.end { return empty; }
+    var primitive = false;
+    var marker = false;
+    for index in [span.start, second] {
+        let part .= checker.type_members[index];
+        if part.keyof || part.base_end != part.end { return empty; }
+        if part.kind == TypeSyntaxKind.Object { marker = true; continue; }
+        if part.kind != TypeSyntaxKind.Name { return empty; }
+        let name = source[part.token.start..part.token.end];
+        if name == "string" || name == "number" || name == "bigint" || name == "boolean" || name == "symbol" {
+            primitive = true;
+        } else {
+            let target = type_view_target(checker, source, annotation_scope(checker, part.token), name);
+            if target < 0 { return empty; }
+            let declaration .= checker.declarations[target];
+            marker = declaration.enum_declaration || declaration.interface_type ||
+                     object_member_span_is_present(checker, source, checker.declarations, index, part.end);
+        }
+    }
+    return if primitive && marker { span } else { empty };
+}
+
+fn guarded_primitive_intersection(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> Span, Span {
+    let empty = Span { start: 0, end: 0 };
+    if owner < 0 || input < 0 || checker.flow_facts.len == 0 { return empty, empty; }
+    let root = ungroup(checker.expressions, input);
+    let asserted = predicate_flow_annotation(checker, source, checker.declarations[owner], checker.expressions, root);
+    if asserted.start >= asserted.end { return empty, empty; }
+    return asserted, predicate_intersection(checker, source, asserted);
+}
+
+fn append_guarded_intersection(checker: Checker&, source: const u8[:], asserted: Span, span: Span,
+                               display: Diagnostics&) -> bool {
+    if append_signature_atom(checker, source, asserted, display) { return true; }
+    for index in [span.start, checker.type_members[span.start].end] {
+        if index != span.start { display.text.append(" & "); }
+        let part .= checker.type_members[index];
+        if part.kind == TypeSyntaxKind.Object {
+            let fields = Span { start: index + 1, end: part.end };
+            if !append_jsx_object_annotation(checker, source, checker.declarations, fields, display, 12) { return false; }
+        } else { append_token(source, part.token, display.text); }
+    }
+    return true;
+}
+
 fn make_predicate(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                   parameter: i64, start: i64, end: i64, formal: i64 = 0) -> PublishedPredicate {
     if parameter < 0 { return PublishedPredicate {}; }
@@ -3716,7 +3777,8 @@ fn make_predicate(checker: Checker&, source: const u8[:], declarations: const De
                      object_member_span_is_present(checker, source, declarations, start, end);
     let nonnullable = asserted.kind == TypeSyntaxKind.Generic && asserted.arguments == 1 &&
                       asserted.base_end == end && standard_nonnullable(checker, source, asserted.token);
-    let nonnull = (structural && annotation_nullish_type(checker, source, start, end) == 0) || nonnullable;
+    let nonnull = (structural && annotation_nullish_type(checker, source, start, end) == 0) || nonnullable ||
+                  (types == TYPE_UNKNOWN && predicate_intersection(checker, source, Span { start: start, end: end }).end > 0);
     var exact = types != TYPE_UNKNOWN;
     for index in start..end {
         let item .= checker.type_members[index];
@@ -39522,6 +39584,19 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if report && expression.kind == ExpressionKind.Property && declarations[owner].class_member &&
            !declarations[owner].function_declaration && checker.arrow_scopes.len == 0 {
             check_early_field_access(checker, source, path, owner, index, expression.left, expression.token);
+        }
+        if left != TYPE_UNKNOWN && expression.kind == ExpressionKind.Property && checker.flow_facts.len > 0 {
+            let _, intersection = guarded_primitive_intersection(checker, source, owner, expression.left);
+            if intersection.start < intersection.end {
+                for part in [intersection.start, checker.type_members[intersection.start].end] {
+                    let end = checker.type_members[part].end;
+                    let first, last = property_annotation(checker, source, declarations, token, part, end);
+                    if first < last {
+                        let types = resolve_annotation(checker, source, declarations, checker.type_members, first, last);
+                        return member_value_after_narrowing(checker, source, expressions, owner, index, types);
+                    }
+                }
+            }
         }
         if checker.has_assertion_signatures {
             let root = ungroup(expressions, expression.left);

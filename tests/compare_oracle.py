@@ -12799,6 +12799,60 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"primitive_intersection_guard_access_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True}, "files": ["index.ts"]}),
+                "index.ts": (
+                    "type Tag={tag:1}; type Brand=string&Tag; "
+                    f"declare function ok(x:unknown):x is {guard}; declare let x:string|undefined; "
+                    f"if(ok(x)){{{body}}}"
+                ),
+            },
+        )
+        for name, guard, body in (
+            ("method", "string & Tag", "x.toUpperCase();"),
+            ("marker", "string & Tag", "x.tag;"),
+            ("marker_method", "string & {tag:number}", "x.tag.toFixed();"),
+            ("marker_missing", "string & {tag:number}", "x.tag.toUpperCase();"),
+            ("marker_assign", "string & {tag:number}", "const a:string=x.tag;"),
+            ("missing", "string & Tag", "x.notHere;"),
+            ("suggestion", "Brand", "x.toFixed();"),
+            ("assign", "(string & Tag)", "const a:number=x;"),
+            ("alias", "Brand", "const a:number=x;"),
+            ("inline", "string & {tag:1}", "const a:number=x;"),
+        )
+    },
+    **{
+        f"primitive_intersection_guard_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2022", "strict": True}, "files": ["index.ts"]}),
+                "index.ts": (
+                    f"type Tag={{tag:1}}; const enum E{{}} type Brand={base}&Tag; "
+                    f"declare function ok(x:{base}):x is {guard}; declare function use(x:{base}):void; "
+                    f"let x:{base}; if(ok(x)){{use(x)}}else{{use(x)}} use(x);"
+                ),
+            },
+        )
+        for name, base, guard in (
+            ("string", "string", "string & Tag"),
+            ("reversed", "string", "Tag & string"),
+            ("grouped", "string", "(string & Tag)"),
+            ("alias", "string", "Brand"),
+            ("enum", "string", "string & E"),
+            ("grouped_enum", "string", "(string & E)"),
+            ("number", "number", "number & Tag"),
+            ("boolean", "boolean", "boolean & Tag"),
+            ("bigint", "bigint", "bigint & Tag"),
+            ("symbol", "symbol", "symbol & Tag"),
+            ("inline", "string", "string & {tag:1}"),
+            ("primitive", "string", "string"),
+        )
+    },
+    **{
         f"immediate_rest_array_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

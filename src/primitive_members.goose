@@ -1245,6 +1245,17 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
     let annotation = Span { start: first, end: last };
     let forwarded = generic_call_literal(checker, source, owner, receiver);
     var display = Diagnostics {};
+    let asserted, intersection = guarded_primitive_intersection(checker, source, owner, receiver);
+    if intersection.start < intersection.end {
+        if append_guarded_intersection(checker, source, asserted, intersection, display) {
+            seek_diagnostic(checker, source, token.start);
+            report_missing_property(checker.diagnostics, path, checker.position, name, display.text,
+                                    primitive_suggestion(name, primitive_members(missing)));
+            checker.failed = true;
+            return;
+        }
+        display.text.clear();
+    }
     // A concrete call result has already instantiated the callee's T.
     // Only a reference to a type parameter can narrow to T & primitive.
     let parameter = if first < last && node.kind != ExpressionKind.Call {
