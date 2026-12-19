@@ -12799,6 +12799,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"freeze_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code in (
+            ("array", "const a=Object.freeze([1,2]);a[0]=1;"),
+            ("element_conversion", "const a=Object.freeze([1,2]);a[0]=a[1].toString();"),
+            ("locale", "const a=Object.freeze([1,2]);const n:number=a[0].toLocaleString();"),
+            ("value", "const a=Object.freeze([true,false]);const n:number=a[0].valueOf();"),
+            ("custom", "const a=Object.freeze([{toString(){return 1}}]);const n:number=a[0].toString();"),
+            ("mixed", "const a=Object.freeze([1,'x']);a[0]=true;"),
+            ("boolean", "const a=Object.freeze([true,false]);a[0]='x';"),
+            ("index", "declare const i:number;const a=Object.freeze(['x']);a[i]=1;"),
+            ("tuple", "const a=Object.freeze([1,2] as const);a[0]=2;"),
+            ("length", "const a=Object.freeze([1]);a.length=1;"),
+            ("update", "const a=Object.freeze([1]);a[0]++;"),
+            ("property", "const a=Object.freeze({x:1});a.x=2;"),
+            ("indexed", "const a=Object.freeze({x:1});a['x']=2;"),
+            ("direct", "Object.freeze({x:1}).x=2;"),
+            ("alias", "const o={x:1};const a=Object.freeze(o);a.x=2;"),
+            ("original", "const o={x:1};const a=Object.freeze(o);o.x=2;"),
+            ("shallow", "const a=Object.freeze({x:{y:1}});a.x.y=2;"),
+            ("local", "function f(){const a=Object.freeze([1]);a[0]=2;}"),
+            ("seal", "const a=Object.seal([1,2]);a[0]=2;"),
+            ("shadow", "function f(Object:any){const a=Object.freeze({x:1});a.x=2;}"),
+            ("explicit", "const a:any=Object.freeze([1]);a[0]=2;"),
+        )
+    },
+    **{
         f"getter_spread_cycle_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

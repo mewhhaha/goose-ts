@@ -13601,6 +13601,13 @@ recursive fn array_callback_receiver(checker: Checker&, source: const u8[:], dec
         }
         let callee .= expressions[ungroup(expressions, expression.left)];
         let name = source[callee.token.start..callee.token.end];
+        if name == "freeze" {
+            let array, tuple = freeze_receiver(checker, source, owner, index);
+            if array >= 0 && !tuple && expressions[array].kind == ExpressionKind.Array {
+                let element = frozen_array_elements(source, expressions, array);
+                if element != TYPE_UNKNOWN { return true, element; }
+            }
+        }
         let method = object_literal_callable(checker, source, owner, ungroup(expressions, expression.left));
         if method >= 0 && !expressions[method].async_function {
             let returned = forwarded_arrow_result(checker, expressions, expressions[method]);
@@ -28316,6 +28323,18 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if name == "canParse" { return TYPE_BOOLEAN; }
             return if name == "createObjectURL" { TYPE_STRING } else { TYPE_VOID };
         }
+        if callee.kind == ExpressionKind.Property && !call.optional && !call.spread_arguments && call.alternate == 0 &&
+           (name == "toString" || name == "toLocaleString" || name == "valueOf") &&
+           expressions[ungroup(expressions, callee.left)].kind == ExpressionKind.Element &&
+           optional_chain_receiver(expressions, call.left) < 0 {
+            let primitive = check_expression(checker, source, "", declarations, expressions, owner, callee.left, false);
+            if primitive != TYPE_UNKNOWN && (primitive & ~(TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN)) == 0 &&
+               ((primitive & TYPE_NUMBER) == 0 || !global_binding(checker, "Number").has_type) &&
+               ((primitive & TYPE_STRING) == 0 || !global_binding(checker, "String").has_type) &&
+               ((primitive & TYPE_BOOLEAN) == 0 || !global_binding(checker, "Boolean").has_type) {
+                return if name == "valueOf" { primitive } else { TYPE_STRING };
+            }
+        }
         if callee.kind == ExpressionKind.Property && !call.optional && !call.spread_arguments && call.alternate <= 1 &&
            (name == "toString" || name == "toFixed" || name == "toExponential" || name == "toPrecision") &&
            optional_chain_receiver(expressions, call.left) < 0 && expressions[ungroup(expressions, callee.left)].kind == ExpressionKind.Leaf {
@@ -41887,12 +41906,21 @@ fn collection_assignment(checker: Checker&, source: const u8[:], declarations: c
     if expression.kind != ExpressionKind.Element { return CollectionAssignment {}; }
     var first, last, unused = expression_annotation(checker, source, declarations, expressions, owner, expression.left);
     var frozen = -1;
+    var elements = TYPE_UNKNOWN;
     if first >= last {
         let asserted, literal = asserted_tuple(checker, source, owner, expression.left);
         first = asserted.start;
         last = asserted.end;
         frozen = literal;
-        if first >= last && frozen < 0 { return CollectionAssignment {}; }
+        if first >= last && frozen < 0 {
+            let array, tuple = freeze_receiver(checker, source, owner, expression.left);
+            if array < 0 || expressions[array].kind != ExpressionKind.Array { return CollectionAssignment {}; }
+            if tuple { frozen = array; }
+            else {
+                elements = frozen_array_elements(source, expressions, array);
+                if elements == TYPE_UNKNOWN { return CollectionAssignment {}; }
+            }
+        }
     }
     let key_index = ungroup(expressions, expression.right);
     let key = expressions[key_index];
@@ -41904,6 +41932,7 @@ fn collection_assignment(checker: Checker&, source: const u8[:], declarations: c
        (frozen >= 0 || !dynamic_array_write_key(checker, source, expressions, owner, key_index)) {
         return CollectionAssignment {};
     }
+    if elements != TYPE_UNKNOWN { return CollectionAssignment { types: elements, readonly: true }; }
     if frozen >= 0 {
         var display = Diagnostics {};
         let length = binding_tuple_literal(checker, source, owner, expressions[frozen], true, display);
@@ -41955,7 +41984,7 @@ fn report_collection_write(checker: Checker&, source: const u8[:], path: const u
         if collection.frozen >= 0 {
             scratch.text.append("readonly ");
             if binding_tuple_literal(checker, source, owner, expressions[collection.frozen], true, scratch) < 0 { return; }
-        } else if !append_readonly_array_type(checker, source,
+        } else if collection.annotation < 0 || !append_readonly_array_type(checker, source,
                    Span { start: collection.annotation, end: checker.type_members[collection.annotation].end }, scratch) {
             if collection.types == TYPE_UNKNOWN { return; }
             scratch.text.clear();
@@ -42631,7 +42660,14 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
                     return TYPE_UNKNOWN, 2540;
                 }
             }
-            let frozen = const_object_receiver(checker, source, expressions, owner, expression.left);
+            var frozen = const_object_receiver(checker, source, expressions, owner, expression.left);
+            if frozen < 0 {
+                let value, _ = freeze_receiver(checker, source, owner, expression.left);
+                if value >= 0 && expressions[value].kind == ExpressionKind.Object { frozen = value; }
+                if value >= 0 && expressions[value].kind == ExpressionKind.Array && property_name == "length" {
+                    return TYPE_NUMBER, 2540;
+                }
+            }
             if frozen >= 0 {
                 let name = object_member_name(source, key);
                 let writer = spread_property_writer(checker, source, declarations, expressions, owner, frozen, name);
@@ -44155,7 +44191,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         expected = check_expression(checker, source, path, declarations, expressions, owner, statement.child, false);
     } else if record_target {
         expected = record_types;
-    } else if collection.annotation >= 0 || collection.frozen >= 0 {
+    } else if collection.annotation >= 0 || collection.frozen >= 0 || collection.readonly {
         expected = collection.types;
     } else if index_signature >= 0 {
         let signature = checker.type_members[index_signature];
@@ -44209,7 +44245,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         check_bigint_operator(checker, source, path, expressions, statement.child, statement.expression,
                               left, right, source[token.start..token.end]);
     }
-    let target = if !record_target && !accessor_target && index_signature < 0 && collection.annotation < 0 && collection.frozen < 0 &&
+    let target = if !record_target && !accessor_target && index_signature < 0 && collection.annotation < 0 && collection.frozen < 0 && !collection.readonly &&
                     reads_target && !logical && code == 0 && left != TYPE_UNKNOWN { left } else { expected };
     let assigned = if logical { right } else { actual };
     var annotation_error = false;

@@ -11037,6 +11037,44 @@ fn check_intersection_write(checker: Checker&, source: const u8[:], path: const 
 // Compare the nullish constituents separately when the same structural type
 // occurs on both sides. Optional bindings and properties can contribute an
 // implicit undefined even when their annotation has no union syntax.
+fn freeze_argument(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    let expressions = checker.expressions;
+    let call .= expressions[index];
+    if owner < 0 || call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments != 0 || call.alternate != 1 { return -1; }
+    let callee .= expressions[ungroup(expressions, call.left)];
+    if callee.kind != ExpressionKind.Property || callee.optional || !spells(source, callee.token, "freeze") ||
+       !standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Object") {
+        return -1;
+    }
+    return ungroup(expressions, expressions[call.right].left);
+}
+
+// Only the returned reference is readonly. Aliases of the argument and
+// objects stored inside it retain their own write permissions.
+fn freeze_receiver(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> i64, bool {
+    if owner < 0 { return -1, false; }
+    let base, _, _ = const_literal_source(checker, source, checker.expressions, owner, receiver);
+    let input = freeze_argument(checker, source, owner, base);
+    if input < 0 { return -1, false; }
+    let value, _, tuple = const_literal_source(checker, source, checker.expressions, owner, input);
+    return value, tuple;
+}
+
+fn frozen_array_elements(source: const u8[:], expressions: const Expression[:], array: i64) -> u8 {
+    var types = TYPE_UNKNOWN;
+    var item = expressions[array].left;
+    while item >= 0 {
+        let entry .= expressions[item];
+        if entry.left < 0 || spells(source, entry.token, "...") { return TYPE_UNKNOWN; }
+        let kind = inferred_literal_kind(source, expressions, entry.left);
+        if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN { return TYPE_UNKNOWN; }
+        types |= kind;
+        item = entry.right;
+    }
+    return types;
+}
+
 // Object.freeze preserves fresh literals when the object is passed directly.
 // Freezing an already widened variable does not restore its original values.
 fn frozen_property_initializer(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> i64 {
@@ -11044,15 +11082,10 @@ fn frozen_property_initializer(checker: Checker&, source: const u8[:], owner: i6
     let access .= expressions[ungroup(expressions, input)];
     if access.kind != ExpressionKind.Property || access.optional { return -1; }
     let base, _, frozen = const_literal_source(checker, source, expressions, owner, access.left);
-    let call .= expressions[base];
     var object = base;
-    if call.kind == ExpressionKind.Call && !call.construct && call.type_arguments == 0 && call.alternate == 1 {
-        let callee .= expressions[ungroup(expressions, call.left)];
-        if callee.kind != ExpressionKind.Property || !spells(source, callee.token, "freeze") ||
-           !standard_static_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "Object") {
-            return -1;
-        }
-        object = ungroup(expressions, expressions[call.right].left);
+    if expressions[base].kind == ExpressionKind.Call {
+        object = freeze_argument(checker, source, owner, base);
+        if object < 0 { return -1; }
         if expressions[object].kind == ExpressionKind.ConstAssertion { object = ungroup(expressions, expressions[object].left); }
     } else if !frozen { return -1; }
     if expressions[object].kind != ExpressionKind.Object { return -1; }
