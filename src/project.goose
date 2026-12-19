@@ -95,6 +95,7 @@ struct ProjectOptions {
     has_libraries: bool = false,
     libraries: i64 = 0,
     disposable_library: i64 = -1,
+    atomics_pause: bool = false,
     no_lib: i64 = -1,
     skip_lib_check: i64 = -1,
     strict: i64 = -1,
@@ -735,6 +736,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     var has_libraries = false;
     var library_mask: i64 = 0;
     var disposable_library = -1;
+    var atomics_pause = false;
     let library_node = json::member(compiler, "lib");
     if library_node != null {
         match library_node.val {
@@ -750,6 +752,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
                         for byte in name { lower.push(if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }); }
                         selected |= library_option(lower);
                         if lower[..] == "esnext.disposable" || lower[..] == "esnext" { disposable_library = 1; }
+                        if lower[..] == "esnext.sharedmemory" || lower[..] == "esnext" { atomics_pause = true; }
                     }
                     item .= item.next;
                 }
@@ -802,6 +805,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             erasable_syntax_only: read_config_bool(config, json::member(compiler, "erasableSyntaxOnly"), path),
             force_modules: force_modules,
             has_libraries: has_libraries, libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
+            atomics_pause: atomics_pause,
             skip_lib_check: read_config_bool(config, json::member(compiler, "skipLibCheck"), path),
             strict: strict,
             strict_null_checks: read_config_bool(config, json::member(compiler, "strictNullChecks"), path),
@@ -884,6 +888,7 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.has_libraries {
         base.has_libraries = true;
         base.libraries = override.libraries;
+        base.atomics_pause = override.atomics_pause;
     }
     if override.disposable_library >= 0 { base.disposable_library = override.disposable_library; }
     if override.no_lib >= 0 { base.no_lib = override.no_lib; }

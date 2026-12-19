@@ -144,7 +144,9 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2017.date" { return LIB_DATE_2017; }
     if name == "es2017.typedarrays" { return LIB_TYPED_ARRAYS_2017; }
     if name == "es2017.sharedmemory" || name == "es2020.sharedmemory" { return LIB_SHARED_MEMORY; }
-    if name == "es2024.sharedmemory" || name == "esnext.sharedmemory" { return LIB_SHARED_MEMORY | LIB_GROWABLE_BUFFER; }
+    // ES2024 extends the shared memory interfaces. The global values come
+    // from ES2017, and ESNext adds Atomics.pause independently.
+    if name == "es2024.sharedmemory" { return LIB_GROWABLE_BUFFER | LIB_BIGINT | LIB_INTL_2020 | LIB_INTL_2018; }
     if name == "es2024.arraybuffer" { return LIB_RESIZABLE_BUFFER; }
     if name == "es2025.float16" { return LIB_FLOAT16; }
     if name == "es2025.iterator" { return LIB_ITERATOR_HELPERS | LIB_ITERABLE; }
@@ -189,7 +191,7 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
         'A' => {
             if name == "ActiveXObject" { return LIB_SCRIPT_HOST, LIB_SCRIPT_HOST; }
             if name == "AggregateError" { return LIB_AGGREGATE_ERROR, LIB_AGGREGATE_ERROR; }
-            if name == "Atomics" { return LIB_SHARED_MEMORY, LIB_SHARED_MEMORY; }
+            if name == "Atomics" { return LIB_SHARED_MEMORY | LIB_GROWABLE_BUFFER, LIB_SHARED_MEMORY; }
             if name == "AggregateErrorConstructor" { return LIB_AGGREGATE_ERROR, 0; }
             if name == "Array" || name == "ArrayBuffer" { return LIB_ES5, LIB_ES5; }
             if name == "ArrayBufferLike" ||
@@ -303,8 +305,8 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
         'S' => {
             if name == "SafeArray" { return LIB_SCRIPT_HOST, LIB_SCRIPT_HOST; }
             if name == "Set" { return LIB_COLLECTIONS | LIB_ITERABLE, LIB_COLLECTIONS; }
-            if name == "SharedArrayBuffer" { return LIB_SHARED_MEMORY, LIB_SHARED_MEMORY; }
-            if name == "SharedArrayBufferConstructor" { return LIB_SHARED_MEMORY, 0; }
+            if name == "SharedArrayBuffer" { return LIB_SHARED_MEMORY | LIB_GROWABLE_BUFFER, LIB_SHARED_MEMORY; }
+            if name == "SharedArrayBufferConstructor" { return LIB_SHARED_MEMORY | LIB_GROWABLE_BUFFER, 0; }
             if name == "SetConstructor" { return LIB_COLLECTIONS | LIB_ITERABLE, 0; }
             if name == "SetIterator" || name == "StringIterator" { return LIB_ITERABLE, 0; }
             if name == "String" || name == "SyntaxError" { return LIB_ES5, LIB_ES5; }

@@ -1908,6 +1908,7 @@ root struct Checker {
     import_options: bool = false,
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
+    atomics_pause: bool = false,
     no_implicit_any: bool = true,
     no_implicit_this: bool = true,
     no_unchecked_indexed_access: bool = false,
@@ -39233,6 +39234,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if report && (checker.libraries & LIB_ES2024) != LIB_ES2024 {
             check_library_member(checker, source, path, owner, expression.left, token);
         }
+        if report && ((spells(source, token, "waitAsync") && (checker.libraries & LIB_GROWABLE_BUFFER) == 0) ||
+                      (spells(source, token, "pause") && !checker.atomics_pause)) {
+            check_atomics_member(checker, source, path, owner, expression.left, token);
+        }
         let receiver .= expressions[expression.left];
         if receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "import") {
             if report && !spells(source, token, "meta") {
@@ -52685,6 +52690,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             continue;
         }
         if checker.disposable_library && (name == "Disposable" || name == "AsyncDisposable" || name == "SuppressedError") { continue; }
+        if checker.atomics_pause && name == "Atomics" { continue; }
         seek_diagnostic(checker, source, token.start);
         if checker.namespace_declarations.count > 0 && lexical_namespace_member(checker, source, name, false, true) >= 0 {
             report_namespace_as_type(checker.diagnostics, path, checker.position, name);
@@ -55039,6 +55045,7 @@ root struct Program {
     import_options: bool = false,
     libraries: i64 = LIB_ES2022 | LIB_DOM | LIB_SCRIPT_HOST,
     disposable_library: bool = false,
+    atomics_pause: bool = false,
     generator_libraries: i64 = 0,
     supplied_iterators: i64 = 0,
     iterator_suggestion: Span = Span { start: 0, end: 0 },
@@ -55772,6 +55779,12 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         if reference.library {
             if !program.no_lib && (ascii_equal_folded(name, "esnext.disposable") || ascii_equal_folded(name, "esnext")) {
                 program.disposable_library = true;
+            }
+            if !program.no_lib && (ascii_equal_folded(name, "esnext.sharedmemory") || ascii_equal_folded(name, "esnext")) {
+                program.atomics_pause = true;
+            }
+            if !program.no_lib && ascii_equal_folded(name, "es2024.sharedmemory") {
+                program.libraries |= library_option("es2024.sharedmemory");
             }
             continue;
         }
@@ -73376,6 +73389,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         is_module: parsed.is_module, top_level_await_options: program.top_level_await_options,
         import_options: program.import_options,
         libraries: program.libraries, disposable_library: program.disposable_library,
+        atomics_pause: program.atomics_pause,
         no_implicit_any: program.no_implicit_any,
         no_implicit_this: program.no_implicit_this,
         no_unchecked_indexed_access: program.no_unchecked_indexed_access,
@@ -76177,6 +76191,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
             program.target_year = year;
             program.libraries = library_for_target(year) | LIB_DOM | LIB_SCRIPT_HOST;
             program.disposable_library = year == 9999;
+            program.atomics_pause = year == 9999;
             program.top_level_await_options = year >= 2022;
             index += 1;
             continue;
@@ -76202,7 +76217,7 @@ fn configure_check_files(program: Program&, arguments: u8[:][:]) {
         else if argument == "--strictBindCallApply" { options.strict_bind_call_apply = if flag { 1 } else { 0 }; }
         else if argument == "--noLib" {
             program.no_lib = flag;
-            if flag { program.libraries = 0; program.disposable_library = false; }
+            if flag { program.libraries = 0; program.disposable_library = false; program.atomics_pause = false; }
         }
         else if argument == "--noImplicitThis" { options.no_implicit_this = if flag { 1 } else { 0 }; }
         else if argument == "--skipLibCheck" { program.skip_lib_check = flag; }
@@ -76669,6 +76684,8 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.no_lib = config.options.no_lib == 1;
     program.disposable_library = !program.no_lib && (config.options.disposable_library == 1 ||
         (config.options.disposable_library < 0 && target == 9999));
+    program.atomics_pause = !program.no_lib && (if config.options.has_libraries { config.options.atomics_pause }
+                                               else { target == 9999 });
     program.libraries = if program.no_lib { 0 }
                         else if config.options.has_libraries { config.options.libraries }
                         else { library_for_target(target) | LIB_DOM | LIB_SCRIPT_HOST };

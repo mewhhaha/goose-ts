@@ -147,6 +147,27 @@ fn check_library_member(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+fn check_atomics_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                        receiver: i64, token: Token) {
+    if !standard_static_receiver(checker, source, checker.declarations, checker.expressions, owner, receiver, "Atomics") ||
+       lexical_namespace_member(checker, source, "Atomics", false) >= 0 { return; }
+    let name = source[token.start..token.end];
+    let head = get(checker.interface_heads, "Atomics");
+    if head != null {
+        var at: i64 = head;
+        while at >= 0 {
+            let shape = declaration_type_shape(checker.type_members, checker.declarations[at]);
+            let first, last = own_property_annotation(checker, source, name, shape.start, shape.end);
+            if first > 0 { return; }
+            at = if checker.previous_interfaces.len > 0 { checker.previous_interfaces[at] } else { -1 };
+        }
+    } else if global_binding(checker, "Atomics").has_type { return; }
+    seek_diagnostic(checker, source, token.start);
+    if name == "pause" { report_missing_property(checker.diagnostics, path, checker.position, name, "Atomics"); }
+    else { report_library_member(checker.diagnostics, path, checker.position, name, "Atomics", "es2024"); }
+    checker.failed = true;
+}
+
 fn check_script_host_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
     let name = source[token.start..token.end];
     let members = "Arguments BuildVersion ConnectObject CreateObject DisconnectObject Echo FullName GetObject Interactive Name Path Quit ScriptFullName ScriptName Sleep StdErr StdIn StdOut Version";

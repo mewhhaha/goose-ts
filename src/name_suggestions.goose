@@ -87,7 +87,7 @@ fn type_only_name(checker: Checker&, source: const u8[:], owner: i64, name: cons
            contains(checker.aliases, name) || local_type_alias(checker, name, checker.position.offset) >= 0 ||
            (owner >= 0 && checker.declarations[owner].namespace_owner >= 0 && lexical_namespace_member(checker, source, name, true) >= 0) ||
            (!heritage && declared_type_parameter(checker, source, name)) || global_binding(checker, name).has_type ||
-           standard_type(checker.libraries, name);
+           standard_type(checker.libraries, name) || (checker.atomics_pause && name == "Atomics");
 }
 
 // A local export can name a type or a value. A runtime export also resolves

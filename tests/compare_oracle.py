@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"atomics_wait_async_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ESNext", "strict": True, "lib": libs}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, libs, code in (
+            ("before", ["es2022"], "const {value} = Atomics.waitAsync(new Int32Array(2),0,1);"),
+            ("bigint", ["es2022"], "Atomics.waitAsync(new BigInt64Array(2),0,BigInt(1));"),
+            ("absent", ["es2016"], "Atomics.waitAsync;"),
+            ("wait", ["es2017"], "Atomics.wait(new Int32Array(2),0,1);"),
+            ("optional", ["es2023"], "Atomics?.waitAsync;"),
+            ("grouped", ["es2023"], "(Atomics).waitAsync;"),
+            ("introduced", ["es2024"], "Atomics.waitAsync(new Int32Array(2),0,1);"),
+            ("explicit", ["es2021", "es2024.sharedmemory"], "Atomics.waitAsync;"),
+            ("arraybuffer", ["es2021", "es2024.arraybuffer"], "Atomics.waitAsync;"),
+            ("extension", ["es2021", "esnext.sharedmemory"], "Atomics.waitAsync; Atomics.pause();"),
+            ("type_only", ["es5", "esnext.sharedmemory"], "Atomics.pause();"),
+            ("pause_missing", ["es2024"], "Atomics.pause();"),
+            ("next", ["esnext"], "Atomics.waitAsync; Atomics.pause();"),
+            ("augment", ["es2022"], "interface Atomics {waitAsync():void} Atomics.waitAsync();"),
+            ("other", ["es2022"], "interface Atomics {custom():void} Atomics.waitAsync;"),
+            ("local", ["es2022"], "function f(Atomics:{waitAsync():void}){Atomics.waitAsync()}"),
+            ("shadow", ["es2022"], "export {}; const Atomics={waitAsync(){}}; Atomics.waitAsync();"),
+        )
+    },
+    **{
         f"union_signature_arity_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
