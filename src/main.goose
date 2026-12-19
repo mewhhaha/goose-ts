@@ -37292,12 +37292,14 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
                                      array_elements, array_member, property_offset);
 }
 
+// Return the expression type and the type that can pass through an
+// enclosing ||. The short-circuit branch of && is always falsy.
 recursive fn check_logical_expression(checker: Checker&, source: const u8[:], path: const u8[:],
                                       declarations: const Declaration[:], expressions: const Expression[:],
                                       owner: i64, index: i64, operator: LogicalOperator,
                                       report: bool, context: Span, array_context: const ArrayCallbackContext&,
                                       imported_context: Span, imported_object: Span,
-                                      contextual_types: const ContextualTypeArguments&) -> u8 {
+                                      contextual_types: const ContextualTypeArguments&) -> u8, u8 {
     let expression .= expressions[index];
     let token = expression.token;
     if report {
@@ -37319,12 +37321,20 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
     let tested = report && checker.strict_null_checks && root == index;
     let test_left = tested || (report && checker.strict_null_checks && !fallback);
     if test_left { checker.function_test_root = ungroup(expressions, expression.left); }
-    let left = if fallback {
-        check_expression(checker, source, path, declarations, expressions, owner, expression.left, report,
-                         context, array_context, imported_context, imported_object, contextual_types)
+    let lhs = ungroup(expressions, expression.left);
+    var left = TYPE_UNKNOWN;
+    var retained = TYPE_UNKNOWN;
+    if operator == LogicalOperator.Or && expressions[lhs].kind == ExpressionKind.Binary &&
+       logical_operator(source, expressions[lhs].token) == LogicalOperator.And {
+        left, retained = check_logical_expression(checker, source, path, declarations, expressions, owner,
+                                                  lhs, LogicalOperator.And, report, context, array_context,
+                                                  imported_context, imported_object, contextual_types);
+    } else if fallback {
+        left = check_expression(checker, source, path, declarations, expressions, owner, expression.left, report,
+                                context, array_context, imported_context, imported_object, contextual_types);
     } else {
-        check_expression(checker, source, path, declarations, expressions, owner, expression.left, report)
-    };
+        left = check_expression(checker, source, path, declarations, expressions, owner, expression.left, report);
+    }
     if report {
         if operator != LogicalOperator.Coalesce {
             check_condition(checker, source, path, expressions, owner, expression.left, left);
@@ -37362,7 +37372,23 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
         if tested { test_condition_reference(checker, source, path, expressions, owner, expression.right); }
         else { finish_function_tests(checker, source, path, expressions, tests); }
     }
-    return logical_result(source, expressions, expression.left, operator, left, right);
+    let result = logical_result(source, expressions, expression.left, operator, left, right);
+    if operator == LogicalOperator.And && left != TYPE_UNKNOWN && left != TYPE_NEVER &&
+       (left & ~(TYPE_NULLISH | TYPE_VOID)) != 0 && literal_truthiness(source, expressions, expression.left) != 0 {
+        return result, right & ~(TYPE_NULLISH | TYPE_VOID);
+    }
+    // Collapse only matching primitive branches. Distinct literal unions
+    // need their individual constituents for diagnostic display.
+    if retained == right && (right == TYPE_NUMBER || right == TYPE_STRING || right == TYPE_BIGINT) {
+        let selected = ungroup(expressions, expressions[lhs].right);
+        let other = ungroup(expressions, expression.right);
+        if literal_truthiness(source, expressions, selected) < 0 ||
+           literal_truthiness(source, expressions, other) < 0 ||
+           discriminant_literal_equal(source, expressions[selected].token, expressions[other].token) {
+            return right, right;
+        }
+    }
+    return result, TYPE_UNKNOWN;
 }
 
 recursive fn check_compound_expression(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -38006,8 +38032,9 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     let operator = if expression.kind == ExpressionKind.Binary { logical_operator(source, token) }
                    else { LogicalOperator.None };
     if operator != LogicalOperator.None {
-        return check_logical_expression(checker, source, path, declarations, expressions, owner, index, operator,
-                                        report, context, array_context, imported_context, imported_object, contextual_types);
+        let result, _ = check_logical_expression(checker, source, path, declarations, expressions, owner, index, operator,
+                                                 report, context, array_context, imported_context, imported_object, contextual_types);
+        return result;
     }
     let asserted_context = if report && (expression.kind == ExpressionKind.TypeAssertion ||
                                          expression.kind == ExpressionKind.Satisfies) {

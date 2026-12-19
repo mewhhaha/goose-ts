@@ -12799,6 +12799,40 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"logical_and_fallback_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2022","strict":true},"files":["index.ts"]}',
+                "index.ts": "function f(b:boolean,c:boolean,n?:number):" + target +
+                            "{const r=" + expression + ";return r;}",
+            },
+        )
+        for name, expression, target in [
+            ("square", "n!==undefined && n*n || 0", "number"),
+            ("grouped", "(n!==undefined && n*n) || 0", "number"),
+            ("optional", "b && n || 0", "number"),
+            ("wrong_return", "b && n || 1", "string"),
+            ("comparison", "n!==undefined && n>0 || 0", "number"),
+            ("boolean", "b && c || 0", "number"),
+            ("boolean_fallback", "b && n || c", "number"),
+            ("truthy", "b && true || 0", "number"),
+            ("numeric_guard", "n && n*n || 0", "number"),
+        ]
+    },
+    **{
+        f"logical_and_fallback_primitive_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2022","strict":true},"files":["index.ts"]}',
+                "index.ts": f"function f(b:boolean,v:{name},w:{name}):{name}" +
+                            "{const r=b && v || w;return r;}",
+            },
+        )
+        for name in ("string", "number", "bigint", "boolean")
+    },
+    **{
         f"object_rest_source_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
