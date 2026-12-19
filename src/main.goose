@@ -25800,12 +25800,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         } else { context.initializer };
         if report && construct_type.marker < 0 && !checker.javascript && checker.has_class_binding &&
            root >= 0 && expressions[ungroup(expressions, root)].token.start == call.token.start &&
-           callee.kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier &&
-           context.namespace_owner < 0 && local_reference(checker, callee_index) < 0 &&
-           arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]) < 0 &&
-           find_parameter(checker, source, context, source[token.start..token.end]) < 0 {
+           context.namespace_owner < 0 &&
+           ((callee.kind == ExpressionKind.Property && first < last) ||
+            (callee.kind == ExpressionKind.Leaf && token.kind == TokenKind.Identifier &&
+             local_reference(checker, callee_index) < 0 &&
+             arrow_parameter(checker, source, expressions, owner, source[token.start..token.end]) < 0 &&
+             find_parameter(checker, source, context, source[token.start..token.end]) < 0)) {
             var annotation = Span { start: 0, end: 0 };
-            let origin, _ = class_instance_origin(checker, source, expressions, owner, callee_index, annotation, false, true);
+            let origin, _ = class_access_origin(checker, source, expressions, owner, callee_index, annotation, false);
             let target = origin - checker.declaration_base;
             if target >= 0 && target < declarations.len && declarations[target].class_declaration &&
                !declarations[target].anonymous && declarations[target].generic_count == 0 &&
@@ -25813,7 +25815,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 let refined = predicate_flow_annotation(checker, source, context, expressions, callee_index);
                 if refined.start == refined.end {
                     let name = declarations[target].name;
-                    seek_diagnostic(checker, source, token.start);
+                    seek_diagnostic(checker, source, expression_start(expressions, callee_index));
                     report_not_constructable(checker.diagnostics, path, checker.position, source[name.start..name.end]);
                     checker.failed = true;
                     handled_callee = true;
@@ -28894,6 +28896,23 @@ fn check_class_index(checker: Checker&, source: const u8[:], path: const u8[:],
         report_missing_property(checker.diagnostics, path, checker.position, name, display);
     }
     checker.failed = true;
+}
+
+// Resolve an annotated field for access and construction diagnostics.
+// Contextual typing of method arguments still needs the declared signature.
+fn class_access_origin(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                       owner: i64, index: i64, annotation: Span&, optional: bool) -> i64, Span {
+    let receiver .= expressions[index];
+    if receiver.kind != ExpressionKind.Property || spells(source, receiver.token, "prototype") {
+        return class_instance_origin(checker, source, expressions, owner, index, annotation, optional, true);
+    }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    let empty = Span { start: 0, end: 0 };
+    if first >= last { return -1, empty; }
+    let origin, arguments = class_annotation_origin(checker, source, first, last);
+    if origin < 0 || !checker.all_declarations[origin].class_declaration { return -1, empty; }
+    annotation = Span { start: first, end: last };
+    return origin, arguments;
 }
 
 fn class_instance_origin(checker: Checker&, source: const u8[:], expressions: const Expression[:],
@@ -32059,8 +32078,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     } else {
         origin = class_value_origin(checker, source, expressions, owner, receiver_index);
         if origin < 0 {
-            origin, arguments = class_instance_origin(checker, source, expressions, owner, receiver_index, annotation,
-                                                      access.optional, true);
+            origin, arguments = class_access_origin(checker, source, expressions, owner, receiver_index, annotation, access.optional);
             static = false;
             if origin < 0 && annotation.start < annotation.end {
                 origin = queried_class_origin(checker, source, expressions, owner, annotation, access.optional);

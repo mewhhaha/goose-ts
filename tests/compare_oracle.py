@@ -12798,6 +12798,45 @@ batch(new Sized(), new Sized());
                         "use(special, { props: { children: ({ x }) => x.toFixed() } });\n",
         },
     ),
+    "class_instance_property_callback": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+            "index.ts": "namespace E { export interface Listener { (e:any):void; }\n"
+                        "export class Source { on(name:string, cb:Listener) {} } }\n"
+                        "namespace App { class View { constructor(private source:E.Source) {}\n"
+                        "register(){ this.source.on('change', e=>{ this.changed(); }); } changed(){} } }\n",
+        },
+    ),
+    **{
+        f"class_instance_property_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": "class Widget { act() {} static make() {} }\n"
+                            "namespace Widget { export var value=1; }\n"
+                            "class Child extends Widget {} type Alias=Widget;\n"
+                            f"interface Holder {{ item: {kind}; }} declare const wrap:Holder;\n{code}\n",
+            },
+        )
+        for name, kind, code in (
+            ("construct", "Widget", "new wrap.item();"),
+            ("initializer", "Widget", "const w:Widget=new wrap.item();"),
+            ("static", "Widget", "wrap.item.make();"),
+            ("namespace", "Widget", "wrap.item.value;"),
+            ("unknown", "Widget", "wrap.item.unknown;"),
+            ("method", "Widget", "wrap.item.act();"),
+            ("inherited", "Child", "wrap.item.make();"),
+            ("alias", "Alias", "wrap.item.make();"),
+            ("shadow", "Widget", "function f(wrap:any){wrap.item.make();}"),
+            ("any", "any", "new wrap.item(); wrap.item.make();"),
+            ("constructor", "typeof Widget", "new wrap.item(); wrap.item.make(); wrap.item.value;"),
+            ("prototype", "Widget", "wrap.item.toString(); wrap.item.constructor;"),
+            ("nested", "{child:Widget}", "wrap.item.child.make();"),
+        )
+    },
     **{
         f"regexp_result_nullable_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
