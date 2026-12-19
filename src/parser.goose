@@ -6104,6 +6104,9 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             parser.recovered.push(ParseIssue { start: token.start, message: "TS1434: Unexpected keyword or identifier." });
             recover_syntax(parser, "TS1128: Declaration or statement expected.");
             advance(parser, source);
+        } else if spells(source, token, "global") && token.end == parser.previous_end &&
+                  parser.current.kind == TokenKind.Identifier {
+            recover_syntax(parser, "TS1005: ';' expected.");
         } else if token.kind == TokenKind.Identifier && token.end == parser.previous_end && !spells(source, token, "#") &&
                   (parser.current.kind == TokenKind.Identifier || parser.current.kind == TokenKind.Number ||
                    parser.current.kind == TokenKind.String || spells(source, parser.current, "{")) {
@@ -7777,9 +7780,13 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                                   spells(source, parser.current, "function");
         let block_keyword = spells(source, parser.current, "try") || spells(source, parser.current, "do");
         let receiver = spells(source, parser.current, "this");
-        if declaration_keyword || block_keyword || receiver {
+        let global = spells(source, parser.current, "global");
+        let namespace_keyword = spells(source, parser.current, "namespace") || spells(source, parser.current, "module");
+        if declaration_keyword || block_keyword || receiver || global || namespace_keyword {
             let next = scan(source, parser.current.end);
             if (declaration_keyword && !next.line_break && next.kind == TokenKind.Identifier) ||
+               (global && !next.line_break && (next.kind == TokenKind.Identifier || spells(source, next, "{"))) ||
+               (namespace_keyword && !next.line_break && next.kind == TokenKind.Identifier && scan_spells(source, next.end, "{")) ||
                (receiver && spells(source, next, ".")) ||
                (block_keyword && spells(source, next, "{")) {
                 recover_syntax(parser, "TS1068: Unexpected token. A constructor, method, accessor, or property was expected.");

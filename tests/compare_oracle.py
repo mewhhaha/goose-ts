@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"global_class_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in {
+            "missing_separator": "class C {\n  global x\n}",
+            "semicolon": "class C { global x; }",
+            "block": "class C { global {} }",
+            "namespace": "class C { namespace x {} }",
+            "module": "class C { module x {} }",
+            "separate_fields": "class C { global\nx; }",
+            "separate_block": "class C { global\n{} }",
+            "field": "class C { global = 1; }",
+            "optional": "class C { global?: string; }",
+            "method": "class C { global():void {} }",
+            "generic": "class C { global<T>(){} }",
+            "top_level": "global x;",
+            "augmentation": "global {}",
+        }.items()
+    },
+    **{
         f"computed_pattern_error_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
