@@ -63,8 +63,7 @@ fn suggest_namespace_names(checker: Checker&, source: const u8[:], search: NameS
                 let child .= checker.declarations[current];
                 next = if child.namespace_declaration { child.namespace_end } else { current + 1 };
                 if index != scope && !exported_namespace_child(checker.declarations, child) { continue; }
-                if child.class_member || child.export_list || child.export_assignment ||
-                   child.module_import || child.executable_statement { continue; }
+                if !namespace_child_binding(child) { continue; }
                 if type_name {
                     if !child.alias && !child.class_declaration && !child.enum_declaration { continue; }
                 } else if child.alias || (child.namespace_declaration && !instantiated_namespace(checker, source, current)) {
@@ -186,6 +185,20 @@ fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], ow
     } else {
         for entry in checker.symbols.slots {
             if entry.tag != 0 { consider_name(search, entry.key); }
+        }
+        for entry in checker.namespace_declarations.slots {
+            if entry.tag == 0 { continue; }
+            var candidate = search;
+            consider_name(candidate, entry.key);
+            if candidate.distance < search.distance && instantiated_namespace(checker, source, entry.value) {
+                // Compare decoded names but quote the declaration as written.
+                // An import alias keeps its own name, not the target's.
+                let token = checker.declarations[entry.value].name;
+                if module_export_name(checker, source, token) == entry.key {
+                    candidate.best = source[token.start..token.end];
+                }
+                search = candidate;
+            }
         }
     }
     for entry in checker.imports.slots {

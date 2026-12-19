@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"namespace_export_expression_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in {
+            "spelling": "namespace Alpha { export default alpha; } namespace Beta { export default beta; }",
+            "self": "namespace Foo { export default Foo; }",
+            "unknown": "namespace Foo { export default missingValue; }",
+            "operand": "namespace Foo { export default foo + 1; }",
+            "nested": "namespace Outer { namespace Foo { export default foo; } }",
+            "value": "namespace Foo { const foo=1; export default foo; }",
+            "assignment": "namespace Foo { export = foo; }",
+            "circular": "namespace Foo { export const foo = foo; }",
+            "named": "namespace Foo { export default function foo(){} foo(); }",
+            "indexed": "namespace Example {" + "".join(f"const temp{i}=0;" for i in range(18)) + "export default example;}",
+            "instantiated": "namespace Example { export const x=1; } example;",
+            "escaped_declaration": r"namespace moduleType1 {export var first:number;} declare module moduleType\u0032 {export var baz:number;} moduleType2.baz=1;",
+            "escaped_use": r"namespace moduleType2 {export var baz:number;} moduleType\u0032.baz=1;",
+            "escaped_spelling": r"namespace moduleType\u0032 {export var baz:number;} moduletype2;",
+            "type_only": "namespace Example { export type T=string; } example;",
+            "empty": "namespace Example {} example;",
+            "type_position": "namespace Example { export const x=1; } let x:example;",
+        }.items()
+    },
+    **{
         f"legacy_method_decorator_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

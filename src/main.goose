@@ -2121,6 +2121,15 @@ fn visible_local(checker: Checker&, name: const u8[:]) -> i64 {
 
 let NAMESPACE_INDEX_THRESHOLD = 16;
 
+fn namespace_child_binding(child: const Declaration&) -> bool {
+    if child.class_member || child.export_list || child.export_assignment ||
+       child.module_import || child.executable_statement { return false; }
+    // The name token of an export expression belongs to its operand.
+    // Only named default declarations introduce a local binding.
+    return !child.default_export || (!child.anonymous &&
+           (child.function_declaration || child.interface_type || child.class_declaration));
+}
+
 fn index_scoped_members(checker: Checker&, source: const u8[:], parent: i64) {
     let end = checker.declarations[parent].namespace_end;
     // Keep the first declaration in each TypeScript name space, including overloads.
@@ -2129,7 +2138,7 @@ fn index_scoped_members(checker: Checker&, source: const u8[:], parent: i64) {
         let child .= checker.declarations[index];
         let current = index;
         index = if child.namespace_declaration { child.namespace_end } else { index + 1 };
-        if child.class_member || child.export_list || child.export_assignment || child.module_import || child.executable_statement { continue; }
+        if !namespace_child_binding(child) { continue; }
         let name = child.name;
         let key = ScopedMemberName { owner: parent, name: source[name.start..name.end] };
         var members .= get_or_insert(checker.scoped_members, key, ScopedMembers {});
@@ -2180,8 +2189,7 @@ recursive fn own_namespace_member(checker: Checker&, source: const u8[:], parent
                 }
             }
         }
-        if visible && !namespace_only && !child.class_member && !child.export_list && !child.export_assignment &&
-           !child.module_import && !child.executable_statement &&
+        if visible && !namespace_only && namespace_child_binding(child) &&
            (if type_member { child.alias || child.class_declaration || child.enum_declaration } else { !child.alias }) &&
            spells(source, child.name, name) { return index; }
         index += 1;
@@ -18925,7 +18933,7 @@ recursive fn local_namespace_receiver(checker: Checker&, source: const u8[:], fu
         if scoped_namespace_member(checker, source, scope, name, false) >= 0 { return -1; }
         scope = checker.declarations[scope].namespace_owner;
     }
-    let root = get(checker.namespace_declarations, name);
+    let root = get(checker.namespace_declarations, module_export_name(checker, source, token));
     return if root != null { root } else { -1 };
 }
 
@@ -72443,8 +72451,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         other_exports = other_exports || (declaration.exported && !declaration.alias && !declaration.type_only_reference);
         if declaration.namespace_global_export { continue; }
         if declaration.namespace_declaration {
-            let token = declaration.name;
-            let name = source[token.start..token.end];
+            let name = module_export_name(checker, source, declaration.name);
             if !contains(checker.namespace_declarations, name) { insert(checker.namespace_declarations, name, index); }
             continue;
         }
