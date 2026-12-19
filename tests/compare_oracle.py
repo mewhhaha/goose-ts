@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"namespace_reexport_import_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"module":"commonjs","target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": "declare namespace M{type A=string; export { A };} declare namespace N{" +
+                            body + "} const v=N;",
+            },
+        )
+        for name, body in [
+            ("same", "import A=M.A; export { A };"),
+            ("renamed", "import T=M.A; export { T as A };"),
+            ("forward", "export { A }; import A=M.A;"),
+            ("type_list", "import A=M.A; export type { A };"),
+            ("type_specifier", "import A=M.A; export { type A };"),
+            ("invalid_import", "import type A=M.A; export { A };"),
+            ("direct", "export import A=M.A;"),
+            ("unused", "import A=M.A;"),
+            ("type_alias", "type A=M.A; export { A };"),
+            ("other", "import B=M.A; type A=string; export { A as B };"),
+            ("nested", "namespace Inner{import A=M.A;} type A=string; export { A };"),
+            ("merged", "import A=M.A; } declare namespace N{type A=string;export {A};"),
+        ]
+    },
+    **{
         f"discriminant_template_key_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

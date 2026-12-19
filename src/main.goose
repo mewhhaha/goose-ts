@@ -57247,8 +57247,15 @@ recursive fn ambient_namespace_has_value(checker: Checker&, source: const u8[:],
             if child.qualified_import && child.exported && !child.type_only_reference { return true; }
             if explicit && child.export_list && !child.reexport {
                 for &specifier in checker.namespace_specifiers[child.export_start..child.export_end] {
-                    if specifier.type_only { continue; }
                     let name = source[specifier.local.start..specifier.local.end];
+                    // Namespace instantiation follows the local import alias
+                    // even when its target or the export is type-only. An
+                    // import in a nested or merged block is a different binding.
+                    for &binding in checker.declarations[parent + 1..checker.declarations[parent].namespace_end] {
+                        if binding.namespace_owner == parent && binding.qualified_import &&
+                           spells(source, binding.name, name) { return true; }
+                    }
+                    if specifier.type_only { continue; }
                     if scoped_namespace_member(checker, source, parent, name, false) >= 0 { return true; }
                     if checker.declarations[parent].ambient && scoped_namespace_member(checker, source, parent, name, true) < 0 &&
                        (contains(checker.symbols, name) || standard_value(checker.libraries, name) ||
