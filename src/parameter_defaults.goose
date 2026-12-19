@@ -7,6 +7,7 @@ struct ParameterDefault {
     value: i64 = -1,
     name: Span = Span { start: 0, end: 0 },
     infer: bool = false,
+    checked_optionality: bool = false,
 }
 
 fn later_parameter(checker: Checker&, source: const u8[:], active: ParameterDefault, name: const u8[:]) -> bool {
@@ -135,6 +136,26 @@ fn check_default_reference(checker: Checker&, source: const u8[:], path: const u
             if spells(source, next, open) { nesting += 1; }
             if spells(source, next, close) { nesting -= 1; }
             end = next.end;
+        }
+    }
+    // Removing undefined from a defaulted parameter depends on the type
+    // of its initializer. A self-read can therefore re-enter an explicit
+    // annotation. Report the cycle once and each invalid read separately.
+    if same && binding < 0 && checker.strict_null_checks && !active.checked_optionality {
+        checker.parameter_default.checked_optionality = true;
+        let value .= expressions[ungroup(expressions, active.value)];
+        if value.kind != ExpressionKind.TypeAssertion &&
+           !(value.kind == ExpressionKind.Unary && spells(source, value.token, "void")) {
+            let arrow = active.arrow >= 0;
+            let slot = active.parameter;
+            let start = if arrow { expressions[slot].left } else { checker.parameters[slot].type_start };
+            let last = if arrow { expressions[slot].alternate } else { checker.parameters[slot].type_end };
+            let optional = if arrow { expressions[slot].optional } else { checker.parameters[slot].optional };
+            if start < last && ((annotation_nullish_type(checker, source, start, last) & TYPE_UNDEFINED) != 0 ||
+               (optional && !annotation_absorbs_nullish(checker, source, Span { start: start, end: last }))) {
+                let declaration = if arrow { expressions[slot].token } else { checker.parameters[slot].name };
+                circular_annotation(checker, source, path, declaration);
+            }
         }
     }
     let current = source[active.name.start..end];

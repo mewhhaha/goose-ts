@@ -12813,6 +12813,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"self_default_optionality_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strictNullChecks": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": "declare const flag: boolean;\n" + code + "\n",
+            },
+        )
+        for name, strict, code in [
+            ("direct", True, "function f(x: number | undefined = x) {}"),
+            ("twice", True, "function f(x: number | undefined = x > 0 ? x : 0) {}"),
+            ("optional", True, "function f(x?: string = flag ? 'a' : x) {}"),
+            ("nullish", True, "function f(x: number | null | undefined = x ?? 0) {}"),
+            ("alias", True, "type Maybe = string | undefined; function f(x: Maybe = x) {}"),
+            ("undefined", True, "function f(x: undefined = x) {}"),
+            ("object", True, "function f(x: {a:number} | undefined = x) {}"),
+            ("method", True, "class C { f(x: number | undefined = flag ? 0 : x) {} }"),
+            ("arrow", True, "const f = (x: number | undefined = flag ? 0 : x) => {};"),
+            ("nonnull", True, "function f(x: number | undefined = x!) {}"),
+            ("assertion", True, "function f(x: number | undefined = x as number) {}"),
+            ("void", True, "function f(x: number | undefined = void x) {}"),
+            ("required", True, "function f(x: number = x) {}"),
+            ("null_only", True, "function f(x: number | null = x) {}"),
+            ("unknown", True, "function f(x?: unknown = x) {}"),
+            ("any", True, "function f(x: any | undefined = x) {}"),
+            ("loose", False, "function f(x: number | undefined = x) {}"),
+            ("independent", True, "function f(x: number | undefined = 0) {}"),
+        ]
+    },
+    **{
         f"instantiation_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
