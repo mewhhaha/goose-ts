@@ -26826,7 +26826,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 array_context.parameters = 0;
             }
         }
-        if report && index == 0 && !call.spread_arguments && !call.construct && !handled_callee &&
+        let reduction = index == 0 && !signature_known && !call.optional && !callee.optional &&
+                         callee.kind == ExpressionKind.Property && (checker.libraries & LIB_ES5) != 0 &&
+                         (spells(source, callee.token, "reduce") || spells(source, callee.token, "reduceRight")) &&
+                         (call.type_arguments == 0 || (call.type_arguments == 1 && call.alternate == 2)) &&
+                         call.alternate <= 2 && optional_chain_receiver(expressions, call.left) < 0;
+        if (report || reduction) && index == 0 && !call.spread_arguments && !call.construct && !handled_callee &&
            callee.kind == ExpressionKind.Property && array_callback_method(source, callee.token) &&
            expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Arrow {
             set_array_method_context(checker, source, path, declarations, expressions, owner, call, callee, argument, array_context);
@@ -27111,6 +27116,18 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             }
         }
         if untyped_candidate { checker.untyped_call_arguments.pop(); }
+        // The reduction returns the accumulator. With a distinct inferred
+        // seed, require the callback result to support that overload.
+        if reduction && array_context.parameters == 4 && result == TYPE_UNKNOWN &&
+           !call.construct && !call.spread_arguments && !handled_callee {
+            let accumulator = array_context.accumulator;
+            let callback = ungroup(expressions, argument.left);
+            if call.type_arguments == 1 || accumulator == array_context.element ||
+               (array_context.element != TYPE_UNKNOWN && callback < checker.arrow_return_types.len &&
+                checker.arrow_return_types[callback].types == accumulator) {
+                result = accumulator;
+            }
+        }
         if report && checker.has_class_binding && callee.kind == ExpressionKind.Property && !call.construct &&
            !call.spread_arguments && call.type_arguments == 0 && call.alternate == 1 &&
            checker.diagnostics.text.len == before_arguments {

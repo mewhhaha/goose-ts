@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"array_reduce_value_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in [
+            ("write", "var b=[1,2];var n=b.reduce((x,y)=>x+y);n.x=1;"),
+            ("right", "var b=[1,2];var n=b.reduceRight((x,y)=>x+y);n.charAt(0);"),
+            ("mapped", 'var a=["one","two"];var b=a.map(s=>s.length);var n=b.reduce((x,y)=>x+y);n.x=1;'),
+            ("mapped_right", 'var a=["one","two"];var b=a.map(s=>s.length);var n=b.reduceRight((x,y)=>x+y);n.x=1;'),
+            ("explicit", 'var b=[1,2];var n=b.reduce<string>((x,y)=>x+y,"");n.toExponential(2);'),
+            ("explicit_right", 'var b=[1,2];var n=b.reduceRight<string>((x,y)=>x+y,"");n.charAt(0);'),
+            ("number", "const b=[1,2];const n=b.reduce((x,y)=>x+y,0);const bad:boolean=n;"),
+            ("readonly", "declare const b:readonly number[];const n=b.reduce((x,y)=>x+y);n.charAt(0);"),
+            ("string", 'const b=["a","b"];const n=b.reduce((x,y)=>x+y);n.toExponential(2);'),
+            ("valid", 'var b=[1,2];b.reduce((x,y)=>x+y).toExponential(2);'),
+            ("any", 'declare const b:any[];const n=b.reduce((x,y)=>x+y,"");n.x;'),
+            ("custom", 'const b={reduce:(x:any)=>""};b.reduce(()=>1).charAt(0);'),
+        ]
+    },
+    **{
         f"spread_class_field_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
