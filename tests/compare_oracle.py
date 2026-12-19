@@ -12799,6 +12799,59 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"unknown_in_operand_predicate_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface User{a:number} declare function is(x:unknown):x is " + annotation +
+                            ";function f(x:unknown){" + body + "}",
+            },
+        )
+        for name, annotation, body in [
+            ("object", "object", "if(!x)return;return is(x) && 'a' in x;"),
+            ("array", "unknown[]", "if(is(x))return 'a' in x;"),
+            ("nullable", "object|null", "if(is(x))return 'a' in x;"),
+            ("non_null", "object|null", "if(!x)return; if(is(x))return 'a' in x;"),
+            ("partial", "Partial<User>", "if(!x)return;return is(x) && 'a' in x;"),
+            ("function", "Function", "if(is(x))return 'a' in x;"),
+            ("nullable_array", "unknown[]|null", "if(is(x))return 'a' in x;"),
+            ("checked_array", "Array<string>|undefined", "if(is(x) && x)return 'a' in x;"),
+            ("checked_partial", "Partial<User>|null", "if(!x)return;if(is(x))return 'a' in x;"),
+            ("mixed", "number[]|string", "if(!x)return;if(is(x))return 'a' in x;"),
+            ("mixed_object", "string|object", "if(is(x))return 'a' in x;"),
+            ("mixed_boolean", "number[]|boolean", "if(is(x) && x)return 'a' in x;"),
+            ("mixed_prior", "number[]|boolean", "if(!x)return;if(is(x))return 'a' in x;"),
+            ("objects", "{a:number}|{b:number}", "if(is(x))return 'a' in x;"),
+        ]
+    },
+    **{
+        f"unknown_in_operand_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":' + strict + '},"files":["index.ts"]}',
+                "index.ts": "function f(x:" + annotation + "){" + body + "}",
+            },
+        )
+        for name, strict, annotation, body in [
+            ("plain", "true", "unknown", "return 'a' in x;"),
+            ("truthy", "true", "unknown", "if(x)return 'a' in x;"),
+            ("return", "true", "unknown", "if(!x)return;return 'a' in x;"),
+            ("group", "true", "unknown", "if(x!=null)return 'a' in (x);"),
+            ("and", "true", "unknown", "return x && 'a' in x;"),
+            ("assert", "true", "unknown", "return 'a' in x!;"),
+            ("loose", "false", "unknown", "if(x)return 'a' in x;"),
+            ("typeof", "true", "unknown", "if(typeof x==='object')return 'a' in x;"),
+            ("object", "true", "unknown", "if(x && typeof x==='object')return 'a' in x;"),
+            ("instance", "true", "unknown", "if(x && x instanceof Object)return 'a' in x;"),
+            ("array", "true", "unknown", "if(x && Array.isArray(x))return 'a' in x;"),
+            ("write", "true", "unknown", "if(x){x={};return 'a' in x;}"),
+            ("empty_object", "true", "{}", "if(x)return 'a' in x;"),
+            ("any", "true", "any", "if(x)return 'a' in x;"),
+        ]
+    },
+    **{
         f"record_return_end_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

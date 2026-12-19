@@ -39176,10 +39176,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                     checker.failed = true;
                     return TYPE_BOOLEAN;
                 }
-                if expressions[operand].kind != ExpressionKind.Leaf ||
-                   !check_parameter_source(checker, source, path, owner, -1, -1, operand, expressions[operand].token.start) {
-                    check_unknown_receiver(checker, source, path, declarations, expressions, owner, expression.right);
-                }
+                check_unknown_in_operand(checker, source, path, declarations, expressions, owner, expression.right);
             }
         }
         return TYPE_BOOLEAN;
@@ -41770,6 +41767,110 @@ fn check_arithmetic_operand(checker: Checker&, source: const u8[:], path: const 
         report_arithmetic_operand(checker.diagnostics, path, checker.position, code);
     }
     checker.failed = true;
+}
+
+fn in_predicate_object(checker: Checker&, source: const u8[:], declarations: const Declaration[:], span: Span) -> bool {
+    let head .= checker.type_members[span.start];
+    if head.kind == TypeSyntaxKind.Object && span.start + 1 < span.end { return true; }
+    if head.kind == TypeSyntaxKind.Name && span.start + 1 == span.end && !head.keyof {
+        if spells(source, head.token, "object") { return true; }
+        if spells(source, head.token, "Function") && unshadowed_standard_type(checker, source, head.token) { return true; }
+    }
+    let array = resolved_array_annotation_shape(checker, source, declarations, span, false);
+    if array.kind != InferenceShapeKind.Unknown { return true; }
+    let partial = partial_operand(checker, source, span);
+    return partial.start < partial.end &&
+           object_member_span_is_present(checker, source, declarations, partial.start, partial.end);
+}
+
+// Primitive masks alone cannot distinguish an object predicate from unknown.
+// Inspect every union member before accepting the narrowed right operand.
+fn check_in_predicate(checker: Checker&, source: const u8[:], path: const u8[:], declarations: const Declaration[:],
+                      expressions: const Expression[:], index: i64, predicate: Span, nonnull: bool, fact: FlowFact) -> bool {
+    let span = contextual_type_span(checker, source, predicate.start, predicate.end);
+    var pos = span.start;
+    var objects = 0;
+    var object = Span { start: 0, end: 0 };
+    var invalid = TYPE_UNKNOWN;
+    var nullish = TYPE_UNKNOWN;
+    while pos < span.end {
+        let item .= checker.type_members[pos];
+        if item.intersection || item.end <= pos || item.end > span.end { return false; }
+        let member = Span { start: pos, end: item.end };
+        let primitive = if item.kind == TypeSyntaxKind.Name && !item.keyof && item.end == pos + 1 {
+            primitive_type(source, item.token)
+        } else { TYPE_UNKNOWN };
+        if (primitive & TYPE_NULLISH) != 0 { nullish |= primitive; }
+        else if primitive != TYPE_UNKNOWN && primitive != TYPE_NEVER { invalid |= primitive; }
+        else if in_predicate_object(checker, source, declarations, member) {
+            object = member;
+            objects += 1;
+        } else { return false; }
+        pos = item.end;
+    }
+    if objects == 0 { return false; }
+    if invalid != TYPE_UNKNOWN {
+        if objects != 1 || (invalid & (invalid - 1)) != 0 { return false; }
+        var display = Diagnostics {};
+        if predicate.start + 1 == predicate.end && checker.type_members[predicate.start].kind == TypeSyntaxKind.Name {
+            append_token(source, checker.type_members[predicate.start].token, display.text);
+        } else {
+            // A truthiness test after the predicate removes false from the union.
+            if invalid == TYPE_BOOLEAN && fact.boolean_values == BOOLEAN_TRUE &&
+               fact.value >= 0 && checker.flow_values[fact.value].right < 0 {
+                display.text.append("true");
+            } else { append_type(display, invalid); }
+            display.text.append(" | ");
+            if object.start + 1 == object.end && spells(source, checker.type_members[object.start].token, "object") {
+                display.text.append("object");
+            } else if !append_jsx_prop_annotation(checker, source, declarations, object, false, display) { return false; }
+        }
+        seek_diagnostic(checker, source, expression_start(expressions, index));
+        report_named_type_mismatch(checker.diagnostics, path, checker.position, display.text, "object");
+        checker.diagnostics.text.append("  Type '");
+        append_type(checker.diagnostics, invalid);
+        checker.diagnostics.text.append("' is not assignable to type 'object'.\n");
+        checker.failed = true;
+    }
+    if checker.strict_null_checks && !nonnull && nullish != 0 {
+        check_nullish_operand(checker, source, path, expressions, index, nullish);
+    }
+    return true;
+}
+
+recursive fn check_unknown_in_operand(checker: Checker&, source: const u8[:], path: const u8[:],
+                                      declarations: const Declaration[:], expressions: const Expression[:],
+                                      owner: i64, index: i64) {
+    let operand = ungroup(expressions, index);
+    let asserted = expressions[operand].kind == ExpressionKind.NonNullAssertion;
+    let root = if asserted { ungroup(expressions, expressions[operand].left) } else { operand };
+    let binding = unknown_binding_type(checker, source, declarations, expressions, owner, root);
+    if binding == UnknownBindingType.Unknown || binding == UnknownBindingType.NonNullish {
+        let predicate = predicate_flow_annotation(checker, source, declarations[owner], expressions, root);
+        if predicate.start < predicate.end {
+            let slot = saved_flow_slot(checker, source, declarations[owner], expressions, root);
+            if check_in_predicate(checker, source, path, declarations, expressions, index, predicate,
+                                  asserted || binding == UnknownBindingType.NonNullish, flow_at(checker, slot, root)) { return; }
+        }
+    }
+    // Excluding null and undefined from unknown still leaves
+    // primitive values, which cannot be searched with in.
+    if binding == UnknownBindingType.NonNullish ||
+       (binding == UnknownBindingType.Unknown && (asserted || !checker.strict_null_checks)) {
+        seek_diagnostic(checker, source, expression_start(expressions, index));
+        if checker.strict_null_checks {
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS2638: Type '{}' may represent a primitive value, which is not permitted as the right operand of the 'in' operator.\n");
+        } else {
+            report_named_type_mismatch(checker.diagnostics, path, checker.position, "unknown", "object");
+        }
+        checker.failed = true;
+    } else if nullable_unknown_object(checker, source, owner, operand) {
+        check_nullish_operand(checker, source, path, expressions, index, TYPE_NULL);
+    } else if expressions[operand].kind != ExpressionKind.Leaf ||
+              !check_parameter_source(checker, source, path, owner, -1, -1, operand, expressions[operand].token.start) {
+        check_unknown_receiver(checker, source, path, declarations, expressions, owner, index);
+    }
 }
 
 fn check_in_operand(checker: Checker&, source: const u8[:], path: const u8[:],
