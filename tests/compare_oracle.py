@@ -12799,6 +12799,51 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"predicate_standard_object_module_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["index.ts"]}',
+                "index.ts": f"declare {kind} input: any;\n"
+                            "declare function isDate(x: any): x is Date;\n"
+                            "if (isDate(input)) { input.getHuors(); input.getHours(); }\n"
+                            "input.foo();\n",
+            },
+        )
+        for kind in ("var", "let", "const")
+    },
+    **{
+        f"predicate_standard_object_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": f"declare function check(x: {declared}): x is {target};\n"
+                            f"function test(x: {declared}) {{ if (check(x)) {{ {body} }} }}\n",
+            },
+        )
+        for name, declared, target, body in (
+            ("empty", "any", "{}", "x.method(); x();"),
+            ("object", "any", "object", "x.foo; x();"),
+            ("prototype", "any", "{}", "x.toString(); x.valueOf();"),
+            ("function", "any", "Function", "x(); x.foo;"),
+            ("capital_object", "any", "Object", "x.method(); x();"),
+            ("date", "any", "Date", "x.getDate(); x.getHuors();"),
+            ("error", "any", "Error", "x.message; x.mesage;"),
+            ("regexp", "any", "RegExp", "x.test(''); x.missing;"),
+            ("call", "any", "Date", "x();"),
+            ("unknown", "unknown", "Error", "x.message; x.mesage; x();"),
+            ("unknown_empty", "unknown", "{}", "x.foo; x();"),
+            ("increment", "any", "Date", "x++;"),
+            ("decrement", "unknown", "Error", "--x;"),
+            ("reset", "any", "Date", "x = {}; x.missing; x();"),
+            ("guard", "any", "{}", "if ('foo' in x) x.foo;"),
+            ("callable", "any", "{}", "if (typeof x === 'function') x();"),
+        )
+    },
+    **{
         f"array_class_contract_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

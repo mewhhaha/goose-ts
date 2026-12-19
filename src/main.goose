@@ -3820,6 +3820,7 @@ fn make_predicate(checker: Checker&, source: const u8[:], declarations: const De
     let imported_record = imported.properties.start < imported.properties.end &&
                           (imported.nonnull_query || imported.object_nullish == 0);
     let structural = class_origin >= 0 || is_record || imported_record || asserted.kind == TypeSyntaxKind.Object ||
+                     standard_predicate_target(checker, source, start, end).len > 0 ||
                      object_member_span_is_present(checker, source, declarations, start, end);
     let nonnullable = asserted.kind == TypeSyntaxKind.Generic && asserted.arguments == 1 &&
                       asserted.base_end == end && standard_nonnullable(checker, source, asserted.token);
@@ -25956,6 +25957,23 @@ fn check_weak_key(checker: Checker&, source: const u8[:], path: const u8[:], own
     }
 }
 
+fn narrowed_top_type(checker: Checker&, source: const u8[:], owner: i64, root: i64) -> const u8[:] {
+    let target = guarded_standard_object(checker, source, owner, root);
+    if target.len == 0 { return ""; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, root);
+    if first < 0 || first + 1 != last { return ""; }
+    let token = checker.type_members[first].token;
+    return if spells(source, token, "any") || spells(source, token, "unknown") { target } else { "" };
+}
+
+fn check_guarded_object_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, root: i64) -> bool {
+    let target = narrowed_top_type(checker, source, owner, root);
+    if target.len == 0 { return false; }
+    seek_diagnostic(checker, source, checker.expressions[root].token.start);
+    report_object_not_callable(checker.diagnostics, path, checker.position, if target == "object" { "{}" } else { target });
+    return true;
+}
+
 recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:],
                         declarations: const Declaration[:], expressions: const Expression[:],
                         owner: i64, call: const Expression&, report: bool, awaited: bool,
@@ -26049,6 +26067,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
         } else if binding == UnknownBindingType.Unknown {
             seek_diagnostic(checker, source, callee.token.start);
             report_unknown_binding(checker.diagnostics, path, checker.position, source[callee.token.start..callee.token.end]);
+            checker.failed = true;
+        } else if !call.construct && check_guarded_object_call(checker, source, path, owner, callee_index) {
             checker.failed = true;
         } else if !call.construct && checker.has_class_binding && (callee.construct || callee.kind == ExpressionKind.Leaf) {
             var annotation = Span { start: 0, end: 0 };
@@ -41306,9 +41326,10 @@ fn check_unknown_update(checker: Checker&, source: const u8[:], path: const u8[:
     let root = assignment_operand(expressions, index);
     if expressions[root].kind != ExpressionKind.Leaf { return false; }
     let binding = unknown_binding_type(checker, source, checker.declarations, expressions, owner, root);
-    if binding == UnknownBindingType.Other { return false; }
+    let guarded = narrowed_top_type(checker, source, owner, root).len > 0;
+    if binding == UnknownBindingType.Other && !guarded { return false; }
     let predicate = predicate_flow_annotation(checker, source, checker.declarations[owner], expressions, root);
-    let object = predicate.start < predicate.end && object_operand_annotation(checker, source, owner, predicate);
+    let object = guarded || (predicate.start < predicate.end && object_operand_annotation(checker, source, owner, predicate));
     if predicate.start < predicate.end && !object && !annotation_is_unknown(checker, source, predicate) {
         return false;
     }
@@ -73338,6 +73359,17 @@ fn bind_repeated_module_variable(checker: Checker&, source: const u8[:], first: 
     }
 }
 
+fn track_guarded_any(checker: Checker&, source: const u8[:], symbol: i64) {
+    let keyword = checker.declarations[symbol].keyword;
+    if spells(source, keyword, "const") {
+        checker.values[symbol].tracked_union = true;
+        checker.module_const_unions = true;
+    } else if spells(source, keyword, "let") || spells(source, keyword, "var") {
+        checker.values[symbol].guarded_receiver = true;
+        checker.module_assignment_flow = true;
+    }
+}
+
 fn check_module_variable_redeclaration(checker: Checker&, source: const u8[:], path: const u8[:], index: i64) {
     let state .= checker.values[index];
     let token = checker.declarations[index].name;
@@ -74890,9 +74922,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 mark_object_rest_source(checker, source, binding.binding_root, binding.binding_source);
             }
             for &test, test_index in expressions {
-                // A top-level class reference needs a slot even with strict
-                // null checks off. Only a more specific class changes its type.
-                if test.kind == ExpressionKind.Call && checker.has_class_binding && checker.published_predicates.count > 0 &&
+                // A predicate can narrow a module variable even with strict null checks off.
+                if test.kind == ExpressionKind.Call && checker.published_predicates.count > 0 &&
                    !test.construct && !test.optional && !test.spread_arguments {
                     let callee = ungroup(expressions, test.left);
                     if expressions[callee].kind != ExpressionKind.Leaf || local_reference(checker, callee) >= 0 { continue; }
@@ -74906,6 +74937,15 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     if symbol == null { continue; }
                     let variable .= declarations[symbol];
                     if variable.type_start + 1 != variable.type_end { continue; }
+                    if spells(source, type_members[variable.type_start].token, "any") {
+                        let predicate .= declarations[binding];
+                        if predicate.type_start < predicate.type_end && type_members[predicate.type_start].kind == TypeSyntaxKind.Predicate &&
+                           standard_predicate_target(checker, source, predicate.type_start + 1, predicate.type_end).len > 0 {
+                            track_guarded_any(checker, source, symbol);
+                        }
+                        continue;
+                    }
+                    if !checker.has_class_binding { continue; }
                     let base, _ = class_annotation_origin(checker, source, variable.type_start, variable.type_end);
                     if base < 0 || !checker.all_declarations[base].class_declaration { continue; }
                     let published = get(checker.published_predicates, checker.declaration_base + binding);
@@ -74956,13 +74996,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 // A primitive typeof test refines explicit any until the next write.
                 if test.kind == ExpressionKind.Unary && annotation.start + 1 == annotation.end &&
                    spells(source, type_members[annotation.start].token, "any") {
-                    if spells(source, declaration.keyword, "const") {
-                        checker.values[symbol].tracked_union = true;
-                        checker.module_const_unions = true;
-                    } else if spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var") {
-                        checker.values[symbol].guarded_receiver = true;
-                        checker.module_assignment_flow = true;
-                    }
+                    track_guarded_any(checker, source, symbol);
                     continue;
                 }
                 if declaration.ambient && declaration.initializer < 0 && test.kind == ExpressionKind.Unary {

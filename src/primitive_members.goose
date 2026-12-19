@@ -659,11 +659,37 @@ fn check_error_cause(checker: Checker&, source: const u8[:], path: const u8[:], 
     checker.failed = true;
 }
 
+// Object and Function leave an any input unchanged. An empty object type
+// and the lowercase object keyword instead restrict access to Object members.
+fn standard_predicate_target(checker: Checker&, source: const u8[:], start: i64, end: i64) -> const u8[:] {
+    if start < 0 || start + 1 != end { return ""; }
+    let node .= checker.type_members[start];
+    if node.keyof || node.base_end != end || node.end != end { return ""; }
+    if node.kind == TypeSyntaxKind.Object { return "{}"; }
+    if node.kind != TypeSyntaxKind.Name { return ""; }
+    let name = source[node.token.start..node.token.end];
+    if name == "object" { return name; }
+    if (name == "Date" || name == "Error" || name == "RegExp") &&
+       unshadowed_standard_type(checker, source, node.token) && !global_binding(checker, name).has_type { return name; }
+    return "";
+}
+
+fn guarded_standard_object(checker: Checker&, source: const u8[:], owner: i64, root: i64) -> const u8[:] {
+    if owner < 0 || checker.flow_facts.len == 0 || checker.expressions[root].kind != ExpressionKind.Leaf { return ""; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], checker.expressions, root);
+    if slot < 0 { return ""; }
+    let value = flow_at(checker, slot, root).value;
+    if value < 0 { return ""; }
+    let fact .= checker.flow_values[value];
+    if fact.kind != FlowValueKind.Narrow || fact.right < 0 { return ""; }
+    return standard_predicate_target(checker, source, fact.right + 1, checker.type_members[fact.right].end);
+}
+
 fn check_standard_instance_member(checker: Checker&, source: const u8[:], path: const u8[:],
                                   owner: i64, receiver: i64, token: Token, known: const u8[:] = "") -> bool {
     let root = ungroup(checker.expressions, receiver);
     let instance = if known.len > 0 { known } else { narrowed_instance_name(checker, source, owner, root) };
-    if instance != "Error" && instance != "Date" && instance != "RegExp" { return false; }
+    if instance != "Error" && instance != "Date" && instance != "RegExp" && instance != "{}" && instance != "object" { return false; }
     if contains(checker.aliases, instance) || global_binding(checker, instance).has_type { return false; }
     let name = source[token.start..token.end];
     let members = if instance != "Error" { standard_member_names(instance) }
@@ -769,7 +795,8 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
     if annotation.start + 1 == annotation.end {
         let declared = checker.type_members[annotation.start].token;
         if spells(source, declared, "any") || spells(source, declared, "unknown") {
-            return check_standard_instance_member(checker, source, path, owner, receiver, token);
+            let guarded = guarded_standard_object(checker, source, owner, ungroup(checker.expressions, receiver));
+            return check_standard_instance_member(checker, source, path, owner, receiver, token, guarded);
         }
     }
     var filter_index = -1;
