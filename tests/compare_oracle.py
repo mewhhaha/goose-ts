@@ -12813,6 +12813,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"spread_operand_recovery_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "declare const o:any, a:any, b:any, fn:any;\n" + code + "\n",
+            },
+        )
+        for name, code in [
+            ("successive", "let x = { ...o? }; let y = { ...*o };"),
+            ("empty", "let x = { ... }; let y = { ...o? };"),
+            ("asterisk", "let x = { ...* };"),
+            ("exponent", "let x = { ...**o };"),
+            ("method", "let x = { ...*fn() {} };"),
+            ("accessor", "let x = { ...o? }; let y = { ...get x(){ return 1; } };"),
+            ("comma", "let x = { ...o?, b:1 }; let y = { ...o? };"),
+            ("missing_colon", "let x = { ...o ? a };"),
+            ("missing_alternate", "let x = { ...o ? a : }; let y = { ...o? };"),
+            ("nested", "function f() { return { ...o ? a }; }"),
+            ("array", "let x = [ ...* ];"),
+            ("array_colon", "let x = [ ...o ? a ];"),
+            ("argument", "let x = fn(o ? a);"),
+            ("ternary", "let x = { ...o ? a : b };"),
+            ("optional", "let x = { ...o?.a };"),
+            ("nonnull", "let x = { ...o! };"),
+            ("array_valid", "let x = [ ...o ? a : b ];"),
+        ]
+    },
+    **{
         f"declaration_comma_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

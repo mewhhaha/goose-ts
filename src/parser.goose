@@ -2042,6 +2042,23 @@ fn recover_decorated_expression(parser: Parser&, source: const u8[:], terminator
     return true;
 }
 
+fn literal_separator(source: const u8[:], token: Token) -> bool {
+    return spells(source, token, ",") || spells(source, token, "}") || spells(source, token, "]");
+}
+
+recursive fn parse_literal_spread(parser: Parser&, source: const u8[:]) -> i64 {
+    if spells(source, parser.current, "*") || spells(source, parser.current, "**") {
+        recover_syntax(parser, "TS1109: Expression expected.");
+        advance(parser, source);
+    }
+    // Leave the separator for the enclosing literal on a missing operand.
+    if literal_separator(source, parser.current) {
+        recover_syntax(parser, "TS1109: Expression expected.");
+        return add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: parser.current });
+    }
+    return parse_expression(parser, source, 1);
+}
+
 recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64, allow_in: bool = true,
                               terminator: ExpressionEnd = ExpressionEnd.Statement, heritage: bool = false) -> i64 {
     let start_position = parser.current.start;
@@ -2486,10 +2503,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             }
             var value = -1;
             if !spells(source, token, ",") {
-                if spells(source, token, "...") { advance(parser, source); }
+                let spread = spells(source, token, "...");
+                if spread { advance(parser, source); }
                 let enclosing_array = parser.array_literal;
                 parser.array_literal = true;
-                value = parse_expression(parser, source, 1);
+                value = if spread { parse_literal_spread(parser, source) } else { parse_expression(parser, source, 1) };
                 parser.array_literal = enclosing_array;
                 if value < 0 { return -1; }
             }
@@ -2594,7 +2612,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             }
             if spells(source, name, "...") {
                 object_spread = true;
-                value = parse_expression(parser, source, 1);
+                value = parse_literal_spread(parser, source);
             } else {
                 if spells(source, name, "[") {
                     key = parse_sequence(parser, source);
@@ -3145,6 +3163,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if !spells(source, parser.current, "?") { return left; }
             let question = advance(parser, source);
             parser.has_flow = true;
+            if literal_separator(source, parser.current) {
+                recover_syntax(parser, "TS1109: Expression expected.");
+                return left;
+            }
             if spells(source, parser.current, ":") {
                 recover_syntax(parser, "TS1109: Expression expected.");
                 advance(parser, source);
@@ -3153,11 +3175,16 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             let consequent = parse_expression(parser, source, 1);
             if consequent < 0 { return -1; }
             if !spells(source, parser.current, ":") {
-                if parser.expressions[consequent].kind != ExpressionKind.Jsx { return -1; }
+                if parser.expressions[consequent].kind != ExpressionKind.Jsx &&
+                   !literal_separator(source, parser.current) && !spells(source, parser.current, ")") { return -1; }
                 recover_syntax(parser, "TS1005: ':' expected.");
                 return left;
             }
             advance(parser, source);
+            if literal_separator(source, parser.current) {
+                recover_syntax(parser, "TS1109: Expression expected.");
+                return left;
+            }
             let alternate = parse_expression(parser, source, 1, allow_in);
             if alternate < 0 { return -1; }
             return add_expression(parser, Expression {
