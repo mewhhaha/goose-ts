@@ -44431,6 +44431,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
             record_target = found;
             if !found && operator == '=' && !projected && !for_in && statement.expression >= 0 &&
                checker.generic_start < checker.generic_end {
+                if !dot && start >= 0 && start + 1 == end {
+                    let parameter = index_type_parameter(checker, source, start, end);
+                    if parameter >= 0 { check_parameter_index_write(checker, source, path, owner, target_expression, parameter); }
+                }
                 record_types = generic_record_write(checker, source, path, owner, target_expression, start, end,
                                                      initializer, literal, name);
                 record_target = record_types != TYPE_UNKNOWN;

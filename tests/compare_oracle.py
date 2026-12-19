@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"parameter_index_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": f"function f<T extends {bound},K extends keyof T>(a:T,k:K,q:string|number,p:string|symbol,s:string,n:number){{"
+                            + statement + "}",
+            },
+        )
+        for name, bound, statement, strict in (
+            ("symbols", "Record<string|symbol,any>", 'a[p]=""', True),
+            ("intersection", "number[] & {[s:string]:number|string}", "a[q]=1;a[1]=1", True),
+            ("string", "Record<string,number>", "a[s]=1", True),
+            ("numeric_string", "Record<string,number>", "a[n]=1", True),
+            ("numeric", "Record<string|number,number>", "a[n]=1", True),
+            ("property_key", "Record<PropertyKey,unknown>", "a[s]=1", True),
+            ("readonly_use", "Record<string,number>", "return a[s]", True),
+            ("preserved", "Record<string,number>", "a[k]=a[k]", True),
+            ("loose", "{[s:string]:number}", "a[s]=1", False),
+            ("named", "{[s:string]:number;x:number}", 'a["x"]=1', True),
+            ("array_string", "number[]", "a[s]=1", True),
+            ("array_loose", "number[]", "a[s]=1", False),
+            ("array_numeric", "number[]", "a[n]=1", True),
+        )
+    },
+    **{
         f"generic_record_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

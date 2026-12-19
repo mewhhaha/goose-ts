@@ -624,6 +624,82 @@ fn mapped_intersection_receiver(checker: Checker&, source: const u8[:], owner: i
            spells(source, domain.token, object_member_name(source, nodes[alias.generic_start].token));
 }
 
+// A generic receiver can have a narrower set of writable properties than
+// its constraint. Numeric index signatures still permit numeric writes.
+fn check_parameter_index_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               target: const Expression&, parameter: i64) {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let bound = parameter_constraint(checker, parameter);
+    if bound.start >= bound.end { return; }
+    let index = ungroup(expressions, target.right);
+    let key .= expressions[index];
+    if key.kind != ExpressionKind.Leaf { return; }
+    var numeric = key.token.kind == TokenKind.Number;
+    var name = source[..0];
+    if key.token.kind == TokenKind.String { name = object_member_name(source, key.token); }
+    else if !numeric {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if first < 0 || first >= last { return; }
+        for at in first..last {
+            let member .= nodes[at];
+            if member.kind != TypeSyntaxKind.Name || member.keyof || member.intersection || member.end != at + 1 { return; }
+            if member.token.kind == TokenKind.String && first + 1 == last { name = object_member_name(source, member.token); }
+            else if spells(source, member.token, "number") { numeric = first + 1 == last; }
+            else if !spells(source, member.token, "string") && !spells(source, member.token, "symbol") { return; }
+        }
+    }
+    if object_prototype_property(name) { return; }
+    var string_index = false;
+    var number_index = false;
+    var part = bound.start;
+    while part < bound.end {
+        let item .= nodes[part];
+        if item.end <= part || item.end > bound.end || item.keyof || (part > bound.start && !item.intersection) { return; }
+        if item.base_end + 1 == item.end && nodes[item.base_end].kind == TypeSyntaxKind.ArraySuffix {
+            if item.readonly_start >= 0 || contains_sorted_name(ARRAY_MEMBERS, name) { return; }
+            number_index = true;
+        } else if item.base_end != item.end { return; }
+        else if builtin_record(checker, source, item) {
+            let end = nodes[part + 1].argument_end;
+            for at in part + 1..end {
+                let field .= nodes[at];
+                if field.kind != TypeSyntaxKind.Name || field.end != at + 1 || field.keyof || field.intersection { return; }
+                if spells(source, field.token, "string") { string_index = true; }
+                else if spells(source, field.token, "number") { number_index = true; }
+                else if spells(source, field.token, "PropertyKey") && unshadowed_standard_type(checker, source, field.token) {
+                    number_index = true;
+                    string_index = true;
+                } else if !spells(source, field.token, "symbol") { return; }
+            }
+        } else if item.kind == TypeSyntaxKind.Object {
+            var at = part + 1;
+            while at < item.end {
+                let field .= nodes[at];
+                if field.kind == TypeSyntaxKind.ObjectProperty {
+                    if object_member_name(source, field.token) == name { return; }
+                } else if field.kind == TypeSyntaxKind.IndexSignature && !field.readonly_property &&
+                          field.arguments == 1 && field.base_end == at + 2 {
+                    if spells(source, nodes[at + 1].token, "string") { string_index = true; }
+                    else if spells(source, nodes[at + 1].token, "number") { number_index = true; }
+                    else { return; }
+                } else { return; }
+                at = field.end;
+            }
+        } else { return; }
+        part = item.end;
+    }
+    if number_index && (numeric || decimal_index_name(name)) { return; }
+    if string_index {
+        seek_diagnostic(checker, source, expression_start(expressions, target.left));
+        report_generic_index_write(checker.diagnostics, path, checker.position, object_member_name(source, nodes[parameter].token));
+    } else if number_index && checker.no_implicit_any {
+        seek_diagnostic(checker, source, expression_start(expressions, target.right));
+        report_non_numeric_index(checker.diagnostics, path, checker.position);
+    } else { return; }
+    checker.failed = true;
+}
+
 // In Record<keyof T | "fixed", V>, the string index of T's constraint
 // permits reads. Only a key of T or a fixed member guarantees a write.
 fn generic_record_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
