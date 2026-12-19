@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"private_computed_field_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "class A {" + fields + "}",
+            },
+        )
+        for name, strict, fields in (
+            ("separate", True, '#a=1; ["#a"]=2; go(){return this.#a}'),
+            ("quoted", True, '"#a"=1; #a=2; go(){return this["#a"]}'),
+            ("same_private", True, '#a=1; #a=2;'),
+            ("same_public", True, '"#a"=1; ["#a"]=2;'),
+            ("both_sides", True, '#a=1; static #a=2;'),
+            ("missing", True, '["#a"]=1; go(){return this.#a}'),
+            ("quoted_missing", True, '"#a"=1; go(){return this.#a}'),
+            ("indexed", True, '[s:string]:any; #foo=1; ["#bar"]=this["#bar"]; constructor(){this.#f=2; this["#foo"]=3}'),
+            ("symbol", True, '[Symbol.iterator](){return null} go(){return this.#a}'),
+            ("cycle", True, '#a=1; ["#a"]=this["#a"];'),
+            ("private_read", True, '#a=1; ["#a"]=this.#a;'),
+            ("annotated", True, '["a"]:number=this["a"];'),
+            ("computed_dot", True, '["a"]=this.a;'),
+            ("ordinary_bracket", True, 'a=this["a"];'),
+            ("ordinary_dot", True, 'a=this.a;'),
+            ("quoted_dot", True, '"a"=this.a;'),
+            ("loose", False, '["a"]=this["a"];'),
+            ("loose_dot", False, '["a"]=this.a;'),
+        )
+    },
+    **{
         f"unimplemented_signature_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

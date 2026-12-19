@@ -32308,6 +32308,8 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
     let members = checker.class_members[checker.class_members_range.start..checker.class_members_range.end];
     for candidate in members {
         if candidate.name != name && !escaped_member_match(candidate.name, name) { continue; }
+        if source[access.token.start] == '#' && (candidate.declaration < 0 ||
+           checker.all_declarations[candidate.declaration].name.kind != TokenKind.Identifier) { continue; }
         var member = candidate;
         if member.static_member == static {
             if prototype {
@@ -32374,7 +32376,9 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         }
         static_match = member.static_member;
     }
-    if prototype || !checker.class_members_complete { return; }
+    // Unknown computed keys may supply public properties, never private names.
+    if prototype || (!checker.class_members_complete &&
+       (!this_receiver || source[access.token.start] != '#' || heritage.unresolved_base)) { return; }
     if checker.has_class_indexes && source[access.token.start] != '#' {
         let _, covered = class_index_type(checker, source, origin, static, TYPE_STRING, name);
         if covered {
@@ -32456,6 +32460,7 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
         for index in start..end {
             let member = checker.class_members[index];
             if member.static_member != static { continue; }
+            if source[access.token.start] == '#' && member.name == name { continue; }
             let distance = property_spelling_distance(name, member.name, best_distance);
             if distance < best_distance {
                 selected = index;
@@ -46305,7 +46310,7 @@ fn check_early_field_access(checker: Checker&, source: const u8[:], path: const 
            field.initializer >= 0 && (ungroup(checker.expressions, field.initializer) == index || checker.computed_key_scope == 0) &&
            !checker.values[owner].circular {
             seek_diagnostic(checker, source, field.name.start);
-            report_circular_value(checker.diagnostics, path, checker.position, key, false);
+            report_circular_value(checker.diagnostics, path, checker.position, source[field.name.start..field.name.end], false);
         }
         report_early_field(checker, source, path, token, key);
         return;
@@ -46606,9 +46611,39 @@ fn field_accepts_undefined(checker: Checker&, source: const u8[:], annotation: S
     return false;
 }
 
+// Dot reads of ordinary fields are handled by check_early_field_access.
+// A bracket read participates in inference but does not produce TS2729.
+fn check_literal_field_cycle(checker: Checker&, source: const u8[:], path: const u8[:],
+                             expressions: const Expression[:], field: const Declaration&) {
+    let index = ungroup(expressions, field.initializer);
+    let read .= expressions[index];
+    if read.kind != ExpressionKind.Element && (read.kind != ExpressionKind.Property || field.computed_key < 0) { return; }
+    let receiver .= expressions[ungroup(expressions, read.left)];
+    if receiver.kind != ExpressionKind.Leaf || !spells(source, receiver.token, "this") { return; }
+    let key = member_key(expressions, index);
+    if key.kind == TokenKind.End || source[key.start] == '#' || source[field.name.start] == '#' { return; }
+    var token = field.name;
+    if field.computed_key >= 0 {
+        let literal .= expressions[ungroup(expressions, field.computed_key)];
+        if literal.kind != ExpressionKind.Leaf || literal.token.kind != TokenKind.String { return; }
+        token = literal.token;
+    }
+    let name = object_member_name(source, token);
+    if object_member_name(source, key) != name { return; }
+    if checker.no_implicit_any && field.type_start == field.type_end {
+        seek_diagnostic(checker, source, field.name.start);
+        report_circular_value(checker.diagnostics, path, checker.position, source[field.name.start..field.name.end], false);
+        checker.failed = true;
+    }
+    if read.kind == ExpressionKind.Property { report_early_field(checker, source, path, key, name); }
+}
+
 fn check_field_initialization(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               expressions: const Expression[:], field: const Declaration&, members: const Declaration[:]) {
     let origin .= first_field_declaration(checker, source, path, owner, field, members);
+    if field.initializer >= 0 && !field.function_declaration && !field.static_block {
+        check_literal_field_cycle(checker, source, path, expressions, field);
+    }
     if field.assignment_assertion >= 0 {
         if field.initializer < 0 && field.type_start < field.type_end &&
            (field.static_member || field.ambient || field.abstract_start >= 0) {

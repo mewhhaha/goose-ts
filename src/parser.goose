@@ -7571,6 +7571,7 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
     let first = parser.class_members.len - declaration.class_member_count;
     var seen = HashTable<const u8[:], ClassBinding> {};
     var symbols = HashTable<const u8[:], ClassBinding> {};
+    var private_names = HashTable<const u8[:], ClassBinding> {};
     var bytes: u8[>..] = [];
     var names: Token[>..] = [];
     for &member, offset in parser.class_members[first..] {
@@ -7578,7 +7579,8 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
         if member.computed_key >= 0 && property_name_token(source, member.name.start).end != member.name.end { continue; }
         let name, symbol = member_binding_key(source, member.name, bytes);
         names.push(member.name);
-        let group: ClassBinding& = if symbol { get_or_insert(symbols, name, ClassBinding { first: member.name.start }) }
+        let group: ClassBinding& = if source[member.name.start] == '#' { get_or_insert(private_names, name, ClassBinding { first: member.name.start }) }
+                                   else if symbol { get_or_insert(symbols, name, ClassBinding { first: member.name.start }) }
                                    else { get_or_insert(seen, name, ClassBinding { first: member.name.start }) };
         if member.accessor != 0 && group.field_origin >= 0 {
             let original .= parser.class_members[first + (group.field_origin as i64)];
@@ -7620,7 +7622,8 @@ fn check_class_names(parser: Parser&, source: const u8[:], declaration: const De
     // preceding a second implementation. A getter and setter may coexist.
     for token in names {
         let name, symbol = member_binding_key(source, token, bytes);
-        let group = if symbol { get(symbols, name) } else { get(seen, name) };
+        let group = if source[token.start] == '#' { get(private_names, name) }
+                    else if symbol { get(symbols, name) } else { get(seen, name) };
         if group == null { continue; }
         if source[token.start] == '#' {
             for &other in parser.class_members[first..] {
