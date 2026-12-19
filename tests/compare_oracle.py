@@ -12813,6 +12813,45 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"overload_excess_literal_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "es2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "declare function f(a: { x: string }): void;\n"
+                            f"declare function f(a: {second}): void;\n"
+                            f"f({argument});\n",
+            },
+        )
+        for name, second, argument in [
+            ("first_unknown", "{ y: string }", "{ z: 3, a: 3 }"),
+            ("first", "{ y: string }", '{ x: "a" }'),
+            ("second", "{ y: string }", '{ y: "a" }'),
+            ("both", "{ y: string }", '{ x: "a", y: "b" }'),
+            ("after_known", "{ y: string }", '{ y: "a", z: 3 }'),
+            ("before_known", "{ y: string }", '{ z: 3, y: "a" }'),
+            ("wrong_type", "{ y: string }", "{ y: 1 }"),
+            ("extra_wrong_type", "{ y: string }", "{ z: 3, y: 1 }"),
+            ("missing", "{ y: string }", "{}"),
+            ("quoted", "{ y: string }", '{ "z": 3 }'),
+            ("optional", "{ y?: number }", "{ y: 3 }"),
+            ("optional_extra", "{ y?: number }", "{ z: 3 }"),
+            ("optional_wrong", "{ y?: number }", '{ x: "a", y: "b" }'),
+            ("optional_asserted", "{ y?: number }", '{ y: "b" as string }'),
+            ("optional_undefined", "{ y?: number }", "{ y: undefined }"),
+            ("required_undefined", "{ y: string }", "{ y: undefined }"),
+            ("empty", "{}", "{ z: 3 }"),
+            ("any", "any", "{ z: 3 }"),
+            ("indexed", "{ [k: string]: number }", "{ z: 3 }"),
+            ("indexed_wrong", "{ [k: string]: number }", '{ x: "a", z: 3 }'),
+            ("primitive", "number", "{ z: 3 }"),
+            ("spelling", "{ yellow: string }", "{ yello: 3 }"),
+            ("shared_name", "{ x: number }", "{ x: 3 }"),
+        ]
+    },
+    **{
         f"optional_private_chain_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

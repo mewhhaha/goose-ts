@@ -20042,7 +20042,7 @@ struct OverloadMismatch {
     literal_array: i64 = -1,
     array_context: Span = Span { start: 0, end: 0 },
     record_fields: Span = Span { start: 0, end: 0 },
-    empty_object: bool = false,
+    object_argument: i64 = -1,
     excess_field: i64 = -1,
     weak: bool = false,
 }
@@ -20092,7 +20092,8 @@ fn binding_overload_mismatch(checker: Checker&, source: const u8[:], owner: i64,
 }
 
 recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], input: i64, context: Span,
-                                       offset: i64, depth: i64 = 0, report_path: const u8[:] = "") -> OverloadMismatch {
+                                       offset: i64, depth: i64 = 0, report_path: const u8[:] = "",
+                                       argument_owner: i64 = -1) -> OverloadMismatch {
     if context.start >= context.end || depth >= 16 { return OverloadMismatch {}; }
     let expressions = checker.expressions;
     let index = ungroup(expressions, input);
@@ -20101,8 +20102,15 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
     let record = depth > 0 && head.kind == TypeSyntaxKind.Object && !head.keyof &&
                  head.base_end == context.end && context.start + 1 < context.end;
     let fields = Span { start: context.start + 1, end: context.end };
-    if value.kind == ExpressionKind.Leaf {
-        let actual = literal_type(source, value.token);
+    let check_argument_fields = depth == 0 && argument_owner >= 0;
+    let asserted = argument_owner >= 0 && depth == 1 && value.kind == ExpressionKind.TypeAssertion &&
+                   value.type_end == value.type_start + 1;
+    if value.kind == ExpressionKind.Leaf || asserted {
+        let actual = if asserted { primitive_type(source, checker.type_members[value.type_start].token) }
+                     else if argument_owner >= 0 && depth == 1 &&
+                             undefined_guard(checker, source, checker.declarations[argument_owner], expressions, index) {
+                         TYPE_UNDEFINED
+                     } else { literal_type(source, value.token) };
         if actual == TYPE_UNKNOWN { return OverloadMismatch {}; }
         if record && (checker.strict_null_checks || (actual & TYPE_NULLISH) == 0) {
             let rejected, weak = incompatible_primitive_fields(checker, source, fields, actual);
@@ -20120,10 +20128,12 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
             return OverloadMismatch { offset: offset, nested: depth > 0, literal: context.start, argument: index };
         }
         if depth > 0 {
-            var expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, context.start, context.end);
-            if expected != TYPE_UNKNOWN && context.start > 0 && checker.strict_null_checks && !checker.exact_optional_property_types &&
+            // Optionality permits an explicit undefined unless exact optional
+            // properties are enabled. Other failures use the declared type.
+            if actual == TYPE_UNDEFINED && context.start > 0 && !checker.exact_optional_property_types &&
                checker.type_members[context.start - 1].kind == TypeSyntaxKind.ObjectProperty &&
-               checker.type_members[context.start - 1].optional { expected |= TYPE_UNDEFINED; }
+               checker.type_members[context.start - 1].optional { return OverloadMismatch {}; }
+            let expected = resolve_annotation(checker, source, checker.declarations, checker.type_members, context.start, context.end);
             if expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                 return OverloadMismatch { offset: offset, actual: actual, expected: expected, nested: true };
             }
@@ -20132,14 +20142,18 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
     }
     let array = value.kind == ExpressionKind.Array;
     if !array && value.kind != ExpressionKind.Object { return OverloadMismatch {}; }
-    if !array && value.left < 0 && depth == 0 {
-        if checker.enum_definitions.count > 0 && check_empty_enum_record(checker, source, "", context, offset, true, false) {
-            return OverloadMismatch { offset: offset, binding_type: context, empty_object: true };
+    if !array && depth == 0 && (value.left < 0 || check_argument_fields) {
+        if value.left < 0 && checker.enum_definitions.count > 0 &&
+           check_empty_enum_record(checker, source, "", context, offset, true, false) {
+            return OverloadMismatch { offset: offset, binding_type: context, object_argument: index };
         }
         if signature_atom(checker, context) {
             let expected = primitive_type(source, head.token);
             if expected == TYPE_STRING || expected == TYPE_NUMBER || expected == TYPE_BOOLEAN {
-                return OverloadMismatch { offset: offset, expected: expected, empty_object: true };
+                var display = Diagnostics {};
+                if value.left < 0 || append_closed_index_object(checker, source, expressions, index, false, display, 8) {
+                    return OverloadMismatch { offset: offset, expected: expected, object_argument: index };
+                }
             }
         }
     }
@@ -20147,22 +20161,34 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
     if array {
         child = array_element_annotation(checker, source, context.start, context.end);
         if child.start >= child.end { return OverloadMismatch {}; }
+    } else if check_argument_fields && head.kind == TypeSyntaxKind.Object {
+        let element, key = assignment_index_value(checker, source, context);
+        if element >= 0 && key == TYPE_STRING { child = Span { start: element, end: element + 1 }; }
     }
+    let indexed = !array && child.start < child.end;
     var extra = -1;
-    var simple = record && !array;
+    // A fresh object can reject a candidate before the call has a selected
+    // parameter type. Only closed, nonempty field lists admit this check.
+    var simple = !array && (record || (check_argument_fields && fields.start < fields.end &&
+                                      plain_object_fields(checker, source, context)));
     var item = value.left;
     while item >= 0 {
         let current = item;
         let field .= expressions[item];
         item = field.right;
         if field.left < 0 || spells(source, field.token, "...") || field.alternate >= 0 { simple = false; continue; }
-        if !array {
+        if !array && !indexed {
             let first, last = property_annotation(checker, source, checker.declarations, field.token, context.start, context.end);
+            // Inherited methods require their own signature comparison.
+            if check_argument_fields && first == last && object_prototype_property(object_member_name(source, field.token)) {
+                simple = false;
+            }
             if first == last && extra < 0 { extra = current; }
             child = Span { start: first, end: last };
         }
         let position = if array { expression_start(expressions, field.left) } else { field.token.start };
-        let mismatch = literal_overload_mismatch(checker, source, field.left, child, position, depth + 1, report_path);
+        let mismatch = literal_overload_mismatch(checker, source, field.left, child, position, depth + 1, report_path,
+                                                if simple || indexed { argument_owner } else { -1 });
         if mismatch.offset >= 0 {
             if report_path.len == 0 { return mismatch; }
             write_overload_mismatch(checker, source, report_path, mismatch);
@@ -20173,7 +20199,7 @@ recursive fn literal_overload_mismatch(checker: Checker&, source: const u8[:], i
         if extra >= 0 {
             var target = Diagnostics {};
             if append_jsx_object_annotation(checker, source, checker.declarations, fields, target, 8) {
-                return OverloadMismatch { offset: expressions[extra].token.start, excess_field: extra, record_fields: fields };
+                return OverloadMismatch { offset: expressions[extra].token.start, record_fields: fields, excess_field: extra };
             }
         } else {
             let given = AssignmentRecord { literal: value.left, empty_literal: value.left < 0, contextual_literal: true };
@@ -20440,7 +20466,7 @@ recursive fn report_overload_mismatch(checker: Checker&, source: const u8[:], pa
 }
 
 fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u8[:], mismatch: OverloadMismatch) {
-    if mismatch.empty_object && mismatch.binding_type.start < mismatch.binding_type.end {
+    if mismatch.object_argument >= 0 && mismatch.binding_type.start < mismatch.binding_type.end {
         check_empty_enum_record(checker, source, path, mismatch.binding_type, mismatch.offset, true);
         return;
     }
@@ -20459,9 +20485,13 @@ fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u
         }
         begin_last_overload_error(checker, source, path, mismatch.offset);
         let message .= checker.diagnostics;
+        var suggested = -1;
         if mismatch.excess_field >= 0 {
-            message.text.append("Object literal may only specify known properties, and '");
-            message.text.append(object_member_name(source, checker.expressions[mismatch.excess_field].token));
+            let name = checker.expressions[mismatch.excess_field].token;
+            suggested = field_suggestion(checker, source, fields, object_member_name(source, name));
+            message.text.append("Object literal may only specify known properties, ");
+            message.text.append(if suggested >= 0 { "but '" } else { "and '" });
+            append_token(source, name, message.text);
             message.text.append("' does not exist in type '");
         } else {
             message.text.append("Type '");
@@ -20469,7 +20499,13 @@ fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u
             message.text.append(if mismatch.weak { "' has no properties in common with type '" } else { "' is not assignable to type '" });
         }
         append_jsx_object_annotation(checker, source, checker.declarations, fields, message, 8);
-        message.text.append("'.\n");
+        message.text.append("'.");
+        if suggested >= 0 {
+            message.text.append(" Did you mean to write '");
+            message.text.append(object_member_name(source, checker.type_members[suggested].token));
+            message.text.append("'?");
+        }
+        message.text.push(10);
         return;
     }
     begin_last_overload_error(checker, source, path, mismatch.offset);
@@ -20506,8 +20542,9 @@ fn write_overload_mismatch(checker: Checker&, source: const u8[:], path: const u
             checker.diagnostics.text.append(if mismatch.nested { "' is not assignable to type '" }
                                              else { "' is not assignable to parameter of type '" });
         }
-        if side == 0 && mismatch.empty_object {
-            checker.diagnostics.text.append("{}");
+        if side == 0 && mismatch.object_argument >= 0 {
+            if checker.expressions[mismatch.object_argument].left < 0 { checker.diagnostics.text.append("{}"); }
+            else { append_closed_index_object(checker, source, checker.expressions, mismatch.object_argument, false, checker.diagnostics, 8); }
         } else if side == 0 && mismatch.array_owner >= 0 && mismatch.actual == TYPE_UNKNOWN {
             checker.diagnostics.text.append("unknown");
         } else if side == 0 && mismatch.class_origin >= 0 {
@@ -20877,7 +20914,7 @@ recursive fn resolve_local_overload(checker: Checker&, source: const u8[:], decl
                 mismatch = binding_overload_mismatch(checker, source, owner, item, actual, target);
                 if mismatch.offset >= 0 { break; }
                 mismatch = literal_overload_mismatch(checker, source, overload_literal_input(checker, source, owner, input),
-                    target, expression_start(expressions, input));
+                    target, expression_start(expressions, input), 0, "", owner);
                 if mismatch.offset >= 0 {
                     if expressions[item].kind == ExpressionKind.Array {
                         mismatch.literal_array = item;
