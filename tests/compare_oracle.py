@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"method_instance_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class C<T> { " + field + " " + method + " }\n" + body,
+            },
+        )
+        for name, field, method, body in [
+            ("array", "data!:T[];", "copy(){return new C<T>();}", "var a:C<string>; const b:C<number>=a.copy();"),
+            ("field", "x!:T;", "copy(){return new C<T>();}", "declare const a:C<string>; const b:C<number>=a.copy();"),
+            ("explicit", "x!:T;", "copy():C<T>{return new C<T>();}", "declare const a:C<string>; const b:C<number>=a.copy();"),
+            ("fixed", "x!:T;", "copy(){return new C<string>();}", "declare const a:C<number>; const b:C<number>=a.copy();"),
+            ("self", "x!:T;", "copy(){return this;}", "declare const a:C<string>; const b:C<number>=a.copy();"),
+            ("same", "x!:T;", "copy(){return new C<T>();}", "declare const a:C<string>; const b:C<string>=a.copy();"),
+            ("other", "x!:T;", "copy(){return new C<number>();}", "declare const a:C<string>; const b:C<number>=a.copy();"),
+            ("shadow", "x!:T;", "copy<T>(){return new C<T>();}", "declare const a:C<string>; const b:C<number>=a.copy();"),
+            ("erased", "x!:string;", "copy(){return new C<T>();}", "declare const a:C<string>; const b:C<number>=a.copy();"),
+            ("any", "data!:T[];", "copy(){return new C<T>();}", "declare const a:C<string>; const b:C<any>=a.copy();"),
+            ("direct", "data!:T[];", "", "declare const a:C<string>; const b:C<number>=a;"),
+        ]
+    },
+    **{
         f"callback_container_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

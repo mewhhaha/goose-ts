@@ -1004,6 +1004,10 @@ fn instance_exposes_parameter(checker: Checker&, source: const u8[:], local: i64
             }
         } else if type_parameter_index(source, checker.type_members, generic,
                       Span { start: member.type_start, end: member.type_end }) == 0 { return true; }
+        else if member.type_start + 2 == member.type_end &&
+                checker.type_members[member.type_start + 1].kind == TypeSyntaxKind.ArraySuffix &&
+                type_parameter_index(source, checker.type_members, generic,
+                    Span { start: member.type_start, end: member.type_start + 1 }) == 0 { return true; }
     }
     return false;
 }
@@ -1018,11 +1022,57 @@ fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     let node .= expressions[index];
-    if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
+    if node.kind != ExpressionKind.Leaf && node.kind != ExpressionKind.Call { return false; }
     let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     var actual = TYPE_UNKNOWN;
     var instance = -1;
-    if start < end && !node.construct {
+    if node.kind == ExpressionKind.Call && !node.construct {
+        instance = origin;
+        // Resolve a method returning an instance of its own class. A reference
+        // to the class parameter uses the receiver's type argument.
+        if node.optional || node.type_arguments != 0 || node.alternate != 0 { return false; }
+        let access = expressions[ungroup(expressions, node.left)];
+        if access.kind != ExpressionKind.Property || access.optional { return false; }
+        let receiver = ungroup(expressions, access.left);
+        if expressions[receiver].kind != ExpressionKind.Leaf { return false; }
+        let receiver_start, receiver_end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, receiver);
+        if receiver_start < 0 || receiver_start + 2 != receiver_end { return false; }
+        let receiver_origin, inputs = class_annotation_origin(checker, source, receiver_start, receiver_end);
+        if receiver_origin != origin { return false; }
+        let name = object_member_name(source, access.token);
+        var method = -1;
+        for i in local + 1..local + 1 + class.class_member_count {
+            let member = checker.declarations[i];
+            if member.static_member || member.static_block || member.computed_key >= 0 ||
+               object_member_name(source, member.name) != name { continue; }
+            if method >= 0 || !member.function_declaration || member.accessor != 0 ||
+               member.generic_count != 0 || member.parameter_start != member.parameter_end ||
+               member.async_function || member.generator { return false; }
+            method = i;
+        }
+        if method < 0 { return false; }
+        let member = checker.declarations[method];
+        var result = Span { start: 0, end: 0 };
+        if member.type_start < member.type_end {
+            let result_origin, args = class_annotation_origin(checker, source, member.type_start, member.type_end);
+            if result_origin != instance { return false; }
+            result = args;
+        } else {
+            let value = iterator_method_return(checker, member);
+            if value < 0 { return false; }
+            let returned = expressions[ungroup(expressions, value)];
+            if returned.kind == ExpressionKind.Leaf && spells(source, returned.token, "this") {
+                result = inputs;
+            } else {
+                if !returned.construct || returned.type_arguments != 1 ||
+                   class_value_origin(checker, source, expressions, method, returned.left) != instance { return false; }
+                result = Span { start: returned.type_start, end: returned.type_end };
+            }
+        }
+        let generic = Span { start: class.generic_start, end: class.generic_end };
+        if type_parameter_index(source, checker.type_members, generic, result) == 0 { result = inputs; }
+        actual = instance_primitive_argument(checker, source, result);
+    } else if start < end && !node.construct {
         let other, inputs = class_annotation_origin(checker, source, start, end);
         instance = other;
         actual = instance_primitive_argument(checker, source, inputs);
@@ -5146,6 +5196,11 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         index = ungroup(expressions, expressions[index].right);
     }
     let node .= expressions[index];
+    if node.kind == ExpressionKind.Call && !node.construct && target < 0 && context.start + 2 == context.end {
+        let expected, outputs = class_annotation_origin(checker, source, context.start, context.end);
+        return check_instance_argument(checker, source, path, owner, expected,
+            instance_primitive_argument(checker, source, outputs), index, offset, argument);
+    }
     if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
     if !argument && !array && !node.construct && (inferred >= 0 || context.start + 1 == context.end) &&
        check_constructor_as_instance(checker, source, path, owner, context, index, offset, inferred) { return true; }
