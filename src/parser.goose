@@ -477,7 +477,7 @@ root struct Parser {
     has_import_meta: bool = false,
     has_exponent: bool = false,
     await_allowed: bool = false,
-    await_parameter: bool = false,
+    in_parameter_initializer: bool = false,
     top_level_await: bool = false,
     yield_allowed: bool = false,
     new_target_allowed: bool = false,
@@ -1683,14 +1683,18 @@ recursive fn parse_jsx(parser: Parser&, source: const u8[:], opening: Token, nes
     });
 }
 
-fn parse_parameter_initializer(parser: Parser&, source: const u8[:], async_function: bool) -> i64 {
+fn parse_parameter_initializer(parser: Parser&, source: const u8[:], async_function: bool, generator: bool) -> i64 {
     let enclosing = parser.await_allowed;
-    let parameter = parser.await_parameter;
+    let enclosing_yield = parser.yield_allowed;
+    let parameter = parser.in_parameter_initializer;
     parser.await_allowed = async_function;
-    parser.await_parameter = true;
+    // Parse yield in the parameter's own function scope before reporting TS2523.
+    parser.yield_allowed = generator;
+    parser.in_parameter_initializer = true;
     let value = parse_expression(parser, source, 1);
     parser.await_allowed = enclosing;
-    parser.await_parameter = parameter;
+    parser.yield_allowed = enclosing_yield;
+    parser.in_parameter_initializer = parameter;
     return value;
 }
 
@@ -2070,10 +2074,12 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             parser.recovered.push(ParseIssue { start: first.start, message: "TS1109: Expression expected." });
         }
         if !parser.yield_allowed { parser.grammar.push(GrammarIssue { start: first.start, code: 1163 }); }
+        if parser.in_parameter_initializer { parser.grammar.push(GrammarIssue { start: first.start, code: 2523 }); }
         let delegated = !next.line_break && spells(source, next, "*");
         if delegated { advance(parser, source); }
         var operand = -1;
         if delegated || (!next.line_break && next.kind != TokenKind.End &&
+            !(parser.in_parameter_initializer && spells(source, next, "=>")) &&
             !spells(source, next, ";") && !spells(source, next, "}") && !spells(source, next, ")") &&
             !spells(source, next, "]") && !spells(source, next, ",") && !spells(source, next, ":")) {
             operand = parse_expression(parser, source, 1);
@@ -2115,7 +2121,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                               arrow_parameters_follow(source, parser.current));
     let bare_arrow = minimum == 1 && first.kind == TokenKind.Identifier &&
                      spells(source, parser.current, "=>") &&
-                     !(parser.await_parameter && parser.await_allowed && spells(source, first, "await")) &&
+                     !(parser.in_parameter_initializer && parser.await_allowed && spells(source, first, "await")) &&
                      literal_type(source, first) == TYPE_UNKNOWN;
     if constructing && spells(source, parser.current, ".") {
         advance(parser, source);
@@ -2230,7 +2236,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                     while spells(source, input, "(") { input = scan(source, input.end); }
                     if spells(source, input, "await") && scan_spells(source, input.end, "=>") { invalid_async_arrow = true; }
                 }
-                default_value = parse_parameter_initializer(parser, source, async_function && !invalid_async_arrow);
+                default_value = parse_parameter_initializer(parser, source, async_function && !invalid_async_arrow, generator);
                 if default_value < 0 { return -1; }
             }
             if rest { check_rest_parameter(parser, source, parameter_start, question, start, end, default_value, true); }
@@ -2260,11 +2266,13 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 if identifier {
                     if function_expression { recover_syntax(parser, "TS1434: Unexpected keyword or identifier."); }
                     advance(parser, source);
+                } else if function_expression && spells(source, operand, "{") {
+                    if parse_function_body(parser, source) < 0 { return -1; }
                 } else if !spells(source, operand, ")") {
                     if parse_sequence(parser, source, ExpressionEnd.Group) < 0 { return -1; }
                 }
                 if function_expression {
-                    recover_syntax(parser, if identifier || spells(source, operand, "{") {
+                    recover_syntax(parser, if identifier || spells(source, operand, "{") || spells(source, operand, ")") {
                         "TS1128: Declaration or statement expected."
                     } else { "TS1005: ';' expected." });
                 }
@@ -2316,8 +2324,8 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             advance(parser, source);
         }
         let previous_await = parser.await_allowed;
-        let previous_parameter = parser.await_parameter;
-        parser.await_parameter = false;
+        let previous_parameter = parser.in_parameter_initializer;
+        parser.in_parameter_initializer = false;
         let previous_yield = parser.yield_allowed;
         parser.await_allowed = async_function;
         parser.yield_allowed = generator;
@@ -2335,7 +2343,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                    else if empty_body || missing_arrow { add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first }) }
                    else { parse_expression(parser, source, 1, allow_in) };
         parser.await_allowed = previous_await;
-        parser.await_parameter = previous_parameter;
+        parser.in_parameter_initializer = previous_parameter;
         parser.yield_allowed = previous_yield;
         parser.top_level_await = previous_top_level_await;
         parser.class_static_block = previous_static_block;
@@ -2770,10 +2778,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             }
             parser.grammar.push(GrammarIssue { start: first.start, code: 1308 });
         }
-        if parser.await_parameter && spells(source, first, "await") {
+        if parser.in_parameter_initializer && spells(source, first, "await") {
             parser.grammar.push(GrammarIssue { start: first.start, code: 2524 });
         }
-        if spells(source, parser.current, ";") || (parser.await_parameter && spells(source, parser.current, "=>")) {
+        if spells(source, parser.current, ";") || (parser.in_parameter_initializer && spells(source, parser.current, "=>")) {
             recover_syntax(parser, "TS1109: Expression expected.");
             return add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
         }
@@ -7019,7 +7027,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         var default_value = -1;
         if spells(source, parser.current, "=") {
             advance(parser, source);
-            default_value = parse_parameter_initializer(parser, source, declaration.async_function);
+            default_value = parse_parameter_initializer(parser, source, declaration.async_function, declaration.generator);
             if default_value < 0 { return false; }
         }
         if rest { check_rest_parameter(parser, source, declaration_start, question, start, end, default_value, object_method); }
@@ -7035,6 +7043,8 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         }
         declaration.rest_parameter = rest;
         if spells(source, parser.current, "=>") || spells(source, parser.current, ";") ||
+           parser.current.kind == TokenKind.Number || parser.current.kind == TokenKind.BigInt ||
+           parser.current.kind == TokenKind.String ||
            (start < end && spells(source, parser.current, ":")) {
             recover_syntax(parser, "TS1005: ',' expected.");
             advance(parser, source);
@@ -7159,8 +7169,8 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         return false;
     }
     let previous_await = parser.await_allowed;
-    let previous_parameter = parser.await_parameter;
-    parser.await_parameter = false;
+    let previous_parameter = parser.in_parameter_initializer;
+    parser.in_parameter_initializer = false;
     let previous_yield = parser.yield_allowed;
     parser.await_allowed = declaration.async_function;
     parser.yield_allowed = declaration.generator;
@@ -7182,7 +7192,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         parser.grammar.push(GrammarIssue { start: declaration.name.start, code: 2378 });
     }
     parser.await_allowed = previous_await;
-    parser.await_parameter = previous_parameter;
+    parser.in_parameter_initializer = previous_parameter;
     parser.yield_allowed = previous_yield;
     parser.top_level_await = previous_top_level_await;
     parser.class_static_block = previous_static_block;

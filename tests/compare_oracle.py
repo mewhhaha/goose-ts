@@ -12799,6 +12799,42 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"yield_parameter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2018", "strict": strict}, "files": ["index.ts"],
+                }),
+                "index.ts": source,
+            },
+        )
+        for name, strict, source in [
+            ("bare", True, "function* f(a=yield){}"),
+            ("nested", True, "function* outer(){ function* f(a=yield){} }"),
+            ("operand", True, "function* f(a=yield 1){}"),
+            ("delegate", True, "function* f(a=yield* [1]){}"),
+            ("loose", False, "function* f(a=yield){}"),
+            ("arrow_recovery", True, "function* f(a=yield => yield){}"),
+            ("expression_recovery", True, "const f=function*(a=yield => yield){}"),
+            ("class_recovery", True, "class C{ *f(a=yield => yield){} }"),
+            ("operand_recovery", True, "function* f(a=yield => yield 1){}"),
+            ("block_recovery", True, "const f=function*(a=yield => {return 1}){}"),
+            ("missing_recovery", True, "const f=function*(a=yield =>){}"),
+            ("literal_recovery", True, "function f(a 1, b=2){}"),
+            ("expression", True, "const f=function*(a=(yield)){}"),
+            ("class", True, "class C{ *f(a=yield){} }"),
+            ("object", True, "const o={ *f(a=yield){} }"),
+            ("async", True, "async function* f(a=yield){}"),
+            ("ordinary", True, "function* outer(){ function f(a=yield){} }"),
+            ("outside", True, "function f(a=yield 1){}"),
+            ("arrow", True, "function* f(a=()=>yield 1){}"),
+            ("body", True, "function* f(a=function*(){yield 1}){yield 2}"),
+            ("annotated", True, "function* f(a=yield):Generator<number,void,number>{}"),
+            ("missing", True, "function* f(a=yield missing){}"),
+        ]
+    },
+    **{
         f"return_eof_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
