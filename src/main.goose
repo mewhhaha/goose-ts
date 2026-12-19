@@ -37317,6 +37317,16 @@ fn imported_this_context(checker: Checker&, source: const u8[:], context: Span) 
     return imported_named_type(checker, source, resolved, true).this_context;
 }
 
+// A mutable variable can change identity while keeping the inferred
+// RegExp or match-array type. An explicit annotation takes precedence.
+fn inferred_regexp_source(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> i64 {
+    let expressions = checker.expressions;
+    if expressions[index].kind != ExpressionKind.Leaf { return -1; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if first < last { return -1; }
+    return prior_variable_initializer(checker, source, expressions, owner, index, expressions[index].token.start, false);
+}
+
 fn string_array_call(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                      owner: i64, index: i64, match_only: bool) -> bool {
     let call .= expressions[ungroup(expressions, index)];
@@ -37324,10 +37334,33 @@ fn string_array_call(checker: Checker&, source: const u8[:], expressions: const 
     let callee .= expressions[ungroup(expressions, call.left)];
     if callee.kind != ExpressionKind.Property { return false; }
     if spells(source, callee.token, "exec") {
-        return builtin_instance_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "RegExp");
+        if builtin_instance_receiver(checker, source, checker.declarations, expressions, owner, callee.left, "RegExp") { return true; }
+        let initial = inferred_regexp_source(checker, source, owner, ungroup(expressions, callee.left));
+        return initial >= 0 && expressions[initial].token.kind == TokenKind.RegExp;
     }
     return (spells(source, callee.token, "match") || (!match_only && spells(source, callee.token, "split"))) &&
            string_receiver(checker, source, checker.declarations, expressions, owner, callee.left);
+}
+
+fn regexp_result(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
+    let expressions = checker.expressions;
+    var index = ungroup(expressions, input);
+    while expressions[index].kind == ExpressionKind.NonNullAssertion { index = ungroup(expressions, expressions[index].left); }
+    if expressions[index].kind == ExpressionKind.Leaf {
+        index = inferred_regexp_source(checker, source, owner, index);
+        if index < 0 { return false; }
+        while expressions[index].kind == ExpressionKind.NonNullAssertion { index = ungroup(expressions, expressions[index].left); }
+    }
+    return string_array_call(checker, source, expressions, owner, index, true);
+}
+
+fn regexp_result_binding(checker: Checker&, source: const u8[:], owner: i64) -> bool {
+    let declaration .= checker.declarations[owner];
+    if !checker.strict_null_checks || declaration.type_start < declaration.type_end ||
+       declaration.initializer < 0 || declaration.binding_leaf || declaration.binding_pattern >= 0 { return false; }
+    let value .= checker.expressions[ungroup(checker.expressions, declaration.initializer)];
+    if value.kind != ExpressionKind.Call && value.kind != ExpressionKind.NonNullAssertion { return false; }
+    return regexp_result(checker, source, owner, declaration.initializer);
 }
 
 recursive fn fixed_element_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
@@ -42422,6 +42455,10 @@ fn conditional_presence_nullish(checker: Checker&, source: const u8[:], owner: i
 fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                          expressions: const Expression[:], owner: i64, index: i64, cached: Span&) -> u8 {
     let expression .= expressions[index];
+    if (checker.libraries & LIB_REGEXP_GROUPS) != 0 && expression.kind == ExpressionKind.Property &&
+       spells(source, expression.token, "groups") && regexp_result(checker, source, owner, expression.left) {
+        return member_value_after_narrowing(checker, source, expressions, owner, index, TYPE_UNDEFINED);
+    }
     if checker.has_decorator_syntax && expression.kind == ExpressionKind.Property && spells(source, expression.token, "name") {
         let types = decorator_context_property(checker, source, expressions, owner, expression);
         if types != TYPE_UNKNOWN {
@@ -42681,6 +42718,7 @@ recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], dec
         }
         if callee.kind != ExpressionKind.Leaf {
             if callee.kind != ExpressionKind.Property { return 0; }
+            if string_array_call(checker, source, expressions, owner, index, true) { return TYPE_NULL; }
             if !spells(source, callee.token, "get") {
                 return array_call_nullish_type(checker, source, declarations, expressions, owner, expression, callee);
             }
@@ -42735,6 +42773,10 @@ recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], dec
             last = declaration.type_end;
         } else {
             first, last, initializer = expression_annotation(checker, source, declarations, expressions, owner, index);
+            if binding && first == last && initializer < 0 && mutable_module_slot(checker, slot) {
+                let initial = prior_variable_initializer(checker, source, expressions, owner, index, expression.token.start, false);
+                if initial >= 0 && string_array_call(checker, source, expressions, owner, initial, true) { initializer = initial; }
+            }
         }
         var types = annotation_nullish_type(checker, source, first, last);
         let annotation = Span { start: first, end: last };
@@ -73267,7 +73309,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     }
     if !prepare_slots {
         for &declaration, index in declarations {
-            if unchecked_array_binding(checker, declaration) {
+            if unchecked_array_binding(checker, declaration) || regexp_result_binding(checker, source, index) {
                 prepare_slots = true;
                 break;
             }
@@ -73320,6 +73362,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if !declaration.binding_leaf && declaration.binding_pattern < 0 && spells(source, declaration.keyword, "const") {
                 checker.values[index].module_flow_slot = flow_slots as i32;
                 checker.module_flow_declarations.push(index);
+                receiver_flow = receiver_flow || regexp_result_binding(checker, source, index);
                 let types = checker.values[index].annotation;
                 let nullable = checker.strict_null_checks && types == TYPE_UNKNOWN &&
                                declaration.type_start < declaration.type_end &&
@@ -73533,12 +73576,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                                     declaration.type_start, declaration.type_end));
             let primitive_union = (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) ||
                 (types == TYPE_UNKNOWN && object_union_primitive(source, type_members, declaration.type_start, declaration.type_end) != TYPE_UNKNOWN);
-            let unchecked = unchecked_array_binding(checker, declaration);
+            let inferred_nullable = unchecked_array_binding(checker, declaration) || regexp_result_binding(checker, source, index);
             let tracked = !declaration.binding_leaf && declaration.binding_pattern < 0 &&
                           (checker.values[index].guarded_receiver || callable || empty || uninitialized || nullable || literals || primitive_union);
-            if (unchecked || tracked) &&
+            if (inferred_nullable || tracked) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
-                receiver_flow = receiver_flow || unchecked;
+                receiver_flow = receiver_flow || inferred_nullable;
                 checker.module_assignment_flow = checker.module_assignment_flow || callable || empty || uninitialized || nullable || literals ||
                                                  primitive_union || (checker.strict_null_checks && (types & TYPE_NULLISH) != 0);
                 checker.values[index].module_flow_slot = flow_slots as i32;

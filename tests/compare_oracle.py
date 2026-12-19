@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"regexp_result_nullable_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2018", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "let re=/(?<year>[0-9]+)/u;\n" + code + "\n",
+            },
+        )
+        for name, code, strict in (
+            ("exec", "let result=re.exec('2026'); result[0]; result.groups.year;", True),
+            ("match", "const result='2026'.match(re); result[1]; result.groups.year;", True),
+            ("literal", "/abc/.exec('abc')[0];", True),
+            ("asserted_match", "'foo'.match(/(?<bar>foo)/)!.groups.foo;", True),
+            ("asserted_exec", "const r=re.exec('1')!; r.groups.year;", True),
+            ("asserted_both", "re.exec('1')!.groups!.year;", True),
+            ("guard", "const r=re.exec('1'); if(r && r.groups)r.groups.year;", True),
+            ("early_return", "function f(){const r=re.exec('1'); if(!r)return; r[0];}", True),
+            ("local", "function f(){const r=re.exec('1'); r[0];}", True),
+            ("optional", "const r=re.exec('1'); r?.groups?.year;", True),
+            ("split", "const r='abc'.split(''); r[0];", True),
+            ("custom", "declare const a:{exec(s:string):string[]}; a.exec('abc')[0];", True),
+            ("any", "let r:any=re.exec('1'); r.groups.year;", True),
+            ("loose", "const r=re.exec('1'); r.groups.year;", False),
+        )
+    },
+    **{
         f"unchecked_tuple_binding_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
