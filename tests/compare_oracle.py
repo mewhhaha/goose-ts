@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"symbol_value_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "const k = Symbol(); interface I { [k]: " + annotation +
+                            "; [s: string]: string } const a: I = { [k]: " + value + " };",
+            },
+        )
+        for name, annotation, value in [
+            ("literal", "'sym'", "'str'"),
+            ("matching", "'sym'", "'sym'"),
+            ("string", "string", "42"),
+            ("number", "number", "'bad'"),
+            ("boolean", "boolean", "false"),
+            ("true", "true", "false"),
+            ("number_literal", "42", "11"),
+            ("union", "'ok' | 'yes'", "'bad'"),
+            ("union_match", "'ok' | 'yes'", "'yes'"),
+            ("primitive_union", "string | number", "false"),
+            ("sorted_strings", "'yes' | 'no'", "'bad'"),
+            ("sorted_numbers", "42 | 2", "3"),
+            ("both_booleans", "true | false", "1"),
+            ("undefined", "string", "undefined"),
+            ("null", "string", "null"),
+            ("unknown", "unknown", "'ok'"),
+        ]
+    },
+    **{
         f"inherited_constructor_access_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

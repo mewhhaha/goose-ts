@@ -33140,6 +33140,62 @@ recursive fn contextual_symbol_member(checker: Checker&, input: DeclaredType, sy
     return indexed;
 }
 
+fn check_symbol_literal_value(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                              token: Token, actual: u8, target: Span) {
+    if actual == TYPE_UNKNOWN || (actual != TYPE_UNDEFINED && !plain_discriminant_literal(source, token)) ||
+       (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return; }
+    if actual == TYPE_UNDEFINED && target.start > 0 && checker.type_members[target.start - 1].optional &&
+       !checker.exact_optional_property_types { return; }
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    if discriminant_literals(checker, source, target) {
+        if literal_target_accepts(checker, source, target, token) { return; }
+        var kinds = TYPE_UNKNOWN;
+        var yes = false;
+        var no = false;
+        for i in target.start..target.end {
+            let part = checker.type_members[i].token;
+            kinds |= literal_type(source, part);
+            yes = yes || spells(source, part, "true");
+            no = no || spells(source, part, "false");
+        }
+        if kinds == TYPE_BOOLEAN && yes && no { wanted.text.append("boolean"); }
+        else if kinds == TYPE_STRING || kinds == TYPE_NUMBER {
+            property_literal_union(checker, source, target, wanted);
+            if wanted.text.len == 0 { return; }
+        } else {
+            for i in target.start..target.end {
+                if i > target.start { wanted.text.append(" | "); }
+                if !append_assignment_literal(source, checker.type_members[i].token, wanted) { return; }
+            }
+        }
+        // A literal context retains matching primitive kinds and boolean literals.
+        if (kinds & actual) != 0 || actual == TYPE_BOOLEAN {
+            if !append_assignment_literal(source, token, supplied) { return; }
+        }
+    } else {
+        var expected = TYPE_UNKNOWN;
+        for i in target.start..target.end {
+            let part .= checker.type_members[i];
+            let kind = primitive_type(source, part.token);
+            if kind == TYPE_UNKNOWN || part.kind != TypeSyntaxKind.Name || part.end != i + 1 ||
+               part.keyof || part.intersection { return; }
+            expected |= kind;
+        }
+        if assignable(actual, expected, checker.strict_null_checks) { return; }
+        append_type(wanted, expected);
+    }
+    if supplied.text.len == 0 { append_type(supplied, actual); }
+    seek_diagnostic(checker, source, offset);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS2418: Type of computed property's value is '");
+    checker.diagnostics.text.append(supplied.text);
+    checker.diagnostics.text.append("', which is not assignable to type '");
+    checker.diagnostics.text.append(wanted.text);
+    checker.diagnostics.text.append("'.\n");
+    checker.failed = true;
+}
+
 // For a record R in R | R[], a named field belongs to the record and
 // array elements have that same context. Keep the union for excess keys.
 fn record_or_array_context(checker: Checker&, source: const u8[:], span: Span) -> Span {
@@ -33493,7 +33549,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                callback_context.start < 0 && contextual_types.declared_object < 0 {
                 callback_context = binding_default_callback(checker, source, path, owner, expression, member.token, name, value);
             }
-            if report && expression.kind == ExpressionKind.Object && value.kind == ExpressionKind.Arrow &&
+            var symbol_target = Span { start: 0, end: 0 };
+            let symbol_literal = member.alternate >= 0 && value.kind == ExpressionKind.Leaf &&
+                                 !expression.object_spread && !contextual_types.overload_context &&
+                                 (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end);
+            if report && expression.kind == ExpressionKind.Object && (value.kind == ExpressionKind.Arrow || symbol_literal) &&
                member.alternate >= 0 && !named && property_context.start == property_context.end &&
                (object_annotation.start < object_annotation.end || contextual_types.declared_object >= 0) {
                 let key = ungroup(expressions, member.alternate);
@@ -33501,7 +33561,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 if symbol != SymbolSource.None {
                     let view = contextual_object_argument(checker, source, owner, object_annotation, contextual_types);
                     let property = contextual_symbol_member(checker, view, symbol, object_member_name(source, expressions[key].token));
-                    if property.file == checker.file_id && property.bindings < 0 {
+                    if symbol_literal {
+                        if symbol == SymbolSource.Unique && property.file == checker.file_id && property.bindings < 0 {
+                            symbol_target = property.syntax;
+                        }
+                    } else if property.file == checker.file_id && property.bindings < 0 {
                         property_context = property.syntax;
                     } else if property.file >= 0 {
                         callback_context = contextual_declared_callback(checker, property);
@@ -33623,6 +33687,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             checker.const_method = method;
             checker.object_getter = getter;
             if report {
+                if symbol_target.start < symbol_target.end {
+                    check_symbol_literal_value(checker, source, path, member.token.start, value.token, actual, symbol_target);
+                }
                 if spread && expression.kind == ExpressionKind.Array {
                     check_iterator_operand(checker, source, path, expressions, owner, member.left, actual, IterationKind.Spread);
                 }
