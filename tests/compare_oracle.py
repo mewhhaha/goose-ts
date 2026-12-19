@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"parameter_tuple_query_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code in (
+            ("arrow_alias", "const f=(x:number)=>true; type P=Parameters<typeof f>; const a:P=['x'];"),
+            ("arrow_valid", "const f=(x:number)=>true; type P=Parameters<typeof f>; const a:P=[1];"),
+            ("arrow_direct", "const f=(x:number,y:string)=>null; const a:Parameters<typeof f>=['x',1];"),
+            ("function", "function f(x:number,y:string){} const a:Parameters<typeof f>=[1,false];"),
+            ("declared", "declare function f(x:number):void; const a:Parameters<typeof f>=[null];"),
+            ("receiver", "declare function f(this:string,x:number,y:string):void; const a:Parameters<typeof f>=[true,'x'];"),
+            ("receiver_valid", "declare function f(this:string,x:number,y:string):void; const a:Parameters<typeof f>=[1,'x'];"),
+            ("class", "class C {} type A=Parameters<typeof C>;"),
+            ("abstract", "abstract class C {} type A=Parameters< typeof C >;"),
+            ("return", "class C {} type A=ReturnType<typeof C>;"),
+            ("generic", "class C<T> {} type A=Parameters<typeof C>;"),
+            ("indexed", "class C {} type A=Parameters<typeof C>[0];"),
+            ("constructor", "class C {constructor(n:number){}} type A=ConstructorParameters<typeof C>;"),
+            ("private", "class C {private constructor(){}} type A=ConstructorParameters<typeof C>;"),
+            ("shadow", "class C {} function f(C:()=>void) {type P=Parameters<typeof C>}"),
+            ("local", "export {}; class C {} type Parameters<T> = T; type A=Parameters<typeof C>;"),
+        )
+    },
+    **{
         f"atomics_wait_async_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

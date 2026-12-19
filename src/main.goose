@@ -2317,6 +2317,49 @@ fn this_function_scope(checker: Checker&, source: const u8[:], expressions: cons
     return -1;
 }
 
+fn check_class_utility_constraint(checker: Checker&, source: const u8[:], path: const u8[:], index: i64,
+                                 constructor: bool) {
+    let utility .= checker.type_members[index];
+    if utility.base_end != index + 2 { return; }
+    let query .= checker.type_members[index + 1];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.end != utility.base_end { return; }
+    let name = source[query.token.start..query.token.end];
+    let target = get(checker.symbols, name);
+    if target == null || !checker.declarations[target].class_declaration ||
+       lexical_value_in_type(checker, source, query.token, name) { return; }
+    var visibility: u8 = 0;
+    if constructor {
+        let first = (target as i64) + 1;
+        for i in first..first + checker.declarations[target].class_member_count {
+            let member .= checker.declarations[i];
+            if !is_constructor(source, member) { continue; }
+            let access, _ = member_modifiers(source, member.statement_start, member.name.start);
+            if access == 0 || (visibility != 0 && visibility != access) { return; }
+            visibility = access;
+        }
+        if visibility == 0 { return; }
+    }
+    let open = scan(source, utility.token.end);
+    let argument = scan(source, open.end);
+    if !spells(source, open, "<") || !spells(source, argument, "typeof") { return; }
+    seek_diagnostic(checker, source, argument.start);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2344: Type 'typeof ");
+    message.text.append(name);
+    message.text.append("' does not satisfy the constraint '");
+    if constructor {
+        message.text.append("abstract new (...args: any) => any'.\n  Cannot assign a '");
+        message.text.append(if visibility == 1 { "private" } else { "protected" });
+        message.text.append("' constructor type to a 'public' constructor type.\n");
+    } else {
+        message.text.append("(...args: any) => any'.\n  Type 'typeof ");
+        message.text.append(name);
+        message.text.append("' provides no match for the signature '(...args: any): any'.\n");
+    }
+    checker.failed = true;
+}
+
 fn builtin_parameters(checker: Checker&, source: const u8[:], syntax: const TypeSyntax&) -> bool {
     return syntax.kind == TypeSyntaxKind.Generic && syntax.arguments == 1 && !syntax.keyof &&
            spells(source, syntax.token, "Parameters") && standard_type(checker.libraries, "Parameters") &&
@@ -34578,12 +34621,16 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
     let any_elements = element.start < element.end && array_infers_any(checker, source, owner, expression.left);
     var tuple = Span { start: 0, end: 0 };
+    var parameters = Span { start: 0, end: 0 };
     var indexed = Span { start: 0, end: 0 };
     if report && expression.kind == ExpressionKind.Array && context.start < context.end && element.start == element.end {
         let target = contextual_array_type_span(checker, source, context.start, context.end);
         if target.start < target.end && checker.type_members[target.start].kind == TypeSyntaxKind.Tuple &&
            checker.type_members[target.start].base_end == target.end {
             tuple = Span { start: target.start + 1, end: target.end };
+        } else if target.start < target.end && checker.type_members[target.start].base_end == target.end &&
+                  builtin_parameters(checker, source, checker.type_members[target.start]) {
+            parameters = Span { start: target.start + 1, end: target.end };
         } else if target.start < target.end && checker.type_members[target.start].kind == TypeSyntaxKind.Object &&
                   checker.type_members[target.start].base_end == target.end {
             indexed = Span { start: target.start + 1, end: target.end };
@@ -34667,7 +34714,13 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     while next >= 0 {
         let member .= expressions[next];
         var item_annotation = element;
-        if indexed.start < indexed.end && position >= 0 {
+        if parameters.start < parameters.end && position >= 0 {
+            if spells(source, member.token, "...") { position = -1; }
+            else {
+                item_annotation = local_parameters_element(checker, source, parameters.start, parameters.end, position);
+                position += 1;
+            }
+        } else if indexed.start < indexed.end && position >= 0 {
             if spells(source, member.token, "...") { position = -1; }
             else {
                 var at = indexed.start;
@@ -52686,6 +52739,9 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 seek_diagnostic(checker, source, token.start);
                 report_alias_argument_count(checker.diagnostics, path, checker.position, label, minimum, maximum);
                 checker.failed = true;
+            } else if count == 1 && index + 1 < members.len &&
+                      (name == "Parameters" || name == "ReturnType" || name == "ConstructorParameters") {
+                check_class_utility_constraint(checker, source, path, start + index, name == "ConstructorParameters");
             }
             continue;
         }
