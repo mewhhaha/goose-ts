@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"symbol_namespace_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","lib":["' + lib + '"]},"files":["index.ts"]}',
+                "index.ts": "namespace M { " + source + " }",
+            },
+        )
+        for name, lib, source in [
+            ("method", "es2015", "namespace Symbol {} class C { [Symbol.iterator]() {} }"),
+            ("field", "es2015", "namespace Symbol {} class C { [Symbol.iterator] = 1; }"),
+            ("erased", "es2015", "namespace Symbol { export type T = number; } Symbol.iterator;"),
+            ("static", "es2015", "namespace Symbol {} Symbol.for('x');"),
+            ("call", "es2015", "namespace Symbol {} Symbol();"),
+            ("missing", "es2015", "namespace Symbol {} Symbol.unknown;"),
+            ("suggest", "es2015", "namespace Symbol {} Symbol.iteratr;"),
+            ("later_library", "es2015", "namespace Symbol {} Symbol.matchAll;"),
+            ("instantiated", "es2015", "namespace Symbol { export const x = 1; } Symbol.iterator;"),
+            ("merged", "es2015", "namespace Symbol {} namespace Symbol { export const f=1; } Symbol.f;"),
+            ("parameter", "es2015", "namespace Symbol {} function f(Symbol:{ x:number }) { Symbol.x; }"),
+            ("no_constructor", "es5", "namespace Symbol {} Symbol.iterator;"),
+            ("plain", "es2015", "Symbol.iterator;"),
+        ]
+    },
+    **{
         f"mixed_alias_export_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -18954,6 +18954,12 @@ recursive fn namespace_property(checker: Checker&, source: const u8[:], path: co
             let receiver .= expressions[ungroup(expressions, access.left)];
             if receiver.kind == ExpressionKind.Leaf && !instantiated_namespace(checker, source, parent) {
                 let root = source[receiver.token.start..receiver.token.end];
+                // An erased namespace does not replace the global constructor.
+                // Leave dotted properties to the SymbolConstructor member checker.
+                if !indexed && root == "Symbol" && lexical_namespace_member(checker, source, root, false) < 0 &&
+                   unshadowed_standard_value(checker, source, function, expressions, owner, access.left, root) {
+                    return null, false;
+                }
                 if !contains(checker.symbols, root) && !contains(checker.imports, root) &&
                    !standard_value(checker.libraries, root) && !global_binding(checker, root).has_value &&
                    lexical_namespace_member(checker, source, root, false) < 0 {
@@ -37003,7 +37009,8 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
                        else { checker.values[scoped].annotation };
             }
             let space = lexical_namespace_member(checker, source, name, false, true);
-            if space >= 0 {
+            if space >= 0 && !(name == "Symbol" && standard_value(checker.libraries, name) &&
+                              !instantiated_namespace(checker, source, space)) {
                 if report && checker.track_reads { record_declaration_read(checker, owner, space); }
                 if report && !instantiated_namespace(checker, source, space) {
                     seek_diagnostic(checker, source, token.start);
