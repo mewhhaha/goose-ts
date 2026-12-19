@@ -6757,6 +6757,20 @@ recursive fn array_factory_result_annotation(checker: Checker&, source: const u8
                 }
                 break;
             }
+            let method .= expressions[ungroup(expressions, expression.left)];
+            if callback && method.kind == ExpressionKind.Property && !method.optional && expression.type_arguments == 0 {
+                let start, end, _ = expression_annotation(checker, source, declarations, expressions, owner, method.left);
+                let first, last = object_member_span(checker, source, declarations, start, end);
+                let key = object_member_name(source, method.token);
+                let left, right = own_property_annotation(checker, source, key, first, last);
+                if left < right {
+                    // A single signature determines the result without overload resolution.
+                    let other, stop = own_property_annotation(checker, source, key, right, last);
+                    let signature = callable_annotation(checker, source, left, right);
+                    if other == stop && signature.generic_count == 0 { result = signature.returns; }
+                    break;
+                }
+            }
             arrow = local_callable_arrow(checker, source, expressions, owner, expression.left);
         }
         if arrow < 0 { break; }
@@ -6890,6 +6904,19 @@ recursive fn array_callback_element_annotation(checker: Checker&, source: const 
         let returned = returned_array_annotation(checker, source, expressions, owner, value);
         if returned.start < returned.end { return array_element_annotation(checker, source, returned.start, returned.end); }
     }
+    // A mutable local keeps the array type inferred from its initializer.
+    // Follow only earlier map/filter calls, never a later assignment.
+    if initializer < 0 && value.kind == ExpressionKind.Leaf && local_reference(checker, index) >= 0 {
+        let prior = prior_variable_initializer(checker, source, expressions, owner, index, limit, false);
+        if prior >= 0 && expressions[prior].kind == ExpressionKind.Call {
+            let method .= expressions[ungroup(expressions, expressions[prior].left)];
+            if method.kind == ExpressionKind.Property && (spells(source, method.token, "map") ||
+                                                          spells(source, method.token, "filter")) {
+                return array_callback_element_annotation(checker, source, declarations, expressions, owner, prior,
+                                                         expression_start(expressions, prior));
+            }
+        }
+    }
     if initializer >= 0 {
         let first = ungroup(expressions, initializer);
         let offset = expression_start(expressions, first);
@@ -6943,6 +6970,16 @@ recursive fn array_callback_element_annotation(checker: Checker&, source: const 
             let mapper = expressions[expressions[value.right].right].left;
             return array_factory_result_annotation(checker, source, declarations, expressions, owner, mapper, true);
         }
+        if callee.kind == ExpressionKind.Property && spells(source, callee.token, "map") &&
+           value.type_arguments == 0 && value.right >= 0 && !value.spread_arguments && !value.optional &&
+           !callee.optional && (checker.libraries & LIB_ES5) != 0 {
+            let mapper = expressions[value.right].left;
+            let result = array_factory_result_annotation(checker, source, declarations, expressions, owner, mapper, true);
+            if object_member_span_is_present(checker, source, declarations, result.start, result.end) {
+                let known, _ = array_callback_receiver(checker, source, declarations, expressions, owner, callee.left, limit);
+                if known { return result; }
+            }
+        }
         if callee.kind == ExpressionKind.Property && array_copy_method(source[callee.token.start..callee.token.end]) {
             return array_callback_element_annotation(checker, source, declarations, expressions, owner, callee.left, limit);
         }
@@ -6989,7 +7026,8 @@ recursive fn array_callback_element_annotation(checker: Checker&, source: const 
                 }
                 let shape = contextual_type_span(checker, source, element.start, element.end);
                 if shape.start < shape.end && checker.type_members[shape.start].end == shape.end &&
-                   checker.type_members[shape.start].kind == TypeSyntaxKind.Object { return element; }
+                   (checker.type_members[shape.start].kind == TypeSyntaxKind.Object ||
+                    object_member_span_is_present(checker, source, declarations, shape.start, shape.end)) { return element; }
             }
         }
         let factory, invoked = inferred_generic_argument(checker, source, declarations, expressions, owner, value);
@@ -8478,6 +8516,8 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
         type_name = source[resolved.token.start..resolved.token.end];
         if global_binding(checker, type_name).has_type { return; }
         if multiple_named_interfaces(checker, type_name, true) { return; }
+        if !checker.is_module && (checker.libraries & LIB_DOM) != 0 && type_name == "HTMLElement" &&
+           contains_sorted_name(HTML_ELEMENT_MEMBERS, name) { return; }
     } else {
         for declaration in declarations {
             if declaration.alias && !declaration.interface_type &&

@@ -12799,6 +12799,60 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"mapped_method_local_{kind}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": "interface Row{ok:boolean} interface Service{get(x:string):Row} declare const s:Service;"
+                            "function f(ids:string[]){"
+                            f"{kind} a=ids.map(function(x){{return s.get(x)}});"
+                            f"{kind} b=a.filter(x=>x.ok);"
+                            "return b.map(function(x){return x.missing})}",
+            },
+        )
+        for kind in ("var", "let", "const")
+    },
+    **{
+        f"mapped_method_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "lib": libs}, "files": ["index.ts"]}),
+                "index.ts": prefix + "function f(ids:string[]){const a=ids.map(" + mapper + ");"
+                            "const b=a.filter(function(e){return !e.isDisabled});"
+                            "return b.map(e=>e." + key + ")}",
+            },
+        )
+        for name, prefix, mapper, key, libs in (
+            ("document", "declare var document:Document; interface Document{getElementById(id:string):HTMLElement}"
+             "interface HTMLElement{isDisabled:boolean}", "function(x){return document.getElementById(x)}",
+             "missing", ["es2015", "dom"]),
+            *(
+                (name, scope + "interface HTMLElement{isDisabled:boolean} interface D{get(x:string):HTMLElement}"
+                 "declare const d:D;", "x=>d.get(x)", key, libs)
+                for name, scope, key, libs in (
+                    ("inherited", "", "id", ["es2015", "dom"]),
+                    ("builtin", "", "title", ["es2015", "dom"]),
+                    ("augmented", "", "isDisabled", ["es2015", "dom"]),
+                    ("module", "export {};", "id", ["es2015", "dom"]),
+                    ("no_dom", "", "id", ["es2015"]),
+                )
+            ),
+            *(
+                (name, "interface Row{isDisabled:boolean;size:number} interface S{get(id:string):Row}"
+                 "declare const s:S; declare function get(id:string):Row;", mapper, key, ["es2015"])
+                for name, mapper, key in (
+                    ("arrow", "x=>s.get(x)", "missing"),
+                    ("function", "function(x){return s.get(x)}", "missing"),
+                    ("free", "x=>get(x)", "missing"),
+                    ("annotated", "(x):Row=>s.get(x)", "missing"),
+                    ("valid", "x=>s.get(x)", "size"),
+                )
+            ),
+        )
+    },
+    **{
         f"promise_resolver_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
