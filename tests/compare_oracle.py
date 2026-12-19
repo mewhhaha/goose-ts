@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"redeclared_named_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True}, "files": ["index.ts"]}),
+                "index.ts": declarations + f" var x:{first}; var x:{second};",
+            },
+        )
+        for name, declarations, first, second in (
+            ("subclass", "class C{} class D extends C{p!:number}", "C", "C|D"),
+            ("reverse", "class C{} class D extends C{p!:number}", "C|D", "C"),
+            ("order", "class Z{} class A extends Z{p!:number}", "Z", "Z|A"),
+            ("same_shape", "class C{} class D{}", "C", "C|D"),
+            ("interfaces", "interface C{} interface D extends C{p:number}", "C", "D|C"),
+            ("permutation", "class C{} class D{}", "D|C", "C|D"),
+            ("duplicate", "class C{}", "C", "C|C"),
+            ("repeated", "class C{} class D{}", "C|D", "D|C|C"),
+            ("distinct", "class C{} class D{p!:number} class E{q!:number}", "C|D", "C|E"),
+            ("equivalent", "class C{} class D{} class E{}", "C|D", "C|E"),
+            ("three", "class C{} class D{p!:number} class E{q!:number}", "C|D", "C|E|D"),
+            ("collapsed", "class C{} class D{p!:number}", "C", "D|D"),
+        )
+    },
+    **{
         f"implements_builtin_array_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

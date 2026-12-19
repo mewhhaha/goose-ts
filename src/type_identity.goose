@@ -960,13 +960,68 @@ fn check_redeclared_local(checker: Checker&, source: const u8[:], path: const u8
                            property_source: if checker.locals[index].property_iteration { checker.locals[index].iteration_source } else { -1 } });
 }
 
+// Explicit unions keep distinct instance types even when one derives from the other.
+// Repetition of the same declaration, however, leaves just one constituent.
+fn named_union_identity(checker: Checker&, source: const u8[:], view: TypeView, display: Diagnostics&) -> i64 {
+    var tokens: Token[>..<] = [];
+    for i in view.syntax.start..view.syntax.end {
+        let part .= checker.type_members[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i + 1 ||
+           part.base_end != part.end || assignment_type_parameter(checker, source, i, i + 1) >= 0 { return 0; }
+        let index = type_view_declaration(checker, source, type_view_slice(view, i, i + 1));
+        if index < 0 { return 0; }
+        let target .= checker.declarations[index];
+        if target.generic_count > 0 || (!target.class_declaration && !target.interface_type) { return 0; }
+        tokens.push(part.token);
+    }
+    sort(tokens) { a, b => compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
+    var count = 0;
+    for token, i in tokens {
+        if i > 0 && object_member_name(source, tokens[i - 1]) == object_member_name(source, token) { continue; }
+        if count > 0 { display.text.append(" | "); }
+        append_token(source, token, display.text);
+        count += 1;
+    }
+    return count;
+}
+
+fn unmatched_union_type(checker: Checker&, source: const u8[:], left: TypeView, right: TypeView,
+                        comparison: IdentityComparison&) -> bool {
+    for i in left.syntax.start..left.syntax.end {
+        var matched = false;
+        for j in right.syntax.start..right.syntax.end {
+            if comparison.remaining == 0 { return false; }
+            if !distinct_types(checker, source, type_view_slice(left, i, i + 1),
+                               type_view_slice(right, j, j + 1), comparison, 16) {
+                matched = true;
+                break;
+            }
+        }
+        if !matched { return true; }
+    }
+    return false;
+}
+
 fn check_redeclared_structure(checker: Checker&, source: const u8[:], path: const u8[:],
                              a: TypeView, b: TypeView, token: Token, name: const u8[:]) {
     if a.syntax.start >= a.syntax.end || b.syntax.start >= b.syntax.end { return; }
     var comparison = IdentityComparison {};
-    if !distinct_types(checker, source, a, b, comparison, 16) { return; }
     var before = Diagnostics {};
     var after = Diagnostics {};
+    if checker.type_members[a.syntax.start].end < a.syntax.end || checker.type_members[b.syntax.start].end < b.syntax.end {
+        let x = named_union_identity(checker, source, a, before);
+        let y = named_union_identity(checker, source, b, after);
+        if x > 0 && y > 0 {
+            if before.text[..] != after.text[..] && ((x == 1) != (y == 1) ||
+               unmatched_union_type(checker, source, a, b, comparison) || unmatched_union_type(checker, source, b, a, comparison)) {
+                report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, TYPE_UNKNOWN, before.text, after.text);
+            }
+            return;
+        }
+        before.text.clear();
+        after.text.clear();
+    }
+    if !distinct_types(checker, source, a, b, comparison, 16) { return; }
     if append_identity_type(checker, source, a, before) && append_identity_type(checker, source, b, after) {
         report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, TYPE_UNKNOWN, before.text, after.text);
     }
