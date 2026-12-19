@@ -33893,6 +33893,48 @@ fn check_symbol_literal_value(checker: Checker&, source: const u8[:], path: cons
     checker.failed = true;
 }
 
+// For a union U = R | Array<U>, descend through the literal, not the
+// recursive type. Each array element gets U again, while object fields
+// come from the record unless they also belong to the array.
+fn recursive_array_record(checker: Checker&, source: const u8[:], context: Span, span: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if !signature_atom(checker, context) || span.start >= span.end || augmented_array(checker) { return empty; }
+    let members = checker.type_members;
+    let middle = members[span.start].end;
+    if middle <= span.start || middle >= span.end || members[middle].end != span.end ||
+       members[span.start].intersection || members[middle].intersection { return empty; }
+    var record = empty;
+    var array = false;
+    var at = span.start;
+    while at < span.end {
+        let part = Span { start: at, end: members[at].end };
+        at = part.end;
+        var base = contextual_array_type_span(checker, source, part.start, part.end);
+        let first, last = object_member_span(checker, source, checker.declarations, part.start, part.end);
+        if first < last {
+            let heritage = interface_heritage_end(members, first, last);
+            if heritage == first {
+                if record.start < record.end { return empty; }
+                var p = first;
+                while p < last {
+                    if members[p].kind != TypeSyntaxKind.ObjectProperty || members[p].end <= p { return empty; }
+                    p = members[p].end;
+                }
+                record = part;
+                continue;
+            }
+            if heritage != last { return empty; }
+            base = Span { start: first, end: last };
+        }
+        let item = inference_projection(checker, source, members, base.start, base.end);
+        if (item.kind != InferenceShapeKind.Array && item.kind != InferenceShapeKind.ReadonlyArray) ||
+           !signature_atom(checker, Span { start: item.start, end: item.end }) ||
+           contextual_type_span(checker, source, item.start, item.end) != span { return empty; }
+        array = true;
+    }
+    return if array { record } else { empty };
+}
+
 // For a record R in R | R[], a named field belongs to the record and
 // array elements have that same context. Keep the union for excess keys.
 fn record_or_array_context(checker: Checker&, source: const u8[:], span: Span) -> Span {
@@ -33967,6 +34009,11 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             } else { yielded };
             if element.start == element.end && !delegated {
                 element = record_or_array_context(checker, source, context);
+                if element.start == element.end && signature_atom(checker, context) {
+                    let span = contextual_type_span(checker, source, context.start, context.end);
+                    let record = recursive_array_record(checker, source, context, span);
+                    if record.start < record.end { element = context; }
+                }
             }
         }
     }
@@ -33992,6 +34039,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     var unresolved_union = Span { start: 0, end: 0 };
     var class_fields = Span { start: 0, end: 0 };
     var union_record = Span { start: 0, end: 0 };
+    var recursive_union = false;
     var sole_record = Span { start: 0, end: 0 };
     var callable_union = false;
     var intersection = Span { start: 0, end: 0 };
@@ -34021,6 +34069,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             if sole_record.start >= sole_record.end {
                 unresolved_union = span;
                 union_record = record_or_array_context(checker, source, span);
+                if union_record.start == union_record.end {
+                    union_record = recursive_array_record(checker, source, context, span);
+                    recursive_union = union_record.start < union_record.end;
+                }
             }
         }
         var operand = partial_operand(checker, source, span);
@@ -34188,6 +34240,9 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                             last = field.type_end;
                             break;
                         }
+                    }
+                    if named && recursive_union && (numeric_index_name(name) || contains_sorted_name(ARRAY_MEMBERS, name)) {
+                        known_key = true;
                     }
                     if named && first == last && union_record.start < union_record.end &&
                        !numeric_index_name(name) && !contains_sorted_name(ARRAY_MEMBERS, name) &&
@@ -34566,8 +34621,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     }
     if excess >= 0 && !incompatible && context != contextual_types.constraint &&
        (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
-        let target = if partial { context } else if sole_record.start < sole_record.end { sole_record } else { object_annotation };
-        let union = if callable_union { contextual_type_span(checker, source, context.start, context.end) }
+        let target = if recursive_union { union_record } else if partial { context }
+                     else if sole_record.start < sole_record.end { sole_record } else { object_annotation };
+        let union = if recursive_union { unresolved_union }
+                    else if callable_union { contextual_type_span(checker, source, context.start, context.end) }
                     else { Span { start: 0, end: 0 } };
         check_excess_property(checker, source, path, owner, target, expressions[excess].token, class_fields, union, intersection);
     }

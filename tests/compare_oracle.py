@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"recursive_array_property_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": f"type Item = {union}; interface Obj {{ a: string }}\n"
+                            f"{sequence}\nconst v: Item = {value};\n",
+            },
+        )
+        for name, union, sequence, value in (
+            ("object", "Obj | Seq", "interface Seq extends Array<Item> {}", "{a:'', b:1}"),
+            ("single", "Obj | Seq", "interface Seq extends Array<Item> {}", "[{a:'', b:1}]"),
+            ("nested", "Obj | Seq", "interface Seq extends Array<Item> {}", "[[[{a:'', b:1}]]]"),
+            ("reverse", "Seq | Obj", "interface Seq extends Array<Item> {}", "[[{b:1}]]"),
+            ("readonly", "Obj | Seq", "interface Seq extends ReadonlyArray<Item> {}", "[[{a:'', b:1}]]"),
+            ("alias", "Obj | Seq", "type Seq = Item[];", "[[{a:'', b:1}]]"),
+            ("generic", "Obj | Seq", "type Seq = Array<Item>;", "[[{a:'', b:1}]]"),
+            ("siblings", "Obj | Seq", "interface Seq extends Array<Item> {}", "[{a:'', b:1},{a:'', c:2}]"),
+            ("valid", "Obj | Seq", "interface Seq extends Array<Item> {}", "[[{a:''}]]"),
+            ("length", "Obj | Seq", "interface Seq extends Array<Item> {}", "[{a:'', length:1}]"),
+            ("open", "Obj | Seq | {}", "interface Seq extends Array<Item> {}", "[{a:'', b:1}]"),
+            ("any", "Obj | Seq | any", "interface Seq extends Array<Item> {}", "[{a:'', b:1}]"),
+        )
+    },
+    **{
         f"namespace_query_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
