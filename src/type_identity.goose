@@ -820,12 +820,117 @@ fn compare_typeof_variables(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+struct SpreadIdentityField {
+    token: Token,
+    types: u8,
+    optional: bool,
+}
+
+// Spreading a nullable record makes its fields optional. The result is a
+// single object, distinct from a union of required records and the empty type.
+fn nullable_spread_identity(checker: Checker&, source: const u8[:], owner: i64, object: const Expression&,
+                            annotation: Span, before: Diagnostics&, after: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    if owner < 0 || object.left < 0 || !spells(source, expressions[object.left].token, "...") { return false; }
+    var empty = false;
+    var part = annotation.start;
+    while part < annotation.end {
+        let branch .= nodes[part];
+        if branch.kind != TypeSyntaxKind.Object || branch.intersection || branch.end != branch.base_end ||
+           branch.end <= part || branch.end > annotation.end { return false; }
+        if part + 1 == branch.end { empty = true; }
+        else {
+            if before.text.len > 0 { before.text.append(" | "); }
+            if !append_jsx_object_annotation(checker, source, checker.declarations,
+                    Span { start: part + 1, end: branch.end }, before, 8) { return false; }
+        }
+        part = branch.end;
+    }
+    if !empty { return false; }
+    if before.text.len > 0 { before.text.append(" | "); }
+    before.text.append("{}");
+    var fields: SpreadIdentityField[>..<] = [];
+    var item = object.left;
+    while item >= 0 {
+        let spread .= expressions[item];
+        if spread.left < 0 || !spells(source, spread.token, "...") { return false; }
+        let binding = module_const_reference(checker, source, expressions, owner, spread.left);
+        if binding < 0 { return false; }
+        let declaration .= checker.declarations[binding];
+        let first = declaration.type_start;
+        let last = declaration.type_end;
+        if declaration.initializer >= 0 || first >= last { return false; }
+        var record = -1;
+        var nullable = false;
+        var at = first;
+        while at < last {
+            let member .= nodes[at];
+            if member.intersection || member.end <= at || member.end > last || member.base_end != member.end { return false; }
+            if member.kind == TypeSyntaxKind.Object && record < 0 { record = at; }
+            else if member.end == at + 1 && (annotation_member_type(source, member.token) & TYPE_NULLISH) != 0 {
+                nullable = true;
+            } else { return false; }
+            at = member.end;
+        }
+        if record < 0 || !nullable { return false; }
+        at = record + 1;
+        while at < nodes[record].end {
+            let field .= nodes[at];
+            if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier ||
+               field.end != at + 2 || nodes[at + 1].kind != TypeSyntaxKind.Name { return false; }
+            let types = primitive_type(source, nodes[at + 1].token);
+            if types != TYPE_STRING && types != TYPE_NUMBER && types != TYPE_BOOLEAN { return false; }
+            let optional = checker.strict_null_checks || field.optional;
+            let key = object_member_name(source, field.token);
+            var found = false;
+            for &prior in fields {
+                if !spells(source, prior.token, key) { continue; }
+                prior.types = if optional { prior.types | types } else { types };
+                prior.optional = prior.optional && optional;
+                prior.token = field.token;
+                found = true;
+                break;
+            }
+            if !found { fields.push(SpreadIdentityField { token: field.token, types: types, optional: optional }); }
+            at = field.end;
+        }
+        item = spread.right;
+    }
+    if fields.len == 0 { return false; }
+    // The diagnostic orders the surviving properties by declaration.
+    sort(fields) { a, b => a.token.start < b.token.start }
+    after.text.push('{');
+    for &field in fields {
+        after.text.push(' ');
+        append_token(source, field.token, after.text);
+        if field.optional { after.text.push('?'); }
+        after.text.append(": ");
+        append_type(after, field.types);
+        if field.optional && checker.strict_null_checks && !checker.exact_optional_property_types {
+            after.text.append(" | undefined");
+        }
+        after.text.push(';');
+    }
+    after.text.append(" }");
+    return true;
+}
+
 fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
                      name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
     let first = variable_array_annotation(checker, source, left);
     let second = variable_array_annotation(checker, source, right);
     if first.start < first.end && second.start == second.end && right.initializer >= 0 {
         let call .= checker.expressions[ungroup(checker.expressions, right.initializer)];
+        if call.kind == ExpressionKind.Object && checker.type_members[first.start].kind == TypeSyntaxKind.Object &&
+           right.view.owner >= 0 && checker.declarations[right.view.owner].initializer == right.initializer {
+            var previous = Diagnostics {};
+            var current = Diagnostics {};
+            if nullable_spread_identity(checker, source, right.view.owner, call, first, previous, current) {
+                report_redeclared_variable_type(checker, source, path, token, name, left.types, right.types, previous.text, current.text);
+                return;
+            }
+        }
         let shape = inference_projection(checker, source, checker.type_members, first.start, first.end);
         if call.kind == ExpressionKind.Call && shape.kind == InferenceShapeKind.Array &&
            signature_atom(checker, Span { start: shape.start, end: shape.end }) {

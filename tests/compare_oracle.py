@@ -12799,6 +12799,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"nullable_spread_identity_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strictNullChecks": strict, "exactOptionalPropertyTypes": exact,
+                }, "files": ["index.ts"]}),
+                "index.ts": "declare const a: {z:number} | undefined;\n"
+                            "declare const b: {x:string} | null;\n"
+                            "declare const c: {z:string} | null | undefined;\n"
+                            f"var value: {annotation};\nvar value = {{ {spread} }};\n",
+            },
+        )
+        for name, strict, exact, annotation, spread in (
+            ("undefined", True, False, "{}|{z:number}", "...a"),
+            ("null", True, False, "{}|{x:string}", "...b"),
+            ("nullish", True, False, "{}|{z:string}", "...c"),
+            ("empty_last", True, False, "{z:number}|{}", "...a"),
+            ("exact", True, True, "{}|{z:number}", "...a"),
+            ("loose", False, False, "{}|{z:number}", "...a"),
+            ("repeated", True, False, "{}|{z:number}", "...a,...a"),
+            ("two", True, False, "{}|{z:number}|{x:string}|{z:number,x:string}", "...a,...b"),
+            ("reverse", True, False, "{}|{z:number}|{x:string}|{z:number,x:string}", "...b,...a"),
+            ("overlap", True, False, "{}|{z:number}", "...a,...c"),
+            ("overlap_exact", True, True, "{}|{z:number}", "...c,...a"),
+            ("overwrite", False, False, "{}|{z:number}", "...a,...c"),
+            ("empty", True, False, "{}", "...a"),
+            ("optional", True, False, "{z?:number}", "...a"),
+            ("optional_exact", True, True, "{z?:number}", "...a"),
+        )
+    },
+    **{
         f"indexed_array_inference_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
