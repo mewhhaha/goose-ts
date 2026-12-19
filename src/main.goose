@@ -49327,8 +49327,8 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                                     syntax.kind == TypeSyntaxKind.SignatureParameter);
         }
         if syntax.implicit_return && checker.no_implicit_any {
-            let token = syntax.token;
             let marker .= checker.type_members[syntax.end - 1];
+            let token = if marker.arguments == 7010 { marker.token } else { syntax.token };
             seek_diagnostic(checker, source, token.start);
             report_implicit_any_member(checker.diagnostics, path, checker.position,
                                        source[token.start..token.end], marker.arguments);

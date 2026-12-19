@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"implicit_computed_member_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ESNext","strict":true},"files":["index.ts"]}',
+                "index.ts": 'declare const key:"foo", symbolKey:unique symbol;\n' + body + "\n",
+            },
+        )
+        for name, body in {
+            "method": "interface Foo { [key](); }",
+            "field": "interface Foo { [key]; }",
+            "comments": "type Foo = { [ /*a*/ key /*b*/ ](); };",
+            "symbol": "interface Foo { [symbolKey]?(x:number); }",
+            "iterator": "interface Foo { [Symbol.iterator](); }",
+            "string": 'interface Foo { ["hello"]; }',
+            "number": "interface Foo { [1](); }",
+            "generic": "interface Foo { [key]<T>(x:T); }",
+            "assertion": 'interface Foo { [key as "foo"](); }',
+            "annotated": "interface Foo { [key]():void; }",
+            "ordinary": 'interface Foo { "hello"(); name; }',
+            "overloads": "interface Foo { ():void; new(); (); }",
+        }.items()
+    },
+    **{
         f"scope_name_suggestion_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

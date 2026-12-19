@@ -4349,6 +4349,7 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
         }
         let getter = accessor == 'g';
         let setter = accessor == 's';
+        var diagnostic_name = property;
         var kind = TypeSyntaxKind.ObjectProperty;
         let index = parser.type_members.len;
         parser.type_members.push(TypeSyntax { kind: kind, token: property });
@@ -4421,7 +4422,9 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             }
             if !spells(source, parser.current, "]") { return false; }
             if kind != TypeSyntaxKind.IndexSignature {
-                // Preserve the opening bracket for diagnostics on computed keys.
+                // Keep the lookup key separate from the complete source
+                // spelling used by implicit-any member diagnostics.
+                diagnostic_name.end = parser.current.end;
                 parser.type_members[index].arguments = property.start - bracket;
                 parser.type_members[index].base_end = index + 1;
             }
@@ -4516,7 +4519,8 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             parser.type_members[index].implicit_return = !getter && diagnostic != 7008;
             let end = parser.type_members.len + 1;
             parser.type_members.push(TypeSyntax {
-                kind: TypeSyntaxKind.ImplicitAny, token: property, base_end: end, end: end,
+                kind: TypeSyntaxKind.ImplicitAny, token: if getter { property } else { diagnostic_name },
+                base_end: end, end: end,
                 arguments: diagnostic,
             });
         }
