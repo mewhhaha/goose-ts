@@ -24744,15 +24744,34 @@ fn direct_method_type_arity(checker: Checker&, source: const u8[:], expressions:
     return CallableArity { minimum: minimum as i32, maximum: signature.generic_count as i32 };
 }
 
+fn well_known_method_name(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> const u8[:] {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let property .= expressions[index];
+    if property.kind != ExpressionKind.Property || property.optional { return ""; }
+    let name = object_member_name(source, property.token);
+    if !contains_sorted_name(WELL_KNOWN_SYMBOLS, name) || !standard_value(checker.libraries, "Symbol") { return ""; }
+    if symbol_source(checker, source, owner, index) == SymbolSource.WellKnown { return name; }
+    // A conflicting ambient var in a script still resolves to the library's
+    // first declaration. A local or module binding has its own identity.
+    if checker.is_module || !spells(source, expressions[ungroup(expressions, property.left)].token, "Symbol") { return ""; }
+    let binding = module_value_reference(checker, source, expressions, owner, property.left);
+    if binding < 0 { return ""; }
+    let declaration .= checker.declarations[binding];
+    if !declaration.ambient || declaration.namespace_owner >= 0 || !spells(source, declaration.keyword, "var") { return ""; }
+    return name;
+}
+
 fn local_method_target(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                        owner: i64, callee: const Expression&, receiver_type: DeclaredType&,
                        direct_arity_only: bool = false) -> i64 {
     let receiver = ungroup(expressions, callee.left);
     let value .= expressions[receiver];
     let key = method_access_key(expressions, callee);
-    if key.kind == TokenKind.End { return -1; }
-    let name = object_member_name(source, key);
-    if name == "constructor" { return -1; }
+    let symbol = key.kind == TokenKind.End;
+    if symbol && (callee.kind != ExpressionKind.Element || callee.right < 0) { return -1; }
+    let name = if symbol { well_known_method_name(checker, source, owner, callee.right) } else { object_member_name(source, key) };
+    if (symbol && name.len == 0) || name == "constructor" { return -1; }
     var origin = -1;
     var static = false;
     if value.kind == ExpressionKind.Leaf && spells(source, value.token, "this") {
@@ -24782,7 +24801,10 @@ fn local_method_target(checker: Checker&, source: const u8[:], expressions: cons
            (!direct_arity_only && declaration.generic_count > 0 && receiver_type.owner != origin) { return -1; }
         for index in class + 1..class + 1 + declaration.class_member_count {
             let method .= checker.declarations[index];
-            if method.static_member != static || method.computed_key >= 0 || object_member_name(source, method.name) != name { continue; }
+            if method.static_member != static || (method.computed_key >= 0) != symbol { continue; }
+            if symbol {
+                if well_known_method_name(checker, source, index, method.computed_key) != name { continue; }
+            } else if object_member_name(source, method.name) != name { continue; }
             if method.overload_signature { continue; }
             if !method.function_declaration || method.accessor != 0 { return -1; }
             // Public overloads determine the call even if their implementation is generic.
@@ -36039,6 +36061,7 @@ recursive fn append_jsx_array_base(checker: Checker&, source: const u8[:], decla
         } else if append_jsx_plain_string(checker, source, declarations, base, false, display) {
             return true;
         } else if annotation_member_type(source, token) != TYPE_UNKNOWN || name == "any" || name == "unknown" ||
+                  (name == "symbol" && !syntax.unique_symbol) ||
                   (name == "Date" && standard_type(checker.libraries, name) && !contains(checker.imports, name) &&
                    !contains(checker.aliases, name) && !declared_type_parameter(checker, source, name) &&
                    local_type_alias(checker, name, token.start) < 0) {
@@ -72683,7 +72706,9 @@ fn check_global_constructor_variable(checker: Checker&, source: const u8[:], pat
     let after, label = declared_variable_primitive(checker, source, index);
     if after != TYPE_UNKNOWN || label.len > 0 {
         report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, after, expected, label);
-    } else if variable.type_start < variable.type_end && checker.type_members[variable.type_start].kind == TypeSyntaxKind.Object {
+    } else if variable.type_start < variable.type_end &&
+              (checker.type_members[variable.type_start].kind == TypeSyntaxKind.Object ||
+               (variable.type_end == variable.type_start + 1 && spells(source, checker.type_members[variable.type_start].token, "symbol"))) {
         var display = Diagnostics {};
         let span = Span { start: variable.type_start, end: variable.type_end };
         if append_jsx_prop_annotation(checker, source, checker.declarations, span, false, display) {

@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"well_known_method_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code in (
+            ("global", "declare var Symbol: {iterator:symbol}; class C {[Symbol.iterator](){}} (new C)[Symbol.iterator](1)"),
+            ("merged", "declare var Symbol: SymbolConstructor; class C {[Symbol.iterator](){}} new C()[Symbol.iterator](1)"),
+            ("primitive", "declare var Symbol: symbol;"),
+            ("fields", "declare var Number: {foo:symbol; bar:string};"),
+            ("arity", "class C {[Symbol.iterator](){}} new C()[Symbol.iterator](1)"),
+            ("static", "class C {static [Symbol.iterator](){}} C[Symbol.iterator](1)"),
+            ("inherited", "class C {[Symbol.iterator](){}} class D extends C{} new D()[Symbol.iterator](1)"),
+            ("type", "class C {[Symbol.match](x:number){}} new C()[Symbol.match]('x')"),
+            ("missing", "class C {[Symbol.toPrimitive](x:number){}} new C()[Symbol.toPrimitive]()"),
+            ("extra", "class C {[Symbol.toStringTag](x:number){}} new C()[Symbol.toStringTag](1,2)"),
+            ("optional", "class C {[Symbol.iterator](x?:string){}} new C()[Symbol.iterator]()"),
+            ("valid", "class C {[Symbol.hasInstance](x:number){}} new C()[Symbol.hasInstance](1)"),
+            ("plain", "class C {[Symbol.iterator](){} iterator(x:number){}} new C().iterator(1)"),
+            ("separate", "class C {[Symbol.iterator](){} iterator(x:number){}} new C()[Symbol.iterator](1)"),
+            ("distinct", "class C {[Symbol.iterator](){} [Symbol.match](x:number){}} new C()[Symbol.match](1)"),
+        )
+    },
+    **{
         f"concat_iterator_spread_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
