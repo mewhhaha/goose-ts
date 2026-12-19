@@ -24103,6 +24103,74 @@ fn callback_input_result(checker: Checker&, source: const u8[:], class: const De
 
 // A fluent method returning C<U> feeds its constrained output back into
 // the next callback. Only follow calls of that same method on the same class.
+fn constructed_callback_class(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> i64 {
+    let expressions = checker.expressions;
+    let call .= expressions[ungroup(expressions, value)];
+    if call.kind != ExpressionKind.Call || !call.construct || call.type_arguments != 0 { return -1; }
+    let origin = class_value_origin(checker, source, expressions, owner, call.left);
+    if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len ||
+       checker.all_declarations[origin].generic_count != 0 || !plain_instance_chain(checker, source, origin) { return -1; }
+    return origin;
+}
+
+// For a method with U extends T on a receiver of type C<T>, an accepted
+// callback returning U establishes the next bound when the method returns
+// C<U>. A rejected callback falls back to its constraint.
+fn check_receiver_callback_bound(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 root: i64, receiver: i64, origin: i64, method: const Declaration&,
+                                 returned: i64) {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let class .= checker.all_declarations[origin];
+    let params = Span { start: class.generic_start, end: class.generic_end };
+    let init .= expressions[root];
+    if !init.construct || init.type_arguments != 0 || init.alternate != 1 || init.spread_arguments || init.right < 0 { return; }
+    let ctor, known = class_constructor_signature(checker, source, origin - checker.declaration_base);
+    if !known || ctor.rest || ctor.parameters.start + 1 != ctor.parameters.end { return; }
+    let input .= checker.parameters[ctor.parameters.start];
+    if type_parameter_index(source, nodes, params, Span { start: input.type_start, end: input.type_end }) != 0 { return; }
+    var required = constructed_callback_class(checker, source, owner, expressions[init.right].left);
+    if required < 0 { return; }
+    var current = ungroup(expressions, receiver);
+    if current != root {
+        if method.type_start + 2 != method.type_end { return; }
+        let output .= nodes[method.type_start];
+        if output.kind != TypeSyntaxKind.Generic || output.arguments != 1 || output.base_end != method.type_end ||
+           !spells(source, output.token, source[class.name.start..class.name.end]) { return; }
+        let generic = Span { start: method.generic_start, end: method.generic_end };
+        let argument = Span { start: method.type_start + 1, end: method.type_end };
+        let advances = type_parameter_index(source, nodes, generic, argument) == 0;
+        if !advances && type_parameter_index(source, nodes, params, argument) != 0 { return; }
+        // Reuse the expression work stack above any enclosing binary chain.
+        // Collect the callback bodies outside-in and check them in call order.
+        let base = checker.binary_chain.len;
+        defer checker.binary_chain.resize(base);
+        while advances && current != root {
+            let call .= expressions[current];
+            if call.right < 0 { return; }
+            let arrow .= expressions[ungroup(expressions, expressions[call.right].left)];
+            if arrow.kind != ExpressionKind.Arrow || arrow.body >= 0 || arrow.async_function ||
+               arrow.type_start < arrow.type_end || arrow.generic_start < arrow.generic_end { return; }
+            let value = sole_return_expression(checker, arrow);
+            if value < 0 { return; }
+            checker.binary_chain.push(value);
+            current = ungroup(expressions, expressions[ungroup(expressions, call.left)].left);
+        }
+        while checker.binary_chain.len > base {
+            let value = checker.binary_chain.pop();
+            let actual = constructed_callback_class(checker, source, owner, value);
+            if actual < 0 { return; }
+            let difference = compare_class_fields(checker, source, actual, required);
+            if difference.count == 0 && difference.incompatible < 0 && difference.optional_source < 0 &&
+               difference.restriction.supplied < 0 { required = actual; }
+        }
+    }
+    let actual = constructed_callback_class(checker, source, owner, returned);
+    if actual >= 0 {
+        check_instance_assignment(checker, source, path, actual, required, expression_start(expressions, returned), false);
+    }
+}
+
 fn check_method_callback_bound(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                callee: const Expression&, arrow: const Expression&) {
     if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator || arrow.body >= 0 ||
@@ -24133,10 +24201,19 @@ fn check_method_callback_bound(checker: Checker&, source: const u8[:], path: con
     let target = nodes[bound.start].token;
     let function = spells(source, target, "Function") && unshadowed_standard_type(checker, source, target);
     let expected = primitive_type(source, target);
-    if !function && expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN { return; }
+    let receiver_bound = class.generic_count == 1 && type_parameter_index(source, nodes,
+        Span { start: class.generic_start, end: class.generic_end }, bound) == 0;
+    if !receiver_bound && !function && expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN { return; }
     let callback .= checker.parameters[method.parameter_start];
     let signature = callable_annotation(checker, source, callback.type_start, callback.type_end);
     if signature.generic_count != 0 || type_parameter_index(source, nodes, generic, signature.returns) != 0 { return; }
+    if receiver_bound {
+        let returned = sole_return_expression(checker, arrow);
+        if returned >= 0 {
+            check_receiver_callback_bound(checker, source, path, owner, root, callee.left, shape.origin, method, returned);
+        }
+        return;
+    }
     if chained {
         if method.type_start + 2 != method.type_end || class.generic_count != 1 { return; }
         let result .= nodes[method.type_start];

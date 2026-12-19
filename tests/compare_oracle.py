@@ -12798,6 +12798,31 @@ batch(new Sized(), new Sized());
                         "use(special, { props: { children: ({ x }) => x.toFixed() } });\n",
         },
     ),
+    **{
+        f"constrained_class_chain_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "class A{x=1} class B extends A{y=1} class C extends B{z=1}\n"
+                            "class Seq<T extends A>{ constructor(public value:T){}\n"
+                            f"step<U extends {bound}>(fn:(x:T)=>U):Seq<{result}>{{throw Error();}} }}\n{code}\n",
+            },
+        )
+        for name, bound, result, code, strict in (
+            ("subtype", "T", "U", "new Seq(new A).step(x=>new B).step(x=>new C);", True),
+            ("supertype", "T", "U", "new Seq(new B).step(x=>new A);", True),
+            ("two_fields", "T", "U", "new Seq(new C).step(x=>new A);", True),
+            ("fallback", "T", "U", "new Seq(new A).step(x=>new C).step(x=>new B).step(x=>new A);", True),
+            ("loose", "T", "U", "new Seq(new A).step(x=>new B).step(x=>new C).step(x=>new B);", False),
+            ("same", "T", "U", "new Seq(new B).step(x=>new B).step(x=>new B);", True),
+            ("identity", "T", "U", "new Seq(new B).step(x=>x);", True),
+            ("fixed", "T", "T", "new Seq(new A).step(x=>new B).step(x=>new A);", True),
+            ("fixed_error", "T", "T", "new Seq(new B).step(x=>new C).step(x=>new A);", True),
+            ("base_bound", "A", "U", "new Seq(new B).step(x=>new A);", True),
+            ("explicit", "T", "U", "new Seq<A>(new B).step(x=>new A);", True),
+        )
+    },
     "class_instance_property_callback": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",
