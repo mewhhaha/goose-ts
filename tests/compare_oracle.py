@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"array_constructor_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", **options}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, options, code in (
+            ("function", {}, "Array = function(n:number,s:string){return n;};"),
+            ("arrow", {}, "Array = (n:string)=>n;"),
+            ("implicit", {"strict": True}, "Array = n=>n;"),
+            ("block", {}, "Array = ()=>{return 1;};"),
+            ("concise", {}, "Array = ()=>1;"),
+            ("generic", {}, "Array = function<T>(x:T){return x;};"),
+            ("void", {}, "Array = function(){};"),
+            ("parameter", {}, "function f(Array:any){Array=(n:number)=>n;}"),
+            ("local", {}, "function f(){let Array:any;Array=(n:number)=>n;}"),
+            ("module", {}, "export {};let Array:any;Array=(n:number)=>n;"),
+            ("base", {"lib": ["es5"]}, "Array = (n:number)=>n;"),
+            ("core", {"lib": ["es5", "es2015.core"]}, "Array = (n:number)=>n;"),
+            ("iterable", {"lib": ["es5", "es2015.iterable"]}, "Array = (n:number)=>n;"),
+            ("symbols", {"lib": ["es5", "es2015.symbol.wellknown"]}, "Array = (n:number)=>n;"),
+            ("modern", {"lib": ["es2026"]}, "Array = (n:number)=>n;"),
+            ("next", {"lib": ["esnext"]}, "Array = (n:number)=>n;"),
+        )
+    },
+    **{
         f"private_type_index_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

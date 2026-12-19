@@ -26412,7 +26412,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var lookup = if map_method || insert_method {
         map_lookup_signature(checker, source, declarations, expressions, owner, callee)
     } else { CollectionSignature {} };
-    let insert_libraries = LIB_MAP_UPSERT | LIB_ES2026_BUNDLE | LIB_COLLECTION_2026;
+    let insert_libraries = LIB_MAP_UPSERT | LIB_ES2026_BUNDLE;
     if insert_method && lookup.kind != CollectionKind.None && (lookup.readonly || (checker.libraries & insert_libraries) == 0) {
         if report { report_unavailable_insert(checker, source, path, callee.token, lookup); }
         lookup = CollectionSignature {};
@@ -43754,6 +43754,12 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     };
     let actual = assignment_result(if update { '-' } else { operator }, left, right);
     if !report { return actual; }
+    if code == 2304 && !projected && !update && operator == '=' &&
+       unshadowed_standard_value(checker, source, declarations[owner], expressions, owner, target_index, "Array") &&
+       check_array_constructor_assignment(checker, source, path, owner, target_expression.token.start, statement.expression) {
+        // The global binding was resolved. Still check the function body.
+        code = 0;
+    }
     // Ordinary functions supply an implicit IArguments binding. Explicit
     // parameters and locals have already resolved through assignment_target.
     if code == 2304 && target_expression.kind == ExpressionKind.Leaf &&

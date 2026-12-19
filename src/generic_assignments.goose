@@ -6438,6 +6438,44 @@ fn check_typed_array_assignment(checker: Checker&, source: const u8[:], path: co
     return missing_library_members(checker, source, path, offset, supplied.text, expected.text, names);
 }
 
+// A plain function may be callable like Array but lacks the constructor's
+// static members. Their declaration order depends on the selected libraries.
+fn check_array_constructor_assignment(checker: Checker&, source: const u8[:], path: const u8[:],
+                                      owner: i64, offset: i64, value: i64) -> bool {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || (checker.libraries & LIB_ES5) == 0 { return false; }
+    var supplied = Diagnostics {};
+    if arrow.right < 0 && arrow.body < 0 && arrow.left >= 0 {
+        // A parameterless concise arrow is checked against the combined
+        // contextual return type of Array's three call signatures.
+        let body .= expressions[ungroup(expressions, arrow.left)];
+        if body.kind != ExpressionKind.Leaf { return false; }
+        let types = literal_type(source, body.token);
+        if types == TYPE_UNKNOWN { return false; }
+        if (types & TYPE_NULLISH) != 0 && !checker.strict_null_checks {
+            if arrow.async_function { return false; }
+            supplied.text.append("() => any");
+        } else {
+            if arrow.async_function { supplied.text.append("Promise<"); }
+            append_type(supplied, types);
+            if arrow.async_function { supplied.text.push('>'); }
+            seek_diagnostic(checker, source, expression_start(expressions, arrow.left));
+            report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, "any[] | T[] | T[]");
+            checker.failed = true;
+            return true;
+        }
+    } else {
+        var result = FunctionResultDisplay {};
+        if arrow.async_function || !append_function_value(checker, source, owner, index, supplied, result,
+                                                         arrow.generic_start < arrow.generic_end) { return false; }
+    }
+    let names = if checker.typescript { "isArray from of fromAsync [Symbol.species]" }
+                else { "isArray from of [Symbol.species] fromAsync" };
+    return missing_library_members(checker, source, path, offset, supplied.text, "ArrayConstructor", names);
+}
+
 fn missing_library_members(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                            supplied: const u8[:], expected: const u8[:], names: const u8[:],
                            nested: bool = false, total: i64 = 0) -> bool {
@@ -6448,6 +6486,11 @@ fn missing_library_members(checker: Checker&, source: const u8[:], path: const u
         if end < names.len && names[end] != ' ' { continue; }
         let name = names[start..end];
         if (name != "[Symbol.unscopables]" || (checker.libraries & LIB_SYMBOL) != 0) &&
+           (expected != "ArrayConstructor" ||
+            ((name != "from" || (checker.libraries & (LIB_ES2015_CORE | LIB_ITERABLE)) != 0) &&
+             (name != "of" || (checker.libraries & LIB_ES2015_CORE) != 0) &&
+             (name != "fromAsync" || (checker.libraries & (LIB_ES2026_BUNDLE | LIB_ARRAY_FROM_ASYNC)) != 0) &&
+             (name != "[Symbol.species]" || (checker.libraries & LIB_WELL_KNOWN_SYMBOLS) != 0))) &&
            ((name != "flat" && name != "flatMap") || (checker.libraries & LIB_ARRAY_FLAT) != 0) &&
            (name != "toSpliced" || (checker.libraries & LIB_ARRAY_COPY) != 0) {
             if count < missing.len { missing[count] = Span { start: start, end: end }; }
