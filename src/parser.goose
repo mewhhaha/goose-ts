@@ -7879,6 +7879,7 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
         var name = advance(parser, source);
         let statement_start = name.start;
         var static_member = false;
+        var misplaced_static = false;
         var override_member = false;
         var async_function = false;
         var readonly_member = false;
@@ -7905,7 +7906,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 spells(source, name, "declare") || spells(source, name, "const") ||
                 spells(source, name, "abstract")) { break; }
             if static_member && spells(source, name, "static") {
-                parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
+                // The second static names the field. A line break can end
+                // that field before the next class member starts.
+                misplaced_static = !parser.current.line_break;
+                break;
             }
             // Only static and readonly are legal on a class index signature.
             // Wait until we can distinguish it from a computed class member.
@@ -7942,6 +7946,10 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 if decorators == -2 { return false; }
             }
             name = advance(parser, source);
+        }
+        if misplaced_static {
+            parser.recovered.push(ParseIssue { start: name.start, message: "TS1434: Unexpected keyword or identifier." });
+            continue;
         }
         if name.start != statement_start && (spells(source, name, "var") || spells(source, name, "let")) &&
            !parser.current.line_break && parser.current.kind == TokenKind.Identifier {

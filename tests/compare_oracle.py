@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"static_line_break_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "class C { " + members + " }",
+            },
+        )
+        for name, members, strict in (
+            ("index", "static static\n[x: string]: string;", False),
+            ("method", "static static\nm() {}", False),
+            ("same_line", "static static m() {}", False),
+            ("field", "static static prop: string;", False),
+            ("strict", "static static\nprop: string;", True),
+            ("strict_index", "static static\n[x: string]: string;", True),
+            ("readonly", "static readonly static\nm() {}", True),
+            ("override", "static override static\nfoo: string;", True),
+            ("comment", "static static /*\n*/ static x: number;", True),
+            ("restart", "static static static field: string;", False),
+            ("typed", "static static: number;", True),
+            ("initializer", "static static\n= 1;", True),
+            ("semicolon", "static static;\nprop: string;", True),
+        )
+    },
+    **{
         f"bare_callable_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
