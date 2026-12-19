@@ -12799,6 +12799,28 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"callback_container_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface Box<T> { " + method + " }\n" + body,
+            },
+        )
+        for name, method, body in [
+            ("unassigned", "map<U>(f:(p:T)=>U):Box<U>;", "var a:Box<boolean>; var b:Box<number>=a;"),
+            ("declared", "map<U>(f:(p:T)=>U):Box<U>;", "declare const a:Box<string>; const b:Box<number>=a;"),
+            ("result", "use<U>(f:(p:T)=>U):U;", "declare const a:Box<number>; const b:Box<string>=a;"),
+            ("fixed", "use(f:(p:T)=>string):string;", "declare const a:Box<number>; const b:Box<boolean>=a;"),
+            ("same", "map<U>(f:(p:T)=>U):Box<U>;", "declare const a:Box<string>; const b:Box<string>=a;"),
+            ("any", "map<U>(f:(p:T)=>U):Box<U>;", "declare const a:Box<any>; const b:Box<string>=a;"),
+            ("shadow", "map<T>(f:(p:T)=>T):T;", "declare const a:Box<string>; const b:Box<number>=a;"),
+            ("inner", "map<U>(f:<T>(p:T)=>U):U;", "declare const a:Box<string>; const b:Box<number>=a;"),
+            ("unused", "map<U>(f:(p:U)=>U):Box<U>;", "declare const a:Box<string>; const b:Box<number>=a;"),
+            ("empty", "", "declare const a:Box<string>; const b:Box<number>=a;"),
+        ]
+    },
+    **{
         f"class_input_constraint_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

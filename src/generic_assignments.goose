@@ -9616,16 +9616,23 @@ fn check_intersection_call(checker: Checker&, source: const u8[:], path: const u
 }
 
 // A method taking a callback on T makes distinct primitive instantiations
-// incompatible. Use the result of the entire chain, including the final map.
+// incompatible. For a direct reference use its declared instantiation.
+// For a call chain use the result of the entire chain, including the final map.
 fn check_callback_container_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                    target: Span, value: i64, offset: i64) -> bool {
     let expressions = checker.expressions;
-    let call .= expressions[ungroup(expressions, value)];
-    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
-       call.alternate != 1 || call.type_arguments != 0 ||
-       expressions[ungroup(expressions, expressions[call.right].left)].kind != ExpressionKind.Arrow { return false; }
-    let callee .= expressions[ungroup(expressions, call.left)];
-    if callee.kind != ExpressionKind.Property || callee.optional { return false; }
+    let input = ungroup(expressions, value);
+    let call .= expressions[input];
+    let direct = call.kind == ExpressionKind.Leaf && call.token.kind == TokenKind.Identifier;
+    var key = call.token;
+    if !direct {
+        if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+           call.alternate != 1 || call.type_arguments != 0 ||
+           expressions[ungroup(expressions, expressions[call.right].left)].kind != ExpressionKind.Arrow { return false; }
+        let callee .= expressions[ungroup(expressions, call.left)];
+        if callee.kind != ExpressionKind.Property || callee.optional { return false; }
+        key = callee.token;
+    }
     let index = generic_callable_target(checker, source, target);
     if index < 0 { return false; }
     let decl .= checker.declarations[index];
@@ -9634,10 +9641,18 @@ fn check_callback_container_result(checker: Checker&, source: const u8[:], path:
     let required = primitive_type(source, nodes[target.start + 1].token);
     if required != TYPE_NUMBER && required != TYPE_STRING && required != TYPE_BOOLEAN { return false; }
     let fields = declaration_type_shape(nodes, decl);
-    let method = single_interface_method(checker, source, fields, object_member_name(source, callee.token));
+    if direct {
+        if fields.start >= fields.end || nodes[fields.start].end != fields.end { return false; }
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, input);
+        if start < 0 || start + 2 != end || generic_callable_target(checker, source, Span { start: start, end: end }) != index ||
+           !primitive_constraint(source, nodes, start + 1, end) { return false; }
+        key = nodes[fields.start].token;
+    }
+    let method = single_interface_method(checker, source, fields, object_member_name(source, key));
     let signature = callable_annotation(checker, source, method.start, method.end);
     let first = signature.parameters.start;
-    if signature.generic_count != 1 || first >= signature.parameters.end || nodes[first].end != signature.parameters.end ||
+    if (signature.generic_count != 1 && !(direct && signature.generic_count == 0)) ||
+       first >= signature.parameters.end || nodes[first].end != signature.parameters.end ||
        nodes[first].optional || nodes[first].rest { return false; }
     let callback = callable_annotation(checker, source, first + 1, nodes[first].end);
     let slot = callback.parameters.start;
