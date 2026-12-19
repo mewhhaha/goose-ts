@@ -7913,6 +7913,50 @@ fn check_tagged_input_property(checker: Checker&, source: const u8[:], path: con
     return true;
 }
 
+// A discriminant can leave several named alternatives. Checking the
+// projected property alone loses both the survivors and the first one
+// that lacks the requested member.
+fn check_filtered_union_property(checker: Checker&, source: const u8[:], path: const u8[:],
+                                declarations: const Declaration[:], span: Span, base: i64, token: Token) {
+    if span.end - span.start < 3 || checker.discriminant_filters[base].property_presence { return; }
+    let name = object_member_name(source, token);
+    var selected: Token[>..<] = [];
+    var missing = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    var index = span.start;
+    while index < span.end {
+        let part .= checker.type_members[index];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection ||
+           part.base_end != index + 1 || part.end != index + 1 { return; }
+        let member = Span { start: index, end: part.end };
+        index = part.end;
+        let branch = filtered_object_property(checker, source, declarations, member, base, name, 24);
+        if branch.uncertain { return; }
+        if !branch.matched { continue; }
+        let presence, _ = object_property_presence(checker, source, declarations, member, name, 16);
+        if presence == PropertyPresence.Unknown { return; }
+        selected.push(part.token);
+        if presence == PropertyPresence.Missing && (missing.kind == TokenKind.End ||
+           compare(object_member_name(source, part.token), object_member_name(source, missing)) < 0) {
+            missing = part.token;
+        }
+    }
+    if missing.kind == TokenKind.End || selected.len < 2 || selected.len == span.end - span.start { return; }
+    sort(selected) { a, b => compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
+    var display: u8[>..<] = [];
+    for member in selected {
+        if display.len > 0 { display.append(" | "); }
+        display.append(source[member.start..member.end]);
+    }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display[..]);
+    checker.diagnostics.text.append("  Property '");
+    checker.diagnostics.text.append(name);
+    checker.diagnostics.text.append("' does not exist on type '");
+    append_token(source, missing, checker.diagnostics.text);
+    checker.diagnostics.text.append("'.\n");
+    checker.failed = true;
+}
+
 fn check_named_object_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                declarations: const Declaration[:], start: i64, end: i64, token: Token, members: Span,
                                expressions: const Expression[:], owner: i64, receiver: i64) {
@@ -7960,6 +8004,17 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
                 let base = checker.discriminant_filters.len;
                 checker.discriminant_filters.push(checker.flow_discriminants[discriminant]);
                 let selected = filtered_object_property(checker, source, declarations, span, base, name, 24);
+                if selected.variant.start == selected.variant.end {
+                    // A subsequent predicate or write can refine the set
+                    // further, including at a captured read in a callback.
+                    let root = ungroup(expressions, receiver);
+                    let narrowed = predicate_flow_annotation(checker, source, declarations[owner], expressions, root);
+                    let slot = saved_flow_slot(checker, source, declarations[owner], expressions, root);
+                    if narrowed.start == narrowed.end && slot >= 0 &&
+                       union_shape_preserved(checker, flow_at(checker, slot, root).value) {
+                        check_filtered_union_property(checker, source, path, declarations, span, base, token);
+                    }
+                }
                 checker.discriminant_filters.pop();
                 if selected.variant.start < selected.variant.end {
                     check_composite_object_property(checker, source, path, declarations, selected.variant, token, false);
@@ -14302,18 +14357,24 @@ fn narrow_property_presence(checker: Checker&, source: const u8[:], function: co
     write_flow(checker, slot, fact);
 }
 
+fn discriminant_member_key(expressions: const Expression[:], index: i64) -> Token {
+    let access .= expressions[index];
+    // Only a direct, substitution-free template is a literal access key.
+    // A parenthesized template is a computed expression in this guard.
+    if access.kind == ExpressionKind.Element && expressions[access.right].kind == ExpressionKind.Group &&
+       expressions[ungroup(expressions, access.right)].kind == ExpressionKind.Template {
+        return Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    }
+    return member_key(expressions, index);
+}
+
 fn narrow_discriminant(checker: Checker&, source: const u8[:], function: const Declaration&,
                        expressions: const Expression[:], index: i64, compared: i64, exclude: bool, aliased: bool = false) {
     let literal .= expressions[compared];
     if literal.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, literal.token) { return; }
     let access .= expressions[index];
-    var key = access.token;
-    if access.kind == ExpressionKind.Element {
-        let name = expressions[ungroup(expressions, access.right)];
-        if name.kind != ExpressionKind.Leaf || name.token.kind != TokenKind.String ||
-           !plain_discriminant_literal(source, name.token) { return; }
-        key = name.token;
-    } else if access.kind != ExpressionKind.Property { return; }
+    let key = discriminant_member_key(expressions, index);
+    if key.kind == TokenKind.End || (access.kind == ExpressionKind.Element && !plain_discriminant_literal(source, key)) { return; }
     let receiver = ungroup(expressions, access.left);
     let root = member_path_root(source, expressions, receiver, true);
     if root < 0 { return; }
@@ -14374,7 +14435,7 @@ fn discriminant_alternative(checker: Checker&, source: const u8[:], function: co
        plain_discriminant_literal(source, literal.token) {
         return flow_slot(checker, source, function, expressions, access), access, empty, literal.token;
     }
-    let key = member_key(expressions, access);
+    let key = discriminant_member_key(expressions, access);
     if key.kind == TokenKind.End || literal.kind != ExpressionKind.Leaf ||
        !plain_discriminant_literal(source, literal.token) { return -1, -1, empty, empty; }
     let receiver = ungroup(expressions, expressions[access].left);

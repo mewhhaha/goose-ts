@@ -12799,6 +12799,63 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"discriminant_template_key_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": 'type U=A|B; interface A{kind:"A";a:number} interface B{kind:"B";b:string} '
+                            'function f(val:U){' + body + '}',
+            },
+        )
+        for name, body in [
+            ("both", 'if(val[`kind`]==="B"){return val.b;}else{return val.a;}'),
+            ("exclude", 'if(val[`kind`]!=="B"){return val.a;}else{return val.b;}'),
+            ("early_return", 'if(val[`kind`]==="B"){return val.b;}return val.a;'),
+            ("invalid", 'if(val[`kind`]==="B"){return val.a;}else{return val.b;}'),
+            ("reverse", 'if("B"===val[`kind`]){return val.b;}else{return val.a;}'),
+            ("quoted", 'if(val["kind"]==="B"){return val.b;}else{return val.a;}'),
+            ("switch", 'switch(val[`kind`]){case "B":return val.b;case "A":return val.a;}'),
+        ]
+    },
+    **{
+        f"discriminant_template_key_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": 'type U=C|B|A; interface C{kind:"C";c:number} interface A{kind:"A";a:number} '
+                            'interface B{kind:"B";b:string} function f(val:U){' + body + '}',
+            },
+        )
+        for name, body in [
+            ("missing", 'if(val[`kind`]!=="B"){return val.b;}'),
+            ("partial", 'if(val[`kind`]!=="B"){return val.a;}'),
+            ("ordered", 'if(val.kind!=="B"){return val.b;}'),
+            ("quoted", 'if(val["kind"]!=="B"){return val.c;}'),
+            ("exhaustive", 'if(val[`kind`]==="A"){return val.a;}else if(val[`kind`]==="B"){return val.b;}else{return val.c;}'),
+        ]
+    },
+    **{
+        f"discriminant_template_key_predicate_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": 'type U=A|B|C; interface A{kind:"A";a:number} interface B{kind:"B";b:string} '
+                            'interface C{kind:"C";c:number} type AA=A&{a:number};'
+                            'declare function isA(v:U):v is A; declare function isAA(v:U):v is AA; '
+                            'function f(v:U){if(v.kind==="B")return; ' + body + '}',
+            },
+        )
+        for name, body in [
+            ("guard", "if(!isA(v))return; return v.a;"),
+            ("captured", "if(!isA(v))return; return ()=>v.a;"),
+            ("intersection", "if(!isAA(v))return; return ()=>v.a;"),
+            ("direct", "if(isA(v))return v.a;"),
+        ]
+    },
+    **{
         f"logical_and_fallback_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
