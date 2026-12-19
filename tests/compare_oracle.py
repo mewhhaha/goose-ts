@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"dynamic_array_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true,"lib":["es5","es2015.core"]},"files":["index.ts"]}',
+                "index.ts": body,
+            },
+        )
+        for name, body in [
+            ("missing_symbol", "let a=['a','b']; a[Symbol.isConcatSpreadable]=false;"),
+            ("iterator", "const a=[1,2]; a[Symbol.iterator]=false;"),
+            ("annotated", "let a:string[]=[]; a[Symbol.iterator]=false;"),
+            ("compatible", "let a=[true,false]; a[Symbol.iterator]=false;"),
+            ("any", "declare const k:any; let a=['a','b']; a[k]=false;"),
+            ("any_property", "declare const o:any; let a=['a','b']; a[o.key]=false;"),
+            ("number", "declare const k:number; let a=['a','b']; a[k]=false;"),
+            ("unknown", "declare const k:unknown; let a=['a','b']; a[k]=false;"),
+            ("declared", "declare const k:any; declare const a:string[]; a[k]=false;"),
+            ("any_array", "declare const k:any; declare const a:any[]; a[k]=false;"),
+            ("tuple", "declare const k:any; declare const a:[string]; a[k]=false;"),
+            ("readonly", "declare const k:any; declare const a:readonly string[]; a[k]=false;"),
+        ]
+    },
+    **{
         f"weak_interface_constraint_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

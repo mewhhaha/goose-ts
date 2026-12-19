@@ -40579,6 +40579,30 @@ struct CollectionAssignment {
     out_of_bounds: bool = false,
 }
 
+// An any key still selects the numeric index signature for a write. A
+// property read from a type-only library name also recovers as any.
+fn dynamic_array_write_key(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                          owner: i64, index: i64) -> bool {
+    if owner < 0 { return false; }
+    let key .= expressions[index];
+    if key.kind != ExpressionKind.Leaf && key.kind != ExpressionKind.Property { return false; }
+    let root = if key.kind == ExpressionKind.Property { ungroup(expressions, key.left) } else { index };
+    let value .= expressions[root];
+    if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.Identifier { return false; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, root);
+    if start < end {
+        return start + 1 == end && checker.type_members[start].kind == TypeSyntaxKind.Name &&
+               !checker.type_members[start].keyof && spells(source, checker.type_members[start].token, "any");
+    }
+    if key.kind != ExpressionKind.Property || local_reference(checker, root) >= 0 { return false; }
+    let name = object_member_name(source, value.token);
+    return standard_type(checker.libraries, name) && !standard_value(checker.libraries, name) &&
+           !global_binding(checker, name).has_value && !contains(checker.symbols, name) && !contains(checker.imports, name) &&
+           find_parameter(checker, source, checker.declarations[owner], name) < 0 &&
+           arrow_parameter(checker, source, expressions, owner, name) < 0 &&
+           lexical_namespace_member(checker, source, name, false) < 0;
+}
+
 fn collection_assignment(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                           expressions: const Expression[:], owner: i64, target: i64) -> CollectionAssignment {
     let expression = expressions[target];
@@ -40598,7 +40622,8 @@ fn collection_assignment(checker: Checker&, source: const u8[:], declarations: c
     let negative = negative_tuple_index(source, expressions, key);
     if !positional && !negative &&
        check_expression(checker, source, "", declarations, expressions, owner, expression.right, false) != TYPE_NUMBER &&
-       !for_in_array_key(checker, source, declarations, expressions, owner, key_index) {
+       !for_in_array_key(checker, source, declarations, expressions, owner, key_index) &&
+       (frozen >= 0 || !dynamic_array_write_key(checker, source, expressions, owner, key_index)) {
         return CollectionAssignment {};
     }
     if frozen >= 0 {
@@ -41392,6 +41417,15 @@ fn assignment_target(checker: Checker&, source: const u8[:], declarations: const
             if readonly { return TYPE_UNKNOWN, 2540; }
         }
         let types = check_expression(checker, source, "", declarations, expressions, owner, target, false);
+        if types == TYPE_UNKNOWN && expression.kind == ExpressionKind.Element &&
+           dynamic_array_write_key(checker, source, expressions, owner, ungroup(expressions, expression.right)) {
+            let receiver = ungroup(expressions, expression.left);
+            let initial = inferred_array_initializer(checker, source, expressions, owner, receiver, expression.token.start);
+            if initial >= 0 && expressions[initial].kind == ExpressionKind.Array {
+                let element = literal_assignment_field(checker, source, initial);
+                if element.array { return element.types, 0; }
+            }
+        }
         if expression.kind == ExpressionKind.Property && (types & TYPE_NUMBER) != 0 &&
            spells(source, expression.token, "length") {
             let receiver = check_expression(checker, source, "", declarations, expressions, owner, expression.left, false);
