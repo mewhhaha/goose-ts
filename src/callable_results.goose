@@ -1701,6 +1701,179 @@ fn append_callback_count_difference(checker: Checker&, minimum: i64, maximum: i6
     checker.diagnostics.text.append(".\n");
 }
 
+fn collect_callback_binding(source: const u8[:], expressions: const Expression[:], first: i64,
+                            object: bool, type_only: bool, order: i64[>..<]&) -> bool {
+    var members: i64[>..<] = [];
+    var next = first;
+    while next >= 0 {
+        let item .= expressions[next];
+        if item.left < 0 || spells(source, item.token, "...") ||
+           (object && (item.alternate >= 0 || item.token.kind != TokenKind.Identifier)) { return false; }
+        members.push(next);
+        next = item.right;
+    }
+    if object && type_only {
+        sort(members) { a, b => compare(object_member_name(source, expressions[a].token),
+                                        object_member_name(source, expressions[b].token)) < 0 }
+    }
+    order.append(members);
+    return true;
+}
+
+// The binding name keeps source order, while its anonymous object type
+// displays sorted keys. A default makes the corresponding property optional.
+recursive fn append_callback_binding(checker: Checker&, source: const u8[:], pattern: i64, order: i64[>..<]&,
+                                     display: Diagnostics&, type_only: bool, remaining: i64) -> bool {
+    if remaining <= 0 { return false; }
+    let expressions = checker.expressions;
+    let binding .= expressions[pattern];
+    if binding.kind == ExpressionKind.Leaf {
+        if type_only { display.text.append("any"); }
+        else { append_token(source, binding.token, display.text); }
+        return true;
+    }
+    let object = binding.kind == ExpressionKind.Object;
+    if !object && (binding.kind != ExpressionKind.Array || binding.left < 0) { return false; }
+    let start = order.len;
+    if !collect_callback_binding(source, expressions, binding.left, object, type_only, order) { return false; }
+    let count = order.len - start;
+    display.text.push(if object { '{' } else { '[' });
+    for i in count {
+        let item .= expressions[order[start + i]];
+        let node .= expressions[item.left];
+        let optional = node.kind == ExpressionKind.BindingDefault;
+        let child = if optional { node.left } else { item.left };
+        if object {
+            if i > 0 && !type_only { display.text.push(','); }
+            display.text.push(' ');
+            append_token(source, item.token, display.text);
+            if !type_only && expressions[child].kind == ExpressionKind.Leaf &&
+               spells(source, expressions[child].token, object_member_name(source, item.token)) { continue; }
+            if type_only && optional { display.text.push('?'); }
+            display.text.append(": ");
+        } else if i > 0 { display.text.append(", "); }
+        if type_only && optional {
+            let types = binding_default_type(source, expressions, node.right, TYPE_UNKNOWN);
+            if types != TYPE_STRING && types != TYPE_BOOLEAN && types != TYPE_NUMBER { return false; }
+            let nullable = checker.strict_null_checks && !checker.exact_optional_property_types;
+            if !object && nullable { display.text.push('('); }
+            append_type(display, types);
+            if nullable { display.text.append(" | undefined"); }
+            if !object { display.text.append(if nullable { ")?" } else { "?" }); }
+        } else if !append_callback_binding(checker, source, child, order, display, type_only, remaining - 1) { return false; }
+        if object && type_only { display.text.push(';'); }
+    }
+    order.resize(start);
+    if object && count > 0 { display.text.push(' '); }
+    display.text.push(if object { '}' } else { ']' });
+    return true;
+}
+
+// An unannotated binding pattern does not supply an inference candidate
+// for a naked type parameter in the callback's input position.
+fn check_binding_callback_input(checker: Checker&, source: const u8[:], path: const u8[:], generic: Span,
+                                context: Span, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let index = ungroup(expressions, value);
+    let arrow .= expressions[index];
+    if arrow.kind != ExpressionKind.Arrow || arrow.generator || arrow.async_function || arrow.body >= 0 ||
+       arrow.type_start != arrow.type_end || arrow.generic_start != arrow.generic_end || arrow.right < 0 ||
+       arrow.left < 0 || generic.start >= generic.end || context.start >= context.end ||
+       nodes[context.start].kind != TypeSyntaxKind.Function { return false; }
+    let parameter .= expressions[arrow.right];
+    if parameter.right >= 0 || parameter.binding < 0 || parameter.left != parameter.alternate ||
+       parameter.optional || parameter.rest || parameter.default_value >= 0 { return false; }
+    let signature = callable_annotation(checker, source, context.start, context.end);
+    let start = signature.parameters.start;
+    if start >= signature.parameters.end || nodes[start].end != signature.parameters.end ||
+       nodes[start].rest || nodes[start].optional || !signature_atom(checker, signature.returns) { return false; }
+    let input = Span { start: start + 1, end: signature.parameters.end };
+    let ordinal = type_parameter_index(source, nodes, generic, input);
+    if ordinal != 0 || nodes[generic.start].end != nodes[generic.start].base_end { return false; }
+    let bound = parameter_constraint(checker, generic.start);
+    if bound.start < bound.end && (!signature_atom(checker, bound) || !spells(source, nodes[bound.start].token, "any")) {
+        return false;
+    }
+    let body .= expressions[ungroup(expressions, arrow.left)];
+    if body.kind != ExpressionKind.Leaf { return false; }
+    var result = literal_type(source, body.token);
+    if result == TYPE_UNKNOWN {
+        if body.token.kind != TokenKind.Identifier { return false; }
+        let leaf = binding_leaf_index(source, expressions, parameter.binding, object_member_name(source, body.token));
+        if leaf < 0 { return false; }
+        if index < checker.arrow_return_types.len { result = checker.arrow_return_types[index].types; }
+        // A binding default follows its bound leaf and precedes the
+        // containing pattern in the expression arena.
+        if result == TYPE_UNKNOWN {
+            for at in leaf + 1..parameter.binding {
+                let part .= expressions[at];
+                if part.kind == ExpressionKind.BindingDefault && part.left == leaf {
+                    result = binding_default_type(source, expressions, part.right, TYPE_UNKNOWN);
+                    break;
+                }
+            }
+        }
+    }
+    if result != TYPE_UNKNOWN && result != TYPE_STRING && result != TYPE_NUMBER && result != TYPE_BOOLEAN { return false; }
+    let returned = if result == TYPE_UNKNOWN { "any" } else { primitive_name(result) };
+    let target = nodes[signature.returns.start].token;
+    let output = type_parameter_index(source, nodes, generic, signature.returns);
+    if output > 0 && nodes[generic.start].end + 1 != generic.end { return false; }
+    let expected = if output == ordinal { "unknown" } else if output > 0 { returned }
+                   else { object_member_name(source, target) };
+    if output < 0 && expected != "any" && expected != "unknown" {
+        let types = primitive_type(source, target);
+        if types != TYPE_STRING && types != TYPE_NUMBER && types != TYPE_BOOLEAN && types != TYPE_VOID { return false; }
+        if result != TYPE_UNKNOWN && types != result {
+            report_assignment_difference(checker, source, path, body.token.start, returned, expected, false);
+            return true;
+        }
+    }
+    if !checker.strict_function_types { return false; }
+    var supplied = Diagnostics {};
+    var shape = Diagnostics {};
+    var order: i64[>..<] = [];
+    supplied.text.push('(');
+    if !append_callback_binding(checker, source, parameter.binding, order, supplied, false, 12) ||
+       !append_callback_binding(checker, source, parameter.binding, order, shape, true, 12) { return false; }
+    var required: Span[>..<] = [];
+    let pattern .= expressions[parameter.binding];
+    if !checker.strict_null_checks && pattern.kind == ExpressionKind.Object {
+        // Without strict null checks, unknown can satisfy an object
+        // containing only optional properties.
+        if !collect_callback_binding(source, expressions, pattern.left, true, true, order) { return false; }
+        for field in order {
+            let member .= expressions[field];
+            if expressions[member.left].kind != ExpressionKind.BindingDefault {
+                required.push(Span { start: member.token.start, end: member.token.end });
+            }
+        }
+        if required.len == 0 { return false; }
+    }
+    supplied.text.append(": ");
+    supplied.text.append(shape.text);
+    supplied.text.append(") => ");
+    supplied.text.append(returned);
+    var wanted = Diagnostics {};
+    wanted.text.push('(');
+    append_token(source, nodes[start].token, wanted.text);
+    wanted.text.append(": unknown) => ");
+    wanted.text.append(expected);
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, true);
+    checker.diagnostics.text.append("  Types of parameters '__0' and '");
+    append_token(source, nodes[start].token, checker.diagnostics.text);
+    checker.diagnostics.text.append("' are incompatible.\n  ");
+    append_assignment_detail(checker.diagnostics, "unknown", shape.text);
+    if required.len > 0 {
+        checker.diagnostics.text.append("    ");
+        let shown = if required.len > 5 { 4 } else { required.len };
+        report_missing_required_properties(checker.diagnostics, path, checker.position, "{}", shape.text, source,
+                                           required[..shown], required.len - shown, true);
+    }
+    return true;
+}
+
 // Infer the input and result independently for a single callback property.
 // A generic arrow's own type parameters cannot escape into the target.
 fn check_inferred_callback_arity(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

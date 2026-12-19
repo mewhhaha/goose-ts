@@ -12799,6 +12799,41 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_binding_parameter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", **options,
+                }, "files": ["index.ts"]}),
+                "index.ts": "declare function run<T>(f:(value:T)=>string):void;\n"
+                            "run(" + arrow + ");\n",
+            },
+        )
+        for name, options, arrow in (
+            ("object", {}, "({a})=>a"),
+            ("tuple", {}, "([b,c])=>'ok'"),
+            ("nested_tuple", {}, "({d:[e,f]})=>'ok'"),
+            ("nested_object", {}, "([{g},{h}])=>'ok'"),
+            ("default", {}, "({a,b=10})=>a"),
+            ("return_default", {}, "({a='x'})=>a"),
+            ("rename", {}, "({a:b})=>b"),
+            ("order", {}, "({z,b,a})=>'ok'"),
+            ("object_depth", {}, "({a:{c}})=>c"),
+            ("optional", {}, "({b=true,a})=>'ok'"),
+            ("tuple_default", {}, "([a=1])=>'ok'"),
+            ("return", {}, "({a})=>123"),
+            ("typed", {}, "({a}:{a:any})=>a"),
+            ("plain", {}, "x=>'ok'"),
+            ("loose", {"strict": False}, "({a})=>a"),
+            ("bivariant", {"strictFunctionTypes": False}, "([a,b])=>'ok'"),
+            ("without_null", {"strictNullChecks": False}, "({a,b=1})=>'ok'"),
+            ("required_keys", {"strictNullChecks": False}, "({c,b,a})=>'ok'"),
+            ("all_optional", {"strictNullChecks": False}, "({a=1,b=2})=>'ok'"),
+            ("function_only", {"strict": False, "strictFunctionTypes": True}, "({a})=>a"),
+        )
+    },
+    **{
         f"recursive_call_bound_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
