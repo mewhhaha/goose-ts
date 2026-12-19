@@ -12799,6 +12799,28 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"redeclared_signature_union_{kind}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True}, "files": ["index.ts"]}),
+                "index.ts": f"var x:{first}; var x:{second};",
+            },
+        )
+        for kind, prefix in (("call", ""), ("construct", "new "))
+        for left, right, single in [(f"({prefix}() => string)", f"({prefix}() => number)", f"{prefix}() => string | number")]
+        for name, first, second in (
+            ("result", f"{left} | {right}", single),
+            ("reverse", single, f"{left} | {right}"),
+            ("object", f"{{ {prefix}(): string }} | {{ {prefix}(): number }}", single),
+            ("equivalent", f"{left} | {right}", f"{{ {prefix}(): string }} | {{ {prefix}(): number }}"),
+            ("permutation", f"{left} | {right}", f"{right} | {left} | {right}"),
+            ("duplicate", f"{right} | {right}", f"{prefix}() => number"),
+            ("different", f"{left} | {right}", f"{right} | ({prefix}() => string | boolean)"),
+            ("kind", f"{left} | {right}", "(() => string) | (() => number)"),
+        )
+    },
+    **{
         f"redeclared_named_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

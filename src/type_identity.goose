@@ -1002,6 +1002,47 @@ fn unmatched_union_type(checker: Checker&, source: const u8[:], left: TypeView, 
     return false;
 }
 
+// A union of signatures retains its outer union even when the signatures have
+// identical shapes. Compare the shapes as a set, but display them in source order.
+fn signature_union_identity(checker: Checker&, source: const u8[:], syntax: Span,
+                            display: Diagnostics&, keys: bool[512]&) -> bool {
+    let nodes = checker.type_members;
+    let multiple = nodes[syntax.start].end < syntax.end;
+    var i = syntax.start;
+    while i < syntax.end {
+        let next = nodes[i].end;
+        if nodes[i].intersection || next <= i || next > syntax.end { return false; }
+        var start = i;
+        while start < next && nodes[start].kind == TypeSyntaxKind.Group && !nodes[start].keyof &&
+              nodes[start].base_end == next { start += 1; }
+        if start >= next || nodes[start].keyof || nodes[start].base_end != next { return false; }
+        if nodes[start].kind == TypeSyntaxKind.Object { start += 1; }
+        if start + 1 >= next { return false; }
+        let sig .= nodes[start];
+        if sig.kind != TypeSyntaxKind.Function || sig.keyof || sig.end != next || sig.base_end != next { return false; }
+        let construct = spells(source, sig.token, "new");
+        var types = TYPE_UNKNOWN;
+        for k in start + 1..next {
+            let item .= nodes[k];
+            if item.kind != TypeSyntaxKind.Name || item.intersection || item.keyof || item.end != k + 1 ||
+               item.base_end != item.end { return false; }
+            let mask = primitive_type(source, item.token);
+            if mask == TYPE_UNKNOWN || (mask & (TYPE_NULLISH | TYPE_NEVER)) != 0 { return false; }
+            types |= mask;
+        }
+        // Each signature kind has one slot per possible primitive result mask.
+        keys[(types as i64) + (if construct { 256 } else { 0 })] = true;
+        if i > syntax.start { display.text.append(" | "); }
+        if multiple { display.text.push('('); }
+        if construct { display.text.append("new "); }
+        display.text.append("() => ");
+        append_type(display, types);
+        if multiple { display.text.push(')'); }
+        i = next;
+    }
+    return true;
+}
+
 fn check_redeclared_structure(checker: Checker&, source: const u8[:], path: const u8[:],
                              a: TypeView, b: TypeView, token: Token, name: const u8[:]) {
     if a.syntax.start >= a.syntax.end || b.syntax.start >= b.syntax.end { return; }
@@ -1014,6 +1055,18 @@ fn check_redeclared_structure(checker: Checker&, source: const u8[:], path: cons
         if x > 0 && y > 0 {
             if before.text[..] != after.text[..] && ((x == 1) != (y == 1) ||
                unmatched_union_type(checker, source, a, b, comparison) || unmatched_union_type(checker, source, b, a, comparison)) {
+                report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, TYPE_UNKNOWN, before.text, after.text);
+            }
+            return;
+        }
+        before.text.clear();
+        after.text.clear();
+        var left: bool[512] = [false; 512];
+        var right: bool[512] = [false; 512];
+        if signature_union_identity(checker, source, a.syntax, before, left) &&
+           signature_union_identity(checker, source, b.syntax, after, right) {
+            if checker.type_members[a.syntax.start].end == a.syntax.end ||
+               checker.type_members[b.syntax.start].end == b.syntax.end || left[..] != right[..] {
                 report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, TYPE_UNKNOWN, before.text, after.text);
             }
             return;
