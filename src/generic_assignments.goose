@@ -9058,12 +9058,76 @@ fn check_typeof_target(checker: Checker&, source: const u8[:], path: const u8[:]
     return true;
 }
 
+// Each fixed part of a string template must consume its own part of the input.
+// Match the prefix and suffix at their respective ends and take the earliest
+// possible intervening separators, leaving the most room for later parts.
+fn check_string_template_literal(checker: Checker&, source: const u8[:], path: const u8[:], target: Span,
+                                 token: Token, offset: i64, argument: bool) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[target.start];
+    if head.kind != TypeSyntaxKind.Template || head.keyof || head.end != target.end ||
+       head.base_end != target.end || target.end <= target.start + 1 { return false; }
+    let text = object_member_name(source, token);
+    for byte in text { if byte == '\\' || byte == '"' || byte < 32 { return false; } }
+    var cursor = 0;
+    var fixed = false;
+    var matches = true;
+    var start = head.token.end;
+    var wanted = Diagnostics {};
+    wanted.text.push('`');
+    for part in target.start + 1..target.end + 1 {
+        let delimiter = template_delimiter(source, start);
+        if delimiter < 0 { return false; }
+        let literal = source[start..delimiter];
+        for byte in literal { if byte == '\\' || byte < 32 { return false; } }
+        if literal.len > 0 { fixed = true; }
+        wanted.text.append(literal);
+        if part == target.end {
+            if source[delimiter] != '`' { return false; }
+            if cursor + literal.len > text.len || text[text.len - literal.len..] != literal { matches = false; }
+            break;
+        }
+        let hole .= nodes[part];
+        if source[delimiter] != '$' || hole.kind != TypeSyntaxKind.Name || hole.end != part + 1 ||
+           hole.keyof || !spells(source, hole.token, "string") { return false; }
+        let close = scan(source, hole.token.end);
+        if !spells(source, close, "}") { return false; }
+        wanted.text.append("${string}");
+        start = close.end;
+        if !matches { continue; }
+        if part == target.start + 1 {
+            matches = text.len >= literal.len && text[..literal.len] == literal;
+        } else if literal.len == 0 {
+            // Adjacent holes split off a UTF-16 code unit. Leave multibyte
+            // splits to the general checker.
+            if cursor < text.len && text[cursor] >= 128 { return false; }
+            cursor += 1;
+        } else {
+            while cursor + literal.len <= text.len && text[cursor..cursor + literal.len] != literal { cursor += 1; }
+        }
+        cursor += literal.len;
+        if cursor > text.len { matches = false; }
+    }
+    // A template made entirely of string placeholders reduces to string.
+    if !fixed || matches { return false; }
+    wanted.text.push('`');
+    var supplied = Diagnostics {};
+    if !append_assignment_literal(source, token, supplied) { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, argument);
+    return true;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
     let nodes = checker.type_members;
     if actual == TYPE_STRING && !optional {
         let query .= checker.expressions[ungroup(checker.expressions, value)];
+        if query.kind == ExpressionKind.Leaf && query.token.kind == TokenKind.String {
+            let pattern = contextual_type_span(checker, source, target.start, target.end);
+            if pattern.start < pattern.end &&
+               check_string_template_literal(checker, source, path, pattern, query.token, offset, argument) { return true; }
+        }
         if query.kind == ExpressionKind.Unary && spells(source, query.token, "typeof") &&
            check_typeof_target(checker, source, path, target, offset, argument) { return true; }
     }

@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"template_literal_parts_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": f'const s: `{pattern}` = "{text}";',
+            },
+        )
+        for name, pattern, text in [
+            ("overlap", ":${string}:", ":"),
+            ("empty", ":${string}:", "::"),
+            ("middle_overlap", ":${string}:${string}:", "::"),
+            ("two_empty", ":${string}:${string}:", ":::"),
+            ("partial_overlap", "ab${string}bc", "abc"),
+            ("separate", "ab${string}bc", "abbc"),
+            ("prefix", "pre${string}", "wrong"),
+            ("suffix", "${string}post", "wrong"),
+            ("separator", "${string}_${string}", "xy"),
+            ("repeat", "a${string}b${string}b${string}c", "abc"),
+            ("repeat_ok", "a${string}b${string}b${string}c", "axbybc"),
+            ("adjacent", "a${string}${string}a", "aa"),
+            ("adjacent_ok", "a${string}${string}a", "axa"),
+            ("unrestricted", "${string}${string}", ""),
+        ]
+    },
+    **{
         f"bigint_target_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
