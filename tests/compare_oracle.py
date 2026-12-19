@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"unchecked_tuple_binding_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "noUncheckedIndexedAccess": checked}, "files": ["index.ts"]}),
+                "index.ts": f"type Values = {shape}; declare const xs: Values;\n{code}\n",
+            },
+        )
+        for name, shape, code, checked in (
+            ("rest", "[string,...Array<string>]", "const [a,b,c]=xs; a.toUpperCase(); b.toUpperCase(); c.toUpperCase();", True),
+            ("suffix", "[string,...string[],string]", "const [a,b,c]=xs; b.toUpperCase(); c.toUpperCase();", True),
+            ("two_suffixes", "[...string[],string,string]", "const [a,b,c]=xs; b.length; c.length;", True),
+            ("prefix", "[string,string,...string[]]", "const [a,b,c]=xs; b.length; c.length;", True),
+            ("readonly", "readonly [string,...string[]]", "const [a,b]=xs; b.length;", True),
+            ("fixed", "[string,string]", "const [a,b]=xs; b.length;", True),
+            ("default", "[string,...string[]]", "const [a,b='',c]=xs; b.length; c.length;", True),
+            ("omitted", "[string,...string[]]", "const [,b,c]=xs; b.length; c.length;", True),
+            ("guard", "[string,...string[]]", "const [a,b,c]=xs; if(b)b.length; c?.toUpperCase();", True),
+            ("guard_scope", "[string,...string[]]", "let [a,b]=xs; if(b)b.length; b.length;", True),
+            ("shadow", "[string,...string[]]", "const [a,b]=xs; function f(b:string){b.length;}", True),
+            ("assigned", "[string,...string[]]", "let [a,b]=xs; b=''; b.length;", True),
+            ("asserted", "[string,...string[]]", "const [a,b]=xs; b!.toUpperCase();", True),
+            ("local", "[string,...string[]]", "function f(v:Values){const [a,b]=v; b.length;}", True),
+            ("write", "[string,...string[]]", "function f(v:Values){let [a,b]=v; b=''; b.length;}", True),
+            ("array", "string[]", "const [a,b]=xs; b.length;", True),
+            ("disabled", "[string,...string[]]", "const [a,b]=xs; b.length;", False),
+        )
+    },
+    **{
         f"apply_parameter_tuple_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
