@@ -38786,7 +38786,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             }
             let expected = resolve_annotation(checker, source, declarations, checker.type_members,
                                               expression.type_start, expression.type_end);
-            if expected != TYPE_UNKNOWN && left != TYPE_UNKNOWN && !assignable(left, expected, checker.strict_null_checks) {
+            if !check_satisfies_literal(checker, source, path, expression) &&
+               expected != TYPE_UNKNOWN && left != TYPE_UNKNOWN && !assignable(left, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, token.start);
                 report_satisfies_mismatch(checker.diagnostics, path, checker.position, left, expected);
                 checker.failed = true;

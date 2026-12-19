@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"satisfies_literal_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": body,
+            },
+        )
+        for name, body in [
+            ("direct", 'const a: "baz" = "foo" satisfies "foo" | "bar";'),
+            ("record", 'const b: { xyz: "baz" } = { xyz: "foo" } satisfies { xyz: "foo" | "bar" };'),
+            ("matching", 'const a:{x:"foo"}={x:"foo"} satisfies {x:"foo"|"bar"};'),
+            ("widened", 'const a:{x:"foo"}={x:"foo"} satisfies {x:string};'),
+            ("unknown", 'const a:{x:"baz"}={x:"foo"} satisfies {x:unknown};'),
+            ("union", 'const a:{x:"baz"|"bar"}={x:"foo"} satisfies {x:"foo"};'),
+            ("primitive", 'const a:{x:number}={x:"foo"} satisfies {x:"foo"|"bar"};'),
+            ("grouped", 'const a:42 = (3 satisfies 3|4);'),
+            ("number", 'const a:{x:42} = {x:3} satisfies {x:3|4};'),
+            ("boolean", 'const a:{x:false} = {x:true} satisfies {x:boolean};'),
+            ("property", 'const a:{x:"baz"} = {x:"foo" satisfies string};'),
+            ("both", 'const a:"baz" = "foo" satisfies "bar";'),
+            ("both_record", 'const a:{x:"baz"} = {x:"foo"} satisfies {x:"bar"};'),
+            ("inner", 'const a:string = "foo" satisfies "bar";'),
+            ("valid", 'const a:"foo" = "foo" satisfies string;'),
+        ]
+    },
+    **{
         f"dynamic_array_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

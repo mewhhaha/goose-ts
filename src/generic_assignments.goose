@@ -6007,9 +6007,10 @@ fn primitive_missing_class_field(checker: Checker&, source: const u8[:], base: S
 // Contextual typing preserves a fresh literal when its primitive kind is
 // represented by literals in the target. Boolean literals also survive
 // widening when they occur in an object or array literal.
-fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const u8[:], value: const Expression&,
+fn check_contextual_literal(checker: Checker&, source: const u8[:], path: const u8[:], input_value: const Expression&,
                             context: Span, actual: u8, offset: i64, optional: bool,
                             write: i64 = -1, owner: i64 = -1, callback_result: bool = false) -> bool {
+    let value = satisfies_literal(checker, source, input_value);
     let exact = write >= 0 && optional && checker.exact_optional_property_types;
     let variable = write >= 0 && value.token.kind == TokenKind.Identifier &&
                    literal_type(source, value.token) == TYPE_UNKNOWN && actual != TYPE_UNDEFINED && actual != TYPE_NULL;
@@ -9284,7 +9285,7 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
         }
     }
     let input = ungroup(checker.expressions, value);
-    var expression = checker.expressions[input];
+    var expression = satisfies_literal(checker, source, checker.expressions[input]);
     if single && head.token.kind == TokenKind.String && expression.kind == ExpressionKind.Template {
         var literal = Diagnostics {};
         var wanted = Diagnostics {};
@@ -9795,9 +9796,117 @@ fn check_callback_container_result(checker: Checker&, source: const u8[:], path:
     return true;
 }
 
+// The annotation of a satisfies expression contextualizes the operand but
+// does not replace its type when checking the enclosing assignment.
+fn satisfies_literal(checker: Checker&, source: const u8[:], value: const Expression&) -> Expression {
+    if value.kind == ExpressionKind.Satisfies && value.left >= 0 {
+        let item .= checker.expressions[ungroup(checker.expressions, value.left)];
+        if item.kind == ExpressionKind.Leaf && plain_discriminant_literal(source, item.token) &&
+           (literal_type(source, item.token) & TYPE_NULLISH) == 0 { return item; }
+    }
+    return value;
+}
+
+fn describe_literal_target(checker: Checker&, source: const u8[:], span: Span, display: Diagnostics&) -> bool {
+    if !discriminant_literals(checker, source, span) { return false; }
+    if span.start + 1 == span.end { return assignment_literal_text(source, checker.type_members[span.start].token, display); }
+    property_literal_union(checker, source, span, display);
+    return display.text.len > 0;
+}
+
+fn check_satisfies_literal(checker: Checker&, source: const u8[:], path: const u8[:], expression: const Expression&) -> bool {
+    let item = satisfies_literal(checker, source, expression);
+    if item.kind != ExpressionKind.Leaf || expression.type_start < 0 { return false; }
+    let span = Span { start: expression.type_start, end: expression.type_end };
+    var target = Diagnostics {};
+    var actual = Diagnostics {};
+    if !describe_literal_target(checker, source, span, target) || literal_target_accepts(checker, source, span, item.token) ||
+       !assignment_literal_text(source, item.token, actual) { return false; }
+    seek_diagnostic(checker, source, expression.token.start);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    checker.diagnostics.text.append("TS1360: Type '");
+    checker.diagnostics.text.append(actual.text);
+    checker.diagnostics.text.append("' does not satisfy the expected type '");
+    checker.diagnostics.text.append(target.text);
+    checker.diagnostics.text.append("'.\n");
+    checker.failed = true;
+    return true;
+}
+
+fn append_literal_record(display: Diagnostics&, key: const u8[:], value: const u8[:]) {
+    display.text.append("{ ");
+    display.text.append(key);
+    display.text.append(": ");
+    display.text.append(value);
+    display.text.append("; }");
+}
+
+fn check_satisfies_record(checker: Checker&, source: const u8[:], path: const u8[:],
+                          target: Span, value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let sat .= expressions[ungroup(expressions, value)];
+    if sat.kind != ExpressionKind.Satisfies || sat.left < 0 || sat.type_start < 0 { return false; }
+    let object .= expressions[ungroup(expressions, sat.left)];
+    if object.kind != ExpressionKind.Object || object.left < 0 { return false; }
+    let field .= expressions[object.left];
+    if field.right >= 0 || field.left < 0 || field.alternate >= 0 || field.token.kind != TokenKind.Identifier { return false; }
+    let key = object_member_name(source, field.token);
+    let item .= expressions[ungroup(expressions, field.left)];
+    let kind = literal_type(source, item.token);
+    if item.kind != ExpressionKind.Leaf || !plain_discriminant_literal(source, item.token) ||
+       (kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN) { return false; }
+    let context = Span { start: sat.type_start, end: sat.type_end };
+    for span in [context, target] {
+        if span.start + 2 >= span.end || nodes[span.start].kind != TypeSyntaxKind.Object ||
+           nodes[span.start].end != span.end || nodes[span.start].base_end != span.end { return false; }
+        let member .= nodes[span.start + 1];
+        if member.kind != TypeSyntaxKind.ObjectProperty || member.end != span.end || member.object_accessor != 0 ||
+           !spells(source, member.token, key) || (span == target && (member.optional || member.readonly_property)) { return false; }
+    }
+    // Mutable properties widen unless the inner context supplies a
+    // corresponding literal type. Boolean is itself a union of literals.
+    var preserve = false;
+    for i in context.start + 2..context.end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.end != i + 1 || part.keyof || part.intersection { return false; }
+        if literal_type(source, part.token) == kind || (kind == TYPE_BOOLEAN && spells(source, part.token, "boolean")) {
+            preserve = true;
+        } else if spells(source, part.token, "unknown") || spells(source, part.token, "any") ||
+                  primitive_type(source, part.token) == kind { preserve = false; break; }
+        else if primitive_type(source, part.token) == TYPE_UNKNOWN && !plain_discriminant_literal(source, part.token) { return false; }
+    }
+    let wanted = Span { start: target.start + 2, end: target.end };
+    var expected = Diagnostics {};
+    var actual = Diagnostics {};
+    var wide = Diagnostics {};
+    append_type(wide, kind);
+    if preserve {
+        if !assignment_literal_text(source, item.token, actual) { return false; }
+    } else { actual.text.append(wide.text); }
+    let literal = describe_literal_target(checker, source, wanted, expected);
+    if literal {
+        if preserve && literal_target_accepts(checker, source, wanted, item.token) { return false; }
+    } else {
+        if !signature_atom(checker, wanted) { return false; }
+        let primitive = primitive_type(source, nodes[wanted.start].token);
+        if primitive == kind || (primitive != TYPE_STRING && primitive != TYPE_NUMBER && primitive != TYPE_BOOLEAN) { return false; }
+        append_type(expected, primitive);
+    }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    append_literal_record(left, key, actual.text);
+    append_literal_record(right, key, expected.text);
+    report_assignment_difference(checker, source, path, offset, left.text, right.text, false);
+    append_assignment_property_detail(checker, key, if literal { actual.text } else { wide.text }, expected.text);
+    return true;
+}
+
 fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               first: i64, last: i64, value: i64, actual: u8, offset: i64, constant: bool = false) -> bool {
     if first < 0 || last <= first { return false; }
+    if value >= 0 && checker.type_members[first].kind == TypeSyntaxKind.Object &&
+       check_satisfies_record(checker, source, path, Span { start: first, end: last }, value, offset) { return true; }
     if owner >= 0 && value >= 0 && first + 2 == last && checker.type_members[first].kind == TypeSyntaxKind.Generic &&
        check_callback_container_result(checker, source, path, owner, Span { start: first, end: last }, value, offset) {
         return true;
