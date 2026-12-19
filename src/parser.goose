@@ -470,6 +470,7 @@ root struct Parser {
     global_augmentation: bool = false,
     namespace_body: bool = false,
     file_statement: bool = false,
+    with_body: bool = false,
     array_literal: bool = false,
     ambient_namespace: bool = false,
     consumed_line_breaks: i64 = 0,
@@ -5506,7 +5507,7 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
         }
         let exported = namespace_block && spells(source, parser.current, "export");
         if exported { advance(parser, source); }
-        let child = parse_statement(parser, source, false, false, false, true);
+        let child = parse_statement(parser, source, false, false, false, true, namespace_block);
         if child < 0 { return -1; }
         if exported { parser.statements[child].namespace_export = true; }
         if head < 0 { head = child; }
@@ -5557,7 +5558,7 @@ fn recover_statement_keyword(parser: Parser&, source: const u8[:], token: Token)
 }
 
 recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool = false, class_body: bool = false,
-                             namespace_block: bool = false, statement_list: bool = false) -> i64 {
+                             namespace_block: bool = false, statement_list: bool = false, namespace_member: bool = false) -> i64 {
     if !statement_list {
         while recover_invalid_character(parser, source) {
             if parser.current.kind == TokenKind.End {
@@ -5619,10 +5620,25 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         advance(parser, source);
         let name = advance(parser, source);
         let quoted = name.kind == TokenKind.String;
-        parser.grammar.push(GrammarIssue {
-            start: token.start, code: if quoted { 1234 } else { 1235 },
-            first_name: if quoted && parser.file_statement { name.start } else { -1 },
-        });
+        // Placement depends on the immediate parent, even when the outer
+        // namespace itself is misplaced. A with body has a dynamic scope.
+        let declared = spells(source, token, "declare");
+        if !parser.with_body {
+            if namespace_member {
+                if declared && parser.ambient_namespace {
+                    parser.grammar.push(GrammarIssue { start: token.start, code: 1038 });
+                }
+                if quoted { parser.grammar.push(GrammarIssue { start: name.start, code: 2435 }); }
+                else if spells(source, keyword, "module") {
+                    parser.grammar.push(GrammarIssue { start: name.start, code: 1540 });
+                }
+            } else {
+                parser.grammar.push(GrammarIssue {
+                    start: token.start, code: if quoted { 1234 } else { 1235 },
+                    first_name: if quoted && parser.file_statement { name.start } else { -1 },
+                });
+            }
+        }
         let simple = !quoted && !spells(source, parser.current, ".");
         while spells(source, parser.current, ".") {
             advance(parser, source);
@@ -5632,7 +5648,10 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             return add_statement(parser, Statement { kind: StatementKind.Empty, token: token });
         }
         if !spells(source, parser.current, "{") { return -1; }
+        let previous_ambient = parser.ambient_namespace;
+        parser.ambient_namespace = previous_ambient || declared || quoted;
         let body = parse_statement(parser, source, false, false, true);
+        parser.ambient_namespace = previous_ambient;
         if body >= 0 { parser.statements[body].token = token; }
         // Despite TS1235 the name binds in the enclosing function, even
         // when the namespace occurs inside a nested block.
@@ -6090,8 +6109,10 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
         let subject = parse_sequence(parser, source);
         if subject < 0 || !spells(source, parser.current, ")") { return -1; }
         advance(parser, source);
+        let outer = parser.with_body;
+        parser.with_body = true;
         let body = parse_statement(parser, source);
-        // The body of a with statement is checked in a dynamic scope.
+        parser.with_body = outer;
         if body < 0 { return -1; }
         parser.grammar.push(GrammarIssue { start: token.start, code: 1101 });
         return add_statement(parser, Statement { kind: StatementKind.With, token: token, expression: subject, child: body });

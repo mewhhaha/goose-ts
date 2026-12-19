@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"namespace_placement_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": "declare const obj:any; " + statement,
+            },
+        )
+        for name, statement in (
+            ("dynamic", "with(obj){namespace M {}}"),
+            ("dynamic_nested", "with(obj){function f(){namespace M {}}}"),
+            ("dynamic_module", 'with(obj){declare module "ambient" {}}'),
+            ("dynamic_syntax", "with(obj){namespace M { let k = ; }}"),
+            ("restore", "with(obj){namespace M {}} {namespace N {}}"),
+            ("nested_with", "with(obj){with(obj){} namespace M {}}"),
+            ("nested_named", "{namespace M {namespace N {}}}"),
+            ("nested_export", "function f(){namespace M {export namespace N {}}}"),
+            ("nested_quoted", '{namespace M {declare module "nested" {}}}'),
+            ("nested_ambient", '{declare module "ambient" {declare module "nested" {}}}'),
+            ("nested_keyword", "{namespace M {module N {}}}"),
+            ("nested_block", "{namespace M {{namespace N {}}}}"),
+            ("nested_function", "{namespace M {function f(){namespace N {}}}}"),
+            ("ordinary", "function f(){namespace M { let x:number='bad' }}"),
+        )
+    },
+    **{
         f"static_line_break_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
