@@ -4312,6 +4312,94 @@ fn append_callable_parameter(checker: Checker&, source: const u8[:], name: Token
     return true;
 }
 
+// concat produces an ordinary array even when its receiver is a literal
+// with a known first element. A spread tuple keeps that prefix.
+fn applied_array_element(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.expressions;
+    var index = input;
+    var singleton = false;
+    if nodes[index].kind == ExpressionKind.Call {
+        let call .= nodes[index];
+        let method .= nodes[call.left];
+        if method.kind != ExpressionKind.Property || !spells(source, method.token, "concat") ||
+           call.optional || method.optional || call.type_arguments > 0 || augmented_array(checker) { return empty; }
+        index = ungroup(nodes, method.left);
+        if nodes[index].kind == ExpressionKind.Array {
+            let first = nodes[index].left;
+            if first < 0 || nodes[first].right >= 0 || nodes[first].left < 0 ||
+               spells(source, nodes[first].token, "...") { return empty; }
+            index = ungroup(nodes, nodes[first].left);
+            singleton = true;
+        }
+    }
+    if nodes[index].kind != ExpressionKind.Leaf { return empty; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, nodes, owner, index);
+    if start < 0 || start >= end { return empty; }
+    var element = Span { start: start, end: end };
+    if !singleton {
+        let shape = inference_projection(checker, source, checker.type_members, start, end);
+        if shape.kind != InferenceShapeKind.Array { return empty; }
+        element = Span { start: shape.start, end: shape.end };
+    }
+    if !signature_atom(checker, element) { return empty; }
+    let token = checker.type_members[element.start].token;
+    if primitive_type(source, token) == TYPE_UNKNOWN && !spells(source, token, "any") { return empty; }
+    return element;
+}
+
+fn check_apply_parameter_tuple(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               receiver: i64, input: i64, empty: bool) -> bool {
+    let nodes = checker.expressions;
+    if nodes[receiver].kind != ExpressionKind.Leaf || local_reference(checker, receiver) >= 0 { return false; }
+    let name = object_member_name(source, nodes[receiver].token);
+    let slot = find_parameter(checker, source, checker.declarations[owner], name);
+    if slot < 0 || arrow_parameter(checker, source, nodes, owner, name) >= 0 { return false; }
+    let binding .= checker.parameters[slot];
+    let signature = callable_annotation(checker, source, binding.type_start, binding.type_end);
+    if signature.generic_count != 0 || signature.parameters.start >= signature.parameters.end { return false; }
+    let element = if empty { Span { start: 0, end: 0 } } else { applied_array_element(checker, source, owner, input) };
+    var supplied = Diagnostics {};
+    if !empty && !append_signature_atom(checker, source, element, supplied) { return false; }
+    supplied.text.append("[]");
+    var tuple = Diagnostics {};
+    tuple.text.push('[');
+    var required = 0;
+    var rest = false;
+    var at = signature.parameters.start;
+    while at < signature.parameters.end {
+        let parameter .= checker.type_members[at];
+        let span = Span { start: at + 1, end: parameter.end };
+        at = parameter.end;
+        if parameter.optional || parameter.initialized { return false; }
+        if spells(source, parameter.token, "this") {
+            if !signature_atom(checker, span) || !spells(source, checker.type_members[span.start].token, "any") { return false; }
+            continue;
+        }
+        if required > 0 { tuple.text.append(", "); }
+        if parameter.rest {
+            if at != signature.parameters.end || span.start + 2 != span.end ||
+               checker.type_members[span.start + 1].kind != TypeSyntaxKind.ArraySuffix { return false; }
+            rest = true;
+            tuple.text.append("...");
+        } else { required += 1; }
+        append_token(source, parameter.token, tuple.text);
+        tuple.text.append(": ");
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, span, false, tuple) { return false; }
+    }
+    if required == 0 { return false; }
+    tuple.text.push(']');
+    report_assignment_difference(checker, source, path, expression_start(nodes, input), supplied.text, tuple.text, true);
+    if empty { append_tuple_length_difference(checker.diagnostics, 0, required, required); }
+    else if rest { checker.diagnostics.text.append("  Source provides no match for required element at position 0 in target.\n"); }
+    else {
+        checker.diagnostics.text.append("  Target requires ");
+        format(checker.diagnostics.text, required);
+        checker.diagnostics.text.append(" element(s) but source may have fewer.\n");
+    }
+    return true;
+}
+
 // Function.apply expects a tuple of the receiver's runtime parameters.
 // The implicit arguments object has a numeric index but no fixed length.
 fn check_apply_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -4324,6 +4412,9 @@ fn check_apply_arguments(checker: Checker&, source: const u8[:], path: const u8[
     let input .= expressions[index];
     let empty = input.kind == ExpressionKind.Array && input.left < 0;
     let enclosing .= checker.declarations[owner];
+    if enclosing.function_declaration && check_apply_parameter_tuple(checker, source, path, owner, receiver, index, empty) {
+        return;
+    }
     if !empty && (input.kind != ExpressionKind.Leaf || !spells(source, input.token, "arguments") ||
        local_reference(checker, index) >= 0 || find_parameter(checker, source, enclosing, "arguments") >= 0 ||
        arrow_parameter(checker, source, expressions, owner, "arguments") >= 0 ||

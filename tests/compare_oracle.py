@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"apply_parameter_tuple_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strictBindCallApply": strict}, "files": ["index.ts"]}),
+                "index.ts": f"function wrap(fn:({parameters})=>any) {{\n"
+                            "  return function(this:any, ...args:any[]) {\n"
+                            f"    return fn.apply(this, {arg});\n"
+                            "  };\n}\n",
+            },
+        )
+        for name, parameters, arg, strict in (
+            ("concat", "base:any,...args:any[]", "[this].concat(args)", True),
+            ("array", "base:any,...args:any[]", "args", True),
+            ("explicit_this", "this:any,base:any,...args:any[]", "[this].concat(args)", True),
+            ("longer", "base:any,next:any,...args:any[]", "args", True),
+            ("fixed", "base:any", "args", True),
+            ("empty", "base:any,...args:any[]", "[]", True),
+            ("concat_array", "base:any,...args:any[]", "args.concat(args)", True),
+            ("typed", "base:string,...args:string[]", "args", True),
+            ("spread", "base:any,...args:any[]", "[this,...args]", True),
+            ("literal", "base:any,...args:any[]", "[this]", True),
+            ("optional", "base?:any,...args:any[]", "args", True),
+            ("rest_only", "...args:any[]", "args", True),
+            ("loose", "base:any,...args:any[]", "[this].concat(args)", False),
+        )
+    },
+    **{
         f"union_property_call_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
