@@ -49,6 +49,61 @@ fn indexed_argument_context(checker: Checker&, source: const u8[:], owner: i64, 
     return Span { start: start, end: end };
 }
 
+// In <T, K extends keyof T>(obj: T, key: K, create: () => T[K]),
+// the first two arguments can supply the factory result before its body
+// is checked. Keep the full property type, including array element unions.
+fn indexed_factory_context(checker: Checker&, source: const u8[:], owner: i64, call: const Expression&,
+                           signature: CallableAnnotation) {
+    if call.construct || call.spread_arguments || call.type_arguments != 0 || call.alternate != 3 ||
+       signature.generic_count != 2 { return; }
+    let nodes = checker.type_members;
+    let parameters = signature.parameters;
+    let generics = signature.generics;
+    let constraint = parameter_constraint(checker, nodes[generics.start].end);
+    if constraint.start + 1 != constraint.end || !nodes[constraint.start].keyof { return; }
+    let table = nodes[generics.start].token;
+    if !spells(source, nodes[constraint.start].token, source[table.start..table.end]) { return; }
+    var at = parameters.start;
+    for i in 2 {
+        if at >= parameters.end || nodes[at].rest || nodes[at].optional ||
+           type_parameter_index(source, nodes, generics, Span { start: at + 1, end: nodes[at].end }) != i { return; }
+        at = nodes[at].end;
+    }
+    if at >= parameters.end || nodes[at].rest || nodes[at].end != parameters.end { return; }
+    let factory = callable_annotation(checker, source, at + 1, parameters.end);
+    let result = factory.returns;
+    if factory.generic_count != 0 || factory.parameters.start != factory.parameters.end ||
+       result.start + 3 != result.end || nodes[result.start + 1].kind != TypeSyntaxKind.IndexSuffix ||
+       type_parameter_index(source, nodes, generics, Span { start: result.start, end: result.start + 1 }) != 0 ||
+       type_parameter_index(source, nodes, generics, Span { start: result.start + 2, end: result.end }) != 1 { return; }
+    let expressions = checker.expressions;
+    let value = pipeline_argument(expressions, call, 2);
+    let arrow .= expressions[value];
+    if arrow.kind != ExpressionKind.Arrow || arrow.async_function || arrow.generator || arrow.right >= 0 || arrow.left < 0 ||
+       arrow.type_start < arrow.type_end || arrow.generic_start < arrow.generic_end ||
+       contains(checker.initializer_contexts, value) { return; }
+    let body .= expressions[ungroup(expressions, arrow.left)];
+    if body.kind != ExpressionKind.Array && body.kind != ExpressionKind.Object { return; }
+    let key .= expressions[pipeline_argument(expressions, call, 1)];
+    if key.kind != ExpressionKind.Leaf || key.token.kind != TokenKind.String { return; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner,
+                                               pipeline_argument(expressions, call, 0));
+    let start, end = property_annotation_named(checker, source, checker.declarations,
+                                               object_member_name(source, key.token), first, last);
+    if start >= end { return; }
+    // The inferred result can have additional fields. Its members still get
+    // context from the constraint, unlike an explicit return annotation.
+    let context = Span { start: start, end: end };
+    var constraint = context;
+    if body.kind == ExpressionKind.Array {
+        let element, _ = iterated_element_annotation(checker, source, checker.declarations, context, false);
+        constraint = element;
+    }
+    insert(checker.initializer_contexts, value, InitializerContext {
+        result: context, constraint: constraint, parameters: Span { start: -1, end: -1 }
+    });
+}
+
 fn indexed_parameter_element(checker: Checker&, source: const u8[:], input: TypeView, bindings: TypeViewBinding[>..<]&) -> TypeView {
     let element = array_element_annotation(checker, source, input.syntax.start, input.syntax.end);
     return resolve_type_view(checker, source, type_view_slice(input, element.start, element.end), bindings);

@@ -12799,6 +12799,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"indexed_factory_context_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "declare class C { compile():void; } interface P { apply:(c:C)=>void; } "
+                            "type F=(this:C,c:C)=>void; "
+                            f"interface O {{ k?:{target}; }} "
+                            "declare const a:<T, K extends keyof T>(obj:T,k:K,create:()=>T[K])=>void; "
+                            'export const f=(o:O)=>{ a(o,"k",()' + result + '=>[{apply:v=>' + body + '}]); };',
+            },
+        )
+        for name, target, body, result in [
+            ("explicit_extra", "(P | string)[]", "v.compile(), extra:2", ":(P | string)[]"),
+            ("explicit_missing", "(P | string)[]", "v.miss(), extra:2", ":(P | string)[]"),
+        ] + [(name, target, body, "") for name, target, body in [
+            ("union", "(P | F)[]", "{}"),
+            ("reverse", "(F | P)[]", "v.compile()"),
+            ("missing", "(P | F)[]", "v.miss()"),
+            ("arity", "(P | F)[]", "v.compile(1)"),
+            ("assignment", "(P | F)[]", "{const x:string=v;}"),
+            ("array", "P[]", "v.compile()"),
+            ("generic_array", "Array<P>", "v.miss()"),
+            ("primitive", "(P | string)[]", "v.toFixed()"),
+            ("inferred_extra", "(P | string)[]", "v.compile(), extra:2"),
+            ("extra_missing", "(P | string)[]", "v.miss(), extra:2"),
+            ("unknown", "unknown[]", "{}"),
+            ("any", "any[]", "{}"),
+        ]]
+    },
+    **{
         f"union_this_receiver_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -1187,6 +1187,7 @@ struct InitializerSignature {
 
 struct InitializerContext {
     updaters: u32 = 0,
+    constraint: Span = Span { start: 0, end: 0 },
     result: Span,
     parameters: Span,
 }
@@ -25410,6 +25411,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 end = callable.returns.end;
                 local_generics = callable.generics;
                 generic_count = callable.generic_count;
+                if report && callee.kind == ExpressionKind.Leaf {
+                    indexed_factory_context(checker, source, owner, call, callable);
+                }
             }
         }
         if start >= 0 {
@@ -33180,15 +33184,23 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                         first, last = property_annotation_named(checker, source, declarations, name,
                                                                 object_annotation.start, object_annotation.end);
                     }
-                    // Primitive methods can contribute competing callback signatures.
-                    // Use the record for key membership even when the full union
-                    // supplies the contextual signature.
+                    // For a callback property, a callable alternative is not
+                    // itself an object literal. Primitive methods can still
+                    // contribute competing signatures for the same key.
                     var known_key = false;
-                    if named && first == last && sole_record.start < sole_record.end {
+                    var callback_record = sole_record;
+                    if named && first == last && value.kind == ExpressionKind.Arrow &&
+                       unresolved_union.start < unresolved_union.end {
+                        let alternative, _ = sole_record_branch(checker, source, unresolved_union, true);
+                        callback_record = alternative;
+                    }
+                    if named && first == last && callback_record.start < callback_record.end {
                         let start, end = property_annotation_named(checker, source, declarations, name,
-                                                                   sole_record.start, sole_record.end);
+                                                                   callback_record.start, callback_record.end);
                         known_key = start < end;
-                        if value.kind != ExpressionKind.Arrow && value.kind != ExpressionKind.ObjectMethod {
+                        if (value.kind != ExpressionKind.Arrow && value.kind != ExpressionKind.ObjectMethod) ||
+                           (value.kind == ExpressionKind.Arrow && !object_prototype_property(name) &&
+                            !contains_sorted_name(STRING_MEMBERS, name) && !contains_sorted_name(NUMBER_MEMBERS, name)) {
                             first = start;
                             last = end;
                         }
@@ -37850,7 +37862,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context,
                                  EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 }, Span { start: 0, end: 0 }, types)
             } else {
-                check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context)
+                var inputs = ContextualTypeArguments {};
+                if checker.initializer_contexts.count > 0 {
+                    let plan = get(checker.initializer_contexts, index);
+                    if plan != null { inputs.constraint = plan.constraint; }
+                }
+                check_expression(checker, source, path, declarations, expressions, owner, expression.left, report, return_context,
+                                 EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 }, Span { start: 0, end: 0 }, inputs)
             };
             return_types = actual;
             let returned = ungroup(expressions, expression.left);
