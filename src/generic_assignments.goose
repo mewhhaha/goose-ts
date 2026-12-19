@@ -5204,10 +5204,33 @@ fn check_asserted_record_element(checker: Checker&, source: const u8[:], path: c
                                     class_display_name(checker, instance), display.text, wanted.fields);
 }
 
+// Substitution changes the types of named interface properties but preserves
+// which keys are required. Use the instantiated name in both diagnostics.
+fn check_generic_interface_fields(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  instance: i64, contract: i64, name: Token, arguments: Span, implementation: bool) -> bool {
+    let limit = checker.declaration_base + checker.declarations.len;
+    if instance < checker.declaration_base || instance >= limit || contract < checker.declaration_base || contract >= limit ||
+       contains(checker.augmentation_heads, contract) { return false; }
+    let class .= checker.all_declarations[instance];
+    let parent .= checker.all_declarations[contract];
+    if !class.class_declaration || class.generic_count != 0 || class.initializer >= 0 || !parent.interface_type ||
+       parent.generic_count != 1 || !spells(source, class.name, source[name.start..name.end]) { return false; }
+    let fields = declaration_type_shape(checker.type_members, parent);
+    if interface_heritage_end(checker.type_members, fields.start, fields.end) != fields.start { return false; }
+    var required = Diagnostics {};
+    append_token(source, parent.name, required.text);
+    required.text.push('<');
+    if !append_signature_atom(checker, source, arguments, required) { return false; }
+    required.text.push('>');
+    return missing_interface_fields(checker, source, path, name.start, instance, contract, false,
+                                    source[name.start..name.end], required.text, fields, implementation);
+}
+
 // The interface's own fields precede inherited ones in a missing-property
 // diagnostic, and a redeclaration replaces the corresponding base member.
 fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
-                            instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:], shape: Span) -> bool {
+                            instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:], shape: Span,
+                            implementation: bool = false) -> bool {
     let members = checker.type_members;
     let first = if contract < 0 { shape.start } else { interface_heritage_end(members, shape.start, shape.end) };
     var parent = -1;
@@ -5303,12 +5326,21 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
             if !member.static_member && !member.static_block { nested = false; break; }
         }
     }
-    if nested { report_assignment_difference(checker, source, path, offset, from, to, false); }
+    if implementation {
+        seek_diagnostic(checker, source, offset);
+        let message = checker.diagnostics;
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS2420: Class '");
+        message.text.append(from);
+        message.text.append("' incorrectly implements interface '");
+        message.text.append(to);
+        message.text.append("'.\n");
+    } else if nested { report_assignment_difference(checker, source, path, offset, from, to, false); }
     else { seek_diagnostic(checker, source, offset); }
     let supplied = if nested && !to_class { class_display_name(checker, base) } else { from };
     let expected = if nested && to_class { class_display_name(checker, base) } else { to };
     report_missing_required_properties(checker.diagnostics, path, checker.position, supplied, expected, source,
-                                       result.missing[..shown], result.count - shown, nested);
+                                       result.missing[..shown], result.count - shown, nested || implementation);
     checker.failed = true;
     return true;
 }

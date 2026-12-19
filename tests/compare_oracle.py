@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_interface_required_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": f"interface I<T>{{{fields}}}\nclass B {contract}{{{body}}}\n"
+                            "function f<X extends I<X>>(x:X){}\ndeclare let b:B;f<B>(b);\n",
+            },
+        )
+        for name, fields, contract, body in (
+            ("method", "test(x:T):number", "implements I<string>", "constructor(public a:string){}"),
+            ("self", "test(x:T):number", "implements I<B>", "x=1"),
+            ("constraint", "test(x:T):number", "", ""),
+            ("matching", "test(x:T):number", "implements I<string>", "test(x:any){return 1}"),
+            ("matching_self", "test(x:T):number", "", "test(x:B){return 1}"),
+            ("static", "m(a:T):void", "implements I<number>", "static m(){}"),
+            ("property", "v:T", "implements I<string>", ""),
+            ("optional", "m?(a:T):void", "implements I<string>", ""),
+            ("mixed", "m(a:T):void;n?:T", "implements I<string>", ""),
+            ("multiple", "m(a:T):void;n(x:T):T", "implements I<string>", ""),
+            ("some", "m(a:T):void;n(x:T):T", "implements I<string>", "m(a:any){}"),
+            ("wrong_field", "a:T;b:string", "implements I<string>", "a=1"),
+            ("wrong_optional", "a?:T;b:string", "implements I<string>", "a=1"),
+            ("wrong_method", "m(x:T):number;n(x:T):number", "implements I<string>", "m(x:number){return 1}"),
+            ("overloaded", "m(a:T):void;m(a:T,b:T):void", "implements I<string>", ""),
+        )
+    },
+    **{
         f"generic_instance_class_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

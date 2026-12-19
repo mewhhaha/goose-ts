@@ -2086,6 +2086,28 @@ fn check_generic_methods(checker: Checker&, source: const u8[:], path: const u8[
     let origin = checker.declaration_base + owner;
     for index in origin + 1..origin + 1 + class.class_member_count {
         let method .= checker.all_declarations[index];
+        // A conflicting implementation takes precedence over missing keys.
+        if parent.interface_type && parameter < 0 && class.generic_count == 0 && !method.function_declaration &&
+           !method.static_member && !method.static_block && method.computed_key < 0 {
+            let key = object_member_name(source, method.name);
+            let first, last = own_property_annotation(checker, source, key, start, shape.end);
+            if type_parameter_index(source, nodes, outer, Span { start: first, end: last }) != 0 { continue; }
+            let supplied = class_field_primitive(checker, source, index);
+            if (supplied == TYPE_NUMBER || supplied == TYPE_STRING || supplied == TYPE_BOOLEAN || supplied == TYPE_BIGINT) &&
+               supplied != primitive_type(source, arg) && !scan_spells(source, method.name.end, "?") {
+                var args = Diagnostics {};
+                args.text.push('<');
+                append_token(source, arg, args.text);
+                args.text.push('>');
+                begin_contract_error(checker, source, path, method.name, class.name, parent.name, owner, args.text);
+                let message = checker.diagnostics;
+                append_type(message, supplied);
+                message.text.append("' is not assignable to type '");
+                append_token(source, arg, message.text);
+                message.text.append("'.\n");
+            }
+            continue;
+        }
         if !method.function_declaration || method.static_member || method.computed_key >= 0 ||
            method.accessor != 0 || method.parameter_end != method.parameter_start + 1 ||
            method.generic_count > 1 || (method.generic_count == 1 && method.generic_end != method.generic_start + 1) { continue; }
@@ -2129,10 +2151,20 @@ fn check_generic_methods(checker: Checker&, source: const u8[:], path: const u8[
         let provided = if method.generic_count == 0 { empty } else { Span { start: method.generic_start, end: method.generic_end } };
         let input, flexible = contract_atom(checker, source, Span { start: actual.type_start, end: actual.type_end },
                                             provided, empty, empty);
-        let result, inferred = contract_atom(checker, source, Span { start: method.type_start, end: method.type_end },
+        var result, inferred = contract_atom(checker, source, Span { start: method.type_start, end: method.type_end },
                                              provided, empty, empty);
         let formal, abstract_input = contract_atom(checker, source, parameter_type_span, required, outer, arguments);
         let returned, abstract_result = contract_atom(checker, source, return_type_span, required, outer, arguments);
+        // Reuse the contract's primitive spelling for an inferred literal
+        // return of that type, so parameter incompatibilities are still checked.
+        if returned >= 0 && !abstract_result && method.type_start == method.type_end && method.body >= 0 &&
+           !method.async_function && !method.generator && parent.interface_type {
+            let value = sole_block_return(checker, method.body);
+            if value >= 0 {
+                let literal = literal_assignment_field(checker, source, value);
+                if !literal.array && literal.types == primitive_type(source, nodes[returned].token) { result = returned; }
+            }
+        }
         if input < 0 || result < 0 || formal < 0 || returned < 0 { continue; }
         let parameter_type = source[nodes[formal].token.start..nodes[formal].token.end];
         let result_type = source[nodes[returned].token.start..nodes[returned].token.end];
@@ -2314,7 +2346,13 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         }
         if target >= 0 && (checker.declarations[target].interface_type || checker.declarations[target].class_declaration) &&
            checker.type_members[entry].kind == TypeSyntaxKind.Generic {
-            check_generic_methods(checker, source, path, owner, target, Span { start: entry + 1, end: next });
+            let arguments = Span { start: entry + 1, end: next };
+            let before = checker.diagnostics.text.len;
+            check_generic_methods(checker, source, path, owner, target, arguments);
+            if before == checker.diagnostics.text.len {
+                check_generic_interface_fields(checker, source, path, checker.declaration_base + owner,
+                                               checker.declaration_base + target, declaration.name, arguments, true);
+            }
         }
         if declaration.generic_count > 0 { entry = next; continue; }
         if target >= 0 && checker.declarations[target].interface_type && checker.declarations[target].generic_count == 0 {

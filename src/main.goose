@@ -22461,6 +22461,17 @@ fn check_call_type_constraints(checker: Checker&, source: const u8[:], path: con
         let type_parameter = checker.type_members[parameter];
         let type_argument = checker.type_members[argument];
         let bound = instantiate_call_constraint(checker, source, parameter_constraint(checker, parameter), generic, call, receiver);
+        // A self-referential constraint such as T extends Comparable<T>
+        // uses the supplied type argument in both positions.
+        if report && bound.start + 2 == bound.end && checker.type_members[bound.start].kind == TypeSyntaxKind.Generic &&
+           type_argument.argument_end == argument + 1 && type_argument.kind == TypeSyntaxKind.Name {
+            let contract, args = class_annotation_origin(checker, source, bound.start, bound.end);
+            if type_parameter_index(source, checker.type_members, Span { start: parameter, end: type_parameter.end }, args) == 0 {
+                let instance, _ = class_annotation_origin(checker, source, argument, argument + 1);
+                if check_generic_interface_fields(checker, source, path, instance, contract, type_argument.token,
+                                                  Span { start: argument, end: argument + 1 }, false) { return true; }
+            }
+        }
         if report && type_argument.kind == TypeSyntaxKind.Object &&
            check_call_record_constraint(checker, source, path, bound, argument, generic, call, receiver) { return true; }
         if report && check_object_constraint(checker, source, path, bound.start, bound.end, type_argument) { return true; }
