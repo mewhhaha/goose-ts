@@ -5610,7 +5610,7 @@ recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], 
                                         value: i64, frozen: bool, display: Diagnostics&, depth: i64,
                                         owner: i64 = -1, frozen_member: const u8[:] = "",
                                         methods: bool = false, circular_method: i64 = -1,
-                                        contextual_booleans: bool = false) -> bool {
+                                        contextual_booleans: bool = false, pending_getter: i64 = -1) -> bool {
     if depth == 0 { return false; }
     var index = ungroup(expressions, value);
     var readonly = frozen;
@@ -5633,10 +5633,11 @@ recursive fn append_closed_index_object(checker: Checker&, source: const u8[:], 
     display.text.push('{');
     while next >= 0 {
         let member .= expressions[next];
+        if pending_getter >= 0 && member.left == pending_getter { next = member.right; continue; }
         if count >= 8 || member.left < 0 || member.alternate >= 0 || spells(source, member.token, "...") ||
            (count < 4 && display.text.len - start > 160) { return false; }
         let name = object_member_name(source, member.token);
-        if object_literal_property(source, expressions, object.left, name) != member.left { return false; }
+        if object_literal_property(source, expressions, object.left, name, pending_getter) != member.left { return false; }
         display.text.push(' ');
         if methods && (expressions[member.left].kind == ExpressionKind.ObjectMethod ||
                        expressions[member.left].kind == ExpressionKind.Arrow) {
@@ -33055,9 +33056,17 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             }
             computed_type = check_computed_key(checker, source, path, declarations, expressions, owner, member.token, member.alternate, report);
             checker.checking_member_key = previous;
+            if report && computed_type == TYPE_STRING && expression.left == next && member.right < 0 &&
+               expression.kind == ExpressionKind.Object && member.left >= 0 {
+                check_single_computed_field(checker, source, path, owner, expression, member);
+            }
         }
         if member.left >= 0 {
             let value .= expressions[member.left];
+            if report && checker.no_implicit_this && expression.kind == ExpressionKind.Object &&
+               value.kind == ExpressionKind.ObjectMethod && member.alternate >= 0 && context.start == context.end {
+                check_computed_getter_receiver(checker, source, path, owner, member, computed_type);
+            }
             if report && checker.no_implicit_any && expression.kind == ExpressionKind.Object &&
                value.kind == ExpressionKind.ObjectMethod && member.alternate < 0 {
                 let method .= checker.local_classes[value.alternate];
@@ -43544,6 +43553,47 @@ fn literal_receiver_access(checker: Checker&, source: const u8[:], input: i64) -
     return -1, -1;
 }
 
+// An inferred getter with a dynamic key contributes to the object's
+// index type. Inferring a return through that receiver needs the same
+// getter again. A literal key does not create an index type.
+fn check_computed_getter_receiver(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  owner: i64, member: const Expression&, key_type: u8) {
+    let expressions = checker.expressions;
+    let method .= checker.local_classes[expressions[member.left].alternate];
+    if method.accessor != 'g' || method.type_start != method.type_end || method.method_body < 0 ||
+       (key_type != TYPE_STRING && key_type != TYPE_NUMBER) { return; }
+    let result = sole_return_expression(checker, expressions[method.method_body]);
+    if result < 0 { return; }
+    let access, _ = literal_receiver_access(checker, source, result);
+    let returned .= expressions[ungroup(expressions, result)];
+    if access < 0 && (returned.kind != ExpressionKind.Leaf || !spells(source, returned.token, "this")) { return; }
+    let index = ungroup(expressions, member.alternate);
+    if computed_context_name(checker, source, expressions, owner, index).len > 0 { return; }
+    let key .= expressions[index];
+    if literal_class_key_field(checker, source, owner, key) {
+        if !spells(source, expressions[key.left].token, "this") || access < 0 ||
+           expressions[access].kind != ExpressionKind.Property { return; }
+        let token = expressions[access].token;
+        let name = object_member_name(source, token);
+        let literal = literal_method_owner(checker, owner, member.left);
+        if literal < 0 || object_prototype_property(name) ||
+           object_literal_property(source, expressions, expressions[literal].left, name, member.left) >= 0 { return; }
+        var display = Diagnostics {};
+        if !append_closed_index_object(checker, source, expressions, literal, false, display, 8, owner,
+                                       "", true, -1, false, member.left) { return; }
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name, display.text, "");
+        checker.failed = true;
+        return;
+    }
+    if !checker.no_implicit_any { return; }
+    let close = scan(source, key.token.end);
+    if !spells(source, close, "]") { return; }
+    seek_diagnostic(checker, source, method.name.start);
+    report_circular_value(checker.diagnostics, path, checker.position, source[method.name.start..close.end], true);
+    checker.failed = true;
+}
+
 fn check_literal_receiver(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           index: i64, method: const Declaration&) {
     let expressions = checker.expressions;
@@ -44116,6 +44166,9 @@ fn check_early_field_access(checker: Checker&, source: const u8[:], path: const 
     let base .= checker.expressions[receiver];
     if base.kind != ExpressionKind.Leaf { return; }
     let key = source[token.start..token.end];
+    // Computed method and accessor names have their own declaration
+    // boundary, but a reference to the enclosing field itself is circular.
+    if checker.checking_member_key && object_member_name(source, initializer.name) != key { return; }
     if !spells(source, base.token, "this") {
         if !initializer.static_member || local_reference(checker, receiver) >= 0 { return; }
         if !spells(source, base.token, source[class.name.start..class.name.end]) {
@@ -44151,7 +44204,8 @@ fn check_early_field_access(checker: Checker&, source: const u8[:], path: const 
             }
         }
         if member == owner && checker.no_implicit_any && field.type_start == field.type_end &&
-           field.initializer >= 0 && ungroup(checker.expressions, field.initializer) == index && !checker.values[owner].circular {
+           field.initializer >= 0 && (ungroup(checker.expressions, field.initializer) == index || checker.computed_key_scope == 0) &&
+           !checker.values[owner].circular {
             seek_diagnostic(checker, source, field.name.start);
             report_circular_value(checker.diagnostics, path, checker.position, key, false);
         }
@@ -44663,6 +44717,18 @@ recursive fn check_local_class(checker: Checker&, source: const u8[:], path: con
                 checker.local_class_scopes.push(index);
                 check_expression(checker, source, path, declarations, expressions, owner, target, true);
                 checker.local_class_scopes.pop();
+            } else if class_expression && expressions[target].kind == ExpressionKind.Property &&
+                      checker.this_class >= 0 && declarations[owner].static_member &&
+                      !declarations[owner].function_declaration && checker.arrow_scopes.len == 0 {
+                // The extends expression is evaluated before entering the
+                // nested class body, with its own name already in scope.
+                let access .= expressions[target];
+                let receiver = expressions[ungroup(expressions, access.left)].token;
+                let outer = declarations[checker.this_class].name;
+                if spells(source, receiver, source[outer.start..outer.end]) &&
+                   (declaration.anonymous || !spells(source, declaration.name, source[outer.start..outer.end])) {
+                    check_early_field_access(checker, source, path, owner, target, access.left, access.token);
+                }
             }
             if binding >= 0 && expressions[target].token.start < checker.locals[binding].name.start {
                 let name = expressions[target].token;
@@ -46117,11 +46183,13 @@ fn module_export_name(checker: Checker&, source: const u8[:], token: Token) -> c
     return object_member_name(source, token);
 }
 
-fn object_literal_property(source: const u8[:], expressions: const Expression[:], first: i64, name: const u8[:]) -> i64 {
+fn object_literal_property(source: const u8[:], expressions: const Expression[:], first: i64, name: const u8[:],
+                           pending_getter: i64 = -1) -> i64 {
     var selected = -1;
     var next = first;
     while next >= 0 {
         let member .= expressions[next];
+        if pending_getter >= 0 && member.left == pending_getter { next = member.right; continue; }
         if member.alternate >= 0 || spells(source, member.token, "...") { selected = -1; }
         else if object_member_name(source, member.token) == name { selected = member.left; }
         next = member.right;

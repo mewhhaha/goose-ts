@@ -12799,6 +12799,75 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"field_initializer_read_computed_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class C{" + body + "}\n",
+            },
+        )
+        for name, body in {
+            "self_get": "a:any={get [this.a](){return 1}};",
+            "self_set": "a:any={set [this.a](v:number){}};",
+            "self_static": "static a:any={[C.a](){}};",
+            "self_inferred": "a={get [this.a](){return 1}};",
+            "self_data": "a={[this.a]:1};",
+            "static_index": 'static a:string={get [C.k](){return 1}};static k="";',
+            "self_spread": "a:any={...{get [this.a](){return 1}}};",
+            "wrong_get": 'a:string={get [this.k](){return 1}};k="";',
+            "wrong_set": 'a:boolean={set [this.k](v:number){}};k="";',
+            "method": 'a:number={[this.k](a:number){}};k="";',
+            "index": 'a:{[k:string]:number}={[this.k](){}};k="";',
+            "valid": 'a:{[k:string]:number}={get [this.k](){return 1}};k="";',
+        }.items()
+    },
+    **{
+        f"field_initializer_read_getter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in {
+            "cycle": 'class C{a={get [this.k](){return this.k}};k="";}',
+            "spread": 'class C{a={...{get [this.k](){return this.k}}};k="";}',
+            "fixed": 'class C{a={get [this.k](){return this.k}};readonly k="str";}',
+            "sibling": 'class C{a={value:1,get [this.k](){return this.value}};readonly k="str";}',
+            "missing": 'class C{a={get [this.k](){return this.value},k:1};k:"str"="str";}',
+            "earlier_sibling": 'class C{a={value:1,get [this.k](){return this.other}};readonly k="str";}',
+            "inferred": 'declare const key:string;const obj={get [key](){return this.k}};',
+            "context": 'declare const key:string;const obj:{[k:string]:number}={get [key](){return this.k}};',
+            "annotated": 'class C{a={get [this.k]():number{return this.x}};k="";}',
+        }.items()
+    },
+    **{
+        f"field_initializer_read_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["index.ts"]}',
+                "index.ts": "class C{" + body + "}\n",
+            },
+        )
+        for name, body in {
+            "base": "static a=class extends C.B {}; static B=class {};",
+            "named": "static a=class D extends C.B {}; static B=class {};",
+            "group": "static a=class extends (C.B) {}; static B=class {};",
+            "earlier": "static B=class {}; static a=class extends C.B {};",
+            "this": "static a=class extends this.B {}; static B=class {};",
+            "instance": "a=class extends C.B {}; static B=class {};",
+            "deferred": "static a=()=>class extends C.B {}; static B=class {};",
+            "method": 'static a={[C.k](){}}; static k="";',
+            "getter": 'static a={...{get [C.k](){return 1}}}; static k="";',
+            "setter": 'a={set [this.k](v:number){}}; k="";',
+            "field": 'static a={[C.k]:1}; static k="";',
+            "spread": 'a={...{[this.k]:1}}; k="";',
+        }.items()
+    },
+    **{
         f"never_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

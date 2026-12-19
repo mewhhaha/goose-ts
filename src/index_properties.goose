@@ -43,6 +43,110 @@ fn inferred_class_index(checker: Checker&, source: const u8[:], path: const u8[:
     return if found { types } else { TYPE_UNKNOWN };
 }
 
+fn literal_class_key_field(checker: Checker&, source: const u8[:], owner: i64, key: const Expression&) -> bool {
+    let parent = checker.this_class;
+    if parent < 0 || owner < 0 || key.kind != ExpressionKind.Property { return false; }
+    let receiver .= checker.expressions[key.left];
+    if receiver.kind != ExpressionKind.Leaf { return false; }
+    let through_this = spells(source, receiver.token, "this");
+    if !through_this && !spells(source, receiver.token, object_member_name(source, checker.declarations[parent].name)) { return false; }
+    for i in parent + 1..parent + 1 + checker.declarations[parent].class_member_count {
+        let field .= checker.declarations[i];
+        if field.static_member != (!through_this || checker.declarations[owner].static_member) || field.function_declaration ||
+           !spells(source, field.name, object_member_name(source, key.token)) { continue; }
+        let _, readonly = member_modifiers(source, field.statement_start, field.name.start);
+        return (field.type_start + 1 == field.type_end && checker.type_members[field.type_start].token.kind == TokenKind.String) ||
+               (readonly && field.type_start == field.type_end && field.initializer >= 0 &&
+                checker.expressions[field.initializer].token.kind == TokenKind.String);
+    }
+    return false;
+}
+
+// A single broad computed key gives the initializer a string index
+// signature. Getters and setters contribute their value type, while a
+// method contributes its call signature.
+fn check_single_computed_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               object: const Expression&, member: const Expression&) {
+    if owner < 0 { return; }
+    let binding .= checker.declarations[owner];
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let first = binding.type_start;
+    let last = binding.type_end;
+    if !binding.class_member || binding.function_declaration || binding.initializer < 0 || first >= last ||
+       expressions[ungroup(expressions, binding.initializer)].token.start != object.token.start { return; }
+    let key .= expressions[ungroup(expressions, member.alternate)];
+    if key.kind != ExpressionKind.Property || literal_class_key_field(checker, source, owner, key) ||
+       computed_context_name(checker, source, expressions, owner, member.alternate).len > 0 { return; }
+    let indexed = nodes[first].kind == TypeSyntaxKind.Object && first + 4 == last;
+    var expected = TYPE_UNKNOWN;
+    if indexed {
+        let index .= nodes[first + 1];
+        if index.kind != TypeSyntaxKind.IndexSignature || index.arguments != 1 || index.invalid_index_parameter ||
+           index.base_end != first + 3 || index.end != last ||
+           broad_index_keys(source, nodes, first + 2, index.base_end) != TYPE_STRING { return; }
+        expected = primitive_type(source, nodes[index.base_end].token);
+    } else if first + 1 == last && nodes[first].kind == TypeSyntaxKind.Name {
+        expected = primitive_type(source, nodes[first].token);
+    }
+    if expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN && expected != TYPE_BIGINT { return; }
+    let value .= expressions[ungroup(expressions, member.left)];
+    var actual = TYPE_UNKNOWN;
+    var callable = false;
+    var display = Diagnostics {};
+    let receiver .= expressions[key.left];
+    if expressions[member.alternate].kind == ExpressionKind.Property && receiver.kind == ExpressionKind.Leaf &&
+       receiver.token.kind == TokenKind.Identifier && !spells(source, receiver.token, "this") {
+        display.text.append("{ [");
+        append_token(source, receiver.token, display.text);
+        display.text.push('.');
+        append_token(source, key.token, display.text);
+        display.text.append("]: ");
+    } else { display.text.append("{ [x: string]: "); }
+    let start = display.text.len;
+    if value.kind == ExpressionKind.Leaf {
+        actual = literal_type(source, value.token);
+    } else if value.kind == ExpressionKind.ObjectMethod {
+        let method .= checker.local_classes[value.alternate];
+        if method.async_function || method.generator || method.method_body < 0 || method.generic_start < method.generic_end { return; }
+        if method.accessor == 's' {
+            if method.parameter_end != method.parameter_start + 1 { return; }
+            let parameter .= checker.parameters[method.parameter_start];
+            if parameter.type_start + 1 != parameter.type_end { return; }
+            actual = primitive_type(source, nodes[parameter.type_start].token);
+        } else {
+            callable = method.accessor == 0;
+            if callable && !append_index_method_parameters(checker, source, method, display) { return; }
+            if method.type_start < method.type_end {
+                if method.type_start + 1 != method.type_end { return; }
+                actual = primitive_type(source, nodes[method.type_start].token);
+            } else {
+                let body .= expressions[method.method_body];
+                let result = sole_return_expression(checker, body);
+                if result >= 0 && expressions[result].kind == ExpressionKind.Leaf { actual = literal_type(source, expressions[result].token); }
+                else if callable && body.body >= 0 && checker.statements[body.body].child < 0 { actual = TYPE_VOID; }
+            }
+        }
+    }
+    if actual == TYPE_UNKNOWN || (actual & TYPE_NULLISH) != 0 || (indexed && !callable && actual == expected) { return; }
+    append_type(display, actual);
+    let end = display.text.len;
+    display.text.append("; }");
+    var wanted = Diagnostics {};
+    if indexed {
+        if !append_index_target(checker, source, nodes[first + 1], TYPE_STRING, wanted) { return; }
+    } else { append_type(wanted, expected); }
+    report_assignment_difference(checker, source, path, binding.name.start, display.text, wanted.text, false);
+    if indexed {
+        let message = checker.diagnostics;
+        message.text.append("  'string' index signatures are incompatible.\n    Type '");
+        message.text.append(display.text[start..end]);
+        message.text.append("' is not assignable to type '");
+        append_type(message, expected);
+        message.text.append("'.\n");
+    }
+}
+
 // Dynamic computed names contribute one index signature to the object.
 // Compare its widened value union at the binding, in target declaration order.
 fn check_computed_index_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -919,7 +1023,7 @@ fn index_method_mismatch(checker: Checker&, source: const u8[:], index: i64, sig
     return comparison.count > 0 || comparison.incompatible >= 0 || comparison.restriction.supplied >= 0;
 }
 
-fn index_method_type(checker: Checker&, source: const u8[:], field: const Declaration&, display: Diagnostics&) -> bool {
+fn append_index_method_parameters(checker: Checker&, source: const u8[:], field: const Declaration&, display: Diagnostics&) -> bool {
     if field.generator || field.async_function || field.generic_count != 0 { return false; }
     display.text.push('(');
     for index in field.parameter_start..field.parameter_end {
@@ -936,6 +1040,11 @@ fn index_method_type(checker: Checker&, source: const u8[:], field: const Declar
                                              parameter.optional && checker.strict_null_checks, display) { return false; }
     }
     display.text.append(") => ");
+    return true;
+}
+
+fn index_method_type(checker: Checker&, source: const u8[:], field: const Declaration&, display: Diagnostics&) -> bool {
+    if !append_index_method_parameters(checker, source, field, display) { return false; }
     if field.type_start < field.type_end {
         let result = Span { start: field.type_start, end: field.type_end };
         return append_jsx_prop_annotation(checker, source, checker.declarations, result, false, display);
