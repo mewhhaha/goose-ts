@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"error_cause_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2022", "strict": True, "lib": libs}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, libs, code in (
+            ("before", ["es2021"], "let err = new Error('x', {cause: new Error()}); err.cause;"),
+            ("after", ["es2022"], "let err = new Error('x', {cause: new Error()}); err.cause;"),
+            ("override", ["es2021", "es2022.error"], "new Error('x', {cause: 1}).cause;"),
+            ("call", ["es2021"], "Error('x', {cause: 1}).cause;"),
+            ("extra", ["es2022"], "Error('x', {cause: 1}, 2);"),
+            ("local", ["es2021"], "function f(){const err = new Error(); err.cause;}"),
+            ("declared", ["es2021"], "declare const e: Error; e.cause;"),
+            ("subclass", ["es2021"], "new RangeError('x').cause;"),
+            ("overload", ["es2021"], "new TypeError('x', {cause: 1}).cause;"),
+            ("others", ["es2021"], "EvalError('x',{}); new URIError('x',{}); ReferenceError('x',{}); SyntaxError('x',{});"),
+            ("aggregate", ["es2021"], "new AggregateError([], 'x', {cause: 1}).cause;"),
+            ("aggregate_valid", ["es2022"], "AggregateError([], 'x', {cause: 1}).cause;"),
+            ("aggregate_missing", ["es2022"], "new AggregateError();"),
+            ("guard", ["es2021"], "const e = new Error(); if ('cause' in e) e.cause;"),
+            ("augmented", ["es2021"], "interface Error { cause?: string } new Error().cause;"),
+            ("overloaded", ["es2021"], "interface ErrorConstructor { new(s:string, v:{cause:number}):Error } new Error('x',{cause:1});"),
+            ("shadow", ["es2021"], "function f(Error: new(s:string, v:number)=>{cause:number}) { new Error('x',1).cause; }"),
+            ("module", ["es2021"], "export {}; class Error {constructor(x:string, v:number){} cause=1} new Error('x',1).cause;"),
+        )
+    },
+    **{
         f"well_known_method_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

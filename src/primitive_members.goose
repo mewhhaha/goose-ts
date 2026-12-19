@@ -526,6 +526,48 @@ fn named_variant_presence(checker: Checker&, source: const u8[:], owner: i64, sp
     return if selected != filter.exclude { PropertyPresence.Present } else { PropertyPresence.Missing };
 }
 
+fn error_instance_name(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> const u8[:], bool {
+    let expressions = checker.expressions;
+    var index = receiver;
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if first < last {
+            let item .= checker.type_members[first];
+            if first + 1 != last || item.kind != TypeSyntaxKind.Name || item.keyof ||
+               !unshadowed_standard_type(checker, source, item.token) { return "", false; }
+            let name = source[item.token.start..item.token.end];
+            return if standard_error_name(name) { name } else { "" }, false;
+        }
+        index = prior_variable_initializer(checker, source, expressions, owner, index, expressions[index].token.start, false);
+        if index < 0 { return "", false; }
+        index = ungroup(expressions, index);
+    }
+    let call .= expressions[index];
+    if call.kind != ExpressionKind.Call || call.type_arguments != 0 || call.spread_arguments { return "", false; }
+    let name = standard_error_constructor(checker, source, owner, call.left);
+    return name, call.alternate > 1 && name != "AggregateError";
+}
+
+fn check_error_cause(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                     receiver: i64, token: Token) {
+    if contains(checker.interface_heads, "Error") || global_binding(checker, "Error").has_type { return; }
+    let name, failed_overload = error_instance_name(checker, source, owner, receiver);
+    if name.len == 0 { return; }
+    if name == "Error" {
+        check_standard_instance_member(checker, source, path, owner, receiver, token, name);
+        return;
+    }
+    if contains(checker.interface_heads, name) || global_binding(checker, name).has_type ||
+       object_flow_discriminant(checker, source, checker.declarations, checker.expressions, owner, receiver) >= 0 { return; }
+    var display: u8[>..] = [];
+    display.append(name);
+    // On arity failure the inherited call signature contributes its Error result.
+    if failed_overload { display.append(" & Error"); }
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, "cause", display);
+    checker.failed = true;
+}
+
 fn check_standard_instance_member(checker: Checker&, source: const u8[:], path: const u8[:],
                                   owner: i64, receiver: i64, token: Token, known: const u8[:] = "") -> bool {
     let root = ungroup(checker.expressions, receiver);

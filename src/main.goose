@@ -8934,12 +8934,40 @@ fn standard_static_receiver(checker: Checker&, source: const u8[:], declarations
     return unshadowed_standard_value(checker, source, declarations[owner], expressions, owner, index, name);
 }
 
+fn standard_error_name(name: const u8[:]) -> bool {
+    return name.len >= 5 && name[name.len - 5..] == "Error" &&
+           contains_sorted_name("AggregateError Error EvalError RangeError ReferenceError SyntaxError TypeError URIError", name);
+}
+
+fn standard_error_constructor(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> const u8[:] {
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, input);
+    let value .= expressions[index];
+    if value.kind != ExpressionKind.Leaf { return ""; }
+    let name = source[value.token.start..value.token.end];
+    if !standard_error_name(name) ||
+       !standard_static_receiver(checker, source, checker.declarations, expressions, owner, index, name) { return ""; }
+    var constructor: u8[>..] = [];
+    constructor.append(name);
+    constructor.append("Constructor");
+    if contains(checker.interface_heads, constructor) || global_binding(checker, constructor).has_type { return ""; }
+    return name;
+}
+
 fn builtin_call_arity(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                       owner: i64, index: i64, call: const Expression&) -> CallableArity {
     let callee .= expressions[index];
     let direct = callee.kind == ExpressionKind.Leaf;
     if !direct && (call.construct || callee.kind != ExpressionKind.Property) { return CallableArity {}; }
     let receiver = if direct { index } else { callee.left };
+    if direct && !call.spread_arguments {
+        let error = standard_error_constructor(checker, source, owner, index);
+        if error.len > 0 {
+            let options = (checker.libraries & LIB_ERROR_OPTIONS) != 0;
+            if error == "AggregateError" { return CallableArity { minimum: 1, maximum: if options { 3 } else { 2 } }; }
+            return CallableArity { minimum: 0, maximum: if options { 2 } else { 1 } };
+        }
+    }
     // Ordinary Object.create calls already check the prototype and arity together.
     if (direct || (call.type_arguments > 0 && spells(source, callee.token, "create"))) &&
        !contains(checker.interface_heads, "ObjectConstructor") &&
@@ -25779,6 +25807,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var constructed_class = -1;
     var imported_constructor = ExportedConstructor {};
     var builtin_map = false;
+    var builtin_error = false;
     var builtin_promise = false;
     var generic_count = 0;
     var contextual_types = ContextualTypeArguments {};
@@ -26036,6 +26065,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                           standard_value(checker.libraries, name) {
                     handled_callee = true;
                     builtin_map = name == "Map";
+                    builtin_error = name == "Error";
                 } else if report && imported == null && call.construct && name == "DataView" &&
                           call.right >= 0 && call.alternate <= 3 && !call.spread_arguments && call.type_arguments == 0 &&
                           standard_value(checker.libraries, name) && !global_binding(checker, name).has_value {
@@ -26745,7 +26775,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     let typed_constructor = report && call.construct && !signature_known && !handled_callee &&
                             call.type_arguments == 0 && !call.spread_arguments &&
                             typed_array_constructor(checker, source, expressions, owner, callee_index) != TYPE_UNKNOWN;
-    var builtin = if report && !signature_known && !handled_callee && (checker.libraries & LIB_ES5) != 0 {
+    var builtin = if report && !signature_known && (!handled_callee || builtin_error) && (checker.libraries & LIB_ES5) != 0 {
         builtin_call_arity(checker, source, expressions, owner, callee_index, call)
     } else { CallableArity {} };
     // Promise.try takes a callback and the same tuple of arguments that it accepts.
@@ -39972,6 +40002,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                        (checker.arrow_scopes.len > 0 && checker.arrow_scopes[checker.arrow_scopes.len - 1].generic_start <
                                                         checker.arrow_scopes[checker.arrow_scopes.len - 1].generic_end)) {
                 check_parameter_member(checker, source, path, owner, root, token, expression.optional);
+            }
+            if expression.kind == ExpressionKind.Property && left == TYPE_UNKNOWN &&
+               (checker.libraries & LIB_ERROR_OPTIONS) == 0 && spells(source, token, "cause") {
+                check_error_cause(checker, source, path, owner, root, token);
             }
         }
         let receiver = if expression.optional { left & ~TYPE_NULLISH } else { left };
