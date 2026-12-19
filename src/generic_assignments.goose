@@ -1830,6 +1830,70 @@ fn check_intersection_fields(checker: Checker&, source: const u8[:], path: const
     return false;
 }
 
+// A namespace query describes the exported values of the resolved namespace,
+// including its merged declarations. Type-only children contribute no fields.
+fn check_namespace_query_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                    annotation: Span, value: i64, offset: i64) -> bool {
+    let declarations = checker.declarations;
+    if owner < 0 || annotation.start + 1 != annotation.end || checker.namespace_declarations.count == 0 ||
+       declarations[owner].namespace_owner >= 0 || declarations[owner].function_declaration ||
+       checker.arrow_scopes.len > 0 { return false; }
+    let query .= checker.type_members[annotation.start];
+    if query.kind != TypeSyntaxKind.Query || query.keyof || query.arguments != 0 { return false; }
+    let name = object_member_name(source, query.token);
+    let target = get(checker.namespace_declarations, name);
+    if target == null || !instantiated_namespace(checker, source, target) { return false; }
+    let actual = local_namespace_receiver(checker, source, declarations[owner], checker.expressions, owner, value);
+    if actual < 0 || same_namespace_scope(source, declarations, target, actual) ||
+       !instantiated_namespace(checker, source, actual) { return false; }
+    // A namespace merged with a class, function or enum has other properties.
+    let input = checker.expressions[ungroup(checker.expressions, value)].token;
+    let from = get(checker.symbols, object_member_name(source, input));
+    let to = get(checker.symbols, name);
+    if (from != null && !declarations[from].namespace_declaration && !declarations[from].qualified_import) ||
+       (to != null && !declarations[to].namespace_declaration && !declarations[to].qualified_import) { return false; }
+    var missing: Span[5] = default<Span[5]>();
+    var count = 0;
+    for &fragment, parent in declarations {
+        if !fragment.namespace_declaration || !same_namespace_scope(source, declarations, target, parent) { continue; }
+        var index = parent + 1;
+        while index < fragment.namespace_end {
+            let current = index;
+            let child .= declarations[current];
+            index = if child.namespace_declaration { child.namespace_end } else { current + 1 };
+            if child.export_list || child.export_assignment { return false; }
+            if !exported_namespace_child(declarations, child) || !namespace_child_binding(child) || child.alias ||
+               (child.namespace_declaration && !instantiated_namespace(checker, source, current)) { continue; }
+            let key = object_member_name(source, child.name);
+            if object_prototype_property(key) ||
+               scoped_namespace_member(checker, source, actual, key, false, false, true) >= 0 { continue; }
+            let nested = scoped_namespace_member(checker, source, actual, key, false, true, true);
+            if nested >= 0 && instantiated_namespace(checker, source, nested) { continue; }
+            var duplicate = false;
+            for slot in 0..count {
+                if slot >= missing.len { break; }
+                if source[missing[slot].start..missing[slot].end] == key { duplicate = true; break; }
+            }
+            if duplicate { continue; }
+            if count < missing.len { missing[count] = Span { start: child.name.start, end: child.name.end }; }
+            count += 1;
+        }
+    }
+    if count == 0 { return false; }
+    var supplied = Diagnostics {};
+    supplied.text.append("typeof ");
+    append_token(source, declarations[actual].name, supplied.text);
+    var expected = Diagnostics {};
+    expected.text.append("typeof ");
+    append_token(source, declarations[target].name, expected.text);
+    let shown = if count > 5 { 4 } else { count };
+    seek_diagnostic(checker, source, offset);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, expected.text,
+                                       source, missing[..shown], count - shown);
+    checker.failed = true;
+    return true;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -1856,6 +1920,9 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
     if expression.kind == ExpressionKind.Leaf && expression.token.kind == TokenKind.Identifier && (first < last || target >= 0) {
         let annotation = if first < last { Span { start: first, end: last } }
                          else { Span { start: checker.declarations[target].type_start, end: checker.declarations[target].type_end } };
+        if !argument && check_namespace_query_assignment(checker, source, path, owner, annotation, value, offset) {
+            return true;
+        }
         if check_container_records(checker, source, path, owner, annotation, ungroup(checker.expressions, value), offset, argument) {
             return true;
         }

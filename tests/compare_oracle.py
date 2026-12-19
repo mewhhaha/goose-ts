@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"namespace_query_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": "namespace Outer { export namespace inner { export class C {} }\n"
+                            "  export namespace erased { export interface I {} } }\n"
+                            "import Inner = Outer.inner;\n"
+                            "namespace A { export const a=1; }\n" + code + "\n",
+            },
+        )
+        for name, code in {
+            "child": "var x:typeof Inner; x=Outer;",
+            "parent": "var x:typeof Outer; x=Inner;",
+            "initializer": "var x:typeof Inner=Outer;",
+            "direct": "var x:typeof Inner; x=Outer.inner;",
+            "identical": "var x:typeof Inner; x=Inner;",
+            "merged": "namespace B { export const a=1; } namespace B { export const b=2; } var x:typeof B; x=A;",
+            "ambient": "declare namespace B { const a:1; const b:2; } var x:typeof B; x=A;",
+            "subset": "namespace B { export const a=1; export const b=2; } var x:typeof A; x=B;",
+            "hidden": "namespace B { export const a=1; const b=2; } var x:typeof B; x=A;",
+            "interface": "namespace B { export const a=1; export interface I {} } var x:typeof B; x=A;",
+            "function": "namespace B { export function f() {} } var x:typeof B; x=A;",
+            "multiple": "namespace B { export class C {} export const b=1; } var x:typeof B; x=A;",
+            "nested": "namespace B { export namespace N { export const a=1; } } var x:typeof B; x=A;",
+            "same_shape": "namespace B { export const a=1; } var x:typeof B; x=A;",
+        }.items()
+    },
+    **{
         f"unassigned_callable_union_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
