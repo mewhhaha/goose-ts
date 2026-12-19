@@ -42848,6 +42848,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
     var record_types = TYPE_UNKNOWN;
     var record_target = false;
     var write_receiver = Span { start: 0, end: 0 };
+    var indexed_receiver = Span { start: 0, end: 0 };
     if report && property && index_signature < 0 {
         let start, end, unused = expression_annotation(checker, source, declarations, expressions, owner,
                                                         target_expression.left);
@@ -42859,8 +42860,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let literal = dot || (access.kind == ExpressionKind.Leaf &&
                               (access.token.kind == TokenKind.Number || access.token.kind == TokenKind.String));
         let name = if literal { object_member_name(source, access.token) } else { "" };
-        if literal && operator == '=' && !projected && !for_in && statement.expression >= 0 {
-            write_receiver = contextual_type_span(checker, source, start, end);
+        if operator == '=' && !projected && !for_in && statement.expression >= 0 {
+            if literal { write_receiver = contextual_type_span(checker, source, start, end); }
+            else if start >= 0 && start + 2 == end && access.kind == ExpressionKind.Leaf {
+                indexed_receiver = Span { start: start, end: end };
+            }
         }
         if !dot || !object_prototype_property(name) {
             let types, found, indexed = record_property(checker, source, declarations, start, end, key, literal, name);
@@ -42938,6 +42942,10 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let input = ungroup(expressions, statement.expression);
         annotation_error = check_contextual_literal(checker, source, path, expressions[input], span, assigned,
             expression_start(expressions, statement.child), false, input, owner);
+    }
+    if indexed_receiver.start < indexed_receiver.end && code == 0 && !record_target && target == TYPE_UNKNOWN {
+        annotation_error = check_mapped_intersection_write(checker, source, path, owner, indexed_receiver,
+            ungroup(expressions, target_expression.right), statement.expression, assigned, expression_start(expressions, statement.child));
     }
     if write_receiver.start < write_receiver.end && code == 0 && !record_target {
         let dot = target_expression.kind == ExpressionKind.Property;

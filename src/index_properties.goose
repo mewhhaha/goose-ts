@@ -591,6 +591,78 @@ fn check_dictionary_record(checker: Checker&, source: const u8[:], path: const u
     return true;
 }
 
+// Intersecting a mapped type with a nonempty object leaves writes through
+// a generic key deferred. The mapped value alone is not the write type.
+fn mapped_intersection_receiver(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> bool {
+    let nodes = checker.type_members;
+    let head .= nodes[span.start];
+    if head.kind != TypeSyntaxKind.Generic || head.keyof || head.arguments != 1 || head.base_end != span.end ||
+       !signature_atom(checker, Span { start: span.start + 1, end: span.end }) { return false; }
+    let target = type_view_declaration(checker, source, TypeView { syntax: span, owner: owner });
+    if target < 0 { return false; }
+    let alias .= checker.declarations[target];
+    let first = alias.type_start;
+    if !alias.alias || alias.interface_type || alias.generic_count != 1 || first >= alias.type_end { return false; }
+    let next = nodes[first].end;
+    if next <= first || next >= alias.type_end || !nodes[next].intersection || nodes[next].end != alias.type_end { return false; }
+    let reverse = nodes[first].kind == TypeSyntaxKind.Object;
+    let object = if reverse { first } else { next };
+    let other .= nodes[object];
+    let mapped = if reverse { next } else { first };
+    if other.kind != TypeSyntaxKind.Object || other.keyof || other.base_end != other.end ||
+       other.end <= object + 1 { return false; }
+    let part .= nodes[mapped];
+    if part.keyof || part.base_end != part.end || mapped + 2 >= part.end { return false; }
+    var key = mapped + 1;
+    if part.kind == TypeSyntaxKind.Mapped {
+        if nodes[key].kind != TypeSyntaxKind.MappedKey || mapped + 3 >= part.end { return false; }
+        key += 1;
+        if !scan_spells(source, nodes[key].token.end, "]") { return false; }
+    } else if !builtin_record(checker, source, part) || nodes[key].argument_end != key + 1 { return false; }
+    let domain .= nodes[key];
+    return domain.kind == TypeSyntaxKind.Name && domain.keyof && domain.end == key + 1 &&
+           spells(source, domain.token, object_member_name(source, nodes[alias.generic_start].token));
+}
+
+fn check_mapped_intersection_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   span: Span, index: i64, input: i64, actual: u8, offset: i64) -> bool {
+    if owner < 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 ||
+       (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) ||
+       checker.expressions[ungroup(checker.expressions, input)].kind != ExpressionKind.Leaf { return false; }
+    let fn_decl .= checker.declarations[owner];
+    if fn_decl.generic_count == 0 || !mapped_intersection_receiver(checker, source, owner, span) { return false; }
+    let nodes = checker.type_members;
+    let argument = nodes[span.start + 1].token;
+    let name = object_member_name(source, argument);
+    if find_type_parameter(nodes, source, name, fn_decl.generic_start, fn_decl.generic_end) < 0 { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if first < 0 || last != first + 1 || nodes[first].kind != TypeSyntaxKind.Name || nodes[first].end != last { return false; }
+    let key .= nodes[first];
+    var domain = first;
+    if !key.keyof {
+        let param = find_type_parameter(nodes, source, object_member_name(source, key.token),
+                                        fn_decl.generic_start, fn_decl.generic_end);
+        if param < 0 { return false; }
+        let bound = parameter_constraint(checker, param);
+        if bound.start + 1 != bound.end { return false; }
+        domain = bound.start;
+    }
+    if nodes[domain].kind != TypeSyntaxKind.Name || !nodes[domain].keyof ||
+       !spells(source, nodes[domain].token, name) { return false; }
+    var target = Diagnostics {};
+    append_token(source, nodes[span.start].token, target.text);
+    target.text.push('<');
+    target.text.append(name);
+    target.text.append(">[");
+    if key.keyof { target.text.append("keyof "); }
+    append_token(source, key.token, target.text);
+    target.text.push(']');
+    var supplied = Diagnostics {};
+    append_type(supplied, actual);
+    report_assignment_difference(checker, source, path, offset, supplied.text, target.text, false);
+    return true;
+}
+
 // Recognize Record<K, V> and aliases whose entire body is { [P in K]: V }.
 fn required_record_map(checker: Checker&, source: const u8[:], owner: i64, span: Span) -> bool {
     if span.start + 3 != span.end { return false; }

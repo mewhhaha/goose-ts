@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"mapped_intersection_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "type E<U> = " + shape + "; " + body,
+            },
+        )
+        for mapped in ["{[P in keyof U]:string|undefined}"]
+        for record in ["{all:string|undefined}"]
+        for both in [mapped + " & " + record]
+        for name, strict, shape, body in [
+            ("local", True, both, "function f<T>(){let a!:E<T>; let x!:keyof T; a[x]=undefined;}"),
+            ("parameter", True, both, 'function f<T>(a:E<T>, x:keyof T){a[x]="a";}'),
+            ("reverse", True, record + " & " + mapped, "function f<T>(a:E<T>, x:keyof T){a[x]=1;}"),
+            ("key", True, both, "function f<T,K extends keyof T>(a:E<T>, x:K){a[x]=null;}"),
+            ("alias", True, both, "function f<B>(a:E<B>, x:keyof B){a[x]=false;}"),
+            ("optional", True, "{[P in keyof U]?:string} & {all?:string}", "function f<T>(a:E<T>, x:keyof T){a[x]=undefined;}"),
+            ("record", True, "Record<keyof U,string|undefined> & " + record, "function f<T>(a:E<T>, x:keyof T){a[x]=1;}"),
+            ("self", True, both, "function f<T>(a:E<T>, x:keyof T){a[x]=a[x];}"),
+            ("known", True, both, 'function f<T>(a:E<T>){a["all"]=undefined;}'),
+            ("plain", True, mapped, 'function f<T>(a:E<T>, x:keyof T){a[x]="a";}'),
+            ("empty", True, mapped + " & {}", 'function f<T>(a:E<T>, x:keyof T){a[x]="a";}'),
+            ("loose", False, both, "function f<T>(a:E<T>, x:keyof T){a[x]=undefined;}"),
+            ("loose_value", False, both, 'function f<T>(a:E<T>, x:keyof T){a[x]="a";}'),
+            ("any", True, both, "function f<T>(a:E<T>, x:keyof T, y:any){a[x]=y;}"),
+        ]
+    },
+    **{
         f"shared_array_property_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
