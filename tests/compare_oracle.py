@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"instanceof_interface_field_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface X{x?:string} class Y{" + field + "}function f(x:X){" + body + "}",
+            },
+        )
+        for name, field, body in [
+            ("positive", 'y:string="";', "if(x instanceof Y)return x.y;"),
+            ("early_return", 'y:string="";', "if(!(x instanceof Y))return;return x.y;"),
+            ("original", 'y:string="";', "if(x instanceof Y)return x.x;"),
+            ("both", 'y:string="";', "if(x instanceof Y){x.y;x.x;}"),
+            ("negative", 'y:string="";', "if(!(x instanceof Y))return x.y;"),
+            ("write", 'y:string="";', 'if(x instanceof Y){x={x:""};return x.y;}'),
+            ("static", 'static y="";', "if(x instanceof Y)return x.y;"),
+            ("private", 'private y="";', "if(x instanceof Y)return x.y;"),
+            ("protected", 'protected y="";', "if(x instanceof Y)return x.y;"),
+            ("optional", "readonly y?:string;", "if(x instanceof Y)return x.y.length;"),
+            ("checked", "y?:string;", "if(x instanceof Y && x.y)return x.y.length;"),
+            ("assigned", "y?:string;", 'if(x instanceof Y){x.y="ok";return x.y.length;}'),
+            ("nullable", "y!:string|null;", "if(x instanceof Y)return x.y.length;"),
+            ("inferred", 'y="";', "if(x instanceof Y){const z:string=x.y;}"),
+            ("incompatible", 'y="";', "if(x instanceof Y){const z:number=x.y;}"),
+        ]
+    },
+    **{
         f"predicate_optional_chain_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

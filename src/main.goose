@@ -8056,6 +8056,12 @@ fn check_named_object_property(checker: Checker&, source: const u8[:], path: con
     }
     let fields = Span { start: first, end: last };
     if inherited_property_may_exist(checker, source, declarations, name, fields) { return; }
+    let origin, field = guarded_instance_field(checker, source, expressions, owner, ungroup(expressions, receiver), name);
+    if field >= 0 {
+        let member = checker.class_members[field];
+        if member.visibility != 0 { check_member_visibility(checker, source, path, token, owner, origin, member, false); }
+        return;
+    }
     let closest = field_suggestion(checker, source, fields, name);
     seek_diagnostic(checker, source, token.start);
     report_missing_property(checker.diagnostics, path, checker.position, name, type_name,
@@ -28330,6 +28336,34 @@ fn class_property_receiver(checker: Checker&, source: const u8[:], expressions: 
     return IteratorClass { origin: heritage.base, static: checker.declarations[owner].static_member };
 }
 
+// An instanceof test adds fields to the declared shape. Member checks
+// and writes preserve the receiver's identity, but a reassignment ends it.
+fn guarded_instance_field(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                          owner: i64, root: i64, name: const u8[:]) -> i64, i64 {
+    if !checker.has_class_binding || root >= checker.saved_facts.len || expressions[root].kind != ExpressionKind.Leaf ||
+       checker.saved_facts[root].slot < 0 || name.len == 0 { return -1, -1; }
+    var current = checker.saved_facts[root].fact.value;
+    while current >= 0 {
+        let flow .= checker.flow_values[current];
+        if flow.kind != FlowValueKind.Narrow && flow.kind != FlowValueKind.MemberNarrow &&
+           flow.kind != FlowValueKind.MemberWrite { break; }
+        current = flow.left;
+        if flow.instance_constructor < 0 { continue; }
+        let origin = class_value_origin(checker, source, expressions, owner, flow.instance_constructor);
+        if origin < 0 || !checker.all_declarations[origin].class_declaration { continue; }
+        collect_class_members(checker, origin);
+        for index in checker.class_members_range.start..checker.class_members_range.end {
+            let member .= checker.class_members[index];
+            if member.static_member || member.name != name { continue; }
+            if member.declaration >= 0 && class_field_primitive(checker, source, member.declaration) != TYPE_UNKNOWN {
+                return origin, index;
+            }
+            return -1, -1;
+        }
+    }
+    return -1, -1;
+}
+
 fn class_member_type(checker: Checker&, source: const u8[:], expressions: const Expression[:],
                      owner: i64, receiver: i64, key: u8, name: const u8[:], readonly: bool&, writing: bool, accessor: bool&) -> u8 {
     if name.len > 0 && (checker.class_interface_name_mask & class_property_name_bit(name)) != 0 {
@@ -28340,7 +28374,11 @@ fn class_member_type(checker: Checker&, source: const u8[:], expressions: const 
     let root = ungroup(expressions, receiver);
     let token = expressions[root].token;
     let shape = class_property_receiver(checker, source, expressions, owner, root);
-    let origin = shape.origin;
+    var origin = shape.origin;
+    if origin < 0 && key == TYPE_STRING {
+        let guarded, _ = guarded_instance_field(checker, source, expressions, owner, root, name);
+        origin = guarded;
+    }
     let static = shape.static;
     let arguments = shape.arguments;
     if origin < 0 { return TYPE_UNKNOWN; }
@@ -41196,6 +41234,17 @@ fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: c
                      else { recover_member_annotation(checker, source, declarations, expressions, owner, index, 4) };
     var types: u8 = 0;
     if annotation.start >= annotation.end {
+        if checker.has_class_binding && ungroup(expressions, expression.left) == root {
+            let key = member_key(expressions, index, true);
+            if key.kind != TokenKind.End {
+                let name = object_member_name(source, key);
+                let _, field = guarded_instance_field(checker, source, expressions, owner, root, name);
+                if field >= 0 {
+                    let value = class_member_read(checker, source, expressions, owner, root, TYPE_STRING, name);
+                    return member_value_after_narrowing(checker, source, expressions, owner, index, value) & TYPE_NULLISH;
+                }
+            }
+        }
         let receiver = declared_collection_receiver(checker, source, expressions, owner, expression.left);
         let defined = nonnull_union_constituent(checker, source, receiver);
         let base = if defined.start < defined.end { defined } else { receiver };
