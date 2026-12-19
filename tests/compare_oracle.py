@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"private_type_index_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2022", "strict": True}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code in (
+            ("local", "class C{#x=1;m(){const a:C[#x]=1;}}"),
+            ("alias", "type A=C[#x];"),
+            ("array", "type A=C[#x][];"),
+            ("space", "let x:C[ #x ];"),
+            ("field", "class C{#x=1;a:C[#x]=1;}"),
+            ("property", "interface Q{value:C[#x]}"),
+            ("parameter", "function f(x:C[#x]){}"),
+            ("name", "const a:C[#x]=v;"),
+            ("reserved", "const a:C[#x]=true;"),
+            ("call", "const a:C[#x]=f();"),
+            ("multiple", "class C{#x=1;m(){const a:C[#x]=1;const b:C[#x]=2;}}"),
+            ("quoted", 'class C{foo=1;m(){const a:C["foo"]=1;}}'),
+            ("string_key", 'type A=C["#x"];'),
+        )
+    },
+    **{
         f"private_identifier_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

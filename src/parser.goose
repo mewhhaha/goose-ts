@@ -3395,6 +3395,46 @@ fn starts_assertion_predicate(source: const u8[:], token: Token, next: Token) ->
            !next.line_break && !spells(source, next, "is");
 }
 
+// A private identifier cannot start an index type. The parser expects the
+// array suffix to close before the name, then resumes in the enclosing list.
+fn recover_private_type_index(parser: Parser&, source: const u8[:], context: TypeContext) {
+    let variable = context == TypeContext.Variable;
+    recover_syntax(parser, if variable { "TS1005: ',' expected." }
+                           else if context == TypeContext.Parameter { "TS1005: ')' expected." }
+                           else { "TS1005: ';' expected." });
+    let next = scan(source, parser.current.end);
+    if variable && (spells(source, next, "=") || spells(source, next, ",")) {
+        parser.recovered.push(ParseIssue { start: next.start, message: "TS1134: Variable declaration expected." });
+        if spells(source, next, ",") { return; }
+        let value = scan(source, next.end);
+        if value.kind == TokenKind.Identifier {
+            if reserved_binding_name(source, value) {
+                parser.recovered.push(ParseIssue { start: value.start, message: "TS1389: '", reserved_end: value.end });
+            } else {
+                let after = scan(source, value.end);
+                if spells(source, after, "(") || spells(source, after, ".") {
+                    parser.recovered.push(ParseIssue { start: after.start, message: "TS1005: ',' expected." });
+                    let end = scan(source, after.end);
+                    if spells(source, end, ")") {
+                        parser.recovered.push(ParseIssue { start: end.start, message: "TS1109: Expression expected." });
+                    }
+                }
+            }
+        } else if !spells(source, value, "{") && !spells(source, value, "[") && value.kind != TokenKind.End {
+            parser.recovered.push(ParseIssue { start: value.start, message: "TS1134: Variable declaration expected." });
+        }
+    } else if context == TypeContext.Field && spells(source, next, "=") {
+        parser.recovered.push(ParseIssue { start: next.start, message: "TS1068: Unexpected token. A constructor, method, accessor, or property was expected." });
+    } else if context == TypeContext.Parameter && spells(source, next, ")") {
+        parser.recovered.push(ParseIssue { start: next.start, message: "TS1128: Declaration or statement expected." });
+    } else if context == TypeContext.Property {
+        let end = if spells(source, next, ";") { scan(source, next.end) } else { next };
+        if spells(source, end, "}") {
+            parser.recovered.push(ParseIssue { start: end.start, message: "TS1128: Declaration or statement expected." });
+        }
+    }
+}
+
 recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_conditional: bool = true,
                                context: TypeContext = TypeContext.Other, heritage: bool = false,
                                tuple_element: bool = false) -> bool {
@@ -3722,8 +3762,14 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             let empty = spells(source, parser.current, "]");
             let kind = if empty { TypeSyntaxKind.ArraySuffix } else { TypeSyntaxKind.IndexSuffix };
             parser.type_members.push(TypeSyntax { kind: kind, token: bracket });
+            let private_index = suffix == parser.type_members[index].base_end && parser.current.kind == TokenKind.Identifier &&
+                                source[parser.current.start] == '#' && scan_spells(source, parser.current.end, "]") &&
+                                (context == TypeContext.Alias || context == TypeContext.Variable || context == TypeContext.Parameter ||
+                                 context == TypeContext.Property || context == TypeContext.Field);
+            if private_index { recover_syntax(parser, "TS1005: ']' expected."); }
             if !empty && !parse_type_members(parser, source) { return false; }
             if !spells(source, parser.current, "]") { return false; }
+            if private_index { recover_private_type_index(parser, source, context); }
             advance(parser, source);
             parser.type_members[suffix].end = parser.type_members.len;
         }
