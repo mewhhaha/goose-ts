@@ -521,20 +521,8 @@ fn check_union_tag(checker: Checker&, source: const u8[:], path: const u8[:], ow
     } else if actual == TYPE_NULL || actual == TYPE_UNDEFINED || actual == TYPE_NUMBER || actual == TYPE_BOOLEAN || actual == TYPE_STRING {
         append_type(supplied, actual);
     } else { return; }
-    if distinct && item.token.kind == TokenKind.String {
-        let name = object_member_name(source, item.token);
-        var best = (name.len * 2 / 5 + 1) * 10;
-        var closest = -1;
-        // A tie goes to the first literal in the displayed union.
-        for choice, index in choices {
-            let distance = property_spelling_distance(name, object_member_name(source, choice), best);
-            if distance < best { best = distance; closest = index; }
-        }
-        if closest >= 0 {
-            report_literal_suggestion(checker, source, path, field.token.start, supplied.text, expected.text, choices[closest]);
-            return;
-        }
-    }
+    if distinct && item.token.kind == TokenKind.String &&
+       suggest_string_choice(checker, source, path, field.token.start, item.token, choices, supplied.text, expected.text) { return; }
     seek_diagnostic(checker, source, field.token.start);
     report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, expected.text);
     checker.failed = true;
@@ -10585,6 +10573,75 @@ fn check_object_union_against_never(checker: Checker&, source: const u8[:], path
     return true;
 }
 
+fn suggest_string_choice(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                         token: Token, choices: const Token[:], supplied: const u8[:], expected: const u8[:]) -> bool {
+    let name = object_member_name(source, token);
+    var best = (name.len * 2 / 5 + 1) * 10;
+    var closest = -1;
+    // A tie goes to the first literal in the displayed union.
+    for choice, index in choices {
+        let distance = property_spelling_distance(name, object_member_name(source, choice), best);
+        if distance < best { best = distance; closest = index; }
+    }
+    if closest < 0 { return false; }
+    report_literal_suggestion(checker, source, path, offset, supplied, expected, choices[closest]);
+    return true;
+}
+
+// Intersect finite string unions before selecting a spelling. A literal
+// excluded by any operand cannot be suggested, even when it is the closest.
+fn check_string_choices(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                        target: Span, span: Span, token: Token, argument: bool) -> bool {
+    let nodes = checker.type_members;
+    let split = nodes[span.start].end;
+    if split <= span.start || split >= span.end || !plain_discriminant_literal(source, token) { return false; }
+    let intersection = nodes[split].intersection;
+    var choices: Token[>..<] = [];
+    var at = span.start;
+    while at < span.end {
+        let end = if intersection { nodes[at].end } else { span.end };
+        if end <= at || end > span.end || (at != span.start && !nodes[at].intersection) { return false; }
+        let part = if intersection { contextual_type_span(checker, source, at, end) } else { span };
+        if part.start >= part.end { return false; }
+        if part.start + 1 == part.end {
+            let item .= nodes[part.start];
+            if item.kind != TypeSyntaxKind.Name || item.keyof || item.token.kind != TokenKind.String ||
+               !plain_discriminant_literal(source, item.token) { return false; }
+        } else if !string_literal_union_annotation(source, nodes, part.start, part.end) { return false; }
+        if at == span.start {
+            for index in part.start..part.end { choices.push(nodes[index].token); }
+        } else {
+            var retained = 0;
+            for index in choices.len {
+                if literal_target_accepts(checker, source, part, choices[index]) {
+                    choices[retained] = choices[index];
+                    retained += 1;
+                }
+            }
+            while choices.len > retained { choices.pop(); }
+        }
+        at = end;
+    }
+    for choice in choices {
+        if discriminant_literal_equal(source, choice, token) { return false; }
+    }
+    var supplied = Diagnostics {};
+    if !assignment_literal_text(source, token, supplied) { return false; }
+    var expected = Diagnostics {};
+    if choices.len == 0 { expected.text.append("never"); }
+    else if !append_sorted_string_literals(source, choices, expected) { return false; }
+    if !intersection && target.start + 1 == target.end {
+        let alias = declared_union_name(checker, source, span);
+        if alias.len == 0 { return false; }
+        expected.text.clear();
+        expected.text.append(alias);
+    }
+    if !argument && choices.len > 1 && !discriminant_literal_equal(source, choices[0], choices[choices.len - 1]) &&
+       suggest_string_choice(checker, source, path, offset, token, choices, supplied.text, expected.text) { return true; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, argument);
+    return true;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
@@ -10600,6 +10657,8 @@ fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:
             let pattern = contextual_type_span(checker, source, target.start, target.end);
             if pattern.start < pattern.end &&
                check_string_template_literal(checker, source, path, pattern, query.token, offset, argument, target) { return true; }
+            if pattern.start < pattern.end &&
+               check_string_choices(checker, source, path, offset, target, pattern, query.token, argument) { return true; }
         }
         if query.kind == ExpressionKind.Unary && spells(source, query.token, "typeof") &&
            check_typeof_target(checker, source, path, target, offset, argument) { return true; }

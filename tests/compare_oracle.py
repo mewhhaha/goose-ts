@@ -12813,6 +12813,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"alias_literal_spelling_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": 'type A = "string" | "number" | "boolean";\n'
+                            'type B = A & ("number" | "boolean");\n'
+                            'type C = A & ("string" | "boolean");\n' + code + "\n",
+            },
+        )
+        for name, code in [
+            ("alias", 'const x:A="strong";'),
+            ("excluded", 'const x:B="strong";'),
+            ("included", 'const x:C="strong";'),
+            ("inline", 'const x:A & ("string"|"number")="strin";'),
+            ("reverse", 'type X=("string"|"number") & A; const x:X="strong";'),
+            ("accepted", 'const x:B="number"; const y:C="boolean";'),
+            ("distant", 'const x:C="wombat";'),
+            ("case", 'const x:A="STRING";'),
+            ("single", 'type X=A & ("string"|"green"); const x:X="strong";'),
+            ("empty", 'type X=A & ("green"|"red"); const x:X="strong";'),
+            ("aliases", 'type X="string"|"boolean"|"red"; type Y=A & X; const x:Y="strong";'),
+            ("chain", 'type X=A; const x:X="strong";'),
+            ("tie", 'type X="stony"|"stone"; const x:X="stona";'),
+            ("assignment", 'let x:C; x="strong";'),
+            ("argument", 'function f(x:C){} f("strong");'),
+            ("direct", 'const x:"string"|"number"="strong";'),
+        ]
+    },
+    **{
         f"union_tag_suggestion_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
