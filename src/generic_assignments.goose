@@ -3832,10 +3832,34 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// Return the other operand of a direct intersection or union with object.
+// The wrapper type Object also accepts primitives and is deliberately distinct.
+fn object_type_operand(source: const u8[:], nodes: const TypeSyntax[:], first: i64, last: i64, intersection: bool) -> i64 {
+    if first < 0 || last != first + 2 || nodes[first + 1].intersection != intersection || nodes[first].intersection { return -1; }
+    for i in first..last {
+        if nodes[i].end != i + 1 || nodes[i].base_end != i + 1 || nodes[i].keyof { return -1; }
+    }
+    if nodes[first].kind == TypeSyntaxKind.Name && spells(source, nodes[first].token, "object") { return first + 1; }
+    if nodes[first + 1].kind == TypeSyntaxKind.Name && spells(source, nodes[first + 1].token, "object") { return first; }
+    return -1;
+}
+
+fn object_union_primitive(source: const u8[:], nodes: const TypeSyntax[:], first: i64, last: i64) -> u8 {
+    let other = object_type_operand(source, nodes, first, last, false);
+    if other < 0 || nodes[other].kind != TypeSyntaxKind.Name { return TYPE_UNKNOWN; }
+    return primitive_type(source, nodes[other].token) & (TYPE_STRING | TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN | TYPE_NULLISH);
+}
+
 fn check_object_requirement(checker: Checker&, source: const u8[:], path: const u8[:], first: i64, last: i64,
                             actual: u8, offset: i64, argument: bool = false, owner: i64 = -1, value: i64 = -1) -> bool {
-    if first < 0 || last != first + 1 || actual == TYPE_NEVER { return false; }
-    let node .= checker.type_members[first];
+    if first < 0 || actual == TYPE_NEVER { return false; }
+    var index = first;
+    if last != first + 1 {
+        let other = object_type_operand(source, checker.type_members, first, last, true);
+        if other < 0 || checker.type_members[other].kind != TypeSyntaxKind.Object { return false; }
+        if other == first { index += 1; }
+    }
+    let node .= checker.type_members[index];
     let empty = node.kind == TypeSyntaxKind.Object && node.end == last && !node.keyof;
     if !empty && (node.kind != TypeSyntaxKind.Name || node.keyof || !spells(source, node.token, "object")) { return false; }
     if actual == TYPE_UNKNOWN && !empty && nullable_unknown_object(checker, source, owner, value) {
@@ -9428,10 +9452,57 @@ fn check_string_template_literal(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+// An object constituent cannot be represented in the primitive mask.
+// A reaching object literal selects it, while an invalid initializer
+// leaves both constituents in the diagnostic.
+fn check_object_union_against_never(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                    value: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, value);
+    let origin = module_value_reference(checker, source, expressions, owner, input);
+    if origin < 0 { return false; }
+    let binding .= checker.declarations[origin];
+    let kind = object_union_primitive(source, checker.type_members, binding.type_start, binding.type_end);
+    if kind == TYPE_UNKNOWN || (!checker.strict_null_checks && (kind & TYPE_NULLISH) != 0) { return false; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, input);
+    var write = -1;
+    if slot >= 0 {
+        let fact = flow_at(checker, slot, input);
+        if fact.value >= 0 {
+            let flow .= checker.flow_values[fact.value];
+            if flow.kind == FlowValueKind.Assignment && flow.operator == '=' { write = flow.left; }
+            else if flow.kind == FlowValueKind.ModuleInitializer { write = binding.initializer; }
+            else { return false; }
+        }
+    }
+    if write >= 0 {
+        let node .= expressions[ungroup(expressions, write)];
+        if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array {
+            report_assignment_difference(checker, source, path, offset, "object", "never", false);
+            return true;
+        }
+        if node.kind != ExpressionKind.Leaf || literal_type(source, node.token) == TYPE_UNKNOWN { return false; }
+    }
+    var display = Diagnostics {};
+    if (kind & TYPE_NULLISH) != 0 { display.text.append("object | "); }
+    append_type(display, kind);
+    if (kind & TYPE_NULLISH) == 0 { display.text.append(" | object"); }
+    report_assignment_difference(checker, source, path, offset, display.text, "never", false);
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(if kind == TYPE_BOOLEAN { "false" } else { primitive_name(kind) });
+    checker.diagnostics.text.append("' is not assignable to type 'never'.\n");
+    return true;
+}
+
 fn check_literal_target(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         target: Span, value: i64, actual: u8, offset: i64, argument: bool = false, optional: bool = false) -> bool {
     if value < 0 || target.start < 0 || target.start >= target.end || actual == TYPE_NEVER { return false; }
     let nodes = checker.type_members;
+    if actual == TYPE_UNKNOWN && !argument && !optional && owner >= 0 &&
+       ((target.start + 1 == target.end && spells(source, nodes[target.start].token, "never")) ||
+        (object_type_operand(source, nodes, target.start, target.end, true) >= 0 &&
+         resolve_annotation(checker, source, checker.declarations, nodes, target.start, target.end) == TYPE_NEVER)) &&
+       check_object_union_against_never(checker, source, path, owner, value, offset) { return true; }
     if actual == TYPE_STRING && !optional {
         let query .= checker.expressions[ungroup(checker.expressions, value)];
         if query.kind == ExpressionKind.Leaf && query.token.kind == TokenKind.String {

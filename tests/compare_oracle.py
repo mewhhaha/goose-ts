@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"primitive_intersection_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in (
+            ("string", 'var a: object & string = "";'),
+            ("number", "var a: number & object = 123;"),
+            ("boolean", "var a: object & boolean = false;"),
+            ("string_source", "declare var x: string; var a: object & string = x;"),
+            ("empty", "var a: object & {} = 123;"),
+            ("reverse_empty", "var a: {} & object = true;"),
+            ("object", "const a: object & {} = { x: 1 };"),
+            ("wrapper", 'const a: Object & string = "";'),
+            ("union", 'var a: object | string = "";'),
+            ("narrowed", 'declare var a: object & string; var b: object | string = ""; a = b;'),
+            ("reassigned", 'declare var a: object & string; var b: object | string = ""; b = {}; a = b;'),
+            ("declared", "declare var a: object & string; declare var b: string | object; a = b;"),
+            ("never_source", 'declare var a: object & string; var b: object | string = ""; b = a;'),
+        )
+    },
+    **{
         f"empty_intersection_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

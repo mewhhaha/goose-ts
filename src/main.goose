@@ -48052,6 +48052,10 @@ recursive fn infer_value(checker: Checker&, source: const u8[:],
        (annotation == TYPE_UNKNOWN && hides_primitive_initializer(checker, source, declaration.type_start, declaration.type_end)) {
         types = TYPE_UNKNOWN;
     }
+    else if annotation == TYPE_UNKNOWN && inferred != TYPE_UNKNOWN && inferred != TYPE_NEVER {
+        let part = object_union_primitive(source, checker.type_members, declaration.type_start, declaration.type_end);
+        if part != TYPE_UNKNOWN && inferred != part { types = TYPE_UNKNOWN; }
+    }
     else if (annotation != TYPE_UNKNOWN &&
              (inferred == TYPE_UNKNOWN || !assignable(inferred, annotation, checker.strict_null_checks))) {
         types = annotation;
@@ -49570,6 +49574,13 @@ recursive fn resolve_annotation(checker: Checker&, source: const u8[:],
                                 start: i64, end: i64) -> u8 {
     if start == end { return TYPE_UNKNOWN; }
     let head .= members[start];
+    if end == start + 2 && members[start + 1].intersection {
+        let operand = object_type_operand(source, members, start, end, true);
+        if operand >= 0 && members[operand].kind == TypeSyntaxKind.Name &&
+           (primitive_type(source, members[operand].token) & (TYPE_STRING | TYPE_NUMBER | TYPE_BIGINT | TYPE_BOOLEAN)) != 0 {
+            return TYPE_NEVER;
+        }
+    }
     if head.end == end && !head.intersection && head.kind != TypeSyntaxKind.Conditional {
         if head.kind == TypeSyntaxKind.Name && !head.keyof && head.base_end == end &&
            checker.inferred_primitive_depth == 0 && checker.generic_start == checker.generic_end {
@@ -73036,7 +73047,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                             primitive_type(source, type_members[declaration.type_start].token) == types) ||
                            (types == TYPE_STRING && string_literal_union_annotation(source, type_members,
                                                     declaration.type_start, declaration.type_end));
-            let primitive_union = types != TYPE_UNKNOWN && (types & (types - 1)) != 0;
+            let primitive_union = (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) ||
+                (types == TYPE_UNKNOWN && object_union_primitive(source, type_members, declaration.type_start, declaration.type_end) != TYPE_UNKNOWN);
             if !declaration.binding_leaf && declaration.binding_pattern < 0 &&
                (checker.values[index].guarded_receiver || callable || empty || uninitialized || nullable || literals || primitive_union) &&
                (spells(source, declaration.keyword, "let") || spells(source, declaration.keyword, "var")) {
@@ -73133,7 +73145,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     // first write. Deferred functions still start at the annotation.
                     let slot = checker.values[index].module_flow_slot as i64;
                     let types = checker.values[index].annotation;
-                    if mutable_module_slot(checker, slot) && types != TYPE_UNKNOWN && (types & (types - 1)) != 0 {
+                    if mutable_module_slot(checker, slot) && ((types != TYPE_UNKNOWN && (types & (types - 1)) != 0) ||
+                       (types == TYPE_UNKNOWN && object_union_primitive(source, type_members, declaration.type_start, declaration.type_end) != TYPE_UNKNOWN)) {
                         let value = checker.flow_values.len;
                         checker.flow_values.push(FlowValue { kind: FlowValueKind.ModuleInitializer, left: -1, right: index });
                         write_flow(checker, slot, FlowFact { assigned: true, value: value });
