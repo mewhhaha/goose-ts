@@ -7271,6 +7271,16 @@ fn recover_reserved_parameter(parser: Parser&, source: const u8[:], name: Token,
     }
 }
 
+// A comma cannot join function declarations or class methods. Recover at
+// the next declaration while leaving object literal separators untouched.
+fn recover_declaration_commas(parser: Parser&, source: const u8[:], member: bool) {
+    while spells(source, parser.current, ",") {
+        recover_syntax(parser, if member { "TS1068: Unexpected token. A constructor, method, accessor, or property was expected." }
+                       else { "TS1128: Declaration or statement expected." });
+        advance(parser, source);
+    }
+}
+
 fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration&, optional_method: bool = false,
                   object_method: bool = false, invalid_modifier: bool = false,
                   overload_generator_start: i64 = -1) -> bool {
@@ -7518,6 +7528,14 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     }
     if declaration.class_member && (declaration.abstract_start >= 0 || optional_method) &&
        !spells(source, parser.current, "{") { declaration.ambient = true; }
+    if !object_method && spells(source, parser.current, ",") {
+        // A line break can terminate the signature before the comma.
+        if !parser.current.line_break {
+            recover_syntax(parser, if declaration.accessor != 0 && !declaration.ambient { "TS1005: '{' expected." }
+                           else { "TS1144: '{' or ';' expected." });
+        }
+        declaration.ambient = true;
+    }
     if declaration.ambient && spells(source, parser.current, "{") {
         parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1183 });
     } else if declaration.ambient {
@@ -7531,6 +7549,10 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         parser.top_level_await = previous_top_level_await;
         parser.class_static_block = previous_static_block;
         parser.new_target_allowed = previous_new_target;
+        if !object_method && spells(source, parser.current, ",") {
+            recover_declaration_commas(parser, source, declaration.class_member);
+            return true;
+        }
         if spells(source, parser.current, ";") {
             advance(parser, source);
             return true;
@@ -7575,6 +7597,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
     parser.class_static_block = previous_static_block;
     parser.new_target_allowed = previous_new_target;
     declaration.local_end = parser.locals.len;
+    if declaration.body >= 0 && !object_method { recover_declaration_commas(parser, source, declaration.class_member); }
     return declaration.body >= 0;
 }
 

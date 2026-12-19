@@ -12813,6 +12813,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"declaration_comma_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": False,
+                }, "files": ["index.ts"]}),
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in [
+            ("signature", "function f(), function f();"),
+            ("two", "function f(), function g(), function g() {}"),
+            ("typed", "function f(): string, function f() {}"),
+            ("body", "function f() {}, function f();"),
+            ("mixed", "function f() {}, function g(), function g() {}"),
+            ("ambient", "declare function f(), function g();"),
+            ("newline", "function f()\n, function g() {}"),
+            ("double", "function f() ,, function g() {}"),
+            ("member", "class C { f(), f() {} }"),
+            ("constructor", "class C { constructor(), constructor() {} }"),
+            ("class_body", "class C { f() {}, g() {} }"),
+            ("class_mixed", "class C { f(), g() {}, h() {} }"),
+            ("class_newline", "class C { f()\n, g() {} }"),
+            ("getter", "class C { get x():number, set x(v:number){} }"),
+            ("interface", "interface I { f(), g() }"),
+            ("object", "const o = { f(){}, g(){} };"),
+            ("expressions", "const a = function f(){}, b = function() {};"),
+            ("valid", "function f(x:1):void; function f(x:number){}"),
+        ]
+    },
+    **{
         f"expression_parameter_default_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
