@@ -7157,6 +7157,65 @@ fn simple_interface_record(checker: Checker&, source: const u8[:], owner: i64, s
                               site: span.start, interface_index: index };
 }
 
+// Compare the members introduced below a common base. Redeclarations can
+// change optionality or narrow a field and need a full inherited shape.
+fn independent_interface_fields(checker: Checker&, source: const u8[:], fields: Span, base: Span) -> bool {
+    var at = fields.start;
+    while at < fields.end {
+        let field .= checker.type_members[at];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at { return false; }
+        let key = object_member_name(source, field.token);
+        let start, _ = own_property_annotation(checker, source, key, base.start, base.end);
+        if start > 0 { return false; }
+        at = field.end;
+    }
+    return true;
+}
+
+// For two candidates of T the constraint is not a third candidate. If
+// neither interface covers the other, inference keeps the first argument.
+fn check_common_interface_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                   bound: Span, first: i64, second: i64, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let left = ungroup(expressions, first);
+    let right = ungroup(expressions, second);
+    if expressions[left].kind != ExpressionKind.Leaf || expressions[right].kind != ExpressionKind.Leaf ||
+       expressions[left].token.kind != TokenKind.Identifier || expressions[right].token.kind != TokenKind.Identifier ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, left) ||
+       !unrefined_object_receiver(checker, source, checker.declarations, expressions, owner, right) { return false; }
+    // At module scope an 'in' guard can add a Record intersection even
+    // when the receiver has no local flow slot.
+    if checker.module_property_guard_count > 0 {
+        let lhs = module_value_reference(checker, source, expressions, owner, left);
+        let rhs = module_value_reference(checker, source, expressions, owner, right);
+        for entry in checker.module_property_guards[..checker.module_property_guard_count] {
+            if entry.symbol == lhs || entry.symbol == rhs { return false; }
+        }
+    }
+    var wanted = simple_interface_record(checker, source, owner, literal_reference_annotation(checker, source, owner, left));
+    let supplied = simple_interface_record(checker, source, owner, literal_reference_annotation(checker, source, owner, right));
+    if wanted.interface_index < 0 || supplied.interface_index < 0 || wanted.interface_index == supplied.interface_index ||
+       wanted.fields.start >= wanted.fields.end || supplied.fields.start >= supplied.fields.end { return false; }
+    let parent = wanted.fields.start;
+    let base = simple_interface_record(checker, source, wanted.interface_index, Span { start: parent, end: parent + 1 });
+    if base.interface_index < 0 || merged_assignment_record(checker, source, base) ||
+       merged_assignment_record(checker, source, wanted) || merged_assignment_record(checker, source, supplied) { return false; }
+    if bound.start < bound.end && (!signature_atom(checker, bound) ||
+       (!spells(source, checker.type_members[bound.start].token, "object") &&
+        local_record_declaration(checker, source, bound, owner) != base.interface_index)) { return false; }
+    let own = interface_assignment_fields(checker, source, base, supplied);
+    if own.fields.start == supplied.fields.start { return false; }
+    wanted.fields.start += 1;
+    let empty = Span { start: 0, end: 0 };
+    if !independent_interface_fields(checker, source, base.fields, empty) ||
+       !independent_interface_fields(checker, source, wanted.fields, base.fields) ||
+       !independent_interface_fields(checker, source, own.fields, base.fields) ||
+       !check_missing_record_fields(checker, source, path, wanted, own, offset, empty, true, false, false) {
+        return false;
+    }
+    return check_missing_record_fields(checker, source, path, own, wanted, offset, empty, true);
+}
+
 // Without a mapper Array.from preserves the input element type. Keep its
 // annotation so a missing property can be reported below the array mismatch.
 fn check_array_from_records(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,

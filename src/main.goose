@@ -27366,6 +27366,16 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             let ordinal = type_parameter_index(source, checker.type_members, arrow_generic, annotation);
             if ordinal >= 0 {
                 let bound = call_parameter_bound(checker, source, arrow_generic, call, annotation);
+                if report && index == 1 && call.alternate == 2 && !rest_parameter && parameter_count == 2 &&
+                   local_generic && local_signature && generic_count == 1 && !invalid_arrow_constraint &&
+                   overload < 0 && !rejected_argument && actual == TYPE_UNKNOWN {
+                    let first .= checker.parameters[parameter_start];
+                    let span = Span { start: first.type_start, end: first.type_end };
+                    if type_parameter_index(source, checker.type_members, arrow_generic, span) == ordinal {
+                        rejected_argument = check_common_interface_argument(checker, source, path, owner, bound,
+                            expressions[call.right].left, argument.left, argument.token.start);
+                    }
+                }
                 if bound.start == bound.end || primitive_constraint(source, checker.type_members, bound.start, bound.end) {
                     checker.inference_arguments.push(InferenceArgument {
                         ordinal: ordinal, value: argument.left, types: actual, offset: argument.token.start,

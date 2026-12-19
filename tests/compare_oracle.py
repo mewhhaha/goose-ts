@@ -12798,6 +12798,41 @@ batch(new Sized(), new Sized());
                         "use(special, { props: { children: ({ x }) => x.toFixed() } });\n",
         },
     ),
+    "common_type_argument_implicit_fields": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["index.ts"]}',
+            "index.ts": "interface Root { x } interface A extends Root { y } interface B extends Root { z }\n"
+            "function pick<T extends Root>(a: T, b: T): T { return a; }\n"
+            "declare var a: A; declare var b: B; pick(a, b);",
+        },
+    ),
+    **{
+        f"common_type_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface Root { x: number } interface A extends Root { y: string }\n"
+                "interface B extends Root { z: string } interface C extends Root { y: string; z: string }\n"
+                "declare var a: A, b: B, c: C, d: Root;\n"
+                f"declare function f{signature};\n{call}",
+            },
+        )
+        for name, signature, call in (
+            ("siblings", "<T extends Root>(a:T,b:T):T", "f(a,b);"),
+            ("reverse", "<T extends Root>(a:T,b:T):T", "f(b,a);"),
+            ("unconstrained", "<T>(a:T,b:T):T", "f(a,b);"),
+            ("object", "<T extends object>(a:T,b:T):void", "f(a,b);"),
+            ("same", "<T extends Root>(a:T,b:T):T", "f(a,a);"),
+            ("subtype", "<T extends Root>(a:T,b:T):T", "f(a,c); f(c,a);"),
+            ("base", "<T extends Root>(a:T,b:T):T", "f(d,b); f(a,d);"),
+            ("explicit", "<T extends Root>(a:T,b:T):T", "f<Root>(a,b);"),
+            ("independent", "<T extends Root,U extends Root>(a:T,b:U):T", "f(a,b);"),
+            ("any", "<T extends Root>(a:T,b:T):T", "f(a,b as any);"),
+        )
+    },
     **{
         f"generic_compare_operand_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
