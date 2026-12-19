@@ -2990,6 +2990,94 @@ fn append_numeric_or_literal(source: const u8[:], input: Token, negate: bool, di
     append_assignment_literal(source, token, display);
 }
 
+// A concise arrow can be checked directly against its contextual return
+// type. Methods, block bodies and optional callbacks under strict null
+// checks instead compare the two signatures at the property name.
+fn check_returned_promise_properties(checker: Checker&, source: const u8[:], path: const u8[:],
+                                     input: i64, result: Span) {
+    let nodes = checker.expressions;
+    let literal .= nodes[ungroup(nodes, input)];
+    if literal.kind != ExpressionKind.Object || literal.object_spread || literal.left < 0 { return; }
+    let target = contextual_type_span(checker, source, result.start, result.end);
+    let record, _ = sole_record_branch(checker, source, target, false, literal.left);
+    let first, last = object_member_span(checker, source, checker.declarations, record.start, record.end);
+    if first >= last { return; }
+    var next = literal.left;
+    while next >= 0 {
+        let member .= nodes[next];
+        next = member.right;
+        if member.left < 0 || member.alternate >= 0 { continue; }
+        let value .= nodes[ungroup(nodes, member.left)];
+        var returned: i64 = -1;
+        if value.kind == ExpressionKind.ObjectMethod && value.alternate >= 0 {
+            let method .= checker.local_classes[value.alternate];
+            if method.accessor != 0 || method.parameter_start != method.parameter_end || method.generic_count != 0 { continue; }
+            returned = iterator_method_return(checker, method);
+        } else if value.kind == ExpressionKind.Arrow && value.right < 0 && !value.generator && !value.async_function &&
+                  value.type_start == value.type_end && value.generic_start == value.generic_end {
+            returned = sole_return_expression(checker, value);
+        }
+        if returned < 0 { continue; }
+        let start, end = own_property_annotation(checker, source, object_member_name(source, member.token), first, last);
+        if start >= end { continue; }
+        let signature = callable_annotation(checker, source, start, end);
+        let expected = signature.returns;
+        if signature.generic_count != 0 || signature.parameters.start != signature.parameters.end ||
+           expected.start >= expected.end { continue; }
+        let promise .= checker.type_members[expected.start];
+        if promise.kind != TypeSyntaxKind.Generic || promise.arguments != 1 || promise.keyof ||
+           promise.end != expected.end || promise.base_end != expected.end ||
+           !spells(source, promise.token, "Promise") || !unshadowed_standard_type(checker, source, promise.token) { continue; }
+        let index = ungroup(nodes, returned);
+        let actual .= nodes[index];
+        let array = actual.kind == ExpressionKind.Array;
+        var supplied = Diagnostics {};
+        if array {
+            if !append_collection_source(checker, source, index, supplied, true) { continue; }
+        } else {
+            if actual.kind != ExpressionKind.Leaf { continue; }
+            let kind = literal_type(source, actual.token);
+            if kind != TYPE_BOOLEAN && kind != TYPE_NUMBER && kind != TYPE_STRING &&
+               !(kind == TYPE_NULL && checker.strict_null_checks) { continue; }
+            append_type(supplied, kind);
+        }
+        var required = Diagnostics {};
+        if !append_jsx_prop_annotation(checker, source, checker.declarations, expected, false, required) { continue; }
+        let whole = value.kind == ExpressionKind.ObjectMethod || value.body >= 0 ||
+                    (checker.strict_null_checks && checker.type_members[start - 1].optional);
+        let offset = if whole { member.token.start } else { expression_start(nodes, returned) };
+        if !whole && !array {
+            report_assignment_difference(checker, source, path, offset, supplied.text, required.text, false);
+            continue;
+        }
+        seek_diagnostic(checker, source, offset);
+        append_diagnostic_position(checker.diagnostics, path, checker.position);
+        if whole {
+            checker.diagnostics.text.append("TS2322: Type '() => ");
+            checker.diagnostics.text.append(supplied.text);
+            checker.diagnostics.text.append("' is not assignable to type '() => ");
+            checker.diagnostics.text.append(required.text);
+            checker.diagnostics.text.append("'.\n  Type '");
+        } else { checker.diagnostics.text.append("TS2739: Type '"); }
+        checker.diagnostics.text.append(supplied.text);
+        if array {
+            checker.diagnostics.text.append("' is missing the following properties from type '");
+            checker.diagnostics.text.append(required.text);
+            checker.diagnostics.text.append("': then, catch");
+            let finally_method = (checker.libraries & LIB_ES2018) == LIB_ES2018;
+            if finally_method && checker.typescript { checker.diagnostics.text.append(", finally"); }
+            if (checker.libraries & LIB_WELL_KNOWN_SYMBOLS) != 0 { checker.diagnostics.text.append(", [Symbol.toStringTag]"); }
+            if finally_method && !checker.typescript { checker.diagnostics.text.append(", finally"); }
+            checker.diagnostics.text.push('\n');
+        } else {
+            checker.diagnostics.text.append("' is not assignable to type '");
+            checker.diagnostics.text.append(required.text);
+            checker.diagnostics.text.append("'.\n");
+        }
+        checker.failed = true;
+    }
+}
+
 // A joined type can lose a literal or collapse to any. Check the individual
 // branches against an explicit primitive return type in those cases too.
 fn check_return_branches(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -33162,7 +33250,7 @@ fn contextual_presence_branch(checker: Checker&, source: const u8[:], owner: i64
 // A fresh object literal can only match the record in a union such as
 // Props | number. A plain function signature contributes no named fields,
 // but keeps the enclosing union alias in an excess property diagnostic.
-fn sole_record_branch(checker: Checker&, source: const u8[:], union: Span, named: bool) -> Span, bool {
+fn sole_record_branch(checker: Checker&, source: const u8[:], union: Span, named: bool, literal: i64 = -1) -> Span, bool {
     let empty = Span { start: 0, end: 0 };
     var record = empty;
     var callable = false;
@@ -33173,6 +33261,18 @@ fn sole_record_branch(checker: Checker&, source: const u8[:], union: Span, named
         if part.intersection || part.keyof || part.end <= at || part.end > union.end ||
            part.base_end != part.end { return empty, false; }
         let token = part.token;
+        // A closed literal without getTime cannot satisfy the built-in Date.
+        if literal >= 0 && part.kind == TypeSyntaxKind.Name && spells(source, token, "Date") &&
+           unshadowed_standard_type(checker, source, token) {
+            var item = literal;
+            while item >= 0 {
+                let property .= checker.expressions[item];
+                if property.alternate >= 0 || object_member_name(source, property.token) == "getTime" { return empty, false; }
+                item = property.right;
+            }
+            at = part.end;
+            continue;
+        }
         if part.kind == TypeSyntaxKind.Name && at + 1 == part.end &&
            (primitive_type(source, token) != TYPE_UNKNOWN || literal_type(source, token) != TYPE_UNKNOWN ||
             spells(source, token, "symbol")) {
@@ -47199,6 +47299,9 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
                 check_annotated_assignment(checker, source, path, owner,
                 result.start, result.end, returned_assignment_input(checker, source, owner, statement.expression, async_return),
                 checked, statement.token.start));
+            if !annotation_error && has_expression && !async_return && !generator && result.start < result.end {
+                check_returned_promise_properties(checker, source, path, statement.expression, result);
+            }
             if !annotation_error && has_expression && !async_return && !generator &&
                check_return_branches(checker, source, path, owner, statement.expression, checked, expected, result) {
                 checker.failed = true;

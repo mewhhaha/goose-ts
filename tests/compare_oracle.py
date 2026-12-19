@@ -12799,6 +12799,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"promise_returned_property_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": target, "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "interface Props { items?: () => Promise<number[]>; title: () => Promise<string> }\n"
+                            "interface Other { title: () => string }\n"
+                            f"function make(): {result} {{ return {{ {body} }}; }}\n",
+            },
+        )
+        for name, result, body, target, strict in (
+            ("method_and_arrow", "Props | string", "items() { return [1] }, title: () => 's'", "ES2015", True),
+            ("date", "Props | Date", "items() { return [1] }, title: () => 's'", "ES2015", True),
+            ("plain", "Props", "title: () => 1", "ES2015", True),
+            ("block", "string | Props", "title: () => { return 's' }", "ES2022", True),
+            ("method", "Props | undefined", "title() { return 's' }", "ES2022", True),
+            ("array", "Props", "title: () => [1]", "ES2022", True),
+            ("optional", "Props", "items: () => [1], title: async () => 's'", "ES2015", True),
+            ("loose", "Props", "items: () => [1], title: async () => 's'", "ES2015", False),
+            ("empty_array", "Props", "title: () => []", "ES2015", False),
+            ("null_array", "Props", "title: () => [null]", "ES2015", False),
+            ("strict_array", "Props", "title: () => []", "ES2015", True),
+            ("async", "Props", "async items() { return [1] }, title: async () => 's'", "ES2015", True),
+            ("resolved", "Props | Date", "title: () => Promise.resolve('s')", "ES2015", True),
+            ("compatible", "Props | Other", "title: () => 's'", "ES2015", True),
+            ("empty", "Props | {}", "title: () => 's'", "ES2015", True),
+            ("unknown", "Props | unknown", "title: () => 's'", "ES2015", True),
+            ("any", "Props | any", "title: () => 's'", "ES2015", True),
+        )
+    },
+    **{
         f"qualified_import_export_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

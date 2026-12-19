@@ -7827,7 +7827,8 @@ fn declared_object_source(checker: Checker&, source: const u8[:], owner: i64, in
     return head.kind == TypeSyntaxKind.Name && !head.keyof && head.end == span.end && spells(source, head.token, "object");
 }
 
-fn append_collection_source(checker: Checker&, source: const u8[:], input: i64, display: Diagnostics&) -> bool {
+fn append_collection_source(checker: Checker&, source: const u8[:], input: i64, display: Diagnostics&,
+                            widen_return: bool = false) -> bool {
     let expression .= checker.expressions[input];
     if expression.kind == ExpressionKind.Object {
         var item = expression.left;
@@ -7851,6 +7852,10 @@ fn append_collection_source(checker: Checker&, source: const u8[:], input: i64, 
             if literal == TYPE_UNKNOWN { return false; }
             types |= literal;
             item = field.right;
+        }
+        if widen_return && !checker.strict_null_checks && (types & ~TYPE_NULLISH) == 0 {
+            display.text.append("any[]");
+            return true;
         }
         if !checker.strict_null_checks && (types & ~TYPE_NULLISH) != 0 { types &= ~TYPE_NULLISH; }
         if types == TYPE_UNKNOWN { types = if checker.strict_null_checks { TYPE_NEVER } else { TYPE_UNDEFINED }; }
