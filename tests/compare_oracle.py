@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"unassigned_callable_union_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2022","strict":true},"files":["index.ts"]}',
+                "index.ts": declaration + "\n" + use + "\n",
+            },
+        )
+        for name, declaration, use in (
+            ("plain", "var x: string | (() => void);", "let y: string = x;"),
+            ("reversed", "var x: (() => void) | string;", "let y: string = x;"),
+            ("assignment", "let x: string | (() => number);", "let y: string; y = x;"),
+            ("parameter", "var x: string | ((n: number) => string);", "let y: string = x;"),
+            ("call", "let x: string | (() => void);", "declare function f(s: string): void; f(x);"),
+            ("function", "let x: string | Function;", "let y: string = x;"),
+            ("signature", "let x: string | { (): void };", "let y: string = x;"),
+            ("guard", "var x: string | (() => void);", "let y: string; if ('function' === typeof x) {} else { y = x; }"),
+            ("number", "let x: number | (() => void);", "let y: number; if (typeof x !== 'function') y = x;"),
+            ("boolean", "let x: boolean | (() => void);", "let y: boolean = x;"),
+            ("bigint", "let x: bigint | (() => void);", "let y: bigint = x;"),
+            ("assigned", "let x: string | (() => void);", "x = 's'; let y: string = x;"),
+            ("narrowed", "let x: string | (() => void);", "if (typeof x === 'string') { let y: string = x; }"),
+            ("ambient", "declare var x: string | (() => void);", "if (typeof x !== 'function') { let y: string = x; }"),
+        )
+    },
+    **{
         f"record_intersection_missing_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

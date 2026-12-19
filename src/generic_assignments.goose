@@ -7326,6 +7326,22 @@ fn check_template_array_literal(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+fn report_scalar_union_source(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                              scalar: u8, other: const u8[:], argument: bool, signature: bool = false) {
+    let expected = primitive_name(scalar);
+    var display = Diagnostics {};
+    display.text.append(expected);
+    display.text.append(if signature { " | (" } else { " | " });
+    display.text.append(other);
+    if signature { display.text.push(')'); }
+    report_assignment_difference(checker, source, path, offset, display.text, expected, argument);
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(other);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    checker.diagnostics.text.append(expected);
+    checker.diagnostics.text.append("'.\n");
+}
+
 // An erroneous read before definite assignment retains its declared type.
 // So does a tracked ambient union when a comparison, such as typeof x ===
 // ("object" as string), supplies no narrowing information.
@@ -7335,33 +7351,52 @@ fn check_module_union_source(checker: Checker&, source: const u8[:], path: const
     if owner < 0 || !checker.strict_null_checks || target.start + 1 != target.end ||
        nodes[target.start].kind != TypeSyntaxKind.Name || nodes[target.start].keyof { return false; }
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
-    if start < 0 || start + 2 != end || checker.declarations[owner].function_declaration ||
+    if start < 0 || start >= end || checker.declarations[owner].function_declaration ||
        checker.arrow_scopes.len > 0 || !runs_in_current_flow(checker, -1) { return false; }
+    let split = nodes[start].end;
+    if split <= start || split >= end || nodes[split].end != end || nodes[split].intersection { return false; }
     let input = checker.expressions[index].token;
     let binding = flow_value_binding(checker, source, checker.declarations[owner], source[input.start..input.end]);
     if binding < 0 || checker.declarations[binding].type_start != start { return false; }
     if checker.declarations[binding].ambient {
-        if !checker.values[binding].tracked_union || checker.declarations[binding].initializer >= 0 ||
+        if start + 2 != end || !checker.values[binding].tracked_union || checker.declarations[binding].initializer >= 0 ||
            index >= checker.saved_facts.len || checker.saved_facts[index].slot < 0 ||
            !unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, index) { return false; }
         let member, scalar = class_primitive_pair(checker, source, Span { start: start, end: end });
         if member < 0 { return false; }
         if scalar == primitive_type(source, nodes[target.start].token) {
             let instance = object_member_name(source, nodes[member].token);
-            let expected = primitive_name(scalar);
-            var display = Diagnostics {};
-            display.text.append(expected);
-            display.text.append(" | ");
-            display.text.append(instance);
-            report_assignment_difference(checker, source, path, offset, display.text, expected, argument);
-            checker.diagnostics.text.append("  Type '");
-            checker.diagnostics.text.append(instance);
-            checker.diagnostics.text.append("' is not assignable to type '");
-            checker.diagnostics.text.append(expected);
-            checker.diagnostics.text.append("'.\n");
+            report_scalar_union_source(checker, source, path, offset, scalar, instance, argument);
             return true;
         }
     } else if !unassigned_module_read(checker, source, owner, binding, index, binding >= owner, false, false) { return false; }
+    else {
+        let scalar = primitive_type(source, nodes[target.start].token);
+        if scalar == TYPE_STRING || scalar == TYPE_NUMBER || scalar == TYPE_BOOLEAN || scalar == TYPE_BIGINT {
+            let first = primitive_type(source, nodes[start].token) == scalar;
+            let primitive = if first { start } else { split };
+            if nodes[primitive].kind != TypeSyntaxKind.Name || nodes[primitive].keyof ||
+               nodes[primitive].end != primitive + 1 || primitive_type(source, nodes[primitive].token) != scalar { return false; }
+            var at = if first { split } else { start };
+            let limit = nodes[at].end;
+            if nodes[at].keyof || nodes[at].base_end != limit { return false; }
+            if nodes[at].kind == TypeSyntaxKind.Name && spells(source, nodes[at].token, "Function") &&
+               unshadowed_standard_type(checker, source, nodes[at].token) {
+                report_scalar_union_source(checker, source, path, offset, scalar, "Function", argument);
+                return true;
+            }
+            // A type literal containing only a call signature prints as an arrow.
+            if nodes[at].kind == TypeSyntaxKind.Group || nodes[at].kind == TypeSyntaxKind.Object { at += 1; }
+            if at >= limit || nodes[at].kind != TypeSyntaxKind.Function || nodes[at].end != limit ||
+               nodes[at].base_end != limit || spells(source, nodes[at].token, "new") { return false; }
+            var display = Diagnostics {};
+            if !append_jsx_prop_annotation(checker, source, checker.declarations, Span { start: at, end: limit },
+                                           false, display) { return false; }
+            report_scalar_union_source(checker, source, path, offset, scalar, display.text, argument, true);
+            return true;
+        }
+    }
+    if start + 2 != end { return false; }
     for at in start..end {
         let part .= nodes[at];
         if part.kind != TypeSyntaxKind.Name || part.intersection || part.keyof || part.end != at + 1 { return false; }
