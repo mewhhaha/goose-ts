@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"optional_index_signature_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true,'
+                                 '"noPropertyAccessFromIndexSignature":' + enabled + '},"files":["index.ts"]}',
+                "index.ts": "interface C { a: string; [k: string]: string } interface D { bar: string } "
+                            "type Opt = C | undefined; declare const d: " + annotation + "; " + body,
+            },
+        )
+        for name, enabled, annotation, body in [
+            ("declared", "true", "C | undefined", "d?.a;"),
+            ("index", "true", "C | undefined", "d?.bar;"),
+            ("bracket", "true", "C | undefined", "d?.['bar'];"),
+            ("narrowed", "true", "C | null", "if(d) d.bar;"),
+            ("asserted", "true", "C | null", "d!.bar;"),
+            ("unguarded", "true", "C | undefined", "d.bar;"),
+            ("null_first", "true", "null | C", "d?.bar;"),
+            ("both", "true", "undefined | C | null", "d?.bar;"),
+            ("alias", "true", "Opt", "d?.bar;"),
+            ("inline", "true", "{[k: string]: string} | null", "d?.bar;"),
+            ("record", "true", "Record<string, string> | null", "d?.bar;"),
+            ("finite", "true", "Record<'bar', string> | null", "d?.bar;"),
+            ("prototype", "true", "C | undefined", "d?.toString();"),
+            ("union", "true", "C | D | undefined", "d?.bar;"),
+            ("disabled", "false", "C | undefined", "d?.bar;"),
+            ("result", "false", "C | undefined", "const value: string = d?.bar;"),
+        ]
+    },
+    **{
         f"unknown_update_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

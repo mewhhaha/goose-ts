@@ -38858,15 +38858,13 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 }
             } else if first == last && start < end {
                 let name = source[token.start..token.end];
-                let signature = if object_prototype_property(name) { -1 } else {
-                    select_object_index(checker, source, declarations, checker.type_members,
-                                        TYPE_STRING, true, name, member_start, member_end)
-                };
-                if signature >= 0 && checker.type_members[signature].kind == TypeSyntaxKind.IndexSignature {
-                    let entry = checker.type_members[signature];
+                let entry, nullable = dot_index_annotation(checker, source, declarations, receiver_annotation, members, name);
+                if entry.start < entry.end {
                     property = resolve_annotation(checker, source, declarations, checker.type_members,
-                                                  entry.base_end, entry.end);
-                    if property != TYPE_UNKNOWN && checker.no_unchecked_indexed_access {
+                                                  entry.start, entry.end);
+                    if property != TYPE_UNKNOWN && (checker.no_unchecked_indexed_access ||
+                       (nullable && expression.optional && checker.strict_null_checks &&
+                        expression_nullish_type(checker, source, declarations, expressions, owner, expression.left) != 0)) {
                         property = union_types(property, TYPE_UNDEFINED);
                     }
                     if report && checker.no_property_access_from_index_signature {
@@ -47838,6 +47836,30 @@ fn record_property_annotation(checker: Checker&, source: const u8[:], start: i64
     let found, indexed = record_key_access(checker, source, keys, key, literal, name);
     if !found { return empty, false; }
     return Span { start: value_start, end: span.end }, indexed;
+}
+
+// Dot access resolves against the non-nullish receiver. Only unwrap a single
+// constituent so an index on one arm cannot hide a named field on another.
+fn dot_index_annotation(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
+                        annotation: Span, members: Span, name: const u8[:]) -> Span, bool {
+    let empty = Span { start: 0, end: 0 };
+    if object_prototype_property(name) { return empty, false; }
+    let nullable = members.start == members.end;
+    var first = members.start;
+    var last = members.end;
+    if nullable {
+        let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+        let base = nonnull_union_constituent(checker, source, span);
+        if base.start >= base.end { return empty, false; }
+        let value, indexed = record_property_annotation(checker, source, base.start, base.end, TYPE_STRING, true, name);
+        if indexed { return value, true; }
+        first, last = object_member_span(checker, source, declarations, base.start, base.end);
+    }
+    let selected = select_object_index(checker, source, declarations, checker.type_members,
+                                       TYPE_STRING, true, name, first, last);
+    if selected < 0 || checker.type_members[selected].kind != TypeSyntaxKind.IndexSignature { return empty, false; }
+    let entry .= checker.type_members[selected];
+    return Span { start: entry.base_end, end: entry.end }, nullable;
 }
 
 recursive fn record_expression_index(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
