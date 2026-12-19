@@ -1749,7 +1749,7 @@ recursive fn parse_binding_default(parser: Parser&, source: const u8[:], binding
 }
 
 recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Token,
-                                local: bool, mutable: bool, binding_owner: i64 = -1) -> i64 {
+                                local: bool, mutable: bool, binding_owner: i64 = -1, property: bool = false) -> i64 {
     var first = -1;
     var tail = -1;
     var invalid_element = false;
@@ -1766,7 +1766,8 @@ recursive fn parse_array_binding(parser: Parser&, source: const u8[:], open: Tok
                 if parse_sequence(parser, source) < 0 || !spells(source, parser.current, "]") { return -1; }
                 invalid_element = true;
                 let parameter = binding_owner == open.start;
-                recover_syntax(parser, if parameter { "TS1005: ')' expected." } else { "TS1005: ';' expected." });
+                recover_syntax(parser, if property { "TS1005: ':' expected." }
+                                       else if parameter { "TS1005: ')' expected." } else { "TS1005: ';' expected." });
                 break;
             }
             let item = advance(parser, source);
@@ -5014,6 +5015,37 @@ fn resource_declaration_kind(source: const u8[:], first: Token, for_initializer:
 }
 
 fn variable_list_continues(parser: Parser&, source: const u8[:], for_initializer: bool = false) -> bool {
+    if !for_initializer && !parser.current.line_break && recover_invalid_character(parser, source) {
+        while !parser.current.line_break && recover_invalid_character(parser, source) {}
+        // After a bad separator the list expects a new binding, even if
+        // the next token looks like the preceding binding's initializer.
+        if spells(source, parser.current, "=") || spells(source, parser.current, ":") || spells(source, parser.current, ",") {
+            let statement = parser.current.line_break && spells(source, parser.current, "=");
+            recover_syntax(parser, if statement { "TS1128: Declaration or statement expected." }
+                                   else { "TS1134: Variable declaration expected." });
+            advance(parser, source);
+            let start = parser.current;
+            if start.kind != TokenKind.End && !spells(source, start, ";") && !spells(source, start, "}") {
+                if !statement {
+                    if start.kind == TokenKind.Identifier {
+                        if !reserved_binding_name(source, start) { return true; }
+                        parser.recovered.push(ParseIssue { start: start.start, message: "TS1389: '", reserved_end: start.end });
+                        if statement_keyword(source, start) { return false; }
+                        if spells(source, start, "function") {
+                            let next = scan(source, start.end);
+                            if spells(source, next, "(") {
+                                parser.recovered.push(ParseIssue { start: next.start, message: "TS1003: Identifier expected." });
+                            }
+                        }
+                    } else if spells(source, start, "{") || spells(source, start, "[") { return true; }
+                    else { recover_syntax(parser, "TS1134: Variable declaration expected."); }
+                }
+                if parse_expression(parser, source, 1) < 0 { return false; }
+            }
+        } else if parser.current.kind == TokenKind.Identifier && !reserved_binding_name(source, parser.current) {
+            return true;
+        }
+    }
     let next = parser.current;
     if !for_initializer && !next.line_break && spells(source, next, "(") {
         // A parameter list after a variable name starts a separate
@@ -6207,7 +6239,7 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
             if computed_key < 0 || !spells(source, parser.current, "]") { return -1; }
             advance(parser, source);
         } else if !rest && key.kind != TokenKind.Identifier && key.kind != TokenKind.String &&
-                  key.kind != TokenKind.Number { return -1; }
+                  key.kind != TokenKind.Number && key.kind != TokenKind.BigInt { return -1; }
         if !rest && key.kind == TokenKind.Identifier && spells(source, parser.current, "?") {
             recover_syntax(parser, "TS1005: ',' expected.");
             advance(parser, source);
@@ -6230,8 +6262,15 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
                 parser.recovered.push(ParseIssue { start: parser.current.start, message: "", grammar_code: 1359 });
                 continue;
             }
+            if parser.current.kind == TokenKind.String || parser.current.kind == TokenKind.Number ||
+               parser.current.kind == TokenKind.BigInt {
+                // A literal can start the next property but cannot be a binding name.
+                recover_syntax(parser, "TS1003: Identifier expected.");
+                continue;
+            }
             name = advance(parser, source);
-        } else if computed_key >= 0 || key.kind == TokenKind.String || key.kind == TokenKind.Number || reserved_binding_name(source, key) {
+        } else if computed_key >= 0 || key.kind == TokenKind.String || key.kind == TokenKind.Number ||
+                  key.kind == TokenKind.BigInt || reserved_binding_name(source, key) {
             recover_syntax(parser, "TS1005: ':' expected.");
             if parser.current.kind == TokenKind.Identifier { name = advance(parser, source); }
             else {
@@ -6250,7 +6289,7 @@ recursive fn parse_object_binding(parser: Parser&, source: const u8[:], open: To
             value = parse_object_binding(parser, source, name, local, mutable, binding_owner);
             if value < 0 { return -1; }
         } else if !rest && spells(source, name, "[") {
-            value = parse_array_binding(parser, source, name, local, mutable, binding_owner);
+            value = parse_array_binding(parser, source, name, local, mutable, binding_owner, true);
             if value < 0 { return -1; }
         } else {
             if name.kind != TokenKind.Identifier || literal_type(source, name) != TYPE_UNKNOWN { return -1; }

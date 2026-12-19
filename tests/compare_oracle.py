@@ -12799,6 +12799,42 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"invalid_variable_separator_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("subscript", 'var a₁ = "hello"; alert(a₁)'),
+            ("astral", "const a😀 = 1;"),
+            ("multiple", "var a₁₁ = 1;"),
+            ("local", "function f(){var a₁=1; alert(a₁)}"),
+            ("no_value", "var a₁;"),
+            ("missing", "var a₁ = ;"),
+            ("list", "var a₁ = 1, b=2;"),
+            ("identifier", "var a₁ = b;"),
+            ("reserved", "let a₁ = true;"),
+            ("constructor", "var a₁ = new B();"),
+            ("annotation", "var a₁: number = 1;"),
+            ("comma", "var a₁, c=1;"),
+            ("newline", "var a₁\n= 2;"),
+            ("anonymous", "var a₁ = function (){};"),
+            ("object", "var a₁ = {x: 1};"),
+            ("object_array", "var a₁ = {x: [1]};"),
+            ("array_rename", "var {x:[1]}=b;"),
+            ("standalone_array", "var [1]=b;"),
+            ("rename", "var {x: 1}=b;"),
+            ("nested", 'function f(){const {x:{y:"s"}}=b;}'),
+            ("bigint", "var {x:1n}=b;"),
+            ("valid_rename", "const {x:y}={x:1};"),
+            ("repeated", "var a₁ = 1; var b₁ = 2;"),
+            ("valid", 'var a一 = "hello"; alert(a一)'),
+        ]
+    },
+    **{
         f"declaration_after_dot_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
