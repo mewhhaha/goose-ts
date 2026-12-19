@@ -590,7 +590,8 @@ fn signature_atom_difference(checker: Checker&, source: const u8[:], left: i64, 
     let generic = assignment_type_parameter(checker, source, right, right + 1);
     if from == TYPE_UNKNOWN || to == TYPE_UNKNOWN {
         let input = assignment_type_parameter(checker, source, left, left + 1);
-        if (from == TYPE_UNKNOWN && input < 0) || (to == TYPE_UNKNOWN && generic < 0) ||
+        let unknown_result = !parameter && generic >= 0 && spells(source, l, "unknown");
+        if (from == TYPE_UNKNOWN && input < 0 && !unknown_result) || (to == TYPE_UNKNOWN && generic < 0) ||
            (input >= 0 && (input == generic || checker.type_members[input].base_end != input + 1)) ||
            (generic >= 0 && checker.type_members[generic].base_end != generic + 1) || from == TYPE_NEVER { return false; }
     } else {
@@ -683,6 +684,63 @@ fn signature_array_difference(checker: Checker&, source: const u8[:], signature:
     detail.text.append(name);
     detail.text.append("'.\n  ");
     append_parameter_mismatch(detail, actual.text, name, if constrained { "object" } else { "" });
+    return true;
+}
+
+fn returns_simple_callback(checker: Checker&, signature: CallableAnnotation) -> bool {
+    let result = signature.returns;
+    if signature.generic_count != 0 || result.start >= result.end ||
+       checker.type_members[result.start].kind != TypeSyntaxKind.Function { return false; }
+    var index = signature.parameters.start;
+    while index < signature.parameters.end {
+        let next = checker.type_members[index].end;
+        if !signature_atom(checker, Span { start: index + 1, end: next }) { return false; }
+        index = next;
+    }
+    return true;
+}
+
+// A returned function producing any or never can itself satisfy the
+// callback target, provided that it accepts the target's arguments.
+fn returned_callback_fits(checker: Checker&, source: const u8[:], result: Span,
+                          expected: CallableAnnotation, count: i64) -> bool {
+    let callback = callable_annotation(checker, source, result.start, result.end);
+    if callback.generic_count != 0 || !signature_atom(checker, callback.returns) { return false; }
+    let token = checker.type_members[callback.returns.start].token;
+    if !spells(source, token, "any") && !spells(source, token, "never") { return false; }
+    var scratch = Diagnostics {};
+    let minimum, total = append_simple_signature(checker, source, callback, scratch, false, true);
+    return total >= 0 && !signature_parameter_difference(checker, source, callback, expected, minimum, total, count, scratch);
+}
+
+// Compare the returned signatures only after the outer parameters agree.
+// The inner comparison supplies the same detail as a direct assignment,
+// one level deeper in the diagnostic.
+fn returned_signature_difference(checker: Checker&, source: const u8[:], left: Span, right: Span,
+                                 detail: Diagnostics&) -> bool {
+    let a = callable_annotation(checker, source, left.start, left.end);
+    let b = callable_annotation(checker, source, right.start, right.end);
+    if a.generic_count != 0 || b.generic_count != 0 ||
+       !signature_atom(checker, a.returns) || !signature_atom(checker, b.returns) { return false; }
+    var actual = Diagnostics {};
+    var wanted = Diagnostics {};
+    let minimum, total = append_simple_signature(checker, source, a, actual, false, true);
+    let _, count = append_simple_signature(checker, source, b, wanted, false, true);
+    if total < 0 || count < 0 { return false; }
+    var inner = Diagnostics {};
+    if !signature_parameter_difference(checker, source, a, b, minimum, total, count, inner) &&
+       !signature_result_difference(checker, source, a, b, inner) { return false; }
+    detail.text.append("  Type '");
+    detail.text.append(actual.text);
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(wanted.text);
+    detail.text.append("'.\n");
+    var line = true;
+    for ch in inner.text {
+        if line { detail.text.append("  "); }
+        detail.text.push(ch);
+        line = ch == '\n';
+    }
     return true;
 }
 
@@ -3881,7 +3939,9 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
                   construct == constructor && abstract_source == abstract_target &&
                   expected.parameters.start + 1 < expected.parameters.end &&
                   checker.type_members[expected.parameters.start + 1].kind == TypeSyntaxKind.Object;
-    let _, count = append_simple_signature(checker, source, expected, wanted, false, true, SignatureScope {}, records);
+    let callbacks = !construct && !constructor && returns_simple_callback(checker, expected) &&
+                    returns_simple_callback(checker, signature);
+    let _, count = append_simple_signature(checker, source, expected, wanted, false, true, SignatureScope {}, records, callbacks);
     if count < 0 { return false; }
     var supplied = Diagnostics {};
     var detail = Diagnostics {};
@@ -3918,7 +3978,7 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
                     depth += 1;
                 }
             }
-            minimum, total = append_simple_signature(checker, source, signature, supplied, false, true, SignatureScope {}, records);
+            minimum, total = append_simple_signature(checker, source, signature, supplied, false, true, SignatureScope {}, records, callbacks);
             if minimum < 0 { return false; }
             for _ in depth { supplied.text.append("[]"); }
         }
@@ -3938,7 +3998,9 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
         } else if records {
             if minimum > count || !generic_record_conflict(checker, source, signature, expected, detail) { return false; }
         } else if !signature_parameter_difference(checker, source, signature, expected, minimum, total, count, detail) {
-            if depth > 0 {
+            if callbacks {
+                if !returned_signature_difference(checker, source, signature.returns, expected.returns, detail) { return false; }
+            } else if depth > 0 {
                 if !signature_array_difference(checker, source, signature, expected, depth, detail) { return false; }
             } else if !signature_result_difference(checker, source, signature, expected, detail) { return false; }
         }
@@ -3949,9 +4011,10 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
     }
     // When calling the source would produce the target, point at the
     // function reference, where a missing call can be corrected.
-    let returns_target = value >= 0 && !constructor && signature_atom(checker, target) &&
-                          signature_atom(checker, signature.returns) &&
-                          spells(source, checker.type_members[signature.returns.start].token, wanted.text);
+    let returns_target = value >= 0 && !constructor &&
+        ((signature_atom(checker, target) && signature_atom(checker, signature.returns) &&
+          spells(source, checker.type_members[signature.returns.start].token, wanted.text)) ||
+         (callbacks && returned_callback_fits(checker, source, signature.returns, expected, count)));
     let position = if returns_target { expression_start(checker.expressions, value) } else { offset };
     report_assignment_difference(checker, source, path, position, supplied.text, wanted.text, argument);
     checker.diagnostics.text.append(detail.text);

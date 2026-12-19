@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"nested_signature_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "function f<T,U>(){let x!:" + left + ";let y!:" + right + ";x=y;y=x;}",
+            },
+        )
+        for name, left, right in [
+            ("generic", "()=>(item:any)=>T", "()=>(item:any)=>U"),
+            ("primitive", "()=>()=>string", "()=>()=>number"),
+            ("mixed", "(n:string)=>(s:string)=>T", "(n:string)=>(s:string)=>number"),
+            ("same", "()=>(x:T)=>T", "()=>(y:T)=>T"),
+            ("any", "()=>()=>any", "()=>()=>T"),
+            ("unknown", "()=>()=>unknown", "()=>()=>T"),
+            ("missing_call", "(m:number)=>()=>any", "(n:string)=>(n:number)=>number"),
+            ("missing_call_never", "(m:number)=>(x:string)=>never", "(n:string)=>()=>number"),
+            ("incompatible_call", "(m:number)=>(x:number)=>any", "(n:string)=>()=>number"),
+            ("void", "()=>()=>void", "()=>()=>number"),
+            ("parameter", "()=>(x:string)=>number", "()=>(y:number)=>number"),
+            ("generic_parameter", "()=>(x:T)=>T", "()=>(y:U)=>U"),
+            ("arity", "()=>()=>number", "()=>(x:string)=>number"),
+            ("outer_parameter", "(a:string)=>()=>T", "(b:number)=>()=>U"),
+            ("outer_arity", "()=>()=>string", "(a:number)=>()=>number"),
+        ]
+    },
+    **{
         f"returned_callback_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
