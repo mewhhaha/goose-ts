@@ -6771,14 +6771,32 @@ fn circular_constraint(source: const u8[:], members: const TypeSyntax[:], first:
     }
 }
 
+// A direct key constraint [P in T] needs T's constraint to determine
+// the keys. References in the value type, or in keyof T, are deferred.
+fn circular_mapped_key(source: const u8[:], nodes: const TypeSyntax[:], parameter: i64) -> i64 {
+    let end = nodes[parameter].base_end;
+    if end <= parameter + 4 || nodes[parameter + 1].kind != TypeSyntaxKind.Mapped ||
+       nodes[parameter + 1].base_end != end || nodes[parameter + 2].kind != TypeSyntaxKind.MappedKey { return -1; }
+    let domain .= nodes[parameter + 3];
+    let name = nodes[parameter].token;
+    if domain.kind != TypeSyntaxKind.Name || domain.keyof || domain.end != parameter + 4 ||
+       !spells(source, domain.token, source[name.start..name.end]) { return -1; }
+    return parameter + 2;
+}
+
 fn check_parameter_list(parser: Parser&, source: const u8[:], first: i64) {
     var optional = false;
     var at = first;
     while at < parser.type_members.len {
         let parameter = parser.type_members[at];
-        if parameter.base_end > at + 1 && circular_constraint(source, parser.type_members, first, at) {
+        let key = circular_mapped_key(source, parser.type_members, at);
+        if key >= 0 || (parameter.base_end > at + 1 && circular_constraint(source, parser.type_members, first, at)) {
             parser.grammar.push(GrammarIssue { start: parser.type_members[at + 1].token.start,
                                                code: 2313, first_name: parameter.token.start });
+            if key >= 0 {
+                parser.grammar.push(GrammarIssue { start: parser.type_members[key + 1].token.start,
+                                                   code: 2313, first_name: parser.type_members[key].token.start });
+            }
         }
         if parameter.end > parameter.base_end {
             optional = true;

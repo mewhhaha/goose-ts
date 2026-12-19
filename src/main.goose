@@ -39901,14 +39901,38 @@ fn operand_type_parameter(checker: Checker&, source: const u8[:], owner: i64, va
     return assignment_type_parameter(checker, source, first, last);
 }
 
-fn generic_addend_name(checker: Checker&, source: const u8[:], owner: i64, value: i64, types: u8) -> const u8[:] {
-    if types != TYPE_UNKNOWN { return ""; }
+fn generic_addend_parameters(checker: Checker&, source: const u8[:], owner: i64, value: i64, types: u8) -> i64, i64 {
+    if types != TYPE_UNKNOWN { return -1, -1; }
+    let access .= checker.expressions[ungroup(checker.expressions, value)];
+    if access.kind == ExpressionKind.Element && !access.optional && access.right >= 0 {
+        let base = operand_type_parameter(checker, source, owner, access.left);
+        let key = operand_type_parameter(checker, source, owner, access.right);
+        let nodes = checker.type_members;
+        if base < 0 || key < 0 || nodes[key].base_end != key + 2 || !nodes[key + 1].keyof ||
+           nodes[key + 1].kind != TypeSyntaxKind.Name ||
+           !spells(source, nodes[key + 1].token, object_member_name(source, nodes[base].token)) { return -1, -1; }
+        // K extends keyof T does not give T[K] a numeric bound. A
+        // non-circular mapped or indexed constraint can supply one.
+        let end = nodes[base].base_end;
+        if end > base + 1 && circular_mapped_key(source, nodes, base) < 0 &&
+           !(end == base + 2 && (nodes[base + 1].kind == TypeSyntaxKind.Object ||
+             spells(source, nodes[base + 1].token, "object"))) { return -1, -1; }
+        return base, key;
+    }
     let parameter = operand_type_parameter(checker, source, owner, value);
-    if parameter < 0 { return ""; }
+    if parameter < 0 { return -1, -1; }
     let bound, _, known = assignment_constraint(checker, source, parameter, -1);
-    if !known || (bound.len > 0 && bound != "unknown") { return ""; }
-    let token = checker.type_members[parameter].token;
-    return source[token.start..token.end];
+    if !known || (bound.len > 0 && bound != "unknown") { return -1, -1; }
+    return parameter, -1;
+}
+
+fn append_addend_parameters(source: const u8[:], nodes: const TypeSyntax[:], base: i64, key: i64, display: Diagnostics&) {
+    append_token(source, nodes[base].token, display.text);
+    if key >= 0 {
+        display.text.push('[');
+        append_token(source, nodes[key].token, display.text);
+        display.text.push(']');
+    }
 }
 
 fn append_generic_addend(checker: Checker&, source: const u8[:], owner: i64, index: i64, types: u8,
@@ -39940,18 +39964,21 @@ fn check_generic_addition(checker: Checker&, source: const u8[:], path: const u8
     if owner < 0 || (left != TYPE_UNKNOWN && right != TYPE_UNKNOWN) ||
        (checker.generic_start == checker.generic_end && checker.arrow_scopes.len == 0 &&
         checker.enclosing_class_generics.start == checker.enclosing_class_generics.end) { return; }
-    let x = generic_addend_name(checker, source, owner, lhs, left);
-    let y = generic_addend_name(checker, source, owner, rhs, right);
-    if x.len == 0 && y.len == 0 { return; }
-    let index = ungroup(checker.expressions, if x.len > 0 { rhs } else { lhs });
-    let types = if x.len > 0 { right } else { left };
+    let x, x_key = generic_addend_parameters(checker, source, owner, lhs, left);
+    let y, y_key = generic_addend_parameters(checker, source, owner, rhs, right);
+    if x < 0 && y < 0 { return; }
+    let index = ungroup(checker.expressions, if x >= 0 { rhs } else { lhs });
+    let types = if x >= 0 { right } else { left };
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
     var other = Diagnostics {};
-    if x.len > 0 && y.len > 0 { other.text.append(y); }
+    if x >= 0 && y >= 0 { append_addend_parameters(source, checker.type_members, y, y_key, other); }
     else if !append_generic_addend(checker, source, owner, index, types, Span { start: start, end: end }, other) { return; }
+    var name = Diagnostics {};
+    if x >= 0 { append_addend_parameters(source, checker.type_members, x, x_key, name); }
+    else { append_addend_parameters(source, checker.type_members, y, y_key, name); }
     seek_diagnostic(checker, source, expression_start(checker.expressions, lhs));
-    if x.len > 0 { report_incompatible_operator(checker.diagnostics, path, checker.position, operator, x, other.text); }
-    else { report_incompatible_operator(checker.diagnostics, path, checker.position, operator, other.text, y); }
+    if x >= 0 { report_incompatible_operator(checker.diagnostics, path, checker.position, operator, name.text, other.text); }
+    else { report_incompatible_operator(checker.diagnostics, path, checker.position, operator, other.text, name.text); }
     checker.failed = true;
 }
 

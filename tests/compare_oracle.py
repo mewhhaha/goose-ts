@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"mapped_key_constraint_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in (
+            ("direct", "function f<T extends { [P in T]: number }>() {}"),
+            ("interface", "interface X<T extends { readonly [P in T]: any }> {}"),
+            ("alias", "type X<T extends { [P in T]?: string }> = T;"),
+            ("value", "type X<T extends { [P in string]: T }> = T;"),
+            ("keyof", "class X<T extends { [P in keyof T]: T[P] }> {}"),
+            ("indexed", "function f<T extends {[P in T]:number}, K extends keyof T>(n:number,v:T,k:K){n+=v[k];}"),
+            ("unconstrained", "function f<T,K extends keyof T>(n:number,v:T,k:K){n+=v[k];}"),
+            ("reversed", "function f<A,B extends keyof A>(n:number,v:A,k:B){return v[k]+n;}"),
+            ("pair", "function f<T,K extends keyof T>(v:T,k:K){return v[k]+v[k];}"),
+            ("string", "function f<T,K extends keyof T>(s:string,v:T,k:K){s+=v[k];}"),
+            ("numeric", "function f<T extends {[P in keyof T]:number},K extends keyof T>(n:number,v:T,k:K){n+=v[k];}"),
+            ("record", "function f<T extends Record<string,number>,K extends keyof T>(n:number,v:T,k:K){n+=v[k];}"),
+        )
+    },
+    **{
         f"primitive_intersection_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
