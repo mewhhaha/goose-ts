@@ -88,6 +88,7 @@ struct AssignmentRecord {
     parameters: Span = Span { start: 0, end: 0 },
     site: i64 = -1,
     literal: i64 = -1,
+    literal_owner: i64 = -1,
     empty_literal: bool = false,
     object_keyword: bool = false,
     contextual_literal: bool = false,
@@ -133,6 +134,21 @@ fn assignment_field(checker: Checker&, source: const u8[:], record: AssignmentRe
     if record.literal >= 0 {
         let item .= checker.expressions[index];
         if item.left < 0 || item.alternate >= 0 || spells(source, item.token, "...") { return AssignmentField {}; }
+        if record.literal_owner >= 0 {
+            let value .= checker.expressions[item.left];
+            if value.kind == ExpressionKind.Leaf && value.token.kind == TokenKind.Identifier &&
+               literal_type(source, value.token) == TYPE_UNKNOWN {
+                let local = local_reference(checker, item.left);
+                if local >= 0 {
+                    let binding .= checker.locals[local];
+                    return assignment_field_type(checker, source, Span { start: binding.type_start, end: binding.type_end });
+                }
+                let origin = assignment_origin(checker, source, record.literal_owner, item.left);
+                if origin < 0 { return AssignmentField {}; }
+                let binding .= checker.declarations[origin];
+                return assignment_field_type(checker, source, Span { start: binding.type_start, end: binding.type_end });
+            }
+        }
         return literal_assignment_field(checker, source, item.left);
     }
     let members = checker.type_members;
@@ -1698,18 +1714,28 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         return check_missing_record_fields(checker, source, path, supplied, wanted, offset, union, argument);
     } else {
         if argument {
-            // A named argument can supply its own method signatures. Require
-            // concrete object types on both sides before comparing them.
             if wanted.parameters.start < wanted.parameters.end { return false; }
             var at = wanted.fields.start;
             var callable = false;
+            var primitive_fields = true;
             while at < wanted.fields.end {
                 let field .= checker.type_members[at];
                 if field.kind != TypeSyntaxKind.ObjectProperty || field.end <= at { return false; }
                 if at + 1 < field.end && checker.type_members[at + 1].kind == TypeSyntaxKind.Function { callable = true; }
+                if assignment_field(checker, source, wanted, at).types == TYPE_UNKNOWN { primitive_fields = false; }
                 at = field.end;
             }
-            if !callable { return false; }
+            if !callable {
+                // A named literal has already widened. Its extra fields
+                // are allowed, but required parameter fields must be present.
+                if !primitive_fields || owner < 0 || expression.kind != ExpressionKind.Leaf { return false; }
+                let initial = prior_variable_initializer(checker, source, checker.expressions, owner,
+                    ungroup(checker.expressions, value), expression.token.start, true, false, false, true);
+                if initial < 0 || checker.expressions[initial].kind != ExpressionKind.Object { return false; }
+                let fields = checker.expressions[initial].left;
+                let given = AssignmentRecord { literal: fields, empty_literal: fields < 0, literal_owner: owner };
+                return check_missing_record_fields(checker, source, path, given, wanted, offset);
+            }
         }
         let from = assignment_origin(checker, source, owner, value);
         if from < 0 || from == target { return false; }

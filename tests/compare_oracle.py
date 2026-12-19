@@ -12799,6 +12799,26 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"named_object_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","lib":["es5"]},"files":["index.ts"]}',
+                "index.ts": code + "\n",
+            },
+        )
+        for name, code in {
+            "shorthand": 'var id:number=1; var name:string="hi"; var p={name,id}; function foo(p:{a:string;id:number}){} foo(p);',
+            "const": 'const p={name:"hi",id:2}; function foo(p:{a:string;id:number}){} foo(p);',
+            "two": 'const p={name:"hi",id:2}; function foo(p:{a:string;b:number}){} foo(p);',
+            "interface": 'interface Person { a:string; id:number } let p={id:1}; function foo(p:Person){} foo(p);',
+            "local": 'function test(){var id:number=1;var name:string="hi";var p={name,id};function foo(p:{a:string;id:number}){}foo(p);}',
+            "extra": 'const p={name:"hi",id:2}; function foo(p:{id:number}){} foo(p);',
+            "optional": 'const p={name:"hi",id:2}; function foo(p:{id:number;a?:string}){} foo(p);',
+            "spread": 'const p={id:2,...{a:"a"}}; function foo(p:{a:string;id:number}){} foo(p);',
+        }.items()
+    },
+    **{
         f"method_index_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

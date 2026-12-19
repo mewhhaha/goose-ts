@@ -26616,10 +26616,13 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         check_overloaded_callback_count(checker, source, path, owner, context, local_generics, argument.left, offset);
                     let signature_error = overloaded || check_signature_assignment(checker, source, path, owner, context,
                                                                                    argument.left, actual, argument.token.start, true);
-                    if actual == TYPE_UNKNOWN && local_signature {
-                        let parameter .= checker.parameters[parameter_start + index];
-                        let nullable = check_nullable_object_assignment(checker, source, path, owner, context, argument.left,
-                            offset, parameter.optional || parameter.default_value >= 0, true);
+                    if actual == TYPE_UNKNOWN && (local_signature || (arrow_signature_known && arrow_parameter_index >= 0)) {
+                        var nullable = false;
+                        if local_signature {
+                            let parameter .= checker.parameters[parameter_start + index];
+                            nullable = check_nullable_object_assignment(checker, source, path, owner, context, argument.left,
+                                offset, parameter.optional || parameter.default_value >= 0, true);
+                        }
                         if !nullable && !signature_error && !rejected_argument && generic_count == 0 &&
                            expressions[ungroup(expressions, argument.left)].kind == ExpressionKind.Leaf {
                             check_record_assignment(checker, source, path, owner, -1, argument.left, offset,
