@@ -12799,6 +12799,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"predicate_position_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","declaration":true},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("variable", "var x: this is string;"),
+            ("local", "function f() { let x: this is number[]; }"),
+            ("alias", "type T = this is string | number;"),
+            ("assertion", "var x: asserts x is string;"),
+            ("assertion_only", "let x: asserts this;"),
+            ("property", "interface A { x: this is string; }"),
+            ("parameter", "declare function f(x: this is string): void;"),
+            ("grouped", "type T = (this is number);"),
+            ("missing", "let x: this is Missing;"),
+            ("incomplete", "var x: this is;"),
+            ("before_initializer", "const y: this is = 1;"),
+            ("before_close", "interface A { x: this is }"),
+            ("asserted_missing", "var x: asserts x is Missing;"),
+            ("asserted_field", "class C { x: asserts x is string; }"),
+            ("missing_parameter", "declare function f(): asserts x is string;"),
+            ("initialized", "const x: this is string = 1;"),
+            ("identifier", "var x: x is string;"),
+            ("valid", "function f(x: unknown): x is string { return true; }"),
+            ("method", "interface A { f(): this is A; }"),
+            ("signature", "type T = (x: unknown) => asserts x is string;"),
+            ("plain", "interface A { x: this; }"),
+        ]
+    },
+    **{
         f"function_type_arrow_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

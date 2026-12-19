@@ -72302,7 +72302,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                      parameter.override_start >= 0, false, parameter.property_start);
             }
         }
-        if members.len > 0 && members[0].kind == TypeSyntaxKind.Predicate &&
+        if declaration.function_declaration && members.len > 0 && members[0].kind == TypeSyntaxKind.Predicate &&
            checker.values[index].predicate_argument < 0 && !spells(source, members[0].token, "this") {
             let token = members[0].token;
             seek_diagnostic(checker, source, token.start);

@@ -3347,9 +3347,25 @@ fn parse_type_argument(parser: Parser&, source: const u8[:], context: TypeContex
     return parse_type_members(parser, source, true, context);
 }
 
+fn starts_assertion_predicate(source: const u8[:], token: Token, next: Token) -> bool {
+    return spells(source, token, "asserts") && next.kind == TokenKind.Identifier &&
+           !next.line_break && !spells(source, next, "is");
+}
+
 recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_conditional: bool = true,
                                context: TypeContext = TypeContext.Other, heritage: bool = false,
                                tuple_element: bool = false) -> bool {
+    // Outside a return type only 'this is' and 'asserts' introduce predicates.
+    // Keep the predicate node so the checker still sees its result and asserted type.
+    if parser.current.kind == TokenKind.Identifier &&
+       (spells(source, parser.current, "this") || spells(source, parser.current, "asserts")) {
+        let next = scan(source, parser.current.end);
+        if (spells(source, parser.current, "this") && !next.line_break && spells(source, next, "is")) ||
+           starts_assertion_predicate(source, parser.current, next) {
+            parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1228 });
+            return parse_return_type(parser, source);
+        }
+    }
     if spells(source, parser.current, "|") || spells(source, parser.current, "&") {
         advance(parser, source);
     }
@@ -6761,8 +6777,7 @@ recursive fn parse_return_type(parser: Parser&, source: const u8[:], signature: 
     let start = parser.type_members.len;
     if parser.current.kind == TokenKind.Identifier {
         let next = scan(source, parser.current.end);
-        let assertion = spells(source, parser.current, "asserts") && next.kind == TokenKind.Identifier &&
-                        !next.line_break && !spells(source, next, "is");
+        let assertion = starts_assertion_predicate(source, parser.current, next);
         if assertion { advance(parser, source); }
         let marker = scan(source, parser.current.end);
         let has_type = !marker.line_break && spells(source, marker, "is");
@@ -6793,6 +6808,10 @@ recursive fn parse_return_type(parser: Parser&, source: const u8[:], signature: 
                 kind: TypeSyntaxKind.Predicate, token: subject, base_end: parameter_syntax, arguments: parameter,
                 assertion_predicate: assertion,
             });
+            if has_type && (spells(source, parser.current, "=") || spells(source, parser.current, "}")) {
+                syntax_error(parser, parser.current.start, "TS1110: Type expected.");
+                return false;
+            }
             if has_type && !parse_type_members(parser, source) { return false; }
             parser.type_members[start].end = parser.type_members.len;
             return true;
