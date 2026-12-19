@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"returned_callback_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "declare function use(f:(x:string)=>string):void;\n"
+                            'var g=(v:string)=>v+"!";\n' + code,
+            },
+        )
+        for name, code in [
+            ("inline", "use(()=>g);"),
+            ("named", "var h=()=>g; use(h);"),
+            ("let", "let h=()=>g; use(h);"),
+            ("untyped_result", "let h:any=g; use(()=>h);"),
+            ("shadowed", "function local(g:any){use(()=>g);}"),
+            ("block", "use(()=>{return g;});"),
+            ("function", "use(function(){return g;});"),
+            ("parameter", 'const h=(n:number)=>"ok"; use(()=>h);'),
+            ("result", "const h=(v:string)=>false; use(()=>h);"),
+            ("nested", "use(()=>()=>1);"),
+            ("named_number", "const h=()=>()=>1; use(h);"),
+            ("direct", 'use(g); use(()=>g(""));'),
+            ("void", "declare function discard(cb:()=>void):void; discard(()=>g);"),
+            ("any", "declare function accept(cb:()=>any):void; accept(()=>g);"),
+            ("compatible", "declare function wrap(cb:()=> (v:string)=>string):void; wrap(()=>g);"),
+            ("annotated", "const h:()=>any=()=>g; use(h);"),
+        ]
+    },
+    **{
         f"generic_arithmetic_operand_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

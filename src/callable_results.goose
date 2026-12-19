@@ -3093,6 +3093,78 @@ fn minimum_callback_arguments(checker: Checker&, source: const u8[:], declaratio
     return minimum;
 }
 
+// For a concise arrow the diagnostic can point at the returned function
+// when it also fails to match the contextual callback signature directly.
+fn check_returned_callback_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                    value: i64, expected: CallableAnnotation, offset: i64) -> bool {
+    if owner < 0 || value < 0 || expected.generic_count != 0 || !signature_atom(checker, expected.returns) { return false; }
+    let target = primitive_type(source, checker.type_members[expected.returns.start].token);
+    if target != TYPE_STRING && target != TYPE_NUMBER && target != TYPE_BOOLEAN && target != TYPE_BIGINT { return false; }
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, value);
+    let direct = expressions[input].kind == ExpressionKind.Arrow;
+    let arrow = if direct { input } else {
+        prior_variable_initializer(checker, source, expressions, owner, input, expressions[input].token.start, false)
+    };
+    if arrow < 0 { return false; }
+    let wrapper .= expressions[arrow];
+    if wrapper.kind != ExpressionKind.Arrow || wrapper.right >= 0 || wrapper.async_function || wrapper.generator ||
+       wrapper.generic_start < wrapper.generic_end || wrapper.type_start < wrapper.type_end { return false; }
+    let returned = sole_return_expression(checker, wrapper);
+    if returned < 0 { return false; }
+    var index = ungroup(expressions, returned);
+    if expressions[index].kind == ExpressionKind.Leaf {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        if first < last { return false; }
+        index = prior_variable_initializer(checker, source, expressions, owner, index, expressions[index].token.start, false);
+        if index < 0 { return false; }
+    }
+    let inner .= expressions[index];
+    if inner.kind != ExpressionKind.Arrow || inner.generator || inner.async_function { return false; }
+    var supplied = Diagnostics {};
+    var result = FunctionResultDisplay {};
+    if !append_function_value(checker, source, owner, index, supplied, result) { return false; }
+    if direct && wrapper.body < 0 {
+        if inner.type_start + 1 == inner.type_end {
+            result.primitive = annotation_member_type(source, checker.type_members[inner.type_start].token);
+        }
+        if result.primitive == TYPE_UNKNOWN { return false; }
+        var matches = result.primitive == target || result.primitive == TYPE_NEVER;
+        var formal = inner.right;
+        var context = expected.parameters.start;
+        while matches && formal >= 0 {
+            let item .= expressions[formal];
+            if context >= expected.parameters.end { matches = false; break; }
+            let parameter .= checker.type_members[context];
+            if parameter.rest || parameter.optional || parameter.end != context + 2 || item.left + 1 != item.alternate { return false; }
+            let a = primitive_type(source, checker.type_members[item.left].token);
+            let b = primitive_type(source, checker.type_members[context + 1].token);
+            if a == TYPE_UNKNOWN || b == TYPE_UNKNOWN { return false; }
+            matches = a == b;
+            context = parameter.end;
+            formal = item.right;
+        }
+        if !matches {
+            report_assignment_difference(checker, source, path, expression_start(expressions, returned),
+                                         supplied.text, primitive_name(target), false);
+            return true;
+        }
+    }
+    var wanted = Diagnostics {};
+    let _, count = append_simple_signature(checker, source, expected, wanted, false, true);
+    if count < 0 { return false; }
+    var actual = Diagnostics {};
+    actual.text.append("() => ");
+    actual.text.append(supplied.text);
+    report_assignment_difference(checker, source, path, offset, actual.text, wanted.text, true);
+    checker.diagnostics.text.append("  Type '");
+    checker.diagnostics.text.append(supplied.text);
+    checker.diagnostics.text.append("' is not assignable to type '");
+    checker.diagnostics.text.append(primitive_name(target));
+    checker.diagnostics.text.append("'.\n");
+    return true;
+}
+
 fn check_named_callback_count(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                               value: i64, initializer: i64, expected: CallableAnnotation, offset: i64,
                               argument: bool) -> bool {
@@ -3765,6 +3837,9 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
                 return check_generator_call_assignment(checker, source, path, owner, target, expression, offset, argument);
             }
             if construct && expression.kind == ExpressionKind.Arrow { function_value = value; }
+            else if argument && expression.kind == ExpressionKind.Arrow && checker.type_members[target.start].kind == TypeSyntaxKind.Function {
+                return check_returned_callback_argument(checker, source, path, owner, value, expected, offset);
+            }
             else if !argument && expression.kind == ExpressionKind.Arrow && checker.type_members[target.start].kind == TypeSyntaxKind.Function {
                 return check_callable_parameter_write(checker, source, path, owner, expected, value, offset);
             }
@@ -3774,7 +3849,8 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
                 input = Span { start: first, end: last };
                 if !construct && first == last && expression.kind == ExpressionKind.Leaf &&
                    checker.type_members[target.start].kind == TypeSyntaxKind.Function &&
-                   check_named_callback_count(checker, source, path, owner, value, initializer, expected, offset, argument) {
+                   (check_named_callback_count(checker, source, path, owner, value, initializer, expected, offset, argument) ||
+                    (argument && check_returned_callback_argument(checker, source, path, owner, value, expected, offset))) {
                     return true;
                 }
                 if construct && first == last { function_value = if initializer >= 0 { initializer } else { value }; }
