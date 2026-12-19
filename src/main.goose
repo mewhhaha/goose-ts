@@ -1667,7 +1667,7 @@ root struct Checker {
     reported_bare_variables: HashTable<i64, bool>&,
     scope_names: HashTable<const u8[:], i64>&,
     file_variables: HashTable<const u8[:], FileVariable>&,
-    guard_binding_writes: HashTable<i64, bool>&,
+    guard_binding_writes: HashTable<i64, i64>&,
     literal_union_calls: HashTable<i64, bool>&,
     destructured_arrow_slots: HashTable<i64, i64>&,
     tagged_handler_inputs: HashTable<i64, ArrayCallbackContext>&,
@@ -13314,9 +13314,9 @@ recursive fn record_guard_binding_write(checker: Checker&, source: const u8[:], 
         let name = source[target.token.start..target.token.end];
         let local = local_reference(checker, index);
         let arrow = arrow_parameter(checker, source, expressions, checker.type_owner, name);
-        if arrow >= 0 { insert(checker.guard_binding_writes, expressions[arrow].token.start, true); }
+        if arrow >= 0 { insert(checker.guard_binding_writes, expressions[arrow].token.start, target.token.start); }
         if local >= 0 {
-            insert(checker.guard_binding_writes, checker.locals[local].name.start, true);
+            insert(checker.guard_binding_writes, checker.locals[local].name.start, target.token.start);
             let scope = checker.local_states[local].function_expression;
             let first = checker.local_states[local].immediate_write;
             if runs_in_current_flow(checker, scope) {
@@ -13326,7 +13326,14 @@ recursive fn record_guard_binding_write(checker: Checker&, source: const u8[:], 
             } else { checker.local_states[local].deferred_write = true; }
         } else if arrow < 0 {
             let parameter = find_parameter(checker, source, function, name);
-            if parameter >= 0 { insert(checker.guard_binding_writes, checker.parameters[parameter].name.start, true); }
+            if parameter >= 0 {
+                // A write in a deferred function has no fixed position in
+                // the outer function's execution order.
+                let key = checker.parameters[parameter].name.start;
+                let position = if runs_in_current_flow(checker, -1) { target.token.start } else { source.len };
+                let previous = get(checker.guard_binding_writes, key);
+                if previous == null || previous < position { insert(checker.guard_binding_writes, key, position); }
+            }
         }
     } else if assignment_pattern(target.kind) {
         var index = target.left;
@@ -15812,6 +15819,11 @@ fn flow_at(checker: Checker&, slot: i64, expression: i64) -> FlowFact {
     return checker.flow_facts[slot];
 }
 
+fn stable_parameter_capture(checker: Checker&, parameter: i64, expression: i64) -> bool {
+    let last = get(checker.guard_binding_writes, checker.parameters[parameter].name.start);
+    return last == null || last < checker.expressions[expression].token.start;
+}
+
 fn save_captured_arrow_facts(checker: Checker&, expression: i64, immediate: bool = false) {
     if checker.flow_changes.len == 0 {
         if checker.captured_arrow_facts.len > 0 { remove(checker.captured_arrow_spans, expression); }
@@ -15831,7 +15843,7 @@ fn save_captured_arrow_facts(checker: Checker&, expression: i64, immediate: bool
                          checker.local_states[slot].last_immediate_write < checker.expressions[expression].token.start))) ||
                        (parameter >= 0 && parameter < checker.parameters.len &&
                         !checker.expressions[expression].hoisted_function &&
-                        !contains(checker.guard_binding_writes, checker.parameters[parameter].name.start)) ||
+                        stable_parameter_capture(checker, parameter, expression)) ||
                        (arrow >= 0 && arrow < checker.arrow_flow_capture.len && checker.arrow_flow_capture[arrow]) ||
                        (checker.flow_facts[slot].assigned && evolving_slot(checker, slot));
         if !captured || checker.flow_seen[slot] == generation { continue; }
@@ -15987,7 +15999,15 @@ recursive fn save_expression_flow(checker: Checker&, source: const u8[:], functi
     if expression.kind == ExpressionKind.Call {
         var argument = expression.right;
         while argument >= 0 {
-            save_expression_flow(checker, source, function, expressions, expressions[argument].left);
+            // An optional call only creates its callback on the non-nullish path.
+            let input = expressions[argument].left;
+            let checkpoint = checker.flow_changes.len;
+            let guarded = input >= 0 && checker.strict_null_checks &&
+                          expressions[ungroup(expressions, input)].kind == ExpressionKind.Arrow &&
+                          optional_chain_receiver(expressions, index) >= 0;
+            if guarded { narrow_optional_chain(checker, source, function, expressions, index); }
+            save_expression_flow(checker, source, function, expressions, input);
+            if guarded { restore_flow(checker, checkpoint); }
             argument = expressions[argument].right;
         }
         if checker.no_implicit_any && expressions[callee].kind == ExpressionKind.Property &&
@@ -41071,8 +41091,12 @@ recursive fn expression_nullish_type(checker: Checker&, source: const u8[:], dec
             let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
             if slot < checker.locals.len {
                 if checker.local_states[slot].function_expression != scope.expression { return 0; }
-            } else if slot < checker.locals.len + checker.parameters.len ||
-                      scope.flow_start < 0 || slot < scope.flow_start { return 0; }
+            } else if slot < checker.locals.len + checker.parameters.len {
+                // Structural guards can depend on contextual property types
+                // that the captured primitive flow mask cannot represent.
+                let types = checker.parameter_types[slot - checker.locals.len];
+                if (types & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT)) == 0 { return 0; }
+            } else if scope.flow_start < 0 || slot < scope.flow_start { return 0; }
         }
         var first = 0;
         var last = 0;
@@ -69966,7 +69990,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var checker_binding_members = HashTable<BindingMemberKey, Span> {};
     var checker_scope_names = HashTable<const u8[:], i64> {};
     var file_variables = HashTable<const u8[:], FileVariable> {};
-    var guard_binding_writes = HashTable<i64, bool> {};
+    var guard_binding_writes = HashTable<i64, i64> {};
     var literal_union_calls = HashTable<i64, bool> {};
     var tagged_handler_inputs = HashTable<i64, ArrayCallbackContext> {};
     var field_mapper_inputs = HashTable<i64, CallbackParameter> {};
@@ -70283,7 +70307,10 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     }
     checker.values.resize(declarations.len, ValueState {});
     var file_variable_scope = -1;
-    if locals.len > 0 || checker.result_candidates.count > 0 || checker.namespace_qualifiers.len > 0 {
+    // Parameter writes also affect deferred closures in functions that
+    // declare no local variables.
+    let bind_parameters = checker.strict_null_checks && parameters.len > 0 && !publish_only && !declaration_file;
+    if locals.len > 0 || checker.result_candidates.count > 0 || checker.namespace_qualifiers.len > 0 || bind_parameters {
         checker.local_states.resize(locals.len, LocalState {});
         checker.local_refs.resize(expressions.len, -1);
         // A var nested in a top-level statement belongs to the file, including
@@ -70308,7 +70335,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if file_variable_scope >= 0 { merge_file_variables(checker, source); }
         for &declaration, index in declarations {
             let namespace_body = checker.namespace_qualifiers.len > 0 && !declaration.ambient && declaration.namespace_owner >= 0;
-            if file_variable_scope >= 0 || declaration.local_start < declaration.local_end || checker.result_candidates.count > 0 || namespace_body {
+            if file_variable_scope >= 0 || declaration.local_start < declaration.local_end || checker.result_candidates.count > 0 || namespace_body ||
+               (bind_parameters && declaration.body >= 0 && declaration.parameter_start < declaration.parameter_end) {
                 checker.type_owner = index;
                 let scope = checker.scope_entries.len;
                 for parameter in parameters[declaration.parameter_start..declaration.parameter_end] {
@@ -70620,6 +70648,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     var pending_properties: ObjectCallback[>..<] = [];
     let predicate_shapes_start = program.predicate_shapes.len;
     var has_default_flow = false;
+    var nullable_parameter_flow = false;
     for index in declarations.len {
         let declaration .= declarations[index];
         checker.type_owner = index;
@@ -70662,6 +70691,11 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             }
             if types != TYPE_UNKNOWN && parameter.optional { types |= TYPE_UNDEFINED; }
             checker.parameter_types[parameter_index] = types;
+            // Even a straight-line body can capture a narrowed parameter in
+            // a callback passed to an optional call.
+            if bind_parameters && declaration.body >= 0 && (types & TYPE_NULLISH) != 0 {
+                nullable_parameter_flow = true;
+            }
             if checker.strict_null_checks && parameter.default_value >= 0 && (types & TYPE_UNDEFINED) != 0 {
                 has_default_flow = true;
             }
@@ -70922,7 +70956,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
     // Even straight-line code needs flow slots to check nullable module
     // bindings. Resolve aliases after the file's type declarations are bound.
     var prepare_slots = parsed.has_flow || has_default_flow || checker.has_assertion_signatures || checker.has_literal_predicates ||
-                        variable_groups.count > 0;
+                        nullable_parameter_flow || variable_groups.count > 0;
     if !prepare_slots && checker.no_implicit_any {
         for &binding in checker.locals {
             if binding.type_start == binding.type_end && empty_array_initializer(expressions, binding.initializer) {

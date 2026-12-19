@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"captured_parameter_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strictNullChecks":true},"files":["index.ts"]}',
+                "index.ts": "declare function consume(f:()=>void):void; function f(x:string|undefined){" + body + "}\n",
+            },
+        )
+        for name, body in {
+            "later": 'if(x) consume(()=>x.length); x="a";',
+            "before": 'x="a"; if(x) consume(()=>x.length);',
+            "never": 'if(x) consume(()=>x.length);',
+            "unguarded": 'consume(()=>x.length);',
+            "block": 'if(x) consume(()=>{x.length}); x="a";',
+            "early_return": 'if(!x)return; consume(()=>x.length); x="a";',
+            "immediate": 'if(x) (()=>x.length)(); x="a";',
+            "inner_guard": 'if(x) consume(()=>{if(x) x.length}); x="a";',
+            "nested_write": 'if(x) consume(()=>x.length); consume(()=>{x="a"});',
+            "optional_chain": 'if(x) consume(()=>x?.length); x="a";',
+            "optional_call": 'x?.replace("a",()=>x.trim());',
+            "optional_call_mutated": 'x?.replace("a",()=>x.trim()); x="a";',
+            "optional_call_outside": 'x?.replace("a",()=>x.trim()); x.trim();',
+        }.items()
+    },
+    **{
         f"named_object_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
