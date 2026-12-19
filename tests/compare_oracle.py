@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"early_binding_read_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("object", "a; let {a, b = a} = {a: '', b: 1}; b;"),
+            ("const", "a; const {a} = {a: 1};"),
+            ("var", "a; var {a} = {a: 1};"),
+            ("renamed", "a; let {x: a} = {x: 1};"),
+            ("array", "a; let [a] = [1];"),
+            ("typed", "a; let {a}: {a: number} = {a: 1};"),
+            ("undefined", "a; let {a} = {a: undefined};"),
+            ("optional", "a; let {a}: {a?:number} = {};"),
+            ("any", "a; let {a} = {} as any;"),
+            ("asserted", "const x = a!; let {a} = {a: 1};"),
+            ("deferred", "const x = () => a; let {a} = {a: 1};"),
+            ("earlier", "let {a, b = a} = {a: 1};"),
+            ("later", "let {a = b, b} = {b: 1};"),
+            ("later_array", "let [a = b, b] = [1, 2];"),
+            ("after", "const {a} = {a: 1}; a;"),
+        ]
+    },
+    **{
         f"getter_predicate_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

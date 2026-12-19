@@ -36725,10 +36725,14 @@ fn unassigned_module_read(checker: Checker&, source: const u8[:], owner: i64, ta
     // let bindings of an external module require assignment across it.
     let captured = namespace_owner >= 0 && (!checker.is_module || declaration.exported ||
                    declaration.initializer >= 0 || !spells(source, declaration.keyword, "let"));
+    // Destructured names share the pattern's annotation. Use only a resolved
+    // element type, and keep defaults within the same pattern on their own path.
+    if declaration.binding_leaf && (!before_declaration || checker.values[target].types == TYPE_UNKNOWN ||
+       declarations[owner].binding_pattern == declaration.binding_pattern) { return false; }
     return !captured && !asserted && !declaration.ambient && !declarations[owner].ambient &&
            !deferred && !assigned && (!field || checker.is_module) &&
            (before_declaration || (declaration.initializer < 0 && declaration.assignment_assertion < 0)) &&
-           !declaration.class_declaration && !declaration.binding_leaf &&
+           !declaration.class_declaration &&
            (checker.is_module || !spells(source, declaration.keyword, "var") ||
             !standard_value(checker.libraries, name)) &&
            requires_assignment(checker, source, declaration.type_start, declaration.type_end,
