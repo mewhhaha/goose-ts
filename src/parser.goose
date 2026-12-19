@@ -6840,7 +6840,11 @@ recursive fn parse_type_parameters(parser: Parser&, source: const u8[:], opening
             name = advance(parser, source);
         }
         if name.kind != TokenKind.Identifier { return -1; }
-        check_type_declaration_name(parser, source, name, 2368);
+        // The variance modifier needs a following name. A final 'in'
+        // occupies the name slot and is a reserved word there.
+        if spells(source, name, "in") {
+            parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: 1359 });
+        } else { check_type_declaration_name(parser, source, name, 2368); }
         let index = parser.type_members.len;
         var prior = first;
         while prior < index {
@@ -7075,6 +7079,39 @@ recursive fn check_setter_returns(parser: Parser&, first: i64) {
     }
 }
 
+fn recover_reserved_parameter(parser: Parser&, source: const u8[:], name: Token, rest: bool) {
+    let word = source[name.start..name.end];
+    if (word == "this" && !rest) || !reserved_binding_name(source, name) { return; }
+    if contains_sorted_name("const default export false import in new null true typeof void", word) {
+        parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: 1359 });
+        if (word == "true" || word == "false" || word == "null") &&
+           (spells(source, parser.current, ":") || spells(source, parser.current, ",")) {
+            recover_syntax(parser, "TS1138: Parameter declaration expected.");
+        }
+        return;
+    }
+    // At a closing parenthesis the parser can recover a statement keyword
+    // without consuming the delimiter needed by the enclosing function.
+    if !spells(source, parser.current, ")") { return; }
+    // After '...' the parser has already committed to a binding identifier.
+    parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: if rest { 1359 } else { 1390 } });
+    if contains_sorted_name("break continue enum function", word) {
+        recover_syntax(parser, "TS1003: Identifier expected.");
+    } else if contains_sorted_name("catch class finally try", word) {
+        recover_syntax(parser, "TS1005: '{' expected.");
+    } else if contains_sorted_name("for if switch while with", word) {
+        recover_syntax(parser, "TS1005: '(' expected.");
+    } else if contains_sorted_name("delete do instanceof return throw", word) {
+        recover_syntax(parser, "TS1109: Expression expected.");
+    } else if word == "var" {
+        recover_syntax(parser, "TS1134: Variable declaration expected.");
+    } else if word == "debugger" {
+        recover_syntax(parser, "TS1005: ';' expected.");
+    } else if word == "super" {
+        recover_syntax(parser, "TS1034: 'super' must be followed by an argument list or member access.");
+    }
+}
+
 fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration&, optional_method: bool = false,
                   object_method: bool = false, invalid_modifier: bool = false,
                   overload_generator_start: i64 = -1) -> bool {
@@ -7163,6 +7200,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         if name.kind == TokenKind.Identifier && source[name.start] == '#' {
             parser.recovered.push(ParseIssue { start: name.start, message: "TS18009: Private identifiers cannot be used as parameters." });
         }
+        if name.kind == TokenKind.Identifier { recover_reserved_parameter(parser, source, name, rest); }
         let binding_start = parser.locals.len;
         var pattern = -1;
         if spells(source, name, "{") {

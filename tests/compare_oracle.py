@@ -12799,6 +12799,43 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"reserved_parameter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in [
+            ("enum", "function f(enum) {}"),
+            ("class", "function f(class) {}"),
+            ("function", "function f(function) {}"),
+            ("for", "function f(for) {}"),
+            ("while", "function f(while) {}"),
+            ("following", "function f(x: number, if) {}"),
+            ("rest_while", "function f(...while) {}"),
+            ("rest_class", "function f(...class) {}"),
+            ("rest_this", "function f(...this) {}"),
+            ("rest_contextual", "function f(...out) {}"),
+            ("variable", "function f(var) {}"),
+            ("return", "function f(return) {}"),
+            ("debugger", "function f(debugger) {}"),
+            ("super", "function f(super) {}"),
+            ("extends", "function f(extends) {}"),
+            ("literal", "class C { f(true) {} }"),
+            ("null_annotation", "function f(null: number) {}"),
+            ("default", "function f(default: number) {}"),
+            ("input", "interface A<in> {}"),
+            ("input_twice", "type A<in in> = {};"),
+            ("output_input", "type A<out in> = {};"),
+            ("input_valid", "interface A<in T> {}"),
+            ("output_valid", "type A<out out> = {};"),
+            ("receiver", "function f(this: number) {}"),
+            ("contextual", "function f(async: number, out: string) {}"),
+        ]
+    },
+    **{
         f"postfix_line_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

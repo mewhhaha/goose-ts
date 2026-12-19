@@ -690,6 +690,11 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
             append_token(source, scan(source, issue.start), message.text);
             message.text.append("' is a reserved word that cannot be used here.\n");
         },
+        1390 => {
+            message.text.append("TS1390: '");
+            append_token(source, scan(source, issue.start), message.text);
+            message.text.append("' is not allowed as a parameter name.\n");
+        },
         1308 => { message.text.append("TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.\n"); },
         2523 => { message.text.append("TS2523: 'yield' expressions cannot be used in a parameter initializer.\n"); },
         2524 => { message.text.append("TS2524: 'await' expressions cannot be used in a parameter initializer.\n"); },
