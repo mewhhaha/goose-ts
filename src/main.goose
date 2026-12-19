@@ -47930,6 +47930,18 @@ recursive fn instantiate_primitive_alias(checker: Checker&, source: const u8[:],
     checker.alias_states[target].instantiating = true;
     let types = if valid {
         resolve_annotation(checker, source, declarations, members, declaration.type_start, declaration.type_end)
+    } else if first > 0 && count == declaration.generic_count && declaration.type_start + 1 < declaration.type_end &&
+              members[declaration.type_start + 1].kind == TypeSyntaxKind.Conditional {
+        // A generic instance has no primitive mask of its own. Preserve its
+        // arguments until the conditional selects the inferred result.
+        let input = TypeView { syntax: Span { start: first - 1, end: end }, owner: -1 };
+        var substitutions: TypeViewBinding[>..<] = [];
+        let view = bind_type_view(checker, input, target, substitutions);
+        let projection = conditional_type_projection(checker, source, view, substitutions, true);
+        let span = projection.syntax;
+        if span.start < span.end && primitive_constraint(source, members, span.start, span.end) {
+            ambient_primitive_type(source, members, span.start, span.end)
+        } else { TYPE_UNKNOWN }
     } else { TYPE_UNKNOWN };
     checker.alias_states[target].instantiating = false;
     checker.generic_alias_binding = previous;
@@ -64277,7 +64289,7 @@ fn publish_flow_queries(program: Program&, checker: Checker&, source: const u8[:
 }
 
 fn conditional_type_projection(checker: Checker&, source: const u8[:], view: TypeView,
-                               bindings: TypeViewBinding[>..<]&) -> TypeView {
+                               bindings: TypeViewBinding[>..<]&, fixed_primitives: bool = false) -> TypeView {
     var absent = view;
     absent.syntax.end = absent.syntax.start;
     let first .= checker.type_members[view.syntax.start];
@@ -64300,11 +64312,31 @@ fn conditional_type_projection(checker: Checker&, source: const u8[:], view: Typ
        type_view_target(checker, source, view.owner, name) != type_view_target(checker, source, subject.owner, name) {
         return absent;
     }
+    if fixed_primitives {
+        let declaration = type_view_target(checker, source, view.owner, name);
+        if declaration < 0 || instance.base_end != instance.end ||
+           (!checker.declarations[declaration].interface_type && !checker.declarations[declaration].class_declaration) {
+            return absent;
+        }
+    }
     var selected = -1;
     var index = first.end + 2;
     for ordinal in pattern.arguments {
         if index >= pattern.end { return absent; }
         let argument .= checker.type_members[index];
+        if fixed_primitives && argument.kind == TypeSyntaxKind.Name && argument.argument_end == index + 1 {
+            let fixed = type_view_slice(view, index, argument.argument_end);
+            let target = resolve_type_view(checker, source, fixed, bindings).syntax;
+            let supplied = type_argument_view(checker, subject, ordinal).syntax;
+            let members = checker.type_members;
+            if target.start >= target.end || supplied.start >= supplied.end ||
+               !primitive_constraint(source, members, target.start, target.end) ||
+               !primitive_constraint(source, members, supplied.start, supplied.end) ||
+               ambient_primitive_type(source, members, target.start, target.end) !=
+               ambient_primitive_type(source, members, supplied.start, supplied.end) { return absent; }
+            index = argument.argument_end;
+            continue;
+        }
         if argument.kind != TypeSyntaxKind.Infer || argument.argument_end != index + 2 ||
            argument.base_end != argument.argument_end { return absent; }
         if spells(source, checker.type_members[index + 1].token, source[result.token.start..result.token.end]) {

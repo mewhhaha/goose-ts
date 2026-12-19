@@ -12799,6 +12799,28 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"conditional_generic_projection_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": definition + "\n"
+                            f"type Project<T,U> = U extends Pair<{pattern}> ? V : never;\n"
+                            f"type Result = Project<{args}>;\nconst result: Result = {value};\n",
+            },
+        )
+        for name, definition, pattern, args, value in [
+            ("dependent", "interface Pair<A,B extends A>{}", "T,infer V", "number,Pair<number,number>", "'3'"),
+            ("valid", "interface Pair<A,B extends A>{}", "T,infer V", "number,Pair<number,number>", "3"),
+            ("property", "interface Pair<A,B extends A>{b:B}", "T,infer V", "string,Pair<string,string>", "3"),
+            ("distinct", "interface Pair<A,B>{a:A;b:B}", "T,infer V", "number,Pair<number,string>", "1"),
+            ("first", "interface Pair<A,B>{a:A;b:B}", "infer V,T", "number,Pair<string,number>", "1"),
+            ("both", "interface Pair<A,B>{a:A;b:B}", "infer W,infer V", "number,Pair<string,number>", "true"),
+            ("class", "class Pair<A,B>{b!:B}", "T,infer V", "boolean,Pair<boolean,number>", "'x'"),
+            ("different_fixed", "interface Pair<A,B>{a:A;b:B}", "T,infer V", "string,Pair<string,number>", "1"),
+        ]
+    },
+    **{
         f"generic_method_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
