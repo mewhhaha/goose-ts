@@ -44559,6 +44559,13 @@ fn field_accepts_undefined(checker: Checker&, source: const u8[:], annotation: S
         if syntax.base_end != index || syntax.keyof { continue; }
         let token = syntax.token;
         let name = source[token.start..token.end];
+        if syntax.kind == TypeSyntaxKind.ImportType || syntax.kind == TypeSyntaxKind.ImportTypeQuery {
+            // A missing module gives the inline import an error type. The
+            // base_end check above keeps array wrappers subject to TS2564.
+            let binding = get(checker.import_types, checker.type_members[first + 1].token.start);
+            if binding != null && binding.missing_module { return true; }
+            continue;
+        }
         if syntax.kind == TypeSyntaxKind.Query && first + 1 == index && name != "this" {
             if name != "undefined" && !lexical_value_in_type(checker, source, token, name) &&
                !contains(checker.symbols, name) && !contains(checker.imports, name) &&

@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"field_import_type_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": "ES2015", "module": "commonjs", "strict": True,
+                                        "experimentalDecorators": True, "emitDecoratorMetadata": True},
+                    "files": ["index.ts"],
+                }),
+                "index.ts": f"export class C {{ {fields} }}",
+                **({"b.ts": "export class B { value=1; }"} if resolved else {}),
+            },
+        )
+        for name, fields, resolved in [
+            ("missing", 'b: import("./b").B;', False),
+            ("decorated", '@test b: import("./b").B;', False),
+            ("query", 'b: typeof import("./b").B;', False),
+            ("module", 'b: typeof import("./b");', False),
+            ("union", 'b: import("./b").B | number;', False),
+            ("sibling", 'b: import("./b").B; c: number;', False),
+            ("array", 'b: import("./b").B[];', False),
+            ("object", 'b: {x: import("./b").B};', False),
+            ("generic", 'b: Promise<import("./b").B>;', False),
+            ("resolved", 'b: import("./b").B;', True),
+            ("resolved_query", 'b: typeof import("./b").B;', True),
+            ("resolved_optional", 'b?: import("./b").B;', True),
+        ]
+    },
+    **{
         f"missing_package_types_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
