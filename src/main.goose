@@ -22007,26 +22007,49 @@ fn check_named_constraint(checker: Checker&, source: const u8[:], path: const u8
     var wanted: i64[>..<] = [];
     var supplied: i64[>..<] = [];
     if !constraint_interface_fields(checker, source, target, wanted) || wanted.len == 0 { return false; }
+    var has_properties = false;
     if actual.class_declaration {
         collect_class_members(checker, input);
         if !checker.class_members_complete { return false; }
-    } else if !constraint_interface_fields(checker, source, input, supplied) { return false; }
+        for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+            if !member.static_member { has_properties = true; break; }
+        }
+    } else {
+        if !constraint_interface_fields(checker, source, input, supplied) { return false; }
+        has_properties = supplied.len > 0;
+    }
     var missing: Span[5] = default<Span[5]>();
     var count = 0;
+    var disjoint = has_properties;
     for index in wanted {
         let field .= nodes[index];
-        if field.optional { continue; }
+        if field.optional && !disjoint { continue; }
         let key = object_member_name(source, field.token);
-        if constraint_field_present(source, nodes, supplied, key) || object_prototype_property(key) { continue; }
+        var found = constraint_field_present(source, nodes, supplied, key) || object_prototype_property(key);
         if actual.class_declaration {
-            var found = false;
             for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
                 if !member.static_member && member.name == key { found = true; break; }
             }
-            if found { continue; }
         }
+        if found { disjoint = false; continue; }
+        if field.optional { continue; }
         if count < missing.len { missing[count] = Span { start: field.token.start, end: field.token.end }; }
         count += 1;
+    }
+    // Index signatures and call signatures prevent a type from being weak,
+    // even when all of its named properties are optional.
+    if count == 0 && disjoint && !contains(checker.augmentation_heads, target) && !contains(checker.augmentation_heads, input) {
+        let shape = declaration_type_shape(nodes, required);
+        var at = shape.start;
+        while at < shape.end {
+            if nodes[at].kind != TypeSyntaxKind.ObjectProperty || !nodes[at].optional { return false; }
+            at = nodes[at].end;
+        }
+        let origin = instance_comparison_origin(checker, input);
+        let name = if origin == input { argument.token } else { checker.all_declarations[origin].name };
+        report_no_shared_properties(checker, source, path, argument.token.start,
+                                    object_member_name(source, name), object_member_name(source, nodes[first].token));
+        return true;
     }
     return report_constraint_fields(checker, source, path, input, argument.token, nodes[first].token, missing, count);
 }

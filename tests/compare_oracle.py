@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"weak_interface_constraint_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface Foo { " + fields + " }\n" + actual + "\n" + usage,
+            },
+        )
+        for name, fields, actual, usage in [
+            ("default", "y?:string", "interface S {x:string}", "const f=<T extends Foo,B=number>()=>0; f<S>();"),
+            ("method", "y?:string", "interface S {m():void}", "function f<T extends Foo>(){} f<S>();"),
+            ("optional", "y?:string", "interface S {x?:string}", "function f<T extends Foo>(){} f<S>();"),
+            ("multiple", "y?:string; z?:boolean", "interface S {x:string}", "function f<T extends Foo>(){} f<S>();"),
+            ("class", "y?:string", "class S {x=1}", "class B<T extends Foo>{} class D extends B<S>{}"),
+            ("base", "y?:string", "class P { x=1 } class S extends P {}", "function f<T extends Foo>(){} f<S>();"),
+            ("alias", "y?:string", "interface S {x:string}", "type B<T extends Foo>=T; type D=B<S>;"),
+            ("shared", "y?:string; z?:string", "interface S {z:string}", "function f<T extends Foo>(){} f<S>();"),
+            ("empty", "y?:string", "interface S {}", "function f<T extends Foo>(){} f<S>();"),
+            ("static", "y?:string", "class S {static x=1}", "function f<T extends Foo>(){} f<S>();"),
+            ("index", "y?:string; [key:string]:any", "interface S {x:string}", "function f<T extends Foo>(){} f<S>();"),
+            ("index_source", "y?:string", "interface S {[key:string]:any}", "function f<T extends Foo>(){} f<S>();"),
+            ("required", "y?:string; z:number", "interface S {x:string}", "function f<T extends Foo>(){} f<S>();"),
+            ("merged", "y?:string", "interface S {x:string} interface S {y:string}", "function f<T extends Foo>(){} f<S>();"),
+        ]
+    },
+    **{
         f"empty_subclass_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
