@@ -132,6 +132,36 @@ fn check_binding_member(checker: Checker&, source: const u8[:], path: const u8[:
     }
 }
 
+// Module bindings need a flow slot for typeof guards at rest reads.
+fn mark_object_rest_source(checker: Checker&, source: const u8[:], pattern: i64, input: i64) {
+    if input < 0 || !has_object_rest_binding(source, checker.expressions, pattern) { return; }
+    let index = ungroup(checker.expressions, input);
+    let value .= checker.expressions[index];
+    if value.kind != ExpressionKind.Leaf || local_reference(checker, index) >= 0 { return; }
+    let symbol = get(checker.symbols, source[value.token.start..value.token.end]);
+    if symbol == null { return; }
+    let declaration .= checker.declarations[symbol];
+    if declaration.ambient || declaration.assignment_assertion >= 0 {
+        checker.values[symbol].object_rest_source = true;
+    }
+}
+
+fn invalid_declared_rest_source(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+    let value .= checker.expressions[index];
+    if value.kind != ExpressionKind.Leaf { return false; }
+    let name = source[value.token.start..value.token.end];
+    if local_reference(checker, index) < 0 && find_parameter(checker, source, checker.declarations[owner], name) < 0 {
+        let symbol = get(checker.symbols, name);
+        if symbol == null { return false; }
+        let declaration .= checker.declarations[symbol];
+        // A module variable with an initializer or a pending assignment
+        // gets its current type from the write, not the declared union.
+        if !declaration.ambient && declaration.assignment_assertion < 0 { return false; }
+    }
+    return unrefined_object_receiver(checker, source, checker.declarations, checker.expressions, owner, index) &&
+           invalid_object_spread(checker, source, owner, index, TYPE_UNKNOWN);
+}
+
 fn binding_input_is_any(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> bool {
     let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, input);
     return start < end && untyped_annotation(checker, source, start, end, false);
@@ -353,9 +383,15 @@ fn check_binding_initializer(checker: Checker&, source: const u8[:], path: const
         let types = if annotated {
             resolve_annotation(checker, source, checker.declarations, checker.type_members, context.start, context.end)
         } else { check_expression(checker, source, "", checker.declarations, expressions, owner, input, false) };
+        // The primitive mask alone cannot distinguish an object from a
+        // mixed union, an intersection or a constrained indexed access.
+        // Consult the spread rules for unrefined bindings only. A guard
+        // or assignment may already have removed the non-object members.
+        let value = ungroup(expressions, input);
         if (types != TYPE_UNKNOWN && types != TYPE_ALL) ||
            (annotated && annotation_is_unknown(checker, source, context)) ||
-           (!annotated && unknown_input(checker, source, owner, input)) {
+           (!annotated && unknown_input(checker, source, owner, input)) ||
+           (!annotated && types == TYPE_UNKNOWN && invalid_declared_rest_source(checker, source, owner, value)) {
             seek_diagnostic(checker, source, expressions[item.left].token.start);
             report_invalid_object_rest(checker.diagnostics, path, checker.position);
             checker.failed = true;

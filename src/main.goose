@@ -476,6 +476,7 @@ struct ValueState {
     paired_class_function: i32 = -1,
     invalid_inferred_promise: bool = false,
     guarded_receiver: bool = false,
+    object_rest_source: bool = false,
     const_union: bool = false,
     publish_signature: bool = false,
     forwards_parameters: bool = false,
@@ -71492,6 +71493,14 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         // Structural types and Object can intersect a primitive in a typeof
         // guard. A function guard also narrows nonprimitive object types.
         if parsed.has_flow {
+            for &binding in declarations {
+                if !binding.binding_leaf {
+                    mark_object_rest_source(checker, source, binding.binding_pattern, binding.initializer);
+                }
+            }
+            for &binding in locals {
+                mark_object_rest_source(checker, source, binding.binding_root, binding.binding_source);
+            }
             for &test, test_index in expressions {
                 // A top-level class reference needs a slot even with strict
                 // null checks off. Only a more specific class changes its type.
@@ -71588,6 +71597,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                  (init.kind == ExpressionKind.Assignment && spells(source, init.token, "=")));
                     if init.kind != ExpressionKind.Array && !alias { continue; }
                 } else if !object_or_null_annotation(checker, source, annotation) &&
+                          !(checker.values[symbol].object_rest_source && checker.values[symbol].annotation == TYPE_UNKNOWN &&
+                            spread_annotation(checker, source, annotation, 16) == SpreadType.Primitive) &&
                           !(signature_atom(checker, annotation) &&
                             annotated_record(checker, source, symbol, annotation.start, annotation.end).site >= 0) &&
                           !object_operand_annotation(checker, source, symbol, annotation, false) &&

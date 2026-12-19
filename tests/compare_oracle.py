@@ -12799,6 +12799,81 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"object_rest_source_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": declaration + 'if(typeof x==="object"){const {...r}=x;}',
+            },
+        )
+        for name, declaration in [
+            ("unassigned", "var x: {a:number} | string;"),
+            ("asserted", "let x!: {a:number} | string;"),
+            ("string", 'let x: {a:number} | string="s";'),
+            ("object", "const x: {a:number} | string={a:1};"),
+        ]
+    },
+    **{
+        f"object_rest_source_module_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "declare const x:{a:number} | string; " + body,
+            },
+        )
+        for name, body in [
+            ("object", 'if(typeof x==="object" && x!==null){const {...r}=x;}'),
+            ("negative", 'if(typeof x!=="string"){const {...r}=x;}'),
+            ("unrefined", "const {...r}=x;"),
+        ]
+    },
+    **{
+        f"object_rest_source_flow_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "function f(x:{a:number} | string) {" + body + "}",
+            },
+        )
+        for name, body in [
+            ("object", 'if(typeof x==="object" && x!==null){const {...r}=x;}'),
+            ("negative", 'if(typeof x!=="string"){const {...r}=x;}'),
+            ("string", 'if(typeof x==="string"){const {...r}=x;}'),
+            ("write", "x={a:1};const {...r}=x;"),
+            ("unrefined", "const {...r}=x;"),
+        ]
+    },
+    **{
+        f"object_rest_source_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "function f<T extends {b:string,c:{a:number}}>() { "
+                            f"var x!: {target}; var {{...r}}=x; }}",
+            },
+        )
+        for name, target in [
+            ("indexed", 'T["b"]'),
+            ("indexed_object", 'T["c"]'),
+            ("indexed_array", 'T["b"][]'),
+            ("keyof", "keyof T"),
+            ("mapped", "{[P in keyof T]:T[P]}"),
+            ("generic", "T"),
+            ("generic_union", "T | string"),
+            ("generic_intersection", "T & string"),
+            ("intersection", "({a:number}&{b:string}) & undefined"),
+            ("nullable", "{a:number} | undefined"),
+            ("falsy", "{a:number} | false"),
+            ("mixed", "{a:number} | number"),
+            ("both_objects", "{a:number} & {b:number}"),
+            ("any", "any"),
+        ]
+    },
+    **{
         f"component_argument_context_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
