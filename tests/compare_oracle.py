@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"member_generic_break_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["index.ts"]}',
+                "index.ts": "interface B<T=string> {}\n" + source,
+            },
+        )
+        for name, source in [
+            ("variable", "var v: { a: B\n<T>; };"),
+            ("alias", "type A = { x: B\n<T,U>; };"),
+            ("property", "interface A { x: B\n<T> }"),
+            ("method", "interface A { x(): B\n<T>; }"),
+            ("call", "interface A { (): B\n<T>; }"),
+            ("construct", "interface A { new(): B\n<T>; }"),
+            ("function", "type A = { f: () => B\n<T>; };"),
+            ("comment", "interface A { x: B /*\n*/ <T>; }"),
+            ("primitive", "interface A { x: string\n<T>; }"),
+            ("constraint", "interface A { x: B\n<T extends number>; }"),
+            ("valid", "interface A { x: B\n<T>(x: T): T; }"),
+            ("same_line", "interface A { x: B /*ok*/ <string>; }"),
+            ("heritage", "interface A extends B\n<string> {}"),
+            ("unresolved", "interface A { x: Missing\n<T>(): T; }"),
+        ]
+    },
+    **{
         f"variable_in_type_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

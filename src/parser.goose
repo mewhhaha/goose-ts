@@ -3634,7 +3634,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                     return false;
                 }
                 advance(parser, source);
-                if !parse_return_type(parser, source, index) { return false; }
+                if !parse_return_type(parser, source, index, context == TypeContext.Property) { return false; }
             } else {
                 parser.type_members[index].kind = TypeSyntaxKind.Group;
                 if !parse_type_members(parser, source) || !spells(source, parser.current, ")") { return false; }
@@ -3659,7 +3659,9 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
                 qualified = true;
             }
             if qualified { parser.type_members[index].kind = TypeSyntaxKind.Qualified; }
-            if member.kind == TokenKind.Identifier && spells(source, parser.current, "<") {
+            // A new line can separate a property type and a generic call signature.
+            if member.kind == TokenKind.Identifier && spells(source, parser.current, "<") &&
+               !(context == TypeContext.Property && parser.current.line_break) {
                 if !qualified && context != TypeContext.Other && context != TypeContext.Field && context != TypeContext.Property &&
                    (keyword_type(source, member) || (context == TypeContext.Alias && spells(source, member, "intrinsic"))) {
                     if !recover_keyword_arguments(parser, source, context) { return false; }
@@ -4514,7 +4516,11 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
         } else if call_signature || construct_signature {
             if generic_signature {
                 let count = parse_type_parameters(parser, source, generic_call);
-                if count < 0 || !spells(source, parser.current, "(") { return false; }
+                if count < 0 { return false; }
+                if !spells(source, parser.current, "(") {
+                    syntax_error(parser, parser.current.start, "TS1005: '(' expected.");
+                    return false;
+                }
                 parser.type_members[index].arguments = count;
             }
             if generic_signature || construct_signature { advance(parser, source); }
@@ -4548,9 +4554,9 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
         if annotated {
             advance(parser, source);
             if method >= 0 || call_signature {
-                if !parse_return_type(parser, source, if method >= 0 { method } else { index }) { return false; }
+                if !parse_return_type(parser, source, if method >= 0 { method } else { index }, true) { return false; }
             } else if kind == TypeSyntaxKind.IndexSignature || getter {
-                if !parse_type_members(parser, source) { return false; }
+                if !parse_type_members(parser, source, true, TypeContext.Property) { return false; }
             } else if !parse_declared_type(parser, source, property, if readonly_modifier { 0 } else { 1330 },
                                            TypeContext.Property) { return false; }
         } else if !setter && kind != TypeSyntaxKind.IndexSignature {
@@ -6786,7 +6792,8 @@ fn parse_declaration_type_parameters(parser: Parser&, source: const u8[:], decla
     return true;
 }
 
-recursive fn parse_return_type(parser: Parser&, source: const u8[:], signature: i64 = -1) -> bool {
+recursive fn parse_return_type(parser: Parser&, source: const u8[:], signature: i64 = -1,
+                               type_member: bool = false) -> bool {
     let start = parser.type_members.len;
     if parser.current.kind == TokenKind.Identifier {
         let next = scan(source, parser.current.end);
@@ -6830,7 +6837,7 @@ recursive fn parse_return_type(parser: Parser&, source: const u8[:], signature: 
             return true;
         }
     }
-    return parse_type_members(parser, source);
+    return parse_type_members(parser, source, true, if type_member { TypeContext.Property } else { TypeContext.Other });
 }
 
 fn record_parameter_name(parser: Parser&, source: const u8[:], seen: HashTable<const u8[:], PropertyBinding>&, token: Token) {
