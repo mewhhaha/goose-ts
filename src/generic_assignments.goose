@@ -604,12 +604,12 @@ fn append_assignment_property_detail(checker: Checker&, name: const u8[:], value
 }
 
 fn report_union_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
-                           supplied: const u8[:], union: Span, argument: bool) -> bool {
+                           supplied: const u8[:], union: Span, argument: bool, conflict: const u8[:] = "") -> bool {
     var outer = Diagnostics {};
     var index = union.start;
     while index < union.end {
         let part .= checker.type_members[index];
-        if index > union.start { outer.text.append(" | "); }
+        if index > union.start { outer.text.append(if part.intersection { " & " } else { " | " }); }
         if part.kind == TypeSyntaxKind.Name && part.end == index + 1 { append_token(source, part.token, outer.text); }
         else if part.kind == TypeSyntaxKind.Object && part.end == part.base_end {
             let fields = Span { start: index + 1, end: part.end };
@@ -617,14 +617,16 @@ fn report_union_assignment(checker: Checker&, source: const u8[:], path: const u
         } else { return false; }
         index = part.end;
     }
-    seek_diagnostic(checker, source, offset);
-    append_diagnostic_position(checker.diagnostics, path, checker.position);
-    checker.diagnostics.text.append(if argument { "TS2345: Argument of type '" } else { "TS2322: Type '" });
-    checker.diagnostics.text.append(supplied);
-    checker.diagnostics.text.append(if argument { "' is not assignable to parameter of type '" } else { "' is not assignable to type '" });
-    checker.diagnostics.text.append(outer.text);
-    checker.diagnostics.text.append("'.\n");
-    checker.failed = true;
+    if conflict.len == 0 {
+        report_assignment_difference(checker, source, path, offset, supplied, outer.text, argument);
+    } else {
+        report_assignment_difference(checker, source, path, offset, supplied, "never", argument);
+        checker.diagnostics.text.append("  The intersection '");
+        checker.diagnostics.text.append(outer.text);
+        checker.diagnostics.text.append("' was reduced to 'never' because property '");
+        checker.diagnostics.text.append(conflict);
+        checker.diagnostics.text.append("' has conflicting types in some constituents.\n");
+    }
     return true;
 }
 
@@ -1759,6 +1761,75 @@ fn check_container_records(checker: Checker&, source: const u8[:], path: const u
                                        RecordContainer { generic: target.start });
 }
 
+// An intersection requires every constituent. Report the first failing
+// record under the complete target, keeping an alias in the outer message.
+fn check_intersection_fields(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             annotation: Span, value: i64, offset: i64, argument: bool) -> bool {
+    let members = checker.type_members;
+    let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if span.start >= span.end || members[span.start].end >= span.end { return false; }
+    var conflict = -1;
+    var at = span.start;
+    while at < span.end {
+        let part .= members[at];
+        if (at > span.start && !part.intersection) || part.end <= at || part.end > span.end ||
+           (part.kind != TypeSyntaxKind.Object && part.kind != TypeSyntaxKind.Name) { return false; }
+        let record = annotated_record(checker, source, owner, at, part.end);
+        if record.site < 0 || record.parameters.start < record.parameters.end { return false; }
+        var field = record.fields.start;
+        while field < record.fields.end {
+            let property .= members[field];
+            if property.kind != TypeSyntaxKind.ObjectProperty || property.end <= field ||
+               assignment_field(checker, source, record, field).types == TYPE_UNKNOWN { return false; }
+            // A conflicting discriminant reduces the entire target before
+            // the checker compares the source with individual constituents.
+            var prior = span.start;
+            while prior < at && conflict < 0 {
+                let earlier = annotated_record(checker, source, owner, prior, members[prior].end);
+                let key = object_member_name(source, property.token);
+                let start, end = own_property_annotation(checker, source, key, earlier.fields.start, earlier.fields.end);
+                if start < end && conflicting_discriminants(checker, source, Span { start: start, end: end },
+                                                            Span { start: field + 1, end: property.end }) {
+                    conflict = field;
+                }
+                prior = members[prior].end;
+            }
+            field = property.end;
+        }
+        at = part.end;
+    }
+    let origin = assignment_origin(checker, source, owner, value);
+    if origin < 0 { return false; }
+    let supplied = assignment_record(checker, source, origin);
+    if supplied.site < 0 || supplied.parameters.start < supplied.parameters.end { return false; }
+    if conflict >= 0 {
+        var display = Diagnostics {};
+        if !append_assignment_record(checker, source, supplied, display) { return false; }
+        return report_union_assignment(checker, source, path, offset, display.text, annotation, argument,
+                                       object_member_name(source, members[conflict].token));
+    }
+    at = span.start;
+    while at < span.end {
+        let part = annotated_record(checker, source, owner, at, members[at].end);
+        if check_missing_record_fields(checker, source, path, supplied, part, offset, annotation, argument) { return true; }
+        // A type mismatch in an earlier constituent takes precedence over
+        // a missing field in a later one. Only advance past proven matches.
+        var field = part.fields.start;
+        while field < part.fields.end {
+            let property .= members[field];
+            let key = object_member_name(source, property.token);
+            let start, end = own_property_annotation(checker, source, key, supplied.fields.start, supplied.fields.end);
+            if start >= end || members[start - 1].optional ||
+               assignment_field(checker, source, supplied, start - 1) != assignment_field(checker, source, part, field) {
+                return false;
+            }
+            field = property.end;
+        }
+        at = members[at].end;
+    }
+    return false;
+}
+
 fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            target: i64, value: i64, offset: i64, first: i64 = 0, last: i64 = 0, argument: bool = false) -> bool {
     if target >= 0 {
@@ -1788,6 +1859,8 @@ fn check_record_assignment(checker: Checker&, source: const u8[:], path: const u
         if check_container_records(checker, source, path, owner, annotation, ungroup(checker.expressions, value), offset, argument) {
             return true;
         }
+        if wanted.site < 0 && annotation.start < annotation.end &&
+           check_intersection_fields(checker, source, path, owner, annotation, value, offset, argument) { return true; }
     }
     if expression.kind == ExpressionKind.Object && expression.left < 0 && checker.enum_definitions.count > 0 &&
        (first < last || target >= 0) {

@@ -12799,6 +12799,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"record_intersection_missing_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface A { a: string } interface B { b: string } interface C { c: number }\n"
+                            "type AB = A & B;\n"
+                            f"declare let x: {source}; declare let y: {target}; y = x;\n",
+            },
+        )
+        for name, source, target in (
+            ("left", "{b:string}", "{a:string} & {b:string}"),
+            ("right", "{a:string}", "{a:string} & {b:string}"),
+            ("both", "{}", "{a:string} & {b:string}"),
+            ("multiple", "A", "{a:string} & {b:string; c:number}"),
+            ("named", "A", "A & B"),
+            ("reverse", "B", "A & B"),
+            ("alias", "B", "AB"),
+            ("three", "{a:string;b:string}", "A & B & C"),
+            ("discriminant", "{}", "{a:boolean} & {a:string}"),
+            ("named_conflict", "B", "A & {a:boolean}"),
+            ("wide_conflict", "{}", "{a:number} & {a:string}"),
+            ("repeated", "A", "A & {a:string}"),
+            ("complete", "{a:string;b:string}", "A & B"),
+            ("extra", "{a:string;b:string;c:number}", "A & B"),
+            ("optional", "A", "A & {b?:string}"),
+            ("union", "A", "A | B"),
+            ("mixed", "A", "A & B | {}"),
+        )
+    },
+    **{
         f"promise_returned_property_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
