@@ -8493,6 +8493,16 @@ fn check_nonprimitive_source(checker: Checker&, source: const u8[:], path: const
         }
     }
     let input = ungroup(checker.expressions, value);
+    if argument && types != TYPE_UNKNOWN && checker.expressions[input].kind == ExpressionKind.Leaf {
+        let local = local_reference(checker, input);
+        if local >= 0 && checker.locals[local].parameter_binding && checker.local_states[local].annotation_unknown &&
+           unknown_binding_type(checker, source, checker.declarations, checker.expressions, owner, input) == UnknownBindingType.Unknown {
+            var expected = Diagnostics {};
+            append_type(expected, if optional && checker.strict_null_checks { types | TYPE_UNDEFINED } else { types });
+            report_assignment_difference(checker, source, path, offset, "unknown", expected.text, true);
+            return true;
+        }
+    }
     let object = declared_object_source(checker, source, owner, input);
     var annotation = Span { start: 0, end: 0 };
     var standard = assignment_source_annotation(checker, source, owner, input, annotation);

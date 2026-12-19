@@ -13211,9 +13211,35 @@ recursive fn binding_leaf_index(source: const u8[:], expressions: const Expressi
     return -1;
 }
 
+// A typed binding retains the declared constituents even when the
+// initializer is rejected. Only a defined fallback eliminates undefined.
+fn defaulted_parameter_type(checker: Checker&, source: const u8[:], owner: i64, input: i64, declared: u8) -> u8 {
+    if declared == TYPE_UNKNOWN || (declared & TYPE_UNDEFINED) == 0 { return declared; }
+    let node .= checker.expressions[ungroup(checker.expressions, input)];
+    if node.kind == ExpressionKind.Unary && spells(source, node.token, "void") { return declared; }
+    if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier &&
+       literal_type(source, node.token) == TYPE_UNKNOWN {
+        let name = object_member_name(source, node.token);
+        let parameter = find_parameter(checker, source, checker.declarations[owner], name);
+        if parameter >= 0 {
+            let other .= checker.parameters[parameter];
+            if other.optional || (resolve_annotation(checker, source, checker.declarations, checker.type_members,
+                                                     other.type_start, other.type_end) & TYPE_UNDEFINED) != 0 { return declared; }
+        } else if name == "undefined" { return declared; }
+        else {
+            let symbol = get(checker.symbols, name);
+            if symbol == null { return TYPE_UNKNOWN; }
+            let other .= checker.declarations[symbol];
+            if (resolve_annotation(checker, source, checker.declarations, checker.type_members,
+                                    other.type_start, other.type_end) & TYPE_UNDEFINED) != 0 { return declared; }
+        }
+    } else if node.kind != ExpressionKind.Leaf && node.kind != ExpressionKind.Template { return TYPE_UNKNOWN; }
+    return if declared == TYPE_UNDEFINED { TYPE_NEVER } else { declared & ~TYPE_UNDEFINED };
+}
+
 recursive fn annotated_binding_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                 expressions: const Expression[:], binding: i64, name: const u8[:],
-                                start: i64, end: i64, inferred: bool = false) -> u8 {
+                                start: i64, end: i64, inferred: bool = false, parameter_owner: i64 = -1) -> u8 {
     if start >= end { return TYPE_UNKNOWN; }
     let pattern = expressions[binding];
     if pattern.kind == ExpressionKind.BindingDefault {
@@ -13235,8 +13261,17 @@ recursive fn annotated_binding_type(checker: Checker&, source: const u8[:], decl
                 while annotation < last {
                     let property = checker.type_members[annotation];
                     if property.kind == TypeSyntaxKind.ObjectProperty && object_member_name(source, property.token) == key {
+                        let target .= expressions[item.left];
+                        if parameter_owner >= 0 && checker.strict_null_checks && target.kind == ExpressionKind.BindingDefault {
+                            let inner = annotated_binding_type(checker, source, declarations, expressions, target.left, name,
+                                                               annotation + 1, property.end, inferred, parameter_owner);
+                            // An outer object default does not initialize its optional children.
+                            if expressions[target.left].kind != ExpressionKind.Leaf { return inner; }
+                            let declared = if property.optional { union_types(inner, TYPE_UNDEFINED) } else { inner };
+                            return defaulted_parameter_type(checker, source, parameter_owner, target.right, declared);
+                        }
                         let types = annotated_binding_type(checker, source, declarations, expressions, item.left, name,
-                                                       annotation + 1, property.end, inferred);
+                                                       annotation + 1, property.end, inferred, parameter_owner);
                         if types != TYPE_UNKNOWN && property.optional {
                             let optional = union_types(types, TYPE_UNDEFINED);
                             let projected = expressions[item.left];
@@ -13872,10 +13907,11 @@ fn arrow_binding_primitive(checker: Checker&, source: const u8[:], expressions: 
         }
     }
     return annotated_binding_type(checker, source, declarations, expressions, parameter.binding, name,
-                                  start, end);
+                                  start, end, false, if parameter.left < parameter.alternate { owner } else { -1 });
 }
 
-fn register_destructured_arrow_slots(checker: Checker&, source: const u8[:], expressions: const Expression[:], first: i64) {
+fn register_destructured_arrow_slots(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                     first: i64, owner: i64) {
     var next = first;
     while next >= 0 {
         let arrow = next;
@@ -13893,7 +13929,7 @@ fn register_destructured_arrow_slots(checker: Checker&, source: const u8[:], exp
             let target = if expressions[item.left].kind == ExpressionKind.BindingDefault { expressions[item.left].left } else { item.left };
             let leaf .= expressions[target];
             if leaf.kind != ExpressionKind.Leaf { continue; }
-            let types = arrow_binding_primitive(checker, source, expressions, arrow, source[leaf.token.start..leaf.token.end]);
+            let types = arrow_binding_primitive(checker, source, expressions, arrow, source[leaf.token.start..leaf.token.end], owner);
             if types == TYPE_UNKNOWN || (types & (types - 1)) == 0 { continue; }
             insert(checker.destructured_arrow_slots, index, checker.flow_facts.len);
             checker.arrow_flow_types.push(types);
@@ -37584,7 +37620,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                 checker.flow_positions.push(-1);
                 parameter = expressions[parameter].right;
             }
-            register_destructured_arrow_slots(checker, source, expressions, first_parameter);
+            register_destructured_arrow_slots(checker, source, expressions, first_parameter, owner);
         }
         check_type_names(checker, source, path, expression.generic_start, expression.generic_end);
         if explicit_this {
@@ -39096,10 +39132,26 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
                                       Span { start: 0, end: 0 }, types);
         checker.parameter_default = saved_default;
         if annotation.start < annotation.end && actual != TYPE_UNKNOWN {
-            let expected = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
+            var expected = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
+            let typed_property = parameter >= 0 && checker.strict_null_checks && annotation.start > 0 &&
+                                 checker.type_members[annotation.start - 1].kind == TypeSyntaxKind.ObjectProperty &&
+                                 expressions[pattern.left].kind == ExpressionKind.Leaf;
+            if typed_property && expected != TYPE_UNKNOWN {
+                if checker.type_members[annotation.start - 1].optional { expected = union_types(expected, TYPE_UNDEFINED); }
+                if assignable(actual, expected, true) { return; }
+                if (actual & TYPE_UNDEFINED) == 0 {
+                    expected = if expected == TYPE_UNDEFINED { TYPE_NEVER } else { expected & ~TYPE_UNDEFINED };
+                }
+            }
             if expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, expression_start(expressions, pattern.left));
-                report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
+                var literal = Diagnostics {};
+                if typed_property && (expected == TYPE_NEVER || expected == TYPE_NULL) {
+                    let value .= expressions[ungroup(expressions, pattern.right)];
+                    if value.kind == ExpressionKind.Leaf && literal_type(source, value.token) != TYPE_UNKNOWN &&
+                       !assignment_literal_text(source, value.token, literal) { literal.text.clear(); }
+                }
+                report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected, false, "", literal.text);
                 checker.failed = true;
             }
         }
@@ -71048,7 +71100,18 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if local.parameter_binding {
                     let token = local.name;
                     types = annotated_binding_type(checker, source, declarations, expressions, local.binding_root,
-                                                   source[token.start..token.end], local.type_start, local.type_end);
+                                                   source[token.start..token.end], local.type_start, local.type_end, false, index);
+                    if types == TYPE_UNKNOWN && local.type_start < local.type_end {
+                        let item = direct_object_binding_member(source, expressions, local.binding_root,
+                                                                source[token.start..token.end], true);
+                        if item >= 0 && expressions[item].alternate < 0 {
+                            let key = object_member_name(source, expressions[item].token);
+                            let first, last = property_annotation_named(checker, source, declarations, key,
+                                                                        local.type_start, local.type_end);
+                            checker.local_states[local_index].annotation_unknown =
+                                annotation_is_unknown(checker, source, Span { start: first, end: last });
+                        }
+                    }
                 } else {
                     types = resolve_annotation(checker, source, declarations, type_members,
                                                local.type_start, local.type_end);

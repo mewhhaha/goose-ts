@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"parameter_property_default_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface T{readonly x?:number} declare function use(arg:number):void;\n"
+                            f"function f({param}){{use(x)}}\n",
+            },
+        )
+        for name, param in {
+            "optional": "{x}:T={}",
+            "invalid": "{x=null}:T={}",
+            "valid": "{x=1}:T={}",
+            "outer": "{a:{x}={x:2}}:{a:T}={a:{}}",
+            "inner": "{a:{x=1}={x:2}}:{a:T}={a:{}}",
+            "undefined": "{x=undefined}:{x?:number}",
+            "required": "{x=undefined}:{x:number}",
+            "required_union": "{x=null}:{x:number|undefined}",
+            "nullable": "{x=1}:{x?:number|null}",
+            "shadowed": "undefined:number,{x=undefined}:T",
+            "void": "{x=void 0}:T",
+            "never": "{x=1}:{x?:undefined}",
+            "unknown": "{x=1}:{x?:unknown}",
+            "renamed": "{y:x=1}:{y?:unknown}",
+            "any": "{x=1}:{x?:any}",
+        }.items()
+    },
+    **{
         f"field_initializer_read_computed_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
