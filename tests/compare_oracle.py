@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"bound_nullish_{kind}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": declaration.format(bound=bound, param=param) + " var u; " + call + args,
+            },
+        )
+        for kind, declaration, call in (
+            ("function", "declare function f<T extends {bound}>({param}):T;", "f"),
+            ("class", "class C<T extends {bound}>{{constructor(public {param}){{}}}}", "new C"),
+        )
+        for name, bound, param, args, strict in (
+            ("callback", "<U>(x:U)=>void", "x:T", "(u);", True),
+            ("nested", "<T>(x:T)=>T", "x:T", "(undefined);", True),
+            ("plain", "(x:string)=>number", "x:T", "(null);", True),
+            ("object", "{x:number}", "x:T", "(u);", True),
+            ("array", "string[]", "x:T", "(null);", True),
+            ("tuple", "[number,string]", "x?:T", "(null);", True),
+            ("optional", "<U>(x:U)=>U", "x?:T", "(undefined);", True),
+            ("optional_null", "<U>(x:U)=>U", "x?:T", "(null);", True),
+            ("nullable", "{x:number}|null", "x:T", "(null);", True),
+            ("explicit", "<U>(x:U)=>U", "x:T", "<any>(u);", True),
+            ("loose", "{x:number}", "x:T", "(null);", False),
+        )
+    },
+    **{
         f"freeze_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

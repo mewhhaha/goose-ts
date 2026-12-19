@@ -21526,6 +21526,21 @@ fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, 
     return Span { start: index + 1, end: parameter.base_end };
 }
 
+fn check_nullish_callable_bound(checker: Checker&, source: const u8[:], path: const u8[:],
+                               bound: Span, actual: u8, offset: i64, optional: bool) -> bool {
+    let signature = callable_annotation(checker, source, bound.start, bound.end);
+    if signature.returns.start >= signature.returns.end { return false; }
+    var expected = Diagnostics {};
+    if optional { expected.text.push('('); }
+    let _, count = append_simple_signature(checker, source, signature, expected);
+    if count < 0 { return false; }
+    if optional { expected.text.append(") | undefined"); }
+    var supplied = Diagnostics {};
+    append_type(supplied, actual);
+    report_assignment_difference(checker, source, path, offset, supplied.text, expected.text, true);
+    return true;
+}
+
 // Compare a plain inferred object with a constraint that remaps each of
 // its string keys through one template substitution.
 fn check_template_key_constraint(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -28176,6 +28191,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     expected = resolve_annotation(checker, source, declarations, checker.type_members, bound.start, bound.end);
                     if local_signature && !rest_argument { allows_undefined = checker.parameters[slot].optional; }
                     if base_argument && allows_undefined && expected != TYPE_UNKNOWN { expected |= TYPE_UNDEFINED; }
+                } else if checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) &&
+                          local_signature && local_generic && generic_count == 1 && !local_overload && !rest_parameter &&
+                          !base_argument && call.type_arguments == 0 && call.alternate == 1 &&
+                          expected == TYPE_UNKNOWN && bound.start < bound.end && checker.type_members[bound.start].end == bound.end {
+                    // A nullish inference candidate cannot satisfy a structural
+                    // constraint. Check against the fallback for both calls and new.
+                    structural_bound = bound;
+                    inferred_structure = true;
+                    allows_undefined = checker.parameters[slot].optional || checker.parameters[slot].default_value >= 0;
                 } else if local_signature && local_generic && generic_count == 1 && !local_overload && !rest_parameter &&
                           !call.construct && call.type_arguments == 0 && bound.start < bound.end &&
                           expected == TYPE_UNKNOWN && actual != TYPE_UNKNOWN && actual != TYPE_NEVER &&
@@ -28240,7 +28264,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 // A compatible primitive (e.g. a string for { length: number })
                 // participates in inference before checking subsequent arguments.
                 let infer = inferred_structure && (actual & TYPE_NULLISH) == 0 && call.alternate > 1;
-                if !infer || checker.inference_arguments.len == inference_start {
+                if inferred_structure && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) && checker.strict_null_checks &&
+                   (checker.type_members[structural_bound.start].kind == TypeSyntaxKind.Function ||
+                    checker.type_members[structural_bound.start].kind == TypeSyntaxKind.GenericFunction) {
+                    rejected_argument = check_nullish_callable_bound(checker, source, path, structural_bound, actual,
+                                                                     argument.token.start, allows_undefined);
+                } else if !infer || checker.inference_arguments.len == inference_start {
                     rejected_argument = check_primitive_structure(checker, source, path, owner, structural_bound,
                                           argument.left, actual, argument.token.start, true, false, allows_undefined, interface_element);
                 }
