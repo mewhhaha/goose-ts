@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"implements_intersection_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "declare class Left {x:string;} declare class Right {y:number;}\n"
+                            "interface First {x:string;} interface Second {y:number;}\n"
+                            "interface Conflict {x:number;}\n"
+                            f"type Shape={parents};\nclass View implements Shape {{ {fields} }}\n",
+            },
+        )
+        for name, parents, fields in (
+            ("uninitialized", "Left & Right", "x:number;y:number;"),
+            ("initialized", "Left&Right", "x=1;y=1;"),
+            ("right", "Left & Right", "x='';y='';"),
+            ("both", "Right & Left", "x=1;y='';"),
+            ("valid", "Left & Right", "x='';y=1;"),
+            ("interface", "First & Second", "x=false;y=1;"),
+            ("mixed", "First & Right", "x=1;y=1;"),
+            ("repeated", "First & Left & Right", "x=1;y=1;"),
+            ("conflicting", "Left & Conflict", "x=1;"),
+            ("explicit", "Right & First", "x!:number;y!:number;"),
+            ("static", "Left & Right", "static x=1;x='';y=1;"),
+            ("union", "Left | Right", "x=1;y=1;"),
+        )
+    },
+    **{
         f"predicate_standard_object_module_{kind}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

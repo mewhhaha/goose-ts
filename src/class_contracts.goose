@@ -292,12 +292,12 @@ fn check_annotated_base_fields(checker: Checker&, source: const u8[:], path: con
 
 fn check_contract_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: Token,
                          parent: Token, index: i64, expected: u8, method: bool, optional: bool = false,
-                         derived: i64 = -1) -> bool {
+                         derived: i64 = -1, suffix: const u8[:] = "") -> bool {
     let difference = contract_difference(checker, source, index, expected, method, optional);
     if difference.index < 0 { return false; }
     let actual = difference.actual;
     let callable = difference.callable;
-    begin_contract_error(checker, source, path, checker.all_declarations[index].name, owner, parent, derived);
+    begin_contract_error(checker, source, path, checker.all_declarations[index].name, owner, parent, derived, suffix);
     let message = checker.diagnostics;
     if callable { message.text.append("() => "); }
     append_type(message, actual);
@@ -2449,6 +2449,69 @@ fn parameter_property_difference(checker: Checker&, source: const u8[:], owner: 
     }
 }
 
+// An intersection has one contract per property. For example, the shared
+// property of { x: string } & { x: number } must have type never.
+fn check_intersection_contract(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, alias: i64) {
+    let contract .= checker.declarations[alias];
+    let first = contract.type_start;
+    let end = contract.type_end;
+    let nodes = checker.type_members;
+    if !contract.alias || contract.generic_count != 0 || first < 0 || first + 1 >= end { return; }
+    var bases: i64[>..] = [];
+    var expand = false;
+    var suffix = Diagnostics {};
+    for at in first..end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.end != at + 1 || part.intersection != (at != first) { return; }
+        let base = local_record_declaration(checker, source, Span { start: at, end: at + 1 }, alias);
+        if base < 0 || contains(checker.augmentation_heads, checker.declaration_base + base) { return; }
+        let parent .= checker.declarations[base];
+        if (!parent.class_declaration && !parent.interface_type) || parent.generic_count != 0 { return; }
+        expand = expand || parent.class_declaration;
+        bases.push(base);
+    }
+    // A class contributes its instance type. Pure interface intersections
+    // retain the alias in the diagnostic.
+    let label = if expand { nodes[first].token } else { contract.name };
+    if expand {
+        for at in first + 1..end {
+            suffix.text.append(" & ");
+            append_token(source, nodes[at].token, suffix.text);
+        }
+    }
+    let declaration .= checker.declarations[owner];
+    for index in owner + 1..owner + 1 + declaration.class_member_count {
+        let member .= checker.declarations[index];
+        if member.static_member || member.static_block || member.function_declaration || member.computed_key >= 0 { continue; }
+        let key = object_member_name(source, member.name);
+        var expected = TYPE_UNKNOWN;
+        var optional = true;
+        for base in bases {
+            let parent .= checker.declarations[base];
+            var types = TYPE_UNKNOWN;
+            var partial = false;
+            if parent.class_declaration {
+                types, partial = base_property_contract(checker, source, checker.declaration_base + base, key);
+            } else {
+                let fields = declaration_type_shape(nodes, parent);
+                let start, last = own_property_annotation(checker, source, key, fields.start, fields.end);
+                if start >= last { continue; }
+                types = ambient_primitive_type(source, nodes, start, last);
+                partial = nodes[start - 1].optional;
+            }
+            if types == TYPE_UNKNOWN { continue; }
+            if partial && checker.strict_null_checks && !checker.exact_optional_property_types { types |= TYPE_UNDEFINED; }
+            optional = optional && partial;
+            expected = if expected == TYPE_UNKNOWN { types } else { expected & types };
+            if expected == TYPE_UNKNOWN { expected = TYPE_NEVER; break; }
+        }
+        if expected != TYPE_UNKNOWN {
+            check_contract_member(checker, source, path, declaration.name, label,
+                                  checker.declaration_base + index, expected, false, optional, -1, suffix.text);
+        }
+    }
+}
+
 fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64) {
     let declaration .= checker.declarations[owner];
     var entry = declaration.implements_start;
@@ -2476,6 +2539,8 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
             check_implemented_interface(checker, source, path, owner, target);
         } else if target >= 0 && checker.declarations[target].class_declaration && checker.declarations[target].generic_count == 0 {
             check_implemented_class(checker, source, path, owner, target);
+        } else if target >= 0 && entry + 1 == next {
+            check_intersection_contract(checker, source, path, owner, target);
         } else if target < 0 {
             check_builtin_function_contract(checker, source, path, owner, entry, next);
         }
