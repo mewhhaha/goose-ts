@@ -31914,6 +31914,9 @@ fn check_class_property(checker: Checker&, source: const u8[:], path: const u8[:
                     let alias = local_this_alias(checker, source, expressions, owner, receiver_index);
                     origin = alias.origin;
                     static = alias.static;
+                    if origin < 0 && receiver.token.kind == TokenKind.Identifier {
+                        check_class_copy_property(checker, source, path, owner, receiver_index, access.token);
+                    }
                 }
             }
         }

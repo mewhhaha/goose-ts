@@ -83,6 +83,95 @@ fn object_spread_initializer(expressions: const Expression[:], index: i64) -> bo
            init.kind == ExpressionKind.Arrow || init.construct;
 }
 
+// A class instance contributes its own public fields to a spread. Methods
+// and accessors on the prototype are absent, unlike methods in an object
+// literal. Keep the constructor's shape separate from the instance shape.
+fn check_class_copy_property(checker: Checker&, source: const u8[:], path: const u8[:],
+                             owner: i64, receiver: i64, token: Token) {
+    let expressions = checker.expressions;
+    let name = object_member_name(source, token);
+    if object_prototype_property(name) || !unrefined_object_receiver(checker, source, checker.declarations,
+                                                                    expressions, owner, receiver) { return; }
+    let initial = prior_variable_initializer(checker, source, expressions, owner, receiver, token.start, false);
+    var input = -1;
+    var next = -1;
+    if initial >= 0 {
+        if expressions[initial].kind != ExpressionKind.Object { return; }
+        next = expressions[initial].left;
+    } else {
+        let pattern, value = object_rest_source(checker, source, checker.declarations, expressions, owner, receiver, name);
+        if pattern < 0 || expressions[expressions[pattern].left].right >= 0 { return; }
+        input = value;
+    }
+    var origin = -1;
+    var static = false;
+    // Repeated spreads of the same class have the same set of keys.
+    while input >= 0 || next >= 0 {
+        if next >= 0 {
+            let member .= expressions[next];
+            if !spells(source, member.token, "...") || member.left < 0 { return; }
+            input = member.left;
+            next = member.right;
+        }
+        let index = ungroup(expressions, input);
+        var target = class_value_origin(checker, source, expressions, owner, index);
+        let constructor = target >= 0;
+        if !constructor {
+            var annotation = Span { start: 0, end: 0 };
+            let instance, _ = class_instance_origin(checker, source, expressions, owner, index, annotation, false, true);
+            target = instance;
+        }
+        if target < checker.declaration_base || target >= checker.declaration_base + checker.declarations.len ||
+           (origin >= 0 && (target != origin || static != constructor)) { return; }
+        origin = target;
+        static = constructor;
+        input = -1;
+    }
+    if origin < 0 || (static && name == "prototype") { return; }
+    let class .= checker.all_declarations[origin];
+    if !class.class_declaration || class.generic_count > 0 || class.initializer >= 0 || class.class_index_start >= 0 ||
+       class.anonymous || contains(checker.augmentation_heads, origin) ||
+       merged_class_declaration(checker, source, origin - checker.declaration_base, false) { return; }
+    var display = Diagnostics {};
+    display.text.push('{');
+    var closest = source[..0];
+    var limit = (name.len * 2 / 5 + 1) * 10;
+    for &field in checker.all_declarations[origin + 1..origin + 1 + class.class_member_count] {
+        if field.static_block || field.static_member != static { continue; }
+        if field.computed_key >= 0 || field.name.kind != TokenKind.Identifier { return; }
+        if field.function_declaration || field.accessor != 0 {
+            if spells(source, field.name, "constructor") && field.parameter_start < field.parameter_end { return; }
+            continue;
+        }
+        let visibility, readonly = member_modifiers(source, field.statement_start, field.name.start);
+        if visibility != 0 || source[field.name.start] == '#' { continue; }
+        let key = object_member_name(source, field.name);
+        if key == name { return; }
+        let score = property_spelling_distance(name, key, limit);
+        if score < limit { limit = score; closest = key; }
+        var value = Diagnostics {};
+        if readonly && field.type_start == field.type_end && field.initializer >= 0 {
+            let literal .= expressions[ungroup(expressions, field.initializer)];
+            if literal.kind != ExpressionKind.Leaf || !append_assignment_literal(source, literal.token, value) { return; }
+        } else if !repeated_field_type(checker, source, field, value) { return; }
+        display.text.push(' ');
+        display.text.append(key);
+        display.text.append(if scan_spells(source, field.name.end, "?") { "?: " } else { ": " });
+        display.text.append(value.text);
+        display.text.push(';');
+    }
+    if static {
+        display.text.append(" prototype: ");
+        append_token(source, class.name, display.text);
+        display.text.push(';');
+    }
+    if display.text.len > 1 { display.text.push(' '); }
+    display.text.push('}');
+    seek_diagnostic(checker, source, token.start);
+    report_missing_property(checker.diagnostics, path, checker.position, name, display.text, closest);
+    checker.failed = true;
+}
+
 // A typeof object test and an equality test against null both retain the
 // null bit. Only the former also retains the nonprimitive constituents.
 fn spread_object_guard(checker: Checker&, source: const u8[:], index: i64, flow: i64) -> bool {

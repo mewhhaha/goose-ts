@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"spread_class_field_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class K{p=12;m(){}get g(){return 0;}}\n" + code,
+            },
+        )
+        for name, code in [
+            ("method", "let k=new K();let o={...k};o.p;o.m();"),
+            ("getter", "const k=new K();const o={...k};o.g;"),
+            ("repeat", "let k=new K();let o={...k,...k};o.m();o.g;"),
+            ("inline", "const o={...new K()};o.m();"),
+            ("typed", "function f(k:K){const o={...k};o.m();}"),
+            ("rest", "function f(k:K){const {...o}=k;o.m();}"),
+            ("private", "class C{#p=1;f(c:C){const o={...c};o.#p;}}"),
+            ("private_static", "class C{static #p=1;f(){const o={...C};o.#p;}}"),
+            ("private_rest", "class C{#p=1;f(c:C){const {...o}=c;o.#p;}}"),
+            ("private_static_rest", "class C{static #p=1;f(){const {...o}=C;o.#p;}}"),
+            ("fields", "class C{p=1;q=true;m(){}}const o={...new C()};o.m();"),
+            ("optional", "class C{a?:number;m(){}}const o={...new C()};o.m();"),
+            ("own_callable", "class C{m=()=>1;}const o={...new C()};o.m();"),
+            ("explicit", "const o={...new K(),m(){}};o.m();"),
+            ("interface", "interface I{m():void;}declare const i:I;const o={...i};o.m();"),
+            ("literal", "const k={m(){},get g(){return 0;}};const o={...k};o.m();o.g;"),
+            ("annotated", "let o:any={...new K()};o.m();"),
+            ("prototype", "let o={...new K()};o.toString();"),
+        ]
+    },
+    **{
         f"nested_signature_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
