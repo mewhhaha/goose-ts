@@ -11354,12 +11354,89 @@ fn check_this_parameter_input(checker: Checker&, source: const u8[:], path: cons
     return compare_parameter_source(checker, source, path, target, first, offset, source[token.start..token.end], bound);
 }
 
+fn missing_interface_field(checker: Checker&, source: const u8[:], declaration: i64, actual: u8) -> bool {
+    let fields = declaration_type_shape(checker.type_members, checker.declarations[declaration]);
+    var index = fields.start;
+    while index < fields.end {
+        let field .= checker.type_members[index];
+        if field.kind == TypeSyntaxKind.ObjectProperty && !field.optional && field.token.kind == TokenKind.Identifier {
+            let name = object_member_name(source, field.token);
+            if !object_prototype_property(name) && !contains_sorted_name(primitive_members(actual), name) { return true; }
+        }
+        index = field.end;
+    }
+    return false;
+}
+
+// Each member may wrap a previous type argument. Follow only the accesses
+// in the assignment, so even mutually recursive interfaces have a finite path.
+fn check_bound_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                           target: i64, actual: u8, offset: i64) -> bool {
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let nullish = actual == TYPE_NULL || actual == TYPE_UNDEFINED;
+    if nullish && !checker.strict_null_checks { return false; }
+    if !nullish && actual != TYPE_STRING && actual != TYPE_NUMBER && actual != TYPE_BOOLEAN { return false; }
+    var chain: i64[16] = default<i64[16]>();
+    var count = 0;
+    var root = target;
+    while expressions[root].kind == ExpressionKind.Property {
+        if count == chain.len { return false; }
+        chain[count] = root;
+        count += 1;
+        root = ungroup(expressions, expressions[root].left);
+    }
+    if count < 2 || expressions[root].kind != ExpressionKind.Leaf { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, root);
+    if first < 0 || first >= last || nodes[first].kind != TypeSyntaxKind.Generic { return false; }
+    var view = TypeView { syntax: Span { start: first, end: last }, owner: owner };
+    var bindings: TypeViewBinding[>..<] = [];
+    while count > 0 {
+        count -= 1;
+        let name = object_member_name(source, expressions[chain[count]].token);
+        view = bound_member_view(checker, source, view, name, bindings, 12);
+        if view.syntax.start <= 0 || view.syntax.start >= view.syntax.end { return false; }
+        let field .= nodes[view.syntax.start - 1];
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.object_accessor != 0 || field.optional ||
+           (count == 0 && field.readonly_property) { return false; }
+    }
+    var expected = Diagnostics {};
+    for depth in 16 {
+        view = resolve_type_view(checker, source, view, bindings);
+        if view.syntax.start >= view.syntax.end || view.generic >= 0 { return false; }
+        let node .= nodes[view.syntax.start];
+        if node.keyof || node.end != view.syntax.end || node.base_end != node.end { return false; }
+        if node.kind == TypeSyntaxKind.Name {
+            let kind = primitive_type(source, node.token);
+            if kind != TYPE_NUMBER && kind != TYPE_STRING && kind != TYPE_BOOLEAN { return false; }
+            if depth == 0 && actual == kind { return false; }
+            expected.text.append(primitive_name(kind));
+            for _ in depth { expected.text.push('>'); }
+            seek_diagnostic(checker, source, offset);
+            report_named_type_mismatch(checker.diagnostics, path, checker.position, primitive_name(actual), expected.text);
+            checker.failed = true;
+            return true;
+        }
+        if node.kind != TypeSyntaxKind.Generic || node.arguments != 1 { return false; }
+        let declaration = type_view_declaration(checker, source, view);
+        if declaration < 0 || !checker.declarations[declaration].interface_type { return false; }
+        if depth == 0 && !nullish && !missing_interface_field(checker, source, declaration, actual) { return false; }
+        append_token(source, node.token, expected.text);
+        expected.text.push('<');
+        view = type_argument_view(checker, view, 0);
+    }
+    return false;
+}
+
 fn check_typed_member_write(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             target: i64, value: i64, actual: u8, offset: i64, expected_type: u8) -> bool {
     let expressions = checker.expressions;
     if expected_type == TYPE_UNKNOWN && check_nullish_class_write(checker, source, path, owner, target, actual, offset) {
         return true;
     }
+    if expected_type == TYPE_UNKNOWN && value >= 0 && actual != TYPE_UNKNOWN &&
+       expressions[expressions[target].left].kind == ExpressionKind.Property &&
+       check_bound_member_write(checker, source, path, owner, target, actual, offset) { return true; }
     if checker.this_class >= 0 && value >= 0 {
         let field, parameter = this_parameter_field(checker, source, owner, target, true);
         if field >= 0 {

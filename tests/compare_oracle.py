@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"bound_member_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "interface Box<U>{" + field + "} interface A<T>{a:B<T>;val:T} "
+                            "interface B<V>{b:A<Box<V>>;val:V} declare let x:A<number>;" + statement,
+            },
+        )
+        for name, field, statement, strict in (
+            ("recursive", "e:U", "x.val=5; x.a.val=5; x.a.b.val=5; x.a.b.a.val=5;", False),
+            ("nested", "e:U", "x.a.b.a.b.val=5;", True),
+            ("primitive", "e:U", 'x.a.val="bad";', True),
+            ("string", "e:U", 'x.a.b.val="bad";', True),
+            ("null", "e:U", "x.a.b.val=null;", True),
+            ("loose", "e:U", "x.a.b.val=null;", False),
+            ("empty", "", "x.a.b.val=5;", True),
+            ("shared", "length:number", 'x.a.b.val="yes";', True),
+            ("object", "e:U", "x.a.b.val={e:5};", True),
+            ("shadow", "e:U", "{let x={a:{b:{val:4}}};x.a.b.val=5;}", True),
+        )
+    },
+    **{
         f"parameter_index_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
