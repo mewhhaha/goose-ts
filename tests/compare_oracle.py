@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"unknown_update_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":' + strict + '},"files":["index.ts"]}',
+                "index.ts": text,
+            },
+        )
+        for name, strict, text in [
+            ("catch", "true", "try {} catch (e) { void e++; }"),
+            ("explicit", "true", "try {} catch (e: unknown) { --e; }"),
+            ("any", "true", "try {} catch (e: any) { e--; }"),
+            ("implicit_any", "false", "try {} catch (e) { e++; }"),
+            ("narrowed", "true", "try {} catch (e) { if (typeof e === 'number') ++e; }"),
+            ("string", "true", "try {} catch (e) { if (typeof e === 'string') ++e; }"),
+            ("truthy", "true", "function f(e: unknown) { if (e) e++; }"),
+            ("non_null", "true", "function f(e: unknown) { e!--; }"),
+            ("group", "true", "function f(e: unknown) { (e)++; }"),
+            ("loose", "false", "function f(e: unknown) { ++e; }"),
+            ("repeat", "true", "function f(e: unknown) { e++; e--; }"),
+            ("local", "true", "function f() { let e: unknown = 1; ++e; }"),
+            ("constant", "true", "function f() { const e: unknown = 1; e++; }"),
+            ("number_guard", "true", "declare function is(e: unknown): e is number; function f(e: unknown) { if (is(e)) e++; }"),
+            ("object_guard", "true", "declare function is(e: unknown): e is object; function f(e: unknown) { if (is(e)) e++; }"),
+        ]
+    },
+    **{
         f"unknown_in_operand_predicate_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

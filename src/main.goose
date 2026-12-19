@@ -39246,10 +39246,38 @@ fn object_operand_annotation(checker: Checker&, source: const u8[:], owner: i64,
             !contains(checker.imports, "Object") && type_view_target(checker, source, owner, "Object") < 0);
 }
 
+// Updates read the target before writing it. A non-null assertion removes
+// null and undefined from unknown, but does not make the result numeric.
+fn check_unknown_update(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, index: i64) -> bool {
+    let expressions = checker.expressions;
+    let root = assignment_operand(expressions, index);
+    if expressions[root].kind != ExpressionKind.Leaf { return false; }
+    let binding = unknown_binding_type(checker, source, checker.declarations, expressions, owner, root);
+    if binding == UnknownBindingType.Other { return false; }
+    let predicate = predicate_flow_annotation(checker, source, checker.declarations[owner], expressions, root);
+    let object = predicate.start < predicate.end && object_operand_annotation(checker, source, owner, predicate);
+    if predicate.start < predicate.end && !object && !annotation_is_unknown(checker, source, predicate) {
+        return false;
+    }
+    seek_diagnostic(checker, source, expression_start(expressions, index));
+    if !checker.strict_null_checks || binding != UnknownBindingType.Unknown || object ||
+       expressions[ungroup(expressions, index)].kind == ExpressionKind.NonNullAssertion {
+        report_arithmetic_operand(checker.diagnostics, path, checker.position, 2356);
+    } else if root == index {
+        let token = expressions[root].token;
+        report_unknown_binding(checker.diagnostics, path, checker.position, source[token.start..token.end]);
+    } else {
+        report_unknown_receiver(checker.diagnostics, path, checker.position);
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_numeric_operand(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          index: i64, types: u8, code: i64, check_full_type: bool = false) {
     let expressions = checker.expressions;
     if types == TYPE_UNKNOWN {
+        if code == 2356 && check_unknown_update(checker, source, path, owner, index) { return; }
         let value = ungroup(expressions, index);
         let node .= expressions[value];
         if node.kind == ExpressionKind.Object || node.kind == ExpressionKind.Array || node.kind == ExpressionKind.Arrow ||
