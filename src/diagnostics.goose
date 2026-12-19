@@ -936,6 +936,19 @@ fn report_unknown_name(message: Diagnostics&, path: const u8[:], position: Diagn
         message.text.append("'?\n");
         return;
     }
+    if name == "$" {
+        message.text.append("TS2592: Cannot find name '$'. Do you need to install type definitions for jQuery? ");
+        message.text.append("Try `npm i --save-dev @types/jquery` and then add 'jquery' to the types field in your tsconfig.\n");
+        return;
+    }
+    if name == "describe" || name == "it" || name == "suite" || name == "test" || name == "beforeEach" {
+        message.text.append("TS2593: Cannot find name '");
+        message.text.append(name);
+        message.text.append("'. Do you need to install type definitions for a test runner? ");
+        message.text.append("Try `npm i --save-dev @types/jest` or `npm i --save-dev @types/mocha` ");
+        message.text.append("and then add 'jest' or 'mocha' to the types field in your tsconfig.\n");
+        return;
+    }
     if shorthand {
         message.text.append("TS18004: No value exists in scope for the shorthand property '");
         message.text.append(name);

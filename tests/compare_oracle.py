@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"missing_package_types_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","types":[]},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("jquery", '$(".thing");'),
+            ("jquery_member", "$.extend({}, {});"),
+            ("runner", 'describe("suite", () => { it("case", () => {}); });'),
+            ("suite", 'suite("suite", () => { test("case", () => {}); });'),
+            ("hook", "beforeEach(() => {});"),
+            ("type", "type T = typeof test;"),
+            ("shorthand", "const o = { describe, $ };"),
+            ("spelling", "const describe2 = 1; describe;"),
+            ("similar", "afterEach; expect; jest; jQuery; $$;"),
+            ("shadowed", "function f(test: any, $: any){ test(); $(); }"),
+            ("declared", "declare function it():void; it();"),
+        ]
+    },
+    **{
         f"template_literal_parts_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
