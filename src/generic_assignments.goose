@@ -4573,6 +4573,22 @@ fn method_parameter_difference(checker: Checker&, source: const u8[:], instance:
     return true;
 }
 
+fn interface_argument_method(checker: Checker&, source: const u8[:], argument: Span) -> i64 {
+    let origin, _ = class_annotation_origin(checker, source, argument.start, argument.end);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || contains(checker.augmentation_heads, origin) { return -1; }
+    let decl .= checker.declarations[local];
+    if !decl.interface_type || decl.generic_count != 0 { return -1; }
+    let fields = declaration_type_shape(checker.type_members, decl);
+    if fields.start >= fields.end { return -1; }
+    let field .= checker.type_members[fields.start];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.end != fields.end || field.optional { return -1; }
+    let signature = callable_annotation(checker, source, fields.start + 1, field.end);
+    if signature.generic_count != 0 || signature.parameters.start != signature.parameters.end ||
+       !signature_atom(checker, signature.returns) { return -1; }
+    return fields.start;
+}
+
 // A method may drop a parameter on one override and introduce an optional
 // parameter on the next. Compare the two assigned types even along a base chain.
 fn check_class_method_assignment(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
@@ -4582,6 +4598,33 @@ fn check_class_method_assignment(checker: Checker&, source: const u8[:], path: c
     var to = Diagnostics {};
     if !assignment_class_label(checker, source, instance, inputs, from) ||
        !assignment_class_label(checker, source, target, outputs, to) { return false; }
+    // A class that exposes T compares its type arguments before comparing
+    // the class members themselves. Preserve the nested method explanation.
+    if instance == target && inputs.start + 1 == inputs.end && outputs.start + 1 == outputs.end &&
+       instance_exposes_parameter(checker, source, target - checker.declaration_base) {
+        let left = interface_argument_method(checker, source, inputs);
+        let right = interface_argument_method(checker, source, outputs);
+        let nodes = checker.type_members;
+        var detail = Diagnostics {};
+        if left >= 0 && right >= 0 && left != right &&
+           object_member_name(source, nodes[left].token) == object_member_name(source, nodes[right].token) &&
+           inherited_signature_difference(checker, source, nodes[left], nodes[right], detail) {
+            report_assignment_difference(checker, source, path, offset, from.text, to.text, argument);
+            let message = checker.diagnostics;
+            message.text.append("  Type '");
+            append_token(source, nodes[inputs.start].token, message.text);
+            message.text.append("' is not assignable to type '");
+            append_token(source, nodes[outputs.start].token, message.text);
+            message.text.append("'.\n    ");
+            var newline = false;
+            for byte in detail.text {
+                if newline { message.text.append("  "); }
+                message.text.push(byte);
+                newline = byte == 10;
+            }
+            return true;
+        }
+    }
     for i in target + 1..target + 1 + checker.all_declarations[target].class_member_count {
         let required .= checker.all_declarations[i];
         if !required.function_declaration || required.static_member || required.computed_key >= 0 { continue; }

@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"class_argument_method_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class C<T> { " + field + " }\ninterface X { " + wanted +
+                            " }\ninterface Y { " + actual + " }\ndeclare let a:C<X>; declare const b:C<Y>; a=b;",
+            },
+        )
+        for name, field, wanted, actual in [
+            ("private", "private x:T;", "f():string;", "f():boolean;"),
+            ("field", "x!:T;", "f():number;", "f():string;"),
+            ("array", "x!:T[];", "f():string;", "f():number;"),
+            ("parameter", "constructor(public x:T){}", "f():string;", "f():boolean;"),
+            ("return", "get():T { throw 0; }", "f():string;", "f():boolean;"),
+            ("function", "x!:T;", "f():string;", "f:()=>boolean;"),
+            ("same", "x!:T;", "f():string;", "f():string;"),
+            ("void", "x!:T;", "f():void;", "f():boolean;"),
+            ("any", "x!:T;", "f():string;", "f():any;"),
+            ("never", "x!:T;", "f():string;", "f():never;"),
+            ("unused", "x!:number;", "f():string;", "f():number;"),
+            ("constructor", "constructor(x:T){}", "f():string;", "f():number;"),
+            ("overload", "x!:T;", "f():string;", "f():number; f():string;"),
+        ]
+    },
+    **{
         f"method_instance_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
