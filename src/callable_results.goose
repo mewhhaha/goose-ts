@@ -3506,10 +3506,109 @@ fn check_generator_call_assignment(checker: Checker&, source: const u8[:], path:
     return true;
 }
 
+// F<T> = () => T keeps its alias in diagnostics. An indexed property
+// such as { get: () => T }["get"] instead displays the underlying signature.
+fn callback_result_prefix(checker: Checker&, source: const u8[:], alias: const Declaration&,
+                          prefix: Diagnostics&) -> bool {
+    let nodes = checker.type_members;
+    var body = Span { start: alias.type_start, end: alias.type_end };
+    if !alias.alias || alias.interface_type || alias.generic_count != 1 || body.start >= body.end { return false; }
+    let head .= nodes[body.start];
+    let indexed = head.kind == TypeSyntaxKind.Object && head.base_end + 2 == body.end;
+    if indexed {
+        let selected, optional = local_indexed_type(checker, source, checker.declarations, body.start, body.end);
+        if optional || selected.start >= selected.end { return false; }
+        body = selected;
+    }
+    let signature = callable_annotation(checker, source, body.start, body.end);
+    let formal = Span { start: alias.generic_start, end: alias.generic_end };
+    if signature.generic_count != 0 || !signature_atom(checker, signature.returns) ||
+       type_parameter_index(source, nodes, formal, signature.returns) != 0 { return false; }
+    // The type argument must occur only in the result.
+    var at = signature.parameters.start;
+    while at < signature.parameters.end {
+        let parameter .= nodes[at];
+        if parameter.rest || parameter.optional || at + 2 != parameter.end ||
+           primitive_type(source, nodes[at + 1].token) == TYPE_UNKNOWN { return false; }
+        at = parameter.end;
+    }
+    if !indexed {
+        append_token(source, alias.name, prefix.text);
+        prefix.text.push('<');
+    } else {
+        let _, count = append_simple_signature(checker, source, signature, prefix);
+        if count < 0 { return false; }
+        let result = nodes[signature.returns.start].token;
+        prefix.text.resize(prefix.text.len - (result.end - result.start));
+    }
+    return true;
+}
+
+fn check_callback_alias_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               target: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let token = nodes[target.start].token;
+    let name = object_member_name(source, token);
+    let index = type_view_target(checker, source, owner, name);
+    if index < 0 || checker.expressions[ungroup(checker.expressions, value)].kind != ExpressionKind.Leaf { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+    if first >= last || last - first != target.end - target.start { return false; }
+    let depth = last - first - 1;
+    if depth < 1 || depth > 12 { return false; }
+    for span in [Span { start: first, end: last }, target] {
+        for i in span.start..span.end - 1 {
+            let part .= nodes[i];
+            if part.kind != TypeSyntaxKind.Generic || part.arguments != 1 || part.keyof ||
+               part.base_end != span.end || part.end != span.end || !spells(source, part.token, name) { return false; }
+        }
+    }
+    let a = Span { start: last - 1, end: last };
+    let b = Span { start: target.end - 1, end: target.end };
+    if !signature_atom(checker, a) || !signature_atom(checker, b) { return false; }
+    let from = annotation_member_type(source, nodes[a.start].token);
+    let to = annotation_member_type(source, nodes[b.start].token);
+    if to == TYPE_UNKNOWN || to == TYPE_VOID || from == TYPE_NEVER { return false; }
+    if from == TYPE_UNKNOWN {
+        if !spells(source, nodes[a.start].token, "unknown") { return false; }
+    } else if signature_accepts(checker, source, a, b, from, to) { return false; }
+    var prefix = Diagnostics {};
+    if !callback_result_prefix(checker, source, checker.declarations[index], prefix) { return false; }
+    let named = has_suffix(prefix.text, "<");
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    for i in depth {
+        supplied.text.append(prefix.text);
+        wanted.text.append(prefix.text);
+    }
+    if !append_signature_atom(checker, source, a, supplied) || !append_signature_atom(checker, source, b, wanted) { return false; }
+    if named {
+        for i in depth { supplied.text.push('>'); wanted.text.push('>'); }
+    }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    for level in 1..depth + 1 {
+        for indent in level { checker.diagnostics.text.append("  "); }
+        if level == depth {
+            append_signature_mismatch(checker, source, a, b, false, false, checker.diagnostics, false);
+            break;
+        }
+        let start = prefix.text.len * level;
+        let trim = if named { level } else { 0 };
+        checker.diagnostics.text.append("Type '");
+        checker.diagnostics.text.append(supplied.text[start..supplied.text.len - trim]);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(wanted.text[start..wanted.text.len - trim]);
+        checker.diagnostics.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
     if target.start >= target.end { return false; }
+    if !argument && actual == TYPE_UNKNOWN && owner >= 0 && value >= 0 && element.start == element.end &&
+       checker.type_members[target.start].kind == TypeSyntaxKind.Generic &&
+       check_callback_alias_result(checker, source, path, owner, target, value, offset) { return true; }
     if argument && actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && checker.type_members[target.start].kind == TypeSyntaxKind.Object &&
        check_callback_array_results(checker, source, path, owner, target, value) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && element.start == element.end &&

@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"nested_callback_result_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "type F<T> = " + definition + ";\ndeclare const x: " +
+                            "F<" * depth + left + ">" * depth + ";\ndeclare let y: " +
+                            "F<" * depth + right + ">" * depth + ";\ny = x;",
+            },
+        )
+        for name, definition, depth, left, right in [
+            ("indexed", "{ get: () => T }['get']", 4, "number", "string"),
+            ("named", "() => T", 3, "number", "string"),
+            ("one", "{ get: () => T }['get']", 1, "boolean", "string"),
+            ("parameter", "{ f: (x: number) => T }['f']", 2, "string", "boolean"),
+            ("void", "{ f: () => T }['f']", 2, "number", "void"),
+            ("void_input", "() => T", 2, "void", "string"),
+            ("unknown", "{ f: () => T }['f']", 3, "unknown", "number"),
+            ("any", "() => T", 2, "any", "string"),
+            ("literal", "{ f: () => T }['f']", 2, "1", "string"),
+            ("subtype", "() => T", 2, "1", "number"),
+            ("same", "{ f: () => T }['f']", 4, "string", "string"),
+        ]
+    },
+    **{
         f"tuple_callback_optional_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
