@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"unmatched_closer_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("paren", ")"),
+            ("brackets", "]]"),
+            ("after_functions", "function f(){} function f(){}\n)\n)"),
+            ("after_interface", "interface A{} );"),
+            ("mixed", "const a=1; )]; const z=1;"),
+            ("namespace", "namespace N{ )\n) }"),
+            ("block", "if(true){ ) ] }"),
+            ("function", "function f(){ )\n) }"),
+            ("method", "class C{ m(){ ) } }"),
+            ("next_statement", "function f(){let x=1; ) const y=2;}"),
+            ("missing_operand", "let x=)"),
+            ("missing_body", "if(true) )"),
+            ("balanced", "namespace N{ export function f(){ return ([1]); } }"),
+        ]
+    },
+    **{
         f"field_import_type_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

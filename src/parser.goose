@@ -5281,6 +5281,17 @@ fn block_namespace(source: const u8[:], token: Token) -> bool {
            (scan_spells(source, name.end, "{") || scan_spells(source, name.end, "."))));
 }
 
+// At the start of a statement list item, enclosing blocks and namespaces
+// have already consumed their own closing braces.
+fn recover_statement_closer(parser: Parser&, source: const u8[:]) -> bool {
+    let token = parser.current;
+    if token.kind != TokenKind.Punctuation ||
+       (!spells(source, token, ")") && !spells(source, token, "]") && !spells(source, token, "}")) { return false; }
+    recover_syntax(parser, "TS1128: Declaration or statement expected.");
+    advance(parser, source);
+    return true;
+}
+
 recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: Token,
                                   class_body: bool, namespace_block: bool) -> i64 {
     let opening_line = parser.consumed_line_breaks;
@@ -5299,6 +5310,7 @@ recursive fn parse_block_contents(parser: Parser&, source: const u8[:], token: T
             }
             return syntax_error(parser, parser.current.start, "TS1005: '}' expected.");
         }
+        if recover_statement_closer(parser, source) { continue; }
         if starts_misplaced_member(source, parser.current) {
             // A function declaration can consume the modifier for a grammar
             // diagnostic. A method-like statement requires syntax recovery.

@@ -52639,11 +52639,7 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
             parser.global_augmentation = false;
             continue;
         }
-        if !parser.continuing_list && spells(source, parser.current, "}") {
-            recover_syntax(parser, "TS1128: Declaration or statement expected.");
-            advance(parser, source);
-            continue;
-        }
+        if !parser.continuing_list && recover_statement_closer(parser, source) { continue; }
         if !parser.continuing_list &&
             (parser.declaration_file || parser.global_augmentation || spells(source, parser.current, "declare") ||
             spells(source, parser.current, "export")) &&
