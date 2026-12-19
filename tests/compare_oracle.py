@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"postfix_line_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in [
+            ("class", "class C { [e] = id++\n[e2]: number }"),
+            ("class_decrement", "class C { value = id--\n[e2]: number }"),
+            ("class_member", "class C { value = id.foo++\n[e2]: number }"),
+            ("class_element", "class C { [e] = id[0]--\n[e2]: number }"),
+            ("enum", "enum E { [e] = id++\n[e2] = 1 }"),
+            ("enum_decrement", "enum E { X = id--\n[e2] = 1 }"),
+            ("enum_member", "enum E { X = id.foo++\n[e2] = 1 }"),
+            ("enum_element", "enum E { [e] = id[0]--\n[e2] = 1 }"),
+            ("invalid_member", "let n = 1; class C { x = n++\n[1, 2].join(''); }"),
+            ("member_parameters", "class C { [k].foo(1, 2); }"),
+            ("member_signature", "class C { [k].foo(x: number) {} }"),
+            ("statement", "let n = 1; n++\n[1, 2].join('');"),
+            ("variable", "let n = 1; const value = n--\n[1, 2].join('');"),
+            ("prefix", "class C { x = ++id\n[e2]: number }"),
+            ("group", "class C { x = (id++)\n[e2]: number }"),
+            ("ordinary", "class C { x = id\n[e2]: number }"),
+        ]
+    },
+    **{
         f"indexed_intersection_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

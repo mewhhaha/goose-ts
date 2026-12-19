@@ -3115,6 +3115,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             if parser.expressions[left].kind == ExpressionKind.Update { recover_update_operator(parser, source, operator, terminator); }
             left = add_expression(parser, Expression { kind: ExpressionKind.Update, token: operator, left: left });
             if recover_postfix_property(parser, source, terminator) { return left; }
+            // An ungrouped postfix update cannot be the receiver of an
+            // element access. Leave the bracket for the next statement or
+            // computed member, including enum separator recovery.
+            if parser.current.line_break && spells(source, parser.current, "[") { return left; }
             continue;
         }
         let candidate = expression_operator(source, parser.current);
@@ -7168,6 +7172,12 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
             pattern = parse_array_binding(parser, source, name, true, true, name.start);
             if pattern < 0 { return false; }
         } else if name.kind != TokenKind.Identifier {
+            if declaration.class_member && parser.recovered.len > 0 &&
+               (name.kind == TokenKind.Number || name.kind == TokenKind.String) &&
+               (spells(source, parser.current, ",") || spells(source, parser.current, ")")) {
+                parser.recovered.push(ParseIssue { start: name.start, message: "TS1003: Identifier expected." });
+                continue;
+            }
             if name.kind == TokenKind.Number || name.kind == TokenKind.String || spells(source, name, "`") {
                 missing_identifier(parser, name, name.start);
             }
@@ -8024,6 +8034,12 @@ recursive fn parse_class(parser: Parser&, source: const u8[:], declaration: Decl
                 if !finish_statement(parser, source) {
                     if spells(source, parser.current, "@") {
                         recover_syntax(parser, "TS1436: Decorators must precede the name and all keywords of property declarations.");
+                    } else if member.computed_key >= 0 && member.initializer < 0 && spells(source, parser.current, ".") &&
+                              scan(source, parser.current.end).kind == TokenKind.Identifier {
+                        // A computed name ends the field. Resume at the next
+                        // member so its parameter list can recover independently.
+                        recover_syntax(parser, "TS1005: ';' expected.");
+                        advance(parser, source);
                     } else if member.initializer >= 0 && spells(source, parser.current, ":") {
                         recover_syntax(parser, "TS1005: ';' expected.");
                         advance(parser, source);
