@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"instance_field_override_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": (
+                    "class Empty<T> {} class Length<T> {length!: number;} class Box<T> {value!: T;}\n"
+                    f"class A<T> {{x: {expected};}} class B<T> extends A<T> {{{field};}}"
+                ),
+            },
+        )
+        for name, expected, field in [
+            ("recursive", "B<T>", "x:string"),
+            ("parent", "A<T>", "x:number"),
+            ("inferred", "B<T>", 'x="s"'),
+            ("unrelated", "Box<T>", "x:boolean"),
+            ("unconstrained", "B<T>", "x:T"),
+            ("null", "B<T>", "x:null"),
+            ("concrete", "B<number>", "x:string"),
+            ("primitive", "number", "x:string"),
+            ("compatible", "B<T>", "x:B<T>"),
+            ("empty", "Empty<T>", "x:string"),
+            ("length", "Length<T>", "x:string"),
+            ("any", "B<T>", "x:any"),
+            ("never", "B<T>", "x:never"),
+        ]
+    },
+    **{
         f"variable_function_group_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -1838,6 +1838,49 @@ fn check_callback_field_override(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+// A field typed as C<T> can reference the derived class itself. To
+// disprove a primitive override it suffices to find one required instance
+// member absent from the primitive, without expanding the recursive type.
+fn incompatible_instance_field(checker: Checker&, source: const u8[:], owner: i64, required: Span,
+                               generics: Span, heritage: const Expression&, actual: OverrideType,
+                               display: Diagnostics&) -> bool {
+    if required.start >= required.end || checker.type_members[required.start].kind != TypeSyntaxKind.Generic { return false; }
+    let origin, argument = class_annotation_origin(checker, source, required.start, required.end);
+    let local = origin - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len || !signature_atom(checker, argument) { return false; }
+    let instance .= checker.declarations[local];
+    if !instance.class_declaration || instance.generic_count != 1 { return false; }
+    var incompatible = checker.strict_null_checks && (actual.types == TYPE_NULL || actual.types == TYPE_UNDEFINED);
+    if actual.parameter >= 0 {
+        let bound = parameter_constraint(checker, actual.parameter);
+        incompatible = checker.strict_null_checks && bound.start == bound.end;
+    } else if actual.types == TYPE_STRING || actual.types == TYPE_NUMBER || actual.types == TYPE_BOOLEAN {
+        for i in local + 1..local + 1 + instance.class_member_count {
+            let member .= checker.declarations[i];
+            if member.static_member || member.static_block || member.function_declaration || member.computed_key >= 0 ||
+               member.name.kind != TokenKind.Identifier || scan_spells(source, member.name.end, "?") { continue; }
+            let key = object_member_name(source, member.name);
+            if !object_prototype_property(key) && !contains_sorted_name(primitive_members(actual.types), key) {
+                incompatible = true;
+                break;
+            }
+        }
+    }
+    if !incompatible { return false; }
+    let ordinal = type_parameter_index(source, checker.type_members, generics, argument);
+    var substituted = argument;
+    if ordinal >= 0 {
+        var start = heritage.type_start;
+        for i in ordinal { start = checker.type_members[start].end; }
+        substituted = Span { start: start, end: checker.type_members[start].end };
+    } else if primitive_type(source, checker.type_members[argument.start].token) == TYPE_UNKNOWN { return false; }
+    append_token(source, instance.name, display.text);
+    display.text.push('<');
+    if !append_override_type(display, override_type(checker, source, owner, substituted)) { return false; }
+    display.text.push('>');
+    return true;
+}
+
 fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
                         index: i64, prior: i64) -> bool {
     let field .= checker.declarations[index];
@@ -1848,6 +1891,9 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
        prior <= base || prior > base + parent.class_member_count || source[field.name.start] == '#' ||
        scan_spells(source, field.name.end, "?") || scan_spells(source, original.name.end, "?") { return false; }
     if parent.generic_count == 0 && check_callback_field_override(checker, source, path, owner, base, field, original) { return true; }
+    let actual = if field.type_start < field.type_end {
+        override_type(checker, source, owner, Span { start: field.type_start, end: field.type_end })
+    } else { OverrideType { types: class_field_primitive(checker, source, checker.declaration_base + index) } };
     var required = Span { start: original.type_start, end: original.type_end };
     var arguments = Diagnostics {};
     if parent.generic_count > 0 {
@@ -1855,7 +1901,6 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
         let heritage .= checker.expressions[derived.initializer];
         let generics = Span { start: parent.generic_start, end: parent.generic_end };
         let ordinal = type_parameter_index(source, checker.type_members, generics, required);
-        if ordinal < 0 { return false; }
         var start = heritage.type_start;
         for i in parent.generic_count {
             if start >= heritage.type_end { return false; }
@@ -1867,11 +1912,19 @@ fn check_override_field(checker: Checker&, source: const u8[:], path: const u8[:
         }
         if start != heritage.type_end { return false; }
         arguments.text.push('>');
+        if ordinal < 0 && !primitive_constraint(source, checker.type_members, required.start, required.end) {
+            var instance = Diagnostics {};
+            if !incompatible_instance_field(checker, source, owner, required, generics, heritage, actual, instance) { return false; }
+            begin_contract_error(checker, source, path, field.name, derived.name, parent.name, owner, arguments.text);
+            let message = checker.diagnostics;
+            append_override_type(message, actual);
+            message.text.append("' is not assignable to type '");
+            message.text.append(instance.text);
+            message.text.append("'.\n");
+            return true;
+        }
     }
     let target = override_type(checker, source, owner, required);
-    let actual = if field.type_start < field.type_end {
-        override_type(checker, source, owner, Span { start: field.type_start, end: field.type_end })
-    } else { OverrideType { types: class_field_primitive(checker, source, checker.declaration_base + index) } };
     // Let the ordinary contract check retain its union and optional-property details.
     if parent.generic_count == 0 && target.types != TYPE_UNKNOWN && actual.types != TYPE_UNKNOWN { return false; }
     var before = Diagnostics {};
