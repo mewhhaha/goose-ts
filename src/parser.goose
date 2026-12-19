@@ -4598,7 +4598,7 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
                     let following = scan(source, parser.current.end);
                     if !mapped || spells(source, following, "(") || spells(source, following, "<") {
                         parser.grammar.push(GrammarIssue { start: property_start, code: if interface_body { 1169 } else { 1170 },
-                                                          property: if membership && !mapped { index } else { -1 } });
+                                                          property: if membership && (!mapped || accessor != 0) { index } else { -1 } });
                     } else if !mapped_error {
                         parser.grammar.push(GrammarIssue { start: first_name, code: 7061 });
                         mapped_error = true;

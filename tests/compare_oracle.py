@@ -12813,6 +12813,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"accessor_membership_key_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": 'declare const key:"key", obj:{key:string}, sym:unique symbol;\n' + code + "\n",
+            },
+        )
+        for name, code in [
+            ("missing", "type A = { get [K in WAT]():string };"),
+            ("missing_rhs", "interface A { set [key in missing](v:string); }"),
+            ("get", "type A = { get [key in obj]():string };"),
+            ("set", "type A = { set [key in obj](v:string) };"),
+            ("interface_get", "interface A { get [key in obj]():string; }"),
+            ("interface_set", "interface A { set [key in obj](v:string); }"),
+            ("literal", 'type A = { get ["key" in obj]():string };'),
+            ("spacing", "type A = { get /* gap */ [   key in obj ]():string };"),
+            ("invalid_rhs", "interface A { get [key in 42]():string; }"),
+            ("conditional", 'type A = { get [key in obj ? "a" : "b"]():string };'),
+            ("boolean", "interface A { get [key in obj === false]():string; }"),
+            ("alias_scope", "type A<T> = { get [key in T]():string };"),
+            ("interface_scope", "interface A<T> { get [key in T]():string; }"),
+            ("setter_scope", "type A<T> = { set [T in obj](v:string) };"),
+            ("value_scope", "declare const T:{}; type A<T> = { get [key in T]():string };"),
+            ("symbol", "interface A { get [sym]():string; }"),
+            ("value", "type A = { set [key](v:string) };"),
+            ("method", "interface A { [key in obj]():string; }"),
+            ("mapped", "type A = { [K in keyof typeof obj]: K };"),
+        ]
+    },
+    **{
         f"rest_binding_type_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -57052,8 +57052,8 @@ fn parse_file(program: Program&, resolver: PackageResolver&, file: SourceFile,
         while at < parser.grammar.len {
             if parser.grammar[at].code == 1183 && parser.grammar[at].property >= 0 &&
                !parse_type_accessor_body(parser, source, at) { break; }
-            // Computed keys with a lower-precedence operator around 'in' are
-            // value expressions. Parse them outside speculative type parsing.
+            // Accessors and keys with a lower-precedence operator around 'in'
+            // use value expressions. Parse them outside speculative type parsing.
             let issue = parser.grammar[at];
             if (issue.code == 1169 || issue.code == 1170) && issue.property >= 0 && issue.checked_expression < 0 {
                 scan_next(parser, source, parser.type_members[issue.property].token.start);
@@ -75927,6 +75927,23 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if issue.checked_expression >= 0 && declarations.len > 0 {
                 var owner = 0;
                 while owner + 1 < declarations.len && declarations[owner + 1].statement_start <= issue.start { owner += 1; }
+                if (issue.code == 1169 || issue.code == 1170) && issue.property >= 0 {
+                    let member .= checker.type_members[issue.property];
+                    if member.object_accessor != 0 {
+                        let bracket = scan(source, member.token.start - member.arguments);
+                        // An alias's parameters enclose its type literal. An
+                        // interface's own parameters are outside the key scope.
+                        let enclosing = checker.local_alias_generics;
+                        let declaration .= declarations[owner];
+                        if declaration.alias && !declaration.interface_type {
+                            checker.local_alias_generics = Span { start: declaration.generic_start, end: declaration.generic_end };
+                        }
+                        check_computed_key(checker, source, input_path, declarations, expressions, owner,
+                                           bracket, issue.checked_expression, true);
+                        checker.local_alias_generics = enclosing;
+                        continue;
+                    }
+                }
                 check_expression(checker, source, input_path, declarations, expressions, owner, issue.checked_expression, true);
             }
             if issue.code == 7005 {
