@@ -966,6 +966,7 @@ struct ArrayCallbackContext {
     observer: ObserverKind = ObserverKind.None,
     observer_element: ObserverKind = ObserverKind.None,
     element: u8 = TYPE_UNKNOWN,
+    result_parameter: bool = false,
     format_part: bool = false,
     typed_array: bool = false,
     mapped_element: u8 = TYPE_UNKNOWN,
@@ -21374,6 +21375,38 @@ fn mapped_input_constraint(checker: Checker&, source: const u8[:], owner: i64, i
     return bound;
 }
 
+// In f<T>(cb: (x: T) => R): T the destination of the call supplies T.
+// Optional properties and tuple slots include undefined on writes unless
+// exact optional property types are enabled.
+fn optional_result_parameter(checker: Checker&, source: const u8[:], owner: i64, generic: Span,
+                             parameter: Span, expected: Span, arrow: const Expression&) -> u8 {
+    if !checker.strict_null_checks || owner < 0 || expected.start <= 0 || expected.start >= expected.end ||
+       generic.start + 1 != generic.end || arrow.generic_start < arrow.generic_end || arrow.right < 0 { return TYPE_UNKNOWN; }
+    let nodes = checker.type_members;
+    let field .= nodes[expected.start - 1];
+    if (field.kind != TypeSyntaxKind.ObjectProperty && field.kind != TypeSyntaxKind.TupleElement) ||
+       field.end != expected.end { return TYPE_UNKNOWN; }
+    let declaration .= checker.declarations[owner];
+    if declaration.async_function || declaration.generator || declaration.rest_parameter ||
+       type_parameter_index(source, nodes, generic, Span { start: declaration.type_start, end: declaration.type_end }) != 0 {
+        return TYPE_UNKNOWN;
+    }
+    let input .= checker.expressions[arrow.right];
+    if input.right >= 0 || input.rest || input.binding >= 0 || input.left < input.alternate ||
+       input.default_value >= 0 { return TYPE_UNKNOWN; }
+    let signature = callable_annotation(checker, source, parameter.start, parameter.end);
+    let params = signature.parameters;
+    if signature.generic_count != 0 || params.start >= params.end || nodes[params.start].rest ||
+       nodes[params.start].optional || nodes[params.start].end != params.end ||
+       type_parameter_index(source, nodes, generic, Span { start: params.start + 1, end: params.end }) != 0 {
+        return TYPE_UNKNOWN;
+    }
+    var types = resolve_annotation(checker, source, checker.declarations, nodes, expected.start, expected.end);
+    if types == TYPE_UNKNOWN || (types & (TYPE_STRING | TYPE_NUMBER | TYPE_BOOLEAN | TYPE_BIGINT)) == 0 { return TYPE_UNKNOWN; }
+    if field.optional && !checker.exact_optional_property_types { types |= TYPE_UNDEFINED; }
+    return if (types & TYPE_UNDEFINED) != 0 { types } else { TYPE_UNKNOWN };
+}
+
 // A wrapper taking and returning the same T can infer a callback from
 // the result context. Preserve more specific constraints on the input.
 fn identity_callback_context(checker: Checker&, source: const u8[:], owner: i64, generic: Span,
@@ -27237,6 +27270,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         if parameter_count == 1 && overload < 0 && input_types.callback_argument >= 0 {
                             bound = identity_callback_context(checker, source, signature_owner, arrow_generic,
                                                               parameter, bound, expected_result, expressions[input_types.callback_argument]);
+                            if array_context.parameters == 0 && bound.start == bound.end {
+                                let types = optional_result_parameter(checker, source, signature_owner, arrow_generic, parameter,
+                                                                      expected_result, expressions[input_types.callback_argument]);
+                                if types != TYPE_UNKNOWN {
+                                    array_context.parameters = 1;
+                                    array_context.element = types;
+                                    array_context.result_parameter = true;
+                                }
+                            }
                         }
                         if bound.start == bound.end {
                             bound = fixed_callback_part(checker, source, arrow_generic, parameter, expected_result);
@@ -32396,6 +32438,16 @@ fn arrow_parameter_primitive(checker: Checker&, source: const u8[:], declaration
         resolve_annotation(checker, source, declarations, checker.type_members, start, end)
     };
     if start == end && !parameter.rest { types = contextual_primitive_parameter(checker, expressions, arrow); }
+    if context >= 0 && types == TYPE_UNKNOWN {
+        // The contextual signature still names T. Its instantiated input
+        // comes from the write context of the generic call.
+        for &scope in checker.arrow_scopes {
+            if scope.first_parameter == arrow && scope.array_context.result_parameter {
+                types = scope.array_context.element;
+                break;
+            }
+        }
+    }
     if types == TYPE_UNKNOWN && parameter.default_value >= 0 {
         let value = expressions[ungroup(expressions, parameter.default_value)];
         types = literal_type(source, value.token);

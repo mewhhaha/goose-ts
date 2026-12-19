@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"optional_result_callback_{name}_{exact}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True,
+                                             "exactOptionalPropertyTypes": exact}, "files": ["index.ts"]}),
+                "index.ts": "declare function match<T>(fn:(x:T)=>boolean):T;\n"
+                            f"declare function use(arg:{shape}):void;\nuse({value});\n",
+            },
+        )
+        for exact in (False, True)
+        for name, shape, value in (
+            ("object", "{x?:number}", "{x:match(n=>n>0)}"),
+            ("tuple", "[number?]", "[match(n=>n>0)]"),
+            ("labeled", "[x?:number]", "[match(n=>n.toFixed()==='')]"),
+            ("explicit", "{x?:number|undefined}", "{x:match(n=>n>0)}"),
+            ("required", "{x:number}", "{x:match(n=>n>0)}"),
+            ("union", "[number|undefined]", "[match(n=>n>0)]"),
+            ("guard", "{x?:number}", "{x:match(n=>n!=null&&n>0)}"),
+            ("optional_chain", "{x?:number}", "{x:match(n=>n?.toFixed()==='')}"),
+        )
+    },
+    **{
         f"constrained_class_chain_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
