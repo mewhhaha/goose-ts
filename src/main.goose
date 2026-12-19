@@ -46537,6 +46537,154 @@ fn decorator_callable(checker: Checker&, source: const u8[:], owner: i64, value:
     return inferred_callable_arity(checker, source, owner, index), -1, -1;
 }
 
+fn decorator_factory_return(checker: Checker&, source: const u8[:], method: const Declaration&) -> u8 {
+    if !method.function_declaration || method.minimum_arguments > 0 || method.accessor != 0 ||
+       method.async_function || method.generator || method.generic_count != 0 { return TYPE_UNKNOWN; }
+    let result = Span { start: method.type_start, end: method.type_end };
+    if signature_atom(checker, result) { return primitive_type(source, checker.type_members[result.start].token); }
+    if result.start < result.end || method.body < 0 { return TYPE_UNKNOWN; }
+    let first = checker.statements[method.body].child;
+    if first < 0 { return TYPE_VOID; }
+    let statement .= checker.statements[first];
+    if statement.next >= 0 { return TYPE_UNKNOWN; }
+    if statement.kind == StatementKind.Throw || statement.kind == StatementKind.Expression { return TYPE_VOID; }
+    if statement.kind != StatementKind.Return { return TYPE_UNKNOWN; }
+    if statement.expression < 0 { return TYPE_VOID; }
+    let value .= checker.expressions[ungroup(checker.expressions, statement.expression)];
+    return if value.kind == ExpressionKind.Leaf { literal_type(source, value.token) } else { TYPE_UNKNOWN };
+}
+
+// The prototype and factory return are both covariant inference sites.
+// For incompatible candidates the first one in the interface wins.
+fn check_decorator_constructor(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                               function: const Declaration&, offset: i64) {
+    let class .= checker.declarations[owner];
+    if !class.class_declaration || class.anonymous || class.generic_count != 0 || class.initializer >= 0 ||
+       function.generic_count != 1 || !plain_generic_parameters(checker, function) || function.rest_parameter ||
+       function.parameter_end != function.parameter_start + 1 { return; }
+    let parameter .= checker.parameters[function.parameter_start];
+    let input = Span { start: parameter.type_start, end: parameter.type_end };
+    let target = generic_callable_target(checker, source, input);
+    if target < 0 { return; }
+    let nodes = checker.type_members;
+    let contract .= checker.declarations[target];
+    if !contract.interface_type || contract.generic_count != 1 || !plain_generic_parameters(checker, contract) ||
+       interface_heritage_end(nodes, contract.type_start, contract.type_end) != contract.type_start ||
+       type_parameter_index(source, nodes, Span { start: function.generic_start, end: function.generic_end },
+                            Span { start: input.start + 1, end: input.end }) != 0 { return; }
+    let fields = declaration_type_shape(nodes, contract);
+    let generic = Span { start: contract.generic_start, end: contract.generic_end };
+    let prototype = single_interface_method(checker, source, fields, "prototype");
+    if type_parameter_index(source, nodes, generic, prototype) != 0 { return; }
+    let members = checker.declarations[owner + 1..owner + 1 + class.class_member_count];
+    var missing: Span[>..] = [];
+    var mismatch = class.name;
+    var actual = TYPE_UNKNOWN;
+    var required = TYPE_UNKNOWN;
+    var factory_first = false;
+    var inferred_any = false;
+    var at = fields.start;
+    while at < fields.end {
+        let field .= nodes[at];
+        let start = at + 1;
+        at = field.end;
+        if field.kind != TypeSyntaxKind.ObjectProperty || field.token.kind != TokenKind.Identifier { return; }
+        let key = object_member_name(source, field.token);
+        if key == "prototype" { continue; }
+        if object_prototype_property(key) || function_library_property(checker.libraries, key) { return; }
+        var found = -1;
+        for &member, index in members {
+            if !member.static_member || member.static_block { continue; }
+            if member.computed_key >= 0 { return; }
+            if object_member_name(source, member.name) != key { continue; }
+            let visibility, _ = member_modifiers(source, member.statement_start, member.name.start);
+            if found >= 0 || visibility != 0 { return; }
+            found = index;
+        }
+        if found < 0 {
+            if !field.optional { missing.push(Span { start: field.token.start, end: field.token.end }); }
+            continue;
+        }
+        if actual != TYPE_UNKNOWN { continue; }
+        let call = callable_annotation(checker, source, start, at);
+        if call.generic_count != 0 || call.parameters.start != call.parameters.end || !signature_atom(checker, call.returns) { continue; }
+        let method .= members[found];
+        let result = decorator_factory_return(checker, source, method);
+        let infers = type_parameter_index(source, nodes, generic, call.returns) == 0;
+        if infers && method.function_declaration && method.type_end == method.type_start + 1 &&
+           spells(source, nodes[method.type_start].token, "any") {
+            inferred_any = true;
+            continue;
+        }
+        if result != TYPE_VOID && result != TYPE_STRING && result != TYPE_NUMBER && result != TYPE_BOOLEAN { continue; }
+        if infers {
+            // A primitive can satisfy a structurally empty class.
+            if result != TYPE_VOID {
+                let wrapper = if result == TYPE_STRING { "String" } else if result == TYPE_NUMBER { "Number" } else { "Boolean" };
+                if global_binding(checker, wrapper).has_type || contains(checker.aliases, wrapper) { continue; }
+                var incompatible = false;
+                for &member in members {
+                    if member.static_member || member.static_block || member.computed_key >= 0 ||
+                       is_constructor(source, member) || scan_spells(source, member.name.end, "?") { continue; }
+                    let name = object_member_name(source, member.name);
+                    if !object_prototype_property(name) && !contains_sorted_name(primitive_members(result), name) {
+                        incompatible = true;
+                        break;
+                    }
+                }
+                if !incompatible { continue; }
+            }
+            factory_first = start < prototype.start;
+        } else {
+            let expected = primitive_type(source, nodes[call.returns.start].token);
+            if result == expected || (expected != TYPE_STRING && expected != TYPE_NUMBER && expected != TYPE_BOOLEAN) { continue; }
+            required = expected;
+        }
+        mismatch = field.token;
+        actual = result;
+    }
+    if missing.len == 0 && actual == TYPE_UNKNOWN { return; }
+    var supplied: u8[>..] = [];
+    supplied.append("typeof ");
+    append_token(source, class.name, supplied);
+    var expected: u8[>..] = [];
+    append_token(source, contract.name, expected);
+    expected.push('<');
+    if inferred_any { expected.append("any"); }
+    else if factory_first { expected.append(primitive_name(actual)); }
+    else { append_token(source, class.name, expected); }
+    expected.push('>');
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    append_decorator_signature(message, path, checker.position, 1238);
+    if missing.len > 0 {
+        let shown = if missing.len > 5 { 4 } else { missing.len };
+        report_missing_required_properties(message, path, checker.position, supplied, expected, source,
+                                           missing[..shown], missing.len - shown, true);
+    } else {
+        message.text.append("  Argument of type '");
+        message.text.append(supplied);
+        message.text.append("' is not assignable to parameter of type '");
+        message.text.append(expected);
+        if factory_first {
+            message.text.append("'.\n    Types of property 'prototype' are incompatible.\n      Type '");
+            append_token(source, class.name, message.text);
+            message.text.append("' is not assignable to type '");
+            append_type(message, actual);
+        } else {
+            message.text.append("'.\n    The types returned by '");
+            append_token(source, mismatch, message.text);
+            message.text.append("()' are incompatible between these types.\n      Type '");
+            append_type(message, actual);
+            message.text.append("' is not assignable to type '");
+            if required == TYPE_UNKNOWN { append_token(source, class.name, message.text); }
+            else { append_type(message, required); }
+        }
+        message.text.append("'.\n");
+    }
+    checker.failed = true;
+}
+
 // Legacy method decorators return a descriptor or void. Even after an arity
 // error, the first argument can infer the result of an identity decorator.
 fn check_method_decorator_result(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -46795,6 +46943,9 @@ recursive fn check_decorator_list(checker: Checker&, source: const u8[:], path: 
                     report_decorator_arity(checker.diagnostics, path, checker.position, signature, arguments, expected, arity.maximum < 0);
                 }
                 checker.failed = true;
+            } else if legacy && signature == 1238 && binding >= 0 {
+                check_decorator_constructor(checker, source, path, owner, declarations[binding],
+                                            expression_start(expressions, decorator.left));
             } else if legacy && instance && first >= 0 {
                 check_decorator_receiver(checker, source, path, owner, first, signature, expression_start(expressions, decorator.left));
             } else if legacy && constructor_parameter && first >= 0 && arity.maximum >= 3 {

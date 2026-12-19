@@ -12799,6 +12799,41 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"decorator_constructor_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2022", "strict": True, "experimentalDecorators": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": f"interface Maker<A> {{ {contract} }}\n"
+                            "function register<U>(ctor: Maker<U>) {}\n"
+                            f"@register class Model {{ {members} }}\n",
+            },
+        )
+        for name, contract, members in (
+            ("void", "prototype:A; build:()=>A", "value:any; static build(){}"),
+            ("method", "readonly prototype:A; build():A", "static build():void{}"),
+            ("factory", "prototype:A; build:()=>A", "value:any; static build(){return new Model();}"),
+            ("throw", "prototype:A; build:()=>A", "static build(){throw 1;}"),
+            ("never", "prototype:A; build:()=>A", "static build():never{throw 1;}"),
+            ("number", "build:()=>A; prototype:A", "value:any; static build(){return 1;}"),
+            ("factory_first", "build():A; readonly prototype:A", "static build(){}"),
+            ("missing_after_factory", "build:()=>A; prototype:A; flag:number", "static build(){}"),
+            ("any_missing", "build:()=>A; prototype:A; flag:number", "static build():any{}"),
+            ("empty", "build:()=>A; prototype:A", "static build(){return 1;}"),
+            ("annotated", "prototype:A; build():A", "value:any; static build():string{return ''; }"),
+            ("missing", "prototype:A; build:()=>A", "build(){}"),
+            ("multiple", "prototype:A; build:()=>A; x:number", ""),
+            ("precedence", "prototype:A; build:()=>A; x:number", "static build(){}"),
+            ("optional", "prototype:A; build?:()=>A", "static build(){}"),
+            ("absent", "prototype:A; build?:()=>A", ""),
+            ("any", "prototype:A; build:()=>A", "static build():any{}"),
+            ("independent", "prototype:A; build:()=>number", "static build(){}"),
+            ("no_prototype", "build:()=>A", "static build(){}"),
+        )
+    },
+    **{
         f"strict_parameters_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
