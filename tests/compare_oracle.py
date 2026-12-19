@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"field_reference_cycle_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "class A {" + fields + "}",
+            },
+        )
+        for name, strict, fields in (
+            ("private", True, "#a=this.#b; #b=this.#a;"),
+            ("ordinary", True, "a=this.b; b=this.a;"),
+            ("mixed", True, "a=this.#b; #b=this.a;"),
+            ("longer", True, "#a=this.#b; #b=this.#c; #c=this.#a;"),
+            ("leading", True, "a=this.b; b=this.c; c=this.b; d=this.a;"),
+            ("separate", True, "a=this.b; b=this.a; x=this.y; y=this.x;"),
+            ("static", True, "static a=this.b; static b=this.a; a=1; b=2;"),
+            ("instance", True, "a=this.b; b=this.a; static a=1; static b=2;"),
+            ("grouped", True, "a=(this.b); b=(this.a);"),
+            ("annotated", True, "a=this.b; b:number=this.a;"),
+            ("resolved", True, "a=this.b; b=this.c; c=1;"),
+            ("self", True, "a=this.b; b=this.b;"),
+            ("loose", False, "#a=this.#b; #b=this.#a;"),
+        )
+    },
+    **{
         f"private_computed_field_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

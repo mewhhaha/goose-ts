@@ -46611,6 +46611,49 @@ fn field_accepts_undefined(checker: Checker&, source: const u8[:], annotation: S
     return false;
 }
 
+// Each unannotated field initialized from this.other has one inference
+// dependency. Mark just the cycle, leaving any path into it unmarked.
+fn mark_field_reference_cycles(checker: Checker&, source: const u8[:], first: i64, members: const Declaration[:]) {
+    var names = HashTable<ScopedMemberName, i64> {};
+    var fields: i64[>..<] = [];
+    for &field, offset in members {
+        if field.function_declaration || field.static_block || field.initializer < 0 ||
+           field.type_start != field.type_end || field.computed_key >= 0 || field.name.kind != TokenKind.Identifier { continue; }
+        let read .= checker.expressions[ungroup(checker.expressions, field.initializer)];
+        if read.kind != ExpressionKind.Property { continue; }
+        let base .= checker.expressions[ungroup(checker.expressions, read.left)];
+        if base.kind != ExpressionKind.Leaf || !spells(source, base.token, "this") { continue; }
+        let name = source[field.name.start..field.name.end];
+        if spells(source, read.token, name) { continue; }
+        let key = ScopedMemberName { owner: if field.static_member { 1 } else { 0 }, name: name };
+        if contains(names, key) { return; }
+        insert(names, key, fields.len);
+        fields.push(offset);
+    }
+    if fields.len < 2 { return; }
+    var state: i64[>..<] = [];
+    state.resize(fields.len, -1);
+    var path: i64[>..<] = [];
+    for start in fields.len {
+        var at = start;
+        while state[at] == -1 {
+            state[at] = path.len;
+            path.push(at);
+            let field .= members[fields[at]];
+            let token = checker.expressions[ungroup(checker.expressions, field.initializer)].token;
+            let next = get(names, ScopedMemberName { owner: if field.static_member { 1 } else { 0 },
+                                                     name: source[token.start..token.end] });
+            if next == null { at = -1; break; }
+            at = next;
+        }
+        if at >= 0 && state[at] >= 0 {
+            for step in state[at]..path.len { checker.values[first + fields[path[step]]].circular = true; }
+        }
+        for step in path { state[step] = -2; }
+        path.resize(0);
+    }
+}
+
 // Dot reads of ordinary fields are handled by check_early_field_access.
 // A bracket read participates in inference but does not produce TS2729.
 fn check_literal_field_cycle(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -74678,6 +74721,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 check_class_cycle(checker, source, input_path, checker.declaration_base + index, false, declaration.name);
             }
             let members = declarations[index + 1..index + 1 + declaration.class_member_count];
+            if checker.no_implicit_any && members.len > 1 {
+                mark_field_reference_cycles(checker, source, index + 1, members);
+            }
             check_constructor_overload_visibility(checker, source, input_path, members, declaration.ambient);
             check_method_overload_visibility(checker, source, input_path, index);
             check_abstract_overloads(checker, source, input_path, index);
