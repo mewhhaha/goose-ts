@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"shift_assertion_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["index.ts"]}',
+                "index.ts": "function f<T>(x:T):T{return x;}\n" + source,
+            },
+        )
+        for name, source in [
+            ("adjacent", "var r = <<T>(x:T)=>T>f;"),
+            ("trivia", "var r = <<T>   (arg:T) => T> f;"),
+            ("nested", "function g(){ var r = <<T>(x:T)=>T>f; }"),
+            ("empty", "var r = <<T>()=>T>f;"),
+            ("untyped", "var r = <<T>(x)=>x>f;"),
+            ("comparison", "var r = T>(x:T)=>T;"),
+            ("shift", "var r = 1<<T>(x:T)=>T>f;"),
+            ("missing", "var r = <<1;"),
+            ("valid_shift", "var r = 1 << 2;"),
+            ("valid_space", "var r = < <T>(x:T)=>T>f;"),
+            ("valid_comment", "var r = < /* hi */ <T>(x:T)=>T>f;"),
+            ("valid_arrow", "var r = <T>(x:T)=>x;"),
+        ]
+    },
+    **{
         f"invalid_variable_separator_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

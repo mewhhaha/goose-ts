@@ -909,6 +909,15 @@ fn expression_operator(source: const u8[:], token: Token) -> Token {
     return Token { kind: token.kind, start: token.start, end: end, line_break: token.line_break };
 }
 
+// A comma or constraint after the first name requires type-parameter
+// recovery before the enclosing variable list can resume.
+fn simple_shift_operand(source: const u8[:], offset: i64) -> bool {
+    let operand = scan(source, offset);
+    if operand.kind != TokenKind.Identifier { return operand.kind == TokenKind.Number; }
+    let next = scan(source, operand.end);
+    return !spells(source, next, ",") && !spells(source, next, "extends");
+}
+
 fn unary_operator(source: const u8[:], token: const Token&) -> bool {
     if spells(source, token, "typeof") || spells(source, token, "void") ||
        spells(source, token, "delete") { return true; }
@@ -2414,9 +2423,18 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         let class_index = store_local_class(parser, declaration, start);
         left = add_expression(parser, Expression { kind: ExpressionKind.Class, token: first, alternate: class_index });
     } else if spells(source, first, "<") {
+        let shift = !parser.jsx_allowed && byte_at(source, first.end) == '<';
+        if shift {
+            parser.recovered.push(ParseIssue { start: first.start, message: "TS1109: Expression expected." });
+        }
         if parser.jsx_allowed {
             left = parse_jsx(parser, source, first, false);
             if left < 0 { return -1; }
+        } else if shift && terminator == ExpressionEnd.Variable && simple_shift_operand(source, parser.current.end) {
+            // Leave the operator for binary parsing after the missing operand.
+            parser.current = expression_operator(source, first);
+            parser.current.line_break = false;
+            left = add_expression(parser, Expression { kind: ExpressionKind.Leaf, token: first });
         } else {
             let start = parser.type_members.len;
             let is_const = spells(source, parser.current, "const");
@@ -2733,6 +2751,18 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                   parser.recovered[parser.recovered.len - 1].start == first.start {
             // A group following a missing variable name can end at a block.
             recover_syntax(parser, "TS1005: ')' expected.");
+        } else if minimum > 1 && terminator == ExpressionEnd.Variable && spells(source, parser.current, ":") {
+            // A binary operand cannot be an unparenthesized arrow. Resume
+            // the variable list at the closing parenthesis before the arrow.
+            let arrow = token_after_parentheses(source, parser.current);
+            if !spells(source, arrow, "=>") { return syntax_error(parser, parser.current.start, "TS1005: ')' expected."); }
+            recover_syntax(parser, "TS1005: ')' expected.");
+            while parser.current.start < arrow.start {
+                if spells(source, parser.current, ")") && scan(source, parser.current.end).start == arrow.start {
+                    recover_syntax(parser, "TS1005: ',' expected.");
+                }
+                advance(parser, source);
+            }
         } else if parser.expressions[inner].kind == ExpressionKind.Arrow && parser.expressions[inner].body >= 0 &&
                   (binary_precedence(source, parser.current) > 0 || spells(source, parser.current, "?") ||
                    spells(source, parser.current, "as") || spells(source, parser.current, "satisfies")) {
@@ -3138,7 +3168,10 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
             recover_syntax(parser, "TS1109: Expression expected.");
             return left;
         }
-        let right = parse_expression(parser, source, right_minimum, allow_in);
+        let end = if terminator == ExpressionEnd.Variable && spells(source, parser.current, "(") {
+            ExpressionEnd.Variable
+        } else { ExpressionEnd.Statement };
+        let right = parse_expression(parser, source, right_minimum, allow_in, end);
         if right < 0 { return -1; }
         left = add_expression(parser, Expression {
             kind: ExpressionKind.Binary, token: operator, left: left, right: right,
