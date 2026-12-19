@@ -412,7 +412,7 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         report_invalid_global_augmentation(message, path, position);
         return;
     }
-    if issue.code == 1255 {
+    if issue.code == 1255 || issue.code == 1264 {
         report_assignment_assertion(message, path, position, issue.code);
         return;
     }

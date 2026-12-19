@@ -5333,6 +5333,15 @@ fn parse_variable_binding(parser: Parser&, source: const u8[:],
                 if parse_function_body(parser, source) < 0 { return binding, false; }
             } else if parse_expression(parser, source, 1) < 0 { return binding, false; }
         }
+    } else if ambient && resource == ResourceKind.None && binding.assignment_assertion >= 0 {
+        // Ambient bindings have no runtime assignment. Diagnose the marker
+        // here, including inside quoted modules that only retain type nodes.
+        let annotated = binding.type_start < binding.type_end;
+        if !annotated { parser.grammar.push(GrammarIssue { start: name.start, code: 7005 }); }
+        parser.grammar.push(GrammarIssue {
+            start: binding.assignment_assertion, code: if annotated { 1255 } else { 1264 },
+        });
+        binding.assignment_assertion = -1;
     } else if binding.assignment_assertion < 0 {
         let iteration = for_initializer && (spells(source, parser.current, "in") || spells(source, parser.current, "of"));
         let constant = spells(source, keyword, "const");

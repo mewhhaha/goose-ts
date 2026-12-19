@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"ambient_assignment_assertion_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": declaration + "\n",
+            },
+        )
+        for name, strict, declaration in [
+            ("let", True, "declare let x!: number;"),
+            ("var", True, "declare var x!: number;"),
+            ("const", True, "declare const x!: string;"),
+            ("list", False, "declare var x!: number, y!: string;"),
+            ("namespace", True, "declare namespace N { export var x!: number; }"),
+            ("nested", True, "declare namespace N { namespace M {var x!:number;} }"),
+            ("module", True, 'declare module "lib" { const x!: number; }'),
+            ("untyped", True, "declare const x!;"),
+            ("untyped_namespace", True, "declare namespace N { let x!; }"),
+            ("untyped_module", True, 'declare module "lib" { const x!; }'),
+            ("untyped_loose", False, "declare let x!;"),
+            ("initialized", True, "declare let x!: number = 1;"),
+            ("literal", True, "declare const x! = 1;"),
+            ("ordinary", True, "declare const x: number;"),
+            ("runtime", True, "namespace N { export let x!: number; }"),
+            ("local", True, "function f() { let x!: number; return x; }"),
+        ]
+    },
+    **{
         f"const_type_parameter_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
