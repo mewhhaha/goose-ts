@@ -52636,6 +52636,10 @@ fn parse_source_syntax(parser: Parser&, source: const u8[:], path: const u8[:],
     var namespace_index = -1;
     var ambient_statements = HashTable<i64, bool> {};
     while parser.current.kind != TokenKind.End || parser.continuing_list || parser.global_augmentation || namespace_index >= 0 {
+        if parser.current.kind == TokenKind.End && (namespace_index >= 0 || parser.global_augmentation) {
+            recover_syntax(parser, "TS1005: '}' expected.");
+            break;
+        }
         if !parser.continuing_list && spells(source, parser.current, "#") && byte_at(source, parser.current.end) == '!' {
             recover_syntax(parser, "TS18026: '#!' can only be used at the start of a file.");
             advance(parser, source);

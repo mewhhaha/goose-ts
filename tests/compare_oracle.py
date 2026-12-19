@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"declaration_after_dot_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("nested", "namespace A { function f(){ if(true){x.\n\nnamespace B { export function foo(){} }"),
+            ("block", "{x.\nnamespace B {}"),
+            ("namespace_body", "namespace A { x.\nnamespace B {}"),
+            ("open_namespace", "x.\nnamespace B {"),
+            ("dotted_namespace", "namespace A.B { /* end */"),
+            ("global", "export {}; declare global { interface B {}"),
+            ("missing_operand", "namespace N { const y="),
+            ("var", "function f(){x.\nvar b=1;"),
+            ("let", "if (true) {x.\nlet b=1;"),
+            ("const", "{x.\nconst b=1;\n   "),
+            ("function", "{x.\nfunction b(){}"),
+            ("class", "{x.\nclass B {}"),
+            ("enum", "{x.\nenum B {}"),
+            ("interface", "{x.\ninterface B {}"),
+            ("optional", "{x?.\nnamespace B {}"),
+            ("balanced", "function f(){x.\nnamespace B {}}"),
+            ("top", "x.\nnamespace B {}"),
+            ("property", "const x={namespace:0}; x.\nnamespace;"),
+        ]
+    },
+    **{
         f"spread_write_type_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

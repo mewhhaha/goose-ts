@@ -2958,14 +2958,16 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         }
         if !missing_open && (spells(source, parser.current, ".") || (optional && !spells(source, parser.current, "("))) {
             if !optional { advance(parser, source); }
+            // Leave a declaration on the next line for the statement parser.
+            if parser.current.line_break && declaration_after_dot(source, parser.current, scan(source, parser.current.end)) {
+                parser.recovered.push(ParseIssue { start: separator_end, message: "TS1003: Identifier expected." });
+                return left;
+            }
             let name = advance(parser, source);
             if name.kind != TokenKind.Identifier { return missing_identifier(parser, name, separator_end); }
             if optional && source[name.start] == '#' {
                 parser.recovered.push(ParseIssue { start: name.start,
                     message: "TS18030: An optional chain cannot contain private identifiers." });
-            }
-            if declaration_after_dot(source, name, parser.current) {
-                return syntax_error(parser, separator_end, "TS1003: Identifier expected.");
             }
             if !optional && spells(source, name, "meta") && parser.expressions[left].kind == ExpressionKind.Leaf &&
                spells(source, parser.expressions[left].token, "import") { parser.has_import_meta = true; }
