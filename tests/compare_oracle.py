@@ -12813,6 +12813,45 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"rest_binding_type_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": code + "\n",
+            },
+        )
+        for name, strict, code in [
+            ("array_defaults", False, "function f(...[a = 1, b = true]: string[]) {}"),
+            ("array_ok", True, 'function f(...[a = "", b = ""]: string[]) {}'),
+            ("array_keys", False, "function f(...{0:a=1, 1:b=true}: string[]) {}"),
+            ("object_defaults", False, "function f(...{0:a=1, 1:b=true, ...rest: rest}: [boolean,string,number]) {}"),
+            ("object_keys", True, "const f = (...{0:a=1, length, 2:b}: [boolean,string]) => {};"),
+            ("array_hole", False, "function f(...[a, , , d]: [boolean,string,number]) {}"),
+            ("tuple_key", False, "function f(...{0:a, length, 3:d}: [boolean,string,number]) {}"),
+            ("arrow", True, "const f = (...[a,b,c]: [number,string]) => {};"),
+            ("ordinary", True, "function f([a=1]: string[]) {}"),
+            ("method", False, "const o = { f(...[a,b,c]: [boolean,string]) {} };"),
+            ("alias", True, "type T = [string,number]; function f(...{2:c}: T) {}"),
+            ("named", True, "function f(...[a,b,c]: [x:string,y?:number]) {}"),
+            ("variadic", True, "function f(...[a,b,c]: [string,...number[]]) {}"),
+            ("readonly", True, "function f(...[a=1]: readonly string[]) {}"),
+            ("nullable", True, "function f(...[a=null,b=undefined]: number[]) {}"),
+            ("numeric_property", True, "function f({0:a=1}: {0:string}) {}"),
+            ("optional", True, "function f(...{0:a=1,1:b=false}: [string?,number?]) {}"),
+            ("union_literal", True, "function f(...[a=1]: (string|boolean)[]) {}"),
+            ("union_boolean", True, "function f(...[a=false]: (number|string)[]) {}"),
+            ("undefined_only", True, "function f(...{0:a=1}: [undefined]) {}"),
+            ("context", True, "declare function use(f:(p:string[])=>void):void; use(([a=undefined])=>{});"),
+            ("context_object", True, "const f:(p:[string])=>void = ({0:a=1})=>{};"),
+            ("context_bounds", True, "const f:(p:[string])=>void = ([a,b])=>{};"),
+            ("explicit", True, "const f=([a=undefined]:string[])=>{};"),
+            ("context_expression", True, "const f:(p:string[])=>void = ([a=missing])=>{};"),
+        ]
+    },
+    **{
         f"spread_operand_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

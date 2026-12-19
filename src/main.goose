@@ -41921,7 +41921,8 @@ fn check_binding_length_default(checker: Checker&, source: const u8[:], path: co
 recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], path: const u8[:],
                                     declarations: const Declaration[:], expressions: const Expression[:],
                                     owner: i64, index: i64, annotation: Span = Span { start: 0, end: 0 },
-                                    inferred_object: bool = false, parameter: i64 = -1, arrow: i64 = -1) {
+                                    inferred_object: bool = false, parameter: i64 = -1, arrow: i64 = -1,
+                                    contextual_element: bool = false) {
     if index < 0 { return; }
     let pattern = expressions[index];
     if pattern.kind == ExpressionKind.BindingDefault {
@@ -41939,13 +41940,24 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
                                       annotation, EMPTY_ARRAY_CALLBACK_CONTEXT, Span { start: -1, end: -1 },
                                       Span { start: 0, end: 0 }, types);
         checker.parameter_default = saved_default;
-        if annotation.start < annotation.end && actual != TYPE_UNKNOWN {
-            var expected = resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end);
+        // An inferred callback slot gives the initializer context without
+        // imposing an explicit type annotation on the binding.
+        if !contextual_element && annotation.start < annotation.end && actual != TYPE_UNKNOWN {
+            // A projected element of T[] shares its syntax node with the array.
+            var element = checker.type_members[annotation.start];
+            var expected = if parameter >= 0 && element.end > annotation.end && element.base_end == annotation.end {
+                element.end = annotation.end;
+                resolve_annotation_member(checker, source, declarations, checker.type_members, element, annotation.start + 1)
+            } else {
+                resolve_annotation(checker, source, declarations, checker.type_members, annotation.start, annotation.end)
+            };
             let typed_property = parameter >= 0 && checker.strict_null_checks && annotation.start > 0 &&
                                  checker.type_members[annotation.start - 1].kind == TypeSyntaxKind.ObjectProperty &&
                                  expressions[pattern.left].kind == ExpressionKind.Leaf;
-            if typed_property && expected != TYPE_UNKNOWN {
-                if checker.type_members[annotation.start - 1].optional { expected = union_types(expected, TYPE_UNDEFINED); }
+            if parameter >= 0 && checker.strict_null_checks && expected != TYPE_UNKNOWN {
+                if typed_property && checker.type_members[annotation.start - 1].optional {
+                    expected = union_types(expected, TYPE_UNDEFINED);
+                }
                 if assignable(actual, expected, true) { return; }
                 if (actual & TYPE_UNDEFINED) == 0 {
                     expected = if expected == TYPE_UNDEFINED { TYPE_NEVER } else { expected & ~TYPE_UNDEFINED };
@@ -41954,7 +41966,8 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
             if expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
                 seek_diagnostic(checker, source, expression_start(expressions, pattern.left));
                 var literal = Diagnostics {};
-                if typed_property && (expected == TYPE_NEVER || expected == TYPE_NULL) {
+                let defined = expected & ~(TYPE_NULLISH | TYPE_NEVER);
+                if parameter >= 0 && (defined == 0 || (actual != TYPE_BOOLEAN && (defined & (defined - 1)) != 0)) {
                     let value .= expressions[ungroup(expressions, pattern.right)];
                     if value.kind == ExpressionKind.Leaf && literal_type(source, value.token) != TYPE_UNKNOWN &&
                        !assignment_literal_text(source, value.token, literal) { literal.text.clear(); }
@@ -41966,6 +41979,18 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
     } else if pattern.kind == ExpressionKind.Object || pattern.kind == ExpressionKind.Array {
         var next = pattern.left;
         var position = 0;
+        var tuple = Span { start: 0, end: 0 };
+        var length = -1;
+        if parameter >= 0 && annotation.start < annotation.end {
+            let span = contextual_type_span(checker, source, annotation.start, annotation.end);
+            if span.start < span.end {
+                let head .= checker.type_members[span.start];
+                if head.kind == TypeSyntaxKind.Tuple && head.end == span.end && head.base_end == span.end && !head.keyof {
+                    tuple = span;
+                    length = fixed_tuple_length(checker.type_members, tuple);
+                }
+            }
+        }
         while next >= 0 {
             let item = expressions[next];
             if item.alternate >= 0 {
@@ -41980,11 +42005,21 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
                 checker.parameter_default = saved_default;
             }
             var child = Span { start: 0, end: 0 };
-            if item.left >= 0 && annotation.start < annotation.end && !spells(source, item.token, "...") &&
-               expressions[item.left].kind != ExpressionKind.Leaf {
-                if pattern.kind == ExpressionKind.Array {
-                    child = indexed_element_annotation(checker, source, annotation.start, annotation.end, position);
-                } else {
+            var inferred_element = false;
+            if item.left >= 0 && annotation.start < annotation.end && !spells(source, item.token, "...") {
+                let target .= expressions[item.left];
+                let array = pattern.kind == ExpressionKind.Array;
+                let key = binding_key_token(expressions, item);
+                let slot = if array { position } else if parameter >= 0 { tuple_index_position(source, key) } else { -1 };
+                if length >= 0 && slot >= length && target.kind != ExpressionKind.BindingDefault {
+                    report_tuple_bounds(checker, source, path, annotation.start, tuple, if array { target.token } else { key }, length, slot);
+                }
+                if slot >= 0 && target.kind != ExpressionKind.Leaf {
+                    child = indexed_element_annotation(checker, source, annotation.start, annotation.end, slot);
+                    inferred_element = child.start < child.end && arrow >= 0 && parameter >= 0 &&
+                                       expressions[parameter].left == expressions[parameter].alternate;
+                }
+                if !array && child.start == child.end && target.kind != ExpressionKind.Leaf {
                     let name = if item.alternate >= 0 { computed_context_name(checker, source, expressions, owner, item.alternate) }
                                else { object_member_name(source, item.token) };
                     let first, last = property_annotation_named(checker, source, declarations, name, annotation.start, annotation.end);
@@ -41994,7 +42029,8 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
                     }
                 }
             }
-            check_pattern_expressions(checker, source, path, declarations, expressions, owner, item.left, child, false, parameter, arrow);
+            check_pattern_expressions(checker, source, path, declarations, expressions, owner, item.left, child, false,
+                                      parameter, arrow, inferred_element);
             position += 1;
             next = item.right;
         }
