@@ -25809,6 +25809,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     var builtin_map = false;
     var builtin_error = false;
     var builtin_promise = false;
+    var union_arity = CallableArity {};
     var generic_count = 0;
     var contextual_types = ContextualTypeArguments {};
     var local_overload = false;
@@ -25939,7 +25940,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                 }
                 if report && !call.construct && local >= 0 && !checker.javascript {
-                    check_declared_union_call(checker, source, path, owner, call, declarations[local], token.start);
+                    check_declared_union_call(checker, source, path, owner, call, declarations[local], token.start, union_arity);
                 }
                 if report && call.construct && scoped >= 0 && declarations[scoped].class_declaration {
                     constructed_class = scoped;
@@ -26771,6 +26772,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        checker.strict_null_checks && checker.strict_function_types && !checker.javascript {
         returned_arity = conditional_function_arity(checker, source, owner, callee_index);
     }
+    if !signature_known && !handled_callee && returned_arity.minimum < 0 { returned_arity = union_arity; }
     let recovered_arity = returned_arity.minimum >= 0;
     let typed_constructor = report && call.construct && !signature_known && !handled_callee &&
                             call.type_arguments == 0 && !call.spread_arguments &&

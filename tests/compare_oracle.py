@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"union_signature_arity_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "type A=(x:string,y?:string)=>void; type B=(x:string,y?:string,z?:string)=>void; "
+                            "type C=(x:string,...r:string[])=>void; type D=(x:string,y?:string,...r:string[])=>void; "
+                            "type E=(x:string,y:string)=>void; type F=()=>void; "
+                            f"declare {kind} f:{union}; f({args});",
+            },
+        )
+        for name, strict, kind, union, args in (
+            ("required", False, "var", "A|B|C|D|E", "'a'"),
+            ("accepted", False, "var", "A|B|C|D|E", "'a','b'"),
+            ("extra", False, "var", "A|B|C|D|E", "'a','b','c'"),
+            ("reverse", True, "const", "E|D|C|B|A", "'a','b','c'"),
+            ("optional", True, "const", "A|B", "'a','b','c'"),
+            ("too_many", True, "const", "A|B", "'a','b','c','d'"),
+            ("too_few", True, "var", "A|B", ""),
+            ("rest", True, "var", "C|D", "'a','b','c','d'"),
+            ("minimum", True, "let", "C|D", ""),
+            ("fixed", True, "const", "C|E", "'a','b','c'"),
+            ("rest_last", True, "const", "E|C", "'a'"),
+            ("none", False, "var", "E|F", ""),
+            ("zero_first", True, "var", "F|A", "'a'"),
+            ("open", False, "var", "A|B|C|D", "'a','b','c','d'"),
+        )
+    },
+    **{
         f"error_cause_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

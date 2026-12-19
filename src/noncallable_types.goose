@@ -288,9 +288,44 @@ fn check_union_property_call(checker: Checker&, source: const u8[:], path: const
     report_assignment_difference(checker, source, path, arg.token.start, display.text, "never", true);
 }
 
+// When every parameter has the same primitive type, the signatures with
+// the most required parameters determine the minimum. Among those matches,
+// retain the longest optional tail or an unbounded rest parameter.
+fn homogeneous_union_arity(checker: Checker&, source: const u8[:], binding: const Declaration&) -> CallableArity {
+    let nodes = checker.type_members;
+    var result = CallableArity {};
+    var common = TYPE_UNKNOWN;
+    for i in binding.type_start..binding.type_end {
+        let part .= nodes[i];
+        if part.kind != TypeSyntaxKind.Name || part.keyof || part.intersection || part.end != i + 1 { return CallableArity {}; }
+        let span = contextual_callable_span(checker, source, i, i + 1);
+        if span.start >= span.end || nodes[span.start].kind != TypeSyntaxKind.Function { return CallableArity {}; }
+        var index = span.start + 1;
+        while index < span.end && nodes[index].kind == TypeSyntaxKind.SignatureParameter {
+            let parameter .= nodes[index];
+            if spells(source, parameter.token, "this") { return CallableArity {}; }
+            let input = if parameter.rest { array_element_annotation(checker, source, index + 1, parameter.end) }
+                        else { Span { start: index + 1, end: parameter.end } };
+            if !signature_atom(checker, input) { return CallableArity {}; }
+            let types = primitive_type(source, nodes[input.start].token);
+            if types == TYPE_UNKNOWN || (types & (TYPE_VOID | TYPE_NULLISH | TYPE_NEVER)) != 0 ||
+               (common != TYPE_UNKNOWN && common != types) { return CallableArity {}; }
+            common = types;
+            index = parameter.end;
+        }
+        let range = annotated_callable_arity(checker, source, span);
+        if range.minimum < 0 { return CallableArity {}; }
+        if range.minimum > result.minimum || (range.minimum == result.minimum && result.maximum >= 0 &&
+           (range.maximum < 0 || range.maximum > result.maximum)) { result = range; }
+    }
+    return result;
+}
+
 fn check_declared_union_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                             call: const Expression&, binding: const Declaration&, offset: i64) {
-    if !binding.ambient || !spells(source, binding.keyword, "const") || binding.type_start >= binding.type_end { return; }
+                             call: const Expression&, binding: const Declaration&, offset: i64, arity: CallableArity&) {
+    if !binding.ambient || binding.type_start >= binding.type_end { return; }
+    let constant = spells(source, binding.keyword, "const");
+    if !constant && !spells(source, binding.keyword, "var") && !spells(source, binding.keyword, "let") { return; }
     let middle = checker.type_members[binding.type_start].end;
     if middle <= binding.type_start || middle >= binding.type_end { return; }
     // Inside a conditional the callee can already be narrowed to one constituent.
@@ -300,6 +335,10 @@ fn check_declared_union_call(checker: Checker&, source: const u8[:], path: const
         checker.statements[context.body].expression
     } else { context.initializer };
     if root < 0 || checker.expressions[ungroup(checker.expressions, root)].token.start != call.token.start { return; }
+    if !call.spread_arguments && call.type_arguments == 0 && checker.type_members[binding.type_start].kind == TypeSyntaxKind.Name {
+        arity = homogeneous_union_arity(checker, source, binding);
+    }
+    if !constant { return; }
     if checker.type_members[binding.type_start].kind == TypeSyntaxKind.Name {
         let required = union_receiver_requirement(checker, source, binding, call);
         if required.len > 0 {
