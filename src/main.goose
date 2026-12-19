@@ -48645,6 +48645,16 @@ recursive fn return_end_member(checker: Checker&, source: const u8[:], index: i6
         if alias.generic_count == 0 {
             return return_end_annotation(checker, source, alias.type_start, alias.type_end, depth);
         }
+        // A Record always requires a return value, even when its value
+        // parameter admits undefined. An indexed access or union can differ.
+        if member.kind == TypeSyntaxKind.Generic && member.arguments == alias.generic_count &&
+           alias.type_start < alias.type_end {
+            let result .= checker.type_members[alias.type_start];
+            if result.end == alias.type_end && result.base_end == result.end &&
+               builtin_record(checker, source, result) { return ReturnEndType.Required; }
+        }
+    } else if builtin_record(checker, source, member) {
+        return ReturnEndType.Required;
     } else if member.kind == TypeSyntaxKind.Generic && member.arguments == 1 &&
               (name == "Array" || name == "ReadonlyArray") && standard_type(checker.libraries, name) {
         return ReturnEndType.Required;

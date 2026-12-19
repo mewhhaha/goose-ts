@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"record_return_end_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015",' + options + '},"files":["index.ts"]}',
+                "index.ts": prefix + "function f(x:boolean):" + result + "{" + body + "}",
+            },
+        )
+        for name, prefix, result, body, options in [
+            ("partial", "", "Record<string, any>", "if(x)return {foo:true};", '"strict":true'),
+            ("empty", "", "Record<string, number>", "", '"strict":true'),
+            ("complete", "", "Record<string, number>", "return {a:1};", '"strict":true'),
+            ("loose", "", "Record<string, any>", "if(x)return {};", '"strictNullChecks":false'),
+            ("implicit", "", "Record<string, any>", "if(x)return {};", '"strictNullChecks":false,"noImplicitReturns":true'),
+            ("nullable", "", "Record<string, number>|null", "if(x)return null;", '"strict":true'),
+            ("undefined", "", "Record<string, number>|undefined", "if(x)return {};", '"strict":true'),
+            ("void", "", "Record<string, number>|void", "", '"strict":true'),
+            ("alias", "type R=Record<string,string>;", "R", "", '"strict":true'),
+            ("generic", "type R<T>=Record<string,T>;", "R<undefined>", "if(x)return {};", '"strict":true'),
+            ("indexed", "type R<T>=Record<string,T>['x'];", "R<undefined>", "", '"strict":true'),
+            ("shadow", "export {};type Record<K,V>=void;", "Record<string,string>", "", '"strict":true'),
+        ]
+    },
+    **{
         f"object_constructor_member_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
