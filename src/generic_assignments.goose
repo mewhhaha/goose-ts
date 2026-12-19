@@ -10799,6 +10799,9 @@ fn check_annotated_assignment(checker: Checker&, source: const u8[:], path: cons
        check_callback_container_result(checker, source, path, owner, Span { start: first, end: last }, value, offset) {
         return true;
     }
+    if owner >= 0 && value >= 0 && actual == TYPE_UNKNOWN && first + 2 == last &&
+       checker.type_members[first].kind == TypeSyntaxKind.Generic &&
+       check_interface_arguments(checker, source, path, owner, first, value, offset) { return true; }
     if value >= 0 && check_this_type_input(checker, source, path, first, last, actual, offset, false) { return true; }
     if checker.has_class_binding && value >= 0 && actual == TYPE_UNKNOWN && first + 2 == last &&
        checker.expressions[ungroup(checker.expressions, value)].kind == ExpressionKind.Property {
@@ -11267,6 +11270,67 @@ fn check_member_instance_write(checker: Checker&, source: const u8[:], path: con
         supplied = MemberInstance { origin: origin, argument: primitive_name(actual) };
     }
     if supplied.origin != target.origin || supplied.argument == target.argument { return false; }
+    return report_instance_arguments(checker, source, path, offset, supplied, target, "");
+}
+
+// A field or method result exposes the argument in the output position.
+// Parameter-only methods are bivariant and do not establish this relation.
+fn interface_returns_parameter(checker: Checker&, source: const u8[:], declaration: const Declaration&) -> bool {
+    let nodes = checker.type_members;
+    let shape = declaration_type_shape(nodes, declaration);
+    if shape.start >= shape.end { return false; }
+    let field .= nodes[shape.start];
+    if field.kind != TypeSyntaxKind.ObjectProperty || field.end != shape.end ||
+       field.object_accessor != 0 || field.base_end >= field.end { return false; }
+    var result = Span { start: field.base_end, end: field.end };
+    if nodes[result.start].kind == TypeSyntaxKind.Function {
+        let signature = callable_annotation(checker, source, result.start, result.end);
+        if signature.generic_count != 0 || signature.returns.start >= signature.returns.end { return false; }
+        if signature.parameters.start < signature.parameters.end && !object_method_follows(source, field.token) {
+            return false;
+        }
+        result = signature.returns;
+    }
+    let head .= nodes[result.start];
+    if head.kind != TypeSyntaxKind.Name || head.keyof || head.end != result.end ||
+       head.base_end != result.start + 1 { return false; }
+    for suffix in nodes[head.base_end..head.end] {
+        if suffix.kind != TypeSyntaxKind.ArraySuffix { return false; }
+    }
+    return spells(source, head.token, object_member_name(source, nodes[declaration.generic_start].token));
+}
+
+fn check_interface_arguments(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             first: i64, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    if expressions[index].kind != ExpressionKind.Leaf || nodes[first].keyof || nodes[first].arguments != 1 ||
+       nodes[first].base_end != first + 2 { return false; }
+    let target = assignment_type_parameter(checker, source, first + 1, first + 2);
+    if target < 0 { return false; }
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    if start < 0 || end != start + 2 || nodes[start].kind != TypeSyntaxKind.Generic ||
+       nodes[start].keyof || nodes[start].arguments != 1 || nodes[start].base_end != end { return false; }
+    let supplied = assignment_type_parameter(checker, source, start + 1, end);
+    if supplied < 0 || supplied == target { return false; }
+    let local = local_record_declaration(checker, source, Span { start: first, end: first + 2 }, owner);
+    if local < 0 || local != local_record_declaration(checker, source, Span { start: start, end: end }, owner) { return false; }
+    let declaration .= checker.declarations[local];
+    let origin = checker.declaration_base + local;
+    if !declaration.interface_type || declaration.generic_count != 1 || contains(checker.augmentation_heads, origin) ||
+       !interface_returns_parameter(checker, source, declaration) { return false; }
+    let bound, matches, known = assignment_constraint(checker, source, supplied, target);
+    if matches || !known || bound == "never" { return false; }
+    let constraint, _, resolved = assignment_constraint(checker, source, target, -1);
+    if !resolved { return false; }
+    let left = MemberInstance { origin: origin, argument: object_member_name(source, nodes[supplied].token), parameter: true };
+    let right = MemberInstance { origin: origin, argument: object_member_name(source, nodes[target].token), parameter: true };
+    return report_instance_arguments(checker, source, path, offset, left, right, if bound == constraint { constraint } else { "" });
+}
+
+fn report_instance_arguments(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                             supplied: MemberInstance, target: MemberInstance, constraint: const u8[:]) -> bool {
     let class .= checker.all_declarations[target.origin];
     seek_diagnostic(checker, source, offset);
     let message = checker.diagnostics;
@@ -11286,7 +11350,7 @@ fn check_member_instance_write(checker: Checker&, source: const u8[:], path: con
     message.text.append("'.\n");
     if target.parameter {
         message.text.append("  ");
-        append_parameter_mismatch(message, supplied.argument, target.argument, "");
+        append_parameter_mismatch(message, supplied.argument, target.argument, constraint);
     }
     checker.failed = true;
     return true;

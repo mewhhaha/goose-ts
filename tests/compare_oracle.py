@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"interface_arguments_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "interface Cell<P>{" + field + "} " + header +
+                            ":Cell<U>{var a!:Cell<T>;var b!:Cell<U>;a=b;return a;}" +
+                            ("}" if header.startswith("class") else ""),
+            },
+        )
+        for name, field, header, strict in (
+            ("method", "id(v:P):P", "function f<T,U>()", False),
+            ("outer", "id(v:P):P", "class C<T>{f<U>()", False),
+            ("field", "data:P", "function f<T,U>()", True),
+            ("optional", "readonly value?:P", "function f<T,U>()", True),
+            ("read", "read():P", "function f<T,U extends T>()", True),
+            ("reverse", "data:P", "function f<T extends U,U>()", True),
+            ("shared_bound", "data:P", "function f<T extends string,U extends string>()", True),
+            ("unused", "id:number", "function f<T,U>()", True),
+            ("shadowed", "id<P>(v:P):P", "function f<T,U>()", True),
+            ("output", "read:()=>P", "function f<T,U>()", True),
+            ("array", "read():P[]", "function f<T,U>()", True),
+            ("input", "write(v:P):void", "function f<T,U extends T>()", True),
+        )
+    },
+    **{
         f"bound_member_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
