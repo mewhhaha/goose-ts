@@ -35778,11 +35778,44 @@ recursive fn condition_truthiness(checker: Checker&, source: const u8[:], expres
     return -1;
 }
 
+fn constant_condition_start(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                            condition: i64) -> i64 {
+    // Bare named expressions are diagnosed at their name. An assertion
+    // instead spans the whole operand, including any grouping parentheses.
+    let node .= expressions[condition];
+    if node.kind == ExpressionKind.Arrow && node.alternate >= 0 { return expressions[node.alternate].token.start; }
+    if node.kind == ExpressionKind.Class { return checker.local_classes[node.alternate].name.start; }
+    var index = condition;
+    loop {
+        let part .= expressions[index];
+        if part.kind == ExpressionKind.NonNullAssertion ||
+           ((part.kind == ExpressionKind.TypeAssertion || part.kind == ExpressionKind.ConstAssertion) &&
+            spells(source, part.token, "as")) {
+            index = part.left;
+        } else { break; }
+    }
+    let operand .= expressions[index];
+    if operand.kind == ExpressionKind.Arrow && operand.async_function {
+        // The arrow token starts after the async modifier. No line break
+        // is permitted between that modifier and the function.
+        var start = operand.token.start;
+        while start >= 5 && source[start - 1] != '\n' && source[start - 1] != '\r' {
+            if source[start - 5..start] == "async" && scan(source, start).start == operand.token.start {
+                return start - 5;
+            }
+            start -= 1;
+        }
+    }
+    return expression_start(expressions, index);
+}
+
 fn check_condition(checker: Checker&, source: const u8[:], path: const u8[:],
                    expressions: const Expression[:], owner: i64, condition: i64, types: u8) {
     let truth = condition_truthiness(checker, source, expressions, owner, condition);
     if truth < 0 && types != TYPE_VOID { return; }
-    seek_diagnostic(checker, source, expression_start(expressions, condition));
+    let offset = if truth >= 0 { constant_condition_start(checker, source, expressions, condition) }
+                 else { expression_start(expressions, condition) };
+    seek_diagnostic(checker, source, offset);
     if types == TYPE_VOID { report_void_condition(checker.diagnostics, path, checker.position); }
     if truth >= 0 { report_constant_condition(checker.diagnostics, path, checker.position, truth == 1); }
     checker.failed = true;

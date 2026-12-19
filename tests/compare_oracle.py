@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"constant_condition_position_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2022","strict":true},"files":["index.ts"]}',
+                "index.ts": body + "\n",
+            },
+        )
+        for name, body in {
+            "assertion": "if (null as any) {}",
+            "nested": "if (null as unknown as any) {}",
+            "prefix": "if (<any>null) {}",
+            "satisfies": "if (null satisfies any) {}",
+            "grouped": "if ((null as any)) {}",
+            "function": "const n = function named(){} || undefined;",
+            "anonymous": "const n = function(){} || undefined;",
+            "parenthesized": "if ((function named(){})) {}",
+            "generator": "if (function* named(){}) {}",
+            "async": "if (async function named(){}) {}",
+            "async_assertion": "if (async /* comment */ function named(){} as any) {}",
+            "class": "if (class Named {}) {}",
+            "anonymous_class": "if (class {}) {}",
+            "ternary": "const n = [] as any ? 1 : 2;",
+            "conjunction": "const n = function /* comment */ named(){} && 1;",
+        }.items()
+    },
+    **{
         f"conditional_presence_{name}_{exact}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
