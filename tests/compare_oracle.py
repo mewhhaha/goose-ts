@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"receiver_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "noImplicitThis": strict}}),
+                "index.ts": (
+                    f"interface F {{ {fields} }}\n"
+                    f"const a = {{ x: 1, test() {{ {body} }}, use(arg: F): boolean {{ return true; }} }};"
+                ),
+            },
+        )
+        for name, fields, body, strict in [
+            ("missing", "bar: boolean", "this.use(this);", True),
+            ("multiple", "one: number; two: boolean", "this.use(this);", True),
+            ("partial", "x: number; bar: boolean", "this.use(this);", True),
+            ("returned", "bar: boolean", "return this.use(this);", True),
+            ("element", "bar: boolean", 'this["use"](this);', True),
+            ("extra", "bar: boolean", "this.use(this, this);", True),
+            ("compatible", "x: number", "this.use(this);", True),
+            ("method", "test(): void", "this.use(this);", True),
+            ("asserted", "bar: boolean", "this.use(this as any);", True),
+            ("implicit", "bar: boolean", "this.use(this);", False),
+        ]
+    },
+    **{
         f"instance_assertion_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -5633,7 +5633,8 @@ fn append_literal_method(checker: Checker&, source: const u8[:], first: i64, fie
             display.text.append(": ");
             let annotation = Span { start: parameter.type_start, end: parameter.type_end };
             if annotation.start == annotation.end { display.text.append("any"); }
-            else if !append_generic_result_type(checker, source, annotation, display) { return false; }
+            else if !append_generic_result_type(checker, source, annotation, display) &&
+                    !append_signature_atom(checker, source, annotation, display) { return false; }
         }
         display.text.push(')');
     }
@@ -5644,7 +5645,11 @@ fn append_literal_method(checker: Checker&, source: const u8[:], first: i64, fie
     var types = TYPE_UNKNOWN;
     if !circular {
         let body .= checker.expressions[method.method_body];
-        if body.body >= 0 && checker.statements[body.body].child < 0 { types = TYPE_VOID; }
+        if body.body >= 0 {
+            let first_statement = checker.statements[body.body].child;
+            if first_statement < 0 || (checker.statements[first_statement].kind == StatementKind.Expression &&
+               checker.statements[first_statement].next < 0) { types = TYPE_VOID; }
+        }
         let result = sole_return_expression(checker, body);
         if result >= 0 {
             let resolved, _ = receiver_result(checker, source, first, index);
@@ -45022,6 +45027,31 @@ fn check_computed_getter_receiver(checker: Checker&, source: const u8[:], path: 
     checker.failed = true;
 }
 
+fn check_literal_receiver_argument(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   owner: i64, literal: i64, target: i64, call: const Expression&) {
+    if call.construct || call.spread_arguments || call.optional || call.type_arguments > 0 { return; }
+    let method .= checker.local_classes[checker.expressions[target].alternate];
+    if method.accessor != 0 || method.parameter_start + 1 != method.parameter_end { return; }
+    let parameter .= checker.parameters[method.parameter_start];
+    if parameter.rest || parameter.binding >= 0 || parameter.default_value >= 0 || spells(source, parameter.name, "this") { return; }
+    if call.alternate > 1 {
+        let extra = checker.expressions[call.right].right;
+        seek_diagnostic(checker, source, checker.expressions[extra].token.start);
+        report_argument_count(checker.diagnostics, path, checker.position, if parameter.optional { 0 } else { 1 }, 1, call.alternate);
+        checker.failed = true;
+        return;
+    }
+    if call.alternate != 1 || parameter.optional || method.generic_start < method.generic_end { return; }
+    let argument .= checker.expressions[call.right];
+    let input .= checker.expressions[ungroup(checker.expressions, argument.left)];
+    if input.kind != ExpressionKind.Leaf || !spells(source, input.token, "this") { return; }
+    let wanted = simple_interface_record(checker, source, owner, Span { start: parameter.type_start, end: parameter.type_end });
+    if wanted.interface_index < 0 || merged_assignment_record(checker, source, wanted) { return; }
+    let supplied = AssignmentRecord { literal: checker.expressions[literal].left, literal_owner: owner };
+    check_missing_record_fields(checker, source, path, supplied, wanted, argument.token.start,
+                                Span { start: 0, end: 0 }, true, false, true, false, RecordContainer {}, literal);
+}
+
 fn check_literal_receiver(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           index: i64, method: const Declaration&) {
     let expressions = checker.expressions;
@@ -45100,6 +45130,8 @@ recursive fn check_receiver_statements(checker: Checker&, source: const u8[:], p
                 report_missing_property(checker.diagnostics, path, checker.position, name, display.text, suggestion);
             }
             checker.failed = true;
+        } else if !self_call && !cycle && callee == access && expressions[target].kind == ExpressionKind.ObjectMethod {
+            check_literal_receiver_argument(checker, source, path, owner, literal, target, expressions[call]);
         } else if self_call && method.parameter_start == method.parameter_end && expressions[call].alternate > 0 {
             seek_diagnostic(checker, source, expressions[expressions[call].right].token.start);
             report_argument_count(checker.diagnostics, path, checker.position, 0, 0, expressions[call].alternate);

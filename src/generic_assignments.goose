@@ -682,7 +682,7 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
                                supplied: AssignmentRecord, wanted: AssignmentRecord, offset: i64,
                                union: Span = Span { start: 0, end: 0 }, argument: bool = false,
                                overload: bool = false, report: bool = true, indexed: bool = false,
-                               container: RecordContainer = RecordContainer {}) -> bool {
+                               container: RecordContainer = RecordContainer {}, receiver: i64 = -1) -> bool {
     let members = checker.type_members;
     // An index signature constrains property values without guaranteeing a
     // named property. Call and construct signatures likewise add no fields.
@@ -784,8 +784,12 @@ fn check_missing_record_fields(checker: Checker&, source: const u8[:], path: con
     if merged_assignment_record(checker, source, supplied) { return false; }
     var left = Diagnostics {};
     var right = Diagnostics {};
-    if !append_assignment_record(checker, source, supplied, right, wanted.fields) ||
-       !append_assignment_record(checker, source, wanted, left) { return false; }
+    if receiver >= 0 {
+        // A method receives the widened object, including its sibling signatures.
+        if !append_closed_index_object(checker, source, checker.expressions, receiver, false, right, 8,
+                                       supplied.literal_owner, "", true) { return false; }
+    } else if !append_assignment_record(checker, source, supplied, right, wanted.fields) { return false; }
+    if !append_assignment_record(checker, source, wanted, left) { return false; }
     if !report { return true; }
     distinguish_record_names(checker, source, path, supplied, wanted, right, left);
     let wrapped = container.generic >= 0 || container.array != InferenceShapeKind.Unknown;
