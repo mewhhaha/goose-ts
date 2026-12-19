@@ -2525,7 +2525,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                   (parser.current.kind == TokenKind.Identifier || spells(source, parser.current, "[")) {
                 // An async method is legal. Leave its prefix to the method parser.
                 if spells(source, name, "async") && (spells(source, parser.current, "[") ||
-                   scan_spells(source, parser.current.end, "(") || scan_spells(source, parser.current.end, "<")) {
+                   object_method_follows(source, parser.current)) {
                     if spells(source, first_modifier, "declare") {
                         parser.grammar.push(GrammarIssue { start: name.start, first_name: name.start, code: 1040 });
                         async_conflict = true;
@@ -2552,7 +2552,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                (spells(source, following, "[") || (async_prefix && spells(source, following, "*")) ||
                 ((following.kind == TokenKind.Identifier || following.kind == TokenKind.String ||
                   following.kind == TokenKind.Number) &&
-                 (!async_prefix || scan_spells(source, following.end, "(") || scan_spells(source, following.end, "<")))) {
+                 (!async_prefix || object_method_follows(source, following)))) {
                 async_method = async_prefix;
                 if async_method && parser.current.line_break { return -1; }
                 if !async_method { accessor = if spells(source, name, "get") { 'g' } else { 's' }; }
@@ -2585,6 +2585,9 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
                 }
                 if spells(source, parser.current, "?") {
                     parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1162 });
+                    advance(parser, source);
+                } else if accessor == 0 && spells(source, parser.current, "!") {
+                    parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1255 });
                     advance(parser, source);
                 }
                 if spells(source, parser.current, "(") || spells(source, parser.current, "<") {
@@ -6881,6 +6884,12 @@ fn check_parameter_names(parser: Parser&, source: const u8[:], start: i64, end: 
             record_parameter_name(parser, source, seen, token);
         }
     }
+}
+
+fn object_method_follows(source: const u8[:], name: Token) -> bool {
+    var next = scan(source, name.end);
+    if spells(source, next, "!") { next = scan(source, next.end); }
+    return spells(source, next, "(") || spells(source, next, "<");
 }
 
 fn valid_method_name(source: const u8[:], token: Token) -> bool {

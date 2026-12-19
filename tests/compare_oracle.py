@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"object_member_assertion_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true,"declaration":true},"files":["index.ts"]}',
+                "index.ts": "const a = 1; const o = {" + member + "};",
+            },
+        )
+        for name, member in [
+            ("shorthand", "a!"),
+            ("optional_method", "a!, b?() {}"),
+            ("trailing", "a!,"),
+            ("trivia", "a /* note */ !"),
+            ("newline", "a\n!"),
+            ("unknown", "missing!"),
+            ("named", "a!: 1"),
+            ("computed", "[a]!: 1"),
+            ("method", "a!() {}"),
+            ("generic_method", "a!<T>() {}"),
+            ("async_method", "async a!() {}"),
+            ("valid_async", "async a() {}"),
+            ("initializer", "a! = 0"),
+            ("plain", "a"),
+            ("value", "a: a!"),
+            ("negation", "a: !!a"),
+            ("condition", "a: a! ? a : 0"),
+        ]
+    },
+    **{
         f"predicate_position_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

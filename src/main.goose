@@ -33131,7 +33131,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             }
             if value.kind == ExpressionKind.BindingDefault {
                 if report {
-                    let equals = scan(source, value.token.end);
+                    var equals = scan(source, value.token.end);
+                    if spells(source, equals, "!") { equals = scan(source, equals.end); }
                     seek_diagnostic(checker, source, equals.start);
                     report_shorthand_initializer(checker.diagnostics, path, checker.position);
                     checker.failed = true;

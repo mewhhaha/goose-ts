@@ -378,6 +378,10 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         report_invalid_global_augmentation(message, path, position);
         return;
     }
+    if issue.code == 1255 {
+        report_assignment_assertion(message, path, position, issue.code);
+        return;
+    }
     if issue.code == 2300 {
         let name = property_name_token(source, issue.first_name);
         report_name_error(message, path, position, source[name.start..name.end], 2300);
