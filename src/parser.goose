@@ -4555,7 +4555,9 @@ recursive fn parse_property_types(parser: Parser&, source: const u8[:], interfac
             advance(parser, source);
             if method >= 0 || call_signature {
                 if !parse_return_type(parser, source, if method >= 0 { method } else { index }, true) { return false; }
-            } else if kind == TypeSyntaxKind.IndexSignature || getter {
+            } else if getter {
+                if !parse_getter_type(parser, source, true) { return false; }
+            } else if kind == TypeSyntaxKind.IndexSignature {
                 if !parse_type_members(parser, source, true, TypeContext.Property) { return false; }
             } else if !parse_declared_type(parser, source, property, if readonly_modifier { 0 } else { 1330 },
                                            TypeContext.Property) { return false; }
@@ -6792,6 +6794,18 @@ fn parse_declaration_type_parameters(parser: Parser&, source: const u8[:], decla
     return true;
 }
 
+recursive fn parse_getter_type(parser: Parser&, source: const u8[:], type_member: bool) -> bool {
+    let token = parser.current;
+    let start = parser.type_members.len;
+    if !parse_return_type(parser, source, -1, type_member) { return false; }
+    // Getters have return syntax but no predicate parameter to resolve.
+    if start < parser.type_members.len && parser.type_members[start].kind == TypeSyntaxKind.Predicate {
+        parser.type_members[start].object_accessor = 'g';
+        parser.grammar.push(GrammarIssue { start: token.start, code: 1228 });
+    }
+    return true;
+}
+
 recursive fn parse_return_type(parser: Parser&, source: const u8[:], signature: i64 = -1,
                                type_member: bool = false) -> bool {
     let start = parser.type_members.len;
@@ -7162,7 +7176,9 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         advance(parser, source);
         if constructor && !generic_constructor { parser.grammar.push(GrammarIssue { start: parser.current.start, code: 1093 }); }
         let literal = literal_type(source, parser.current) != TYPE_UNKNOWN;
-        if !parse_return_type(parser, source) { return false; }
+        if declaration.accessor == 'g' {
+            if !parse_getter_type(parser, source, false) { return false; }
+        } else if !parse_return_type(parser, source) { return false; }
         if optional_after_parameters && object_method && literal {
             recover_syntax(parser, "TS1005: ':' expected.");
         }

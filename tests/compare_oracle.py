@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"getter_predicate_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","declaration":true},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("class", "class C { get p(): this is C {return true;} }"),
+            ("paired", "class C { get p(): this is C {return true;} set p(a){} }"),
+            ("static", "class C { static get p(): this is number {return true;} }"),
+            ("ambient", "declare class C { get p(): this is C; }"),
+            ("named", "class C { get p(): x is C {return true;} }"),
+            ("object", "const c = {get p(): this is number {return true;}};"),
+            ("assertion", "class C { get p(): asserts x is number {return true;} }"),
+            ("missing", "class C { get p(): this is Missing {return true;} }"),
+            ("interface", "interface C { get p(): x is C; }"),
+            ("group", "class C { get p(): (this is number) {return true;} }"),
+            ("method", "class C { p(): this is C {return true;} }"),
+            ("method_parameter", "class C { p(): x is C {return true;} }"),
+            ("boolean", "class C { get p(): boolean {return true;} }"),
+        ]
+    },
+    **{
         f"member_generic_break_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

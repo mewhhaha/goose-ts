@@ -37762,7 +37762,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             report_async_return_type(checker.diagnostics, path, checker.position, expected);
             checker.failed = true;
         }
-        if types.len > 0 && types[0].kind == TypeSyntaxKind.Predicate && !spells(source, types[0].token, "this") {
+        if types.len > 0 && types[0].kind == TypeSyntaxKind.Predicate &&
+           types[0].object_accessor != 'g' && !spells(source, types[0].token, "this") {
             let subject = types[0].token;
             let position = expression_predicate_argument(source, expressions, expression, subject);
             if position < 0 {
@@ -72306,7 +72307,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                      parameter.override_start >= 0, false, parameter.property_start);
             }
         }
-        if declaration.function_declaration && members.len > 0 && members[0].kind == TypeSyntaxKind.Predicate &&
+        if declaration.function_declaration && declaration.accessor != 'g' &&
+           members.len > 0 && members[0].kind == TypeSyntaxKind.Predicate &&
            checker.values[index].predicate_argument < 0 && !spells(source, members[0].token, "this") {
             let token = members[0].token;
             seek_diagnostic(checker, source, token.start);
@@ -72314,7 +72316,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             report_invalid_predicate_parameter(checker.diagnostics, input_path, checker.position, name,
                                                 parameter_binding_contains(checker, source, declaration, name));
             checker.failed = true;
-        } else if declaration.function_declaration && members.len > 0 && members[0].kind == TypeSyntaxKind.Predicate &&
+        } else if declaration.function_declaration && declaration.accessor != 'g' &&
+                  members.len > 0 && members[0].kind == TypeSyntaxKind.Predicate &&
                   !spells(source, members[0].token, "this") {
             let token = members[0].token;
             let formal = find_parameter(checker, source, declaration, source[token.start..token.end]);
