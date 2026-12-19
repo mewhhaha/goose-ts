@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"conditional_index_bound_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface A {} interface D {} type B = " + body + ";",
+            },
+        )
+        for name, body in [
+            ("record", "A extends Record<'foo', string> ? A['foo'] : string"),
+            ("union_keys", "A extends Record<'foo'|'bar', number> ? A['bar'] : string"),
+            ("nested", "A extends Record<'foo', string> ? { value: A['foo'] } : string"),
+            ("inner", "A extends Record<'foo', string> ? (A extends {bar: string} ? A['bar'] : never) : never"),
+            ("outer", "A extends Record<'foo', string> ? (D extends {bar: string} ? A['foo'] : never) : never"),
+            ("inner_missing", "A extends Record<'foo', string> ? (A extends {bar: string} ? A['other'] : never) : never"),
+            ("wrong_key", "A extends Record<'foo', string> ? A['bar'] : string"),
+            ("grouped", "(A) extends Record<'foo', string> ? A['bar'] : string"),
+            ("wrong_subject", "A extends Record<'foo', string> ? D['foo'] : string"),
+            ("false_branch", "A extends Record<'foo', string> ? A['foo'] : A['foo']"),
+            ("plain", "A['foo']"),
+            ("union_subject", "D | A extends Record<'foo', string> ? A['foo'] : string"),
+            ("object", "A extends {foo: string} ? A['foo'] : number"),
+            ("optional", "A extends {foo?: string} ? A['foo'] : number"),
+            ("wide_key", "A extends Record<string, unknown> ? A['foo'] : number"),
+        ]
+    },
+    **{
         f"instanceof_interface_field_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

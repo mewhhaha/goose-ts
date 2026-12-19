@@ -7683,9 +7683,33 @@ fn append_intersection_property_type(checker: Checker&, source: const u8[:], dec
     return true;
 }
 
+// The true branch of A extends B can index A through B. Require a direct
+// subject so that a union or intersection does not narrow each constituent.
+fn conditional_index_bound(checker: Checker&, source: const u8[:], first: i64, access: i64) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    if first < 0 || first >= access { return empty; }
+    let members = checker.type_members;
+    let next = members[first].end;
+    if next <= first || next >= access { return empty; }
+    let test .= members[next];
+    if test.kind != TypeSyntaxKind.Conditional || access < test.base_end || access >= test.arguments ||
+       next + 1 >= test.base_end { return empty; }
+    var subject = first;
+    while subject < next && members[subject].kind == TypeSyntaxKind.Group &&
+          members[subject].base_end == next && !members[subject].keyof {
+        subject += 1;
+    }
+    if subject + 1 != next || members[subject].kind != TypeSyntaxKind.Name || members[subject].keyof ||
+       !spells(source, members[subject].token, object_member_name(source, members[access].token)) { return empty; }
+    let bound .= members[next + 1];
+    if bound.end != test.base_end || bound.base_end != test.base_end || bound.keyof ||
+       (bound.kind != TypeSyntaxKind.Object && !builtin_record(checker, source, bound)) { return empty; }
+    return Span { start: next + 1, end: test.base_end };
+}
+
 fn check_composite_object_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                    declarations: const Declaration[:], annotation: Span,
-                                   token: Token, binding: bool) {
+                                   token: Token, binding: bool, type_start: i64 = -1) {
     if annotation.start >= annotation.end { return; }
     let syntax .= checker.type_members[annotation.start];
     let intersection = syntax.end > annotation.start && syntax.end < annotation.end &&
@@ -7697,6 +7721,52 @@ fn check_composite_object_property(checker: Checker&, source: const u8[:], path:
     let presence, missing = object_property_presence(checker, source, declarations, annotation, name, 16);
     if presence != PropertyPresence.Missing || (!binding && missing.kind != TokenKind.End &&
        missing.kind != TokenKind.Identifier) { return; }
+    if type_start >= 0 && type_start < annotation.start {
+        var bounds: Span[>..<] = [];
+        var branch = type_start;
+        for first in type_start..annotation.start {
+            if first != branch && (checker.type_members[first - 1].kind != TypeSyntaxKind.Group ||
+               checker.type_members[first - 1].base_end <= annotation.start) { continue; }
+            let next = checker.type_members[first].end;
+            if next <= first || next >= annotation.start { continue; }
+            let test .= checker.type_members[next];
+            if test.kind != TypeSyntaxKind.Conditional || annotation.start >= test.end { continue; }
+            branch = if annotation.start < test.arguments { test.base_end } else { test.arguments };
+            let bound = conditional_index_bound(checker, source, first, annotation.start);
+            if bound.start >= bound.end { continue; }
+            if checker.type_members[bound.start].kind == TypeSyntaxKind.Object {
+                let field, _ = object_property_presence(checker, source, declarations, bound, name, 16);
+                if field == PropertyPresence.Present { return; }
+            } else {
+                let field, _ = record_property_annotation(checker, source, bound.start, bound.end, TYPE_STRING, true, name);
+                if field.start < field.end { return; }
+            }
+            bounds.push(bound);
+        }
+        if bounds.len > 0 {
+            // Nested substitutions are printed from the innermost test out.
+            var display = Diagnostics {};
+            var complete = true;
+            for offset in bounds.len {
+                if offset > 0 { display.text.append(" & "); }
+                if !append_jsx_prop_annotation(checker, source, declarations, bounds[bounds.len - 1 - offset], false, display) {
+                    complete = false;
+                    break;
+                }
+            }
+            if complete {
+                let base = contextual_type_span(checker, source, annotation.start, annotation.end);
+                if base.start + 1 != base.end || checker.type_members[base.start].kind != TypeSyntaxKind.Object {
+                    display.text.append(" & ");
+                    append_token(source, syntax.token, display.text);
+                }
+                seek_diagnostic(checker, source, token.start);
+                report_missing_property(checker.diagnostics, path, checker.position, name, display.text);
+                checker.failed = true;
+                return;
+            }
+        }
+    }
     if intersection {
         var display = Diagnostics {};
         if append_intersection_property_type(checker, source, declarations, annotation, display) {
@@ -50223,7 +50293,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
                 let key .= checker.type_members[syntax.base_end + 1];
                 if key.kind == TypeSyntaxKind.Name && key.token.kind == TokenKind.String && !key.keyof {
                     check_composite_object_property(checker, source, path, checker.declarations,
-                                                    Span { start: start + index, end: syntax.base_end }, key.token, true);
+                                                    Span { start: start + index, end: syntax.base_end }, key.token, true, start);
                 }
             }
         }
