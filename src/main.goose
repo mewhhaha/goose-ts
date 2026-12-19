@@ -27506,7 +27506,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                         let input = Span { start: formal.type_start, end: formal.type_end };
                         let bound = call_parameter_bound(checker, source, arrow_generic, call, input);
                         if call.type_arguments == 0 && generic_count == 1 { record_context = bound; }
-                        if call.type_arguments > 0 && bound.start < bound.end &&
+                        if call.type_arguments == 0 && generic_count == 1 && parameter_count == 1 && call.alternate == 1 &&
+                           !rest_parameter && !formal.optional && formal.default_value < 0 && actual == TYPE_UNKNOWN &&
+                           arrow_generic.start + 1 == arrow_generic.end && input.start + 2 == input.end {
+                            rejected_argument = check_inferred_instance_fields(checker, source, path, owner, arrow_generic,
+                                                                              input, argument.left, offset);
+                        } else if call.type_arguments > 0 && bound.start < bound.end &&
                            type_parameter_index(source, checker.type_members, arrow_generic, input) < call.type_arguments {
                             rejected_argument = check_parameter_assignment(checker, source, path, owner, bound.start, bound.end,
                                                                            argument.left, actual, offset, false, true);

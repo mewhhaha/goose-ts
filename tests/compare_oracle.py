@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_instance_class_argument_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": f"class A<T>{{{members}}} class B<T>{{}}\nfunction accept<U>(x:A<U>){{}}\n"
+                            f"function f<T>(x:{source}){{{guard}accept(x);}}\n",
+            },
+        )
+        for name, members, source, guard in (
+            ("private", "constructor(private a:string){}", "A<T>|B<T>", "if(x instanceof B)"),
+            ("reverse", "constructor(public a:string){}", "B<T>|A<T>", "if(x instanceof B)"),
+            ("matching", "constructor(private a:string){}", "A<T>|B<T>", "if(x instanceof A)"),
+            ("combined", "a=1", "A<T>|B<T>", "if(x instanceof A && x instanceof B)"),
+            ("method", "m(){}", "A<T>|B<T>", "if(x instanceof B)"),
+            ("field", "a!:T", "A<T>|B<T>", "if(x instanceof B)"),
+            ("direct", "a!:T", "B<number>", ""),
+            ("multiple", "a=1;constructor(private z:string){}", "B<T>", ""),
+            ("many", "a=1;b=2;c=3;d=4;e=5;f=6", "B<T>", ""),
+            ("optional", "constructor(readonly a?:string){}", "B<T>", ""),
+            ("default", "constructor(public a=1){}", "B<T>", ""),
+            ("plain", "constructor(a:string){}", "B<T>", ""),
+            ("static", "static a=1", "B<T>", ""),
+        )
+    },
+    **{
         f"exhaustive_switch_binding_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

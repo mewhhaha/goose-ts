@@ -1089,6 +1089,67 @@ fn instance_exposes_parameter(checker: Checker&, source: const u8[:], local: i64
     return false;
 }
 
+// An empty instance supplies no candidates for the type parameter of C<T>.
+// Keep the source's declared type argument even after an instanceof guard.
+fn check_inferred_instance_fields(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 generic: Span, input: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let expressions = checker.expressions;
+    let root = ungroup(expressions, value);
+    if !checker.has_class_binding || expressions[root].kind != ExpressionKind.Leaf ||
+       expressions[root].token.kind != TokenKind.Identifier || nodes[input.start].kind != TypeSyntaxKind.Generic { return false; }
+    let target, output = class_annotation_origin(checker, source, input.start, input.end);
+    if target < checker.declaration_base || target >= checker.declaration_base + checker.declarations.len ||
+       type_parameter_index(source, nodes, generic, output) != 0 { return false; }
+    let class .= checker.all_declarations[target];
+    if !class.class_declaration || class.generic_count != 1 || class.initializer >= 0 { return false; }
+    let annotation = literal_reference_annotation(checker, source, owner, root);
+    if annotation.start >= annotation.end { return false; }
+    var narrowed = -1;
+    if root < checker.saved_facts.len && checker.saved_facts[root].slot >= 0 {
+        var current = checker.saved_facts[root].fact.value;
+        while current >= 0 {
+            let flow .= checker.flow_values[current];
+            if flow.kind != FlowValueKind.Narrow { break; }
+            if flow.instance_constructor >= 0 {
+                if narrowed >= 0 { return false; }
+                narrowed = class_value_origin(checker, source, expressions, owner, flow.instance_constructor);
+                if narrowed < 0 || narrowed == target { return false; }
+            }
+            current = flow.left;
+        }
+    }
+    var selected = -1;
+    var arguments = Span { start: 0, end: 0 };
+    var at = annotation.start;
+    while at < annotation.end {
+        let part .= nodes[at];
+        if part.kind != TypeSyntaxKind.Generic || part.intersection || part.end != at + 2 { return false; }
+        let origin, args = class_annotation_origin(checker, source, at, part.end);
+        if origin < checker.declaration_base || origin >= checker.declaration_base + checker.declarations.len { return false; }
+        if origin == target {
+            if narrowed < 0 { return false; }
+        } else {
+            if selected >= 0 || (narrowed >= 0 && narrowed != origin) { return false; }
+            selected = origin;
+            arguments = args;
+        }
+        at = part.end;
+    }
+    if selected < 0 { return false; }
+    let supplied .= checker.all_declarations[selected];
+    if !supplied.class_declaration || supplied.initializer >= 0 || supplied.generic_count != 1 { return false; }
+    collect_class_members(checker, selected);
+    if !checker.class_members_complete || checker.class_members_range.start != checker.class_members_range.end { return false; }
+    var from = Diagnostics {};
+    if !assignment_class_label(checker, source, selected, arguments, from) { return false; }
+    var to = Diagnostics {};
+    append_token(source, class.name, to.text);
+    to.text.append("<unknown>");
+    return missing_interface_fields(checker, source, path, offset, target, -1, true,
+                                    from.text, to.text, Span { start: 0, end: 0 });
+}
+
 fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            origin: i64, expected: u8, value: i64, offset: i64, argument: bool) -> bool {
     let local = origin - checker.declaration_base;
