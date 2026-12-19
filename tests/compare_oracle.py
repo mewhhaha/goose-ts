@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"nullable_parameter_default_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict},
+                                              "files": ["index.ts"]}),
+                "index.ts": f"declare const t:{source};\n{code}\n",
+            },
+        )
+        for name, strict, source, code in (
+            ("function", True, "{s:string}|undefined", "function f({s}=t){}"),
+            ("arrow", True, "{s:string}|null", "const f=({s}=t)=>s;"),
+            ("method", True, "{s:string}|null", "class C{method({s}=t){}}"),
+            ("rename", True, "{s:string}|undefined", "function f({s:a}=t){}"),
+            ("field", True, "{s:string}|null|undefined", "function f({s=''}=t){}"),
+            ("group", True, "{s:string}|null", "function f({s}=(t)){}"),
+            ("fallback", True, "{s:string}|undefined", "function f({s}=t??{s:''}){}"),
+            ("asserted", True, "{s:string}|null", "function f({s}=t!){}"),
+            ("guard", True, "{s:string}|undefined", "if(t){const f=({s}=t)=>s;}"),
+            ("return_guard", True, "{s:string}|null", "function g(){if(!t)return;return ({s}=t)=>s;}"),
+            ("conditional", True, "{s:string}|null", "const f=t?({s}=t)=>s:()=>'';"),
+            ("nested", True, "{s:string}|undefined", "function g(){const f=({s}=t)=>s;}"),
+            ("shadow", True, "{s:string}|undefined", "function f(t:{s:string}, {s}=t){}"),
+            ("absent", True, "{s?:string}", "function f({s}=t){}"),
+            ("annotated", True, "{s:string}|null", "function f({s}:{s:string}=t){}"),
+            ("literal", True, "{s:string}", "function f({s=0}={}){}"),
+            ("loose", False, "{s:string}|undefined", "function f({s}=t){}"),
+        )
+    },
+    **{
         f"namespace_class_parameter_scope_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

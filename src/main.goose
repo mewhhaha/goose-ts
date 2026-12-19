@@ -39007,7 +39007,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                                           position >= array_context.parameters && position >= callback_context.end - callback_context.start,
                                           next, index);
                 check_object_binding_properties(checker, source, path, declarations, expressions, owner, parameter.binding,
-                                                annotation, false, next);
+                                                annotation, false, next, parameter.default_value, index);
                 let fields = array_context.element_properties;
                 let pattern .= expressions[parameter.binding];
                 if !parameter.rest && annotation.start == annotation.end && pattern.kind == ExpressionKind.Array &&
@@ -40786,9 +40786,37 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
 
 recursive fn check_object_binding_properties(checker: Checker&, source: const u8[:], path: const u8[:],
                                             declarations: const Declaration[:], expressions: const Expression[:],
-                                            owner: i64, pattern: i64, annotation: Span, ambient: bool = false, formal: i64 = -1) {
-    if pattern < 0 || annotation.start >= annotation.end { return; }
+                                            owner: i64, pattern: i64, context: Span, ambient: bool = false,
+                                            formal: i64 = -1, initializer: i64 = -1, arrow: i64 = -1) {
+    if pattern < 0 { return; }
     let object .= expressions[pattern];
+    var annotation = context;
+    if context.start >= context.end {
+        if initializer < 0 || ambient || object.kind != ExpressionKind.Object || object.left < 0 { return; }
+        // A parameter default replaces an omitted argument, but the default
+        // expression itself can still produce null or undefined.
+        let value = ungroup(expressions, initializer);
+        if expressions[value].kind != ExpressionKind.Leaf ||
+           !unrefined_object_receiver(checker, source, declarations, expressions, owner, value) { return; }
+        let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, value);
+        if first >= last { return; }
+        let nullish = annotation_nullish_type(checker, source, first, last) & TYPE_NULLISH;
+        if nullish == 0 { return; }
+        // Defaults are checked before captured facts are installed for the body.
+        if arrow >= 0 {
+            let captured = get(checker.captured_arrow_spans, arrow);
+            if captured != null {
+                let slot = saved_flow_slot(checker, source, declarations[owner], expressions, value);
+                let range: Span = captured;
+                for entry in checker.captured_arrow_facts[range.start..range.end] {
+                    if entry.slot == slot && narrow_nullish_type(checker, source, owner, entry.fact.value, nullish) == 0 {
+                        return;
+                    }
+                }
+            }
+        }
+        annotation = Span { start: first, end: last };
+    }
     if object.kind == ExpressionKind.BindingDefault {
         check_object_binding_properties(checker, source, path, declarations, expressions, owner, object.left, annotation);
         return;
@@ -74735,7 +74763,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                           parameter.type_start == parameter.type_end && parameter.default_value < 0, parameter_index);
                 check_object_binding_properties(checker, source, input_path, declarations, expressions, index, parameter.binding,
                                                 Span { start: parameter.type_start, end: parameter.type_end },
-                                                declaration.ambient && !declaration.overload_signature);
+                                                declaration.ambient && !declaration.overload_signature, -1, parameter.default_value);
                 let parameter_offset = parameter_diagnostic_start(parameter, expressions);
                 if !declaration.ambient && parameter.default_value >= 0 && parameter.type_start < parameter.type_end {
                     let expected = checker.parameter_types[parameter_index];
