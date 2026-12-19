@@ -12799,6 +12799,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"verbatim_qualified_import_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "module": "esnext",
+                                             "verbatimModuleSyntax": enabled}, "files": ["index.ts"]}),
+                "index.ts": f"export {{}};\nnamespace N {{ export {member} }}\n{alias}\n",
+            },
+        )
+        for name, enabled, member, alias in (
+            ("type", True, "type Item=string;", "import A=N.Item;"),
+            ("export", True, "interface Item{}", "export import A=N.Item;"),
+            ("nested", True, "interface Item{}", "namespace M{import A=N.Item;}"),
+            ("nested_export", True, "interface Item{}", "namespace M{export import A=N.Item;}"),
+            ("chain", True, "type Item=string;", "import A=N.Item;import B=A;"),
+            ("chain_qualified", False, "interface Item{}", "import A=N.Item;import B=A.X;"),
+            ("chain_namespace", True, "namespace Item{export type X=string;}", "import A=N.Item;import B=A;"),
+            ("namespace", True, "namespace Item{export type T=string;}", "import A=N.Item;"),
+            ("root", True, "type Item=string;", "export import A=N;"),
+            ("runtime", True, "namespace Item{export const x=1;}", "import A=N.Item;"),
+            ("class", True, "class Item{}", "export import A=N.Item;"),
+            ("merged", True, "interface Item{} export const Item=1;", "import A=N.Item;"),
+            ("enum", True, "const enum Item{A}", "import A=N.Item;"),
+            ("missing", True, "type Item=string;", "import A=N.Missing;"),
+            ("type_import", True, "type Item=string;", "import type A=N.Item;"),
+            ("used", True, "type Item=string;", "import A=N.Item;const t=A;"),
+            ("mixed", True, "const x=1; export type Item=string;", "import A=N.x;import B=N.Item;"),
+            ("disabled", False, "type Item=string;", "import A=N.Item;"),
+        )
+    },
+    **{
         f"optional_result_callback_{name}_{exact}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -69959,6 +69959,27 @@ fn check_qualified_import(program: Program&, checker: Checker&, resolver: Packag
         checker.diagnostics.text.append("TS1380: An import alias cannot reference a declaration that was imported using 'import type'.\n");
         checker.failed = true;
     }
+    // The first name must be a namespace, even in a single-name alias chain.
+    if imported != null && !imported.unresolved && !imported.type_only &&
+       imported.member.has_type && !imported.member.has_value &&
+       imported.member.namespace_file < 0 && imported.member.namespace_exports.start < 0 {
+        check_namespace_root(checker, source, path, root, declaration.type_start + 1, declaration.type_end);
+        return;
+    }
+    if checker.verbatim_module_syntax && !declaration.type_only_reference {
+        let member, found = qualified_import_member(checker, source, declaration);
+        if found && !member.has_value {
+            seek_diagnostic(checker, source, declaration.statement_start);
+            // Namespace checking clears the export flag on its local copy.
+            if checker.declarations[checker.type_owner].exported {
+                append_diagnostic_position(checker.diagnostics, path, checker.position);
+                checker.diagnostics.text.append("TS1269: Cannot use 'export import' on a type or type-only namespace when 'verbatimModuleSyntax' is enabled.\n");
+            }
+            append_diagnostic_position(checker.diagnostics, path, checker.position);
+            checker.diagnostics.text.append("TS1288: An import alias cannot resolve to a type or type-only declaration when 'verbatimModuleSyntax' is enabled.\n");
+            checker.failed = true;
+        }
+    }
     if checker.type_owner >= 0 && checker.values[checker.type_owner].namespace_target >= 0 { return; }
     if checker.type_owner >= 0 && checker.values[checker.type_owner].circular_import {
         seek_diagnostic(checker, source, declaration.statement_start);
