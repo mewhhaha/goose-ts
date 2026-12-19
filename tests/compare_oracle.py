@@ -12799,6 +12799,44 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"array_named_source_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": target, "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": "class Model {run(){return 1;}} class Sized {length=2;}\n"
+                            "interface Row {value:string;} declare const row:Row;\n"
+                            "declare const dynamicValue:any; declare const model:Model;\n"
+                            "function getNull(){return null;}\n"
+                            f"let dst:{array}=[];\ndst={value};\n",
+            },
+        )
+        for name, target, strict, array, value in (
+            ("function", "ES2015", False, "any[]", "function(){return null;}"),
+            ("arrow", "ES2015", False, "any[]", "()=>null"),
+            ("strict", "ES2022", True, "any[]", "()=>null"),
+            ("annotated", "ES2022", False, "any[]", "():null=>null"),
+            ("annotated_strict", "ES2022", True, "any[]", "():null=>null"),
+            ("annotated_undefined", "ES2022", False, "any[]", "():undefined=>undefined"),
+            ("annotated_any", "ES2022", False, "any[]", "():any=>null"),
+            ("declared", "ES2015", False, "string[]", "getNull"),
+            ("number", "ES2015", False, "Array<any>", "()=>42"),
+            ("unknown", "ES2022", False, "unknown[]", "()=>true"),
+            ("readonly", "ES2022", True, "readonly any[]", "function(){}"),
+            ("class", "ES2015", False, "any[]", "model"),
+            ("constructed", "ES2022", True, "number[]", "new Model()"),
+            ("sized", "ES2015", True, "any[]", "new Sized()"),
+            ("modern", "ESNext", True, "any[]", "new Model()"),
+            ("interface", "ES2015", False, "any[]", "row"),
+            ("readonly_interface", "ES2015", False, "ReadonlyArray<number>", "row"),
+            ("dynamic", "ES2015", False, "any[]", "dynamicValue"),
+            ("actual_array", "ES2022", True, "any[]", "new Array<number>()"),
+            ("valid", "ES2022", True, "readonly unknown[]", "[model]"),
+        )
+    },
+    **{
         f"indexed_object_argument_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

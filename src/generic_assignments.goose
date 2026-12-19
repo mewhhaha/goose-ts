@@ -4739,6 +4739,19 @@ fn check_array_argument_literal(checker: Checker&, source: const u8[:], path: co
     return check_default_array_elements(checker, source, path, declaration, formal.binding, initial, input, true);
 }
 
+fn instance_array_members(checker: Checker&, source: const u8[:], instance: i64) -> bool, bool {
+    collect_class_members(checker, instance);
+    if !known_instance_keys(checker, source, instance) { return false, false; }
+    let range = checker.class_members_range;
+    var length = false;
+    for &member in checker.class_members[range.start..range.end] {
+        if member.static_member { continue; }
+        if member.name == "length" { length = true; }
+        else if contains_sorted_name(ARRAY_MEMBERS, member.name) { return false, false; }
+    }
+    return true, length;
+}
+
 fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                            formal: const Parameter&, argument: const Expression&, spread: bool, position: i64) -> bool {
     let nodes = checker.type_members;
@@ -4791,15 +4804,8 @@ fn check_instance_argument(checker: Checker&, source: const u8[:], path: const u
         return required >= 0 && check_instance_assignment(checker, source, path, instance, required, offset, true);
     }
     if declaration.initializer >= 0 || augmented_array(checker) { return false; }
-    collect_class_members(checker, instance);
-    if !known_instance_keys(checker, source, instance) { return false; }
-    let range = checker.class_members_range;
-    var length = false;
-    for &member in checker.class_members[range.start..range.end] {
-        if member.static_member { continue; }
-        if member.name == "length" { length = true; }
-        else if contains_sorted_name(ARRAY_MEMBERS, member.name) { return false; }
-    }
+    let known, length = instance_array_members(checker, source, instance);
+    if !known { return false; }
     let name = source[declaration.name.start..declaration.name.end];
     var wanted = Diagnostics {};
     if list {
@@ -7787,6 +7793,57 @@ fn namespace_parameter_class(checker: Checker&, source: const u8[:], signature: 
     return required;
 }
 
+fn check_named_array_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            context: Span, value: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let array = inference_projection(checker, source, nodes, context.start, context.end);
+    let frozen = array.kind == InferenceShapeKind.ReadonlyArray;
+    if (!frozen && array.kind != InferenceShapeKind.Array) || array.start + 1 != array.end ||
+       nodes[array.start].kind != TypeSyntaxKind.Name || nodes[array.start].keyof || augmented_array(checker) { return false; }
+    let element = nodes[array.start].token;
+    if primitive_type(source, element) == TYPE_UNKNOWN && !spells(source, element, "any") &&
+       !spells(source, element, "unknown") { return false; }
+    var annotation = Span { start: 0, end: 0 };
+    let instance, _ = class_instance_origin(checker, source, checker.expressions, owner, value, annotation);
+    let local = instance - checker.declaration_base;
+    if local < 0 || local >= checker.declarations.len { return false; }
+    let declaration .= checker.declarations[local];
+    if declaration.generic_count > 0 || declaration.anonymous { return false; }
+    var length = false;
+    var iterable = false;
+    if declaration.class_declaration {
+        if declaration.initializer >= 0 { return false; }
+        let known, sized = instance_array_members(checker, source, instance);
+        if !known { return false; }
+        length = sized;
+        iterable = class_own_iterator(checker, source, local, false) >= 0;
+    } else {
+        if !declaration.interface_type || !signature_atom(checker, annotation) ||
+           interface_heritage_end(nodes, declaration.type_start, declaration.type_end) != declaration.type_start ||
+           contains(checker.augmentation_heads, checker.declaration_base + local) { return false; }
+        let fields = declaration_type_shape(nodes, declaration);
+        var index = fields.start;
+        while index < fields.end {
+            let field .= nodes[index];
+            if field.kind != TypeSyntaxKind.ObjectProperty { return false; }
+            let key = object_member_name(source, field.token);
+            if key == "length" { length = true; }
+            else if contains_sorted_name(ARRAY_MEMBERS, key) { return false; }
+            index = field.end;
+        }
+    }
+    var wanted = Diagnostics {};
+    if frozen { wanted.text.append("readonly "); }
+    append_token(source, element, wanted.text);
+    wanted.text.append("[]");
+    let name = checker.declarations[local].name;
+    seek_diagnostic(checker, source, offset);
+    append_diagnostic_position(checker.diagnostics, path, checker.position);
+    append_missing_array_properties(checker, checker.diagnostics, source[name.start..name.end], wanted.text, frozen, false, length, iterable);
+    checker.failed = true;
+    return true;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                           inferred_element: Span = Span { start: 0, end: 0 }, signature: i64 = -1) -> bool {
@@ -7795,6 +7852,9 @@ fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8
     let array .= checker.expressions[index];
     if array.kind == ExpressionKind.Leaf && inferred_element.start == inferred_element.end &&
        check_module_union_source(checker, source, path, owner, context, index, offset, argument) { return true; }
+    if !argument && actual == TYPE_UNKNOWN && inferred_element.start == inferred_element.end &&
+       (array.kind == ExpressionKind.Leaf || (array.kind == ExpressionKind.Call && array.construct)) &&
+       check_named_array_source(checker, source, path, owner, context, index, offset) { return true; }
     if context.start + 1 == context.end && inferred_element.start == inferred_element.end &&
        (array.kind == ExpressionKind.Object || array.kind == ExpressionKind.Array) &&
        check_template_array_literal(checker, source, path, checker.type_members[context.start], array, offset) { return true; }

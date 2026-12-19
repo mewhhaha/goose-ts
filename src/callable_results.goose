@@ -2149,7 +2149,7 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
                 }
                 if body.kind == ExpressionKind.Leaf { result = literal_type(source, body.token); }
                 if body.kind == ExpressionKind.Template { result = TYPE_STRING; }
-                if owner >= 0 && arrow.right < 0 && checker.strict_null_checks &&
+                if owner >= 0 && arrow.right < 0 &&
                    undefined_guard(checker, source, checker.declarations[owner], expressions, ungroup(expressions, returned)) {
                     result = TYPE_UNDEFINED;
                 }
@@ -2210,6 +2210,12 @@ fn append_function_value(checker: Checker&, source: const u8[:], owner: i64, val
         result = checker.values[target].inferred;
     }
     if result == TYPE_UNKNOWN { return false; }
+    // Explicit return annotations were rendered above. Only an inferred
+    // nullish result widens to any outside strict null checking.
+    if !checker.strict_null_checks && (result == TYPE_NULL || result == TYPE_UNDEFINED) {
+        display.text.append(if arrow.kind == ExpressionKind.Arrow && arrow.async_function { "Promise<any>" } else { "any" });
+        return true;
+    }
     if arrow.kind == ExpressionKind.Arrow && arrow.async_function {
         display.text.append("Promise<");
         append_type(display, result);
@@ -2492,6 +2498,17 @@ fn append_noncallable_target(checker: Checker&, source: const u8[:], owner: i64,
         append_assignment_array(checker, source, display, array);
         return true;
     }
+    // any and unknown have no primitive mask, but an array of either
+    // still requires the array members.
+    let list = inference_projection(checker, source, nodes, target.start, target.end);
+    if (list.kind == InferenceShapeKind.Array || list.kind == InferenceShapeKind.ReadonlyArray) &&
+       list.start + 1 == list.end && !nodes[list.start].keyof &&
+       (spells(source, nodes[list.start].token, "any") || spells(source, nodes[list.start].token, "unknown")) {
+        if list.kind == InferenceShapeKind.ReadonlyArray { display.text.append("readonly "); }
+        append_token(source, nodes[list.start].token, display.text);
+        display.text.append("[]");
+        return true;
+    }
     if signature_atom(checker, target) && primitive_type(source, head.token) != TYPE_UNKNOWN {
         append_token(source, head.token, display.text);
         return true;
@@ -2617,7 +2634,12 @@ fn check_noncallable_target(checker: Checker&, source: const u8[:], path: const 
         checker.failed = true;
         return true;
     }
-    let call_result = if accepts_undefined && returned.primitive == TYPE_UNDEFINED { true }
+    // Outside strict null checking, an explicitly nullish result can
+    // satisfy the target by calling the function. Highlight the function.
+    let nullish_result = !checker.strict_null_checks &&
+        (returned.primitive == TYPE_NULL || returned.primitive == TYPE_UNDEFINED ||
+         (returned.start >= 0 && (actual.text[returned.start..] == "null" || actual.text[returned.start..] == "undefined")));
+    let call_result = if nullish_result || (accepts_undefined && returned.primitive == TYPE_UNDEFINED) { true }
                       else if info.primitives != TYPE_UNKNOWN && returned.primitive != TYPE_UNKNOWN {
                           assignable(returned.primitive, info.primitives, checker.strict_null_checks)
                       } else if returned.start >= 0 { actual.text[returned.start..] == expected.text }
