@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"callback_record_return_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": "interface Value { x:string }\n"
+                            f"interface Row {{ {field} }}\ninterface Style {{ {signature} }}\n"
+                            f"const style:Style={{ f: {callback} }};\n",
+            },
+        )
+        for name, field, signature, callback in [
+            ("quoted", "[k:string]:Value", "f?:(width:number)=>Row[]", "(width:number)=>{return [{'ry':null}]}"),
+            ("context", "[k:string]:Value", "f:(n:number)=>Row[]", "w=>{return [{ry:null}]}"),
+            ("function", "[k:string]:Value", "f:(w:number)=>Row[]", "function(w:number){return [{ry:null}]}"),
+            ("undefined", "[k:string]:Value", "f:(w:number)=>Row[]", "()=>{return [{ry:undefined}]}"),
+            ("primitive", "[k:string]:number", "f:(w:number)=>Row[]", "(w:number)=>{return [{ry:null}]}"),
+            ("named", "ry:Value", "f:(w:number)=>Row[]", "(w:number)=>{return [{ry:null}]}"),
+            ("annotated", "[k:string]:Value", "f:(w:number)=>Row[]", "(w:number):Row[]=>{return [{ry:null}]}"),
+            ("concise", "[k:string]:Value", "f:(w:number)=>Row[]", "w=>[{ry:null}]"),
+            ("valid", "[k:string]:Value", "f:(w:number)=>Row[]", "(w:number)=>{return [{ry:{x:'ok'}}]}"),
+        ]
+    },
+    **{
         f"conditional_generic_projection_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -3175,6 +3175,107 @@ fn callback_object_results(checker: Checker&, source: const u8[:], fields: Span,
     return results, rejected;
 }
 
+// When the callback's inferred result fails, explain the comparison from
+// the property through the array and record to the incompatible field.
+// Explicit return annotations instead check the returned value directly.
+fn report_callback_record_return(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  field: const Expression&, target: Span, actual: u8) -> bool {
+    if checker.arrow_scopes.len == 0 || field.right >= 0 || field.alternate >= 0 || field.left < 0 ||
+       !signature_atom(checker, target) || actual == TYPE_UNKNOWN || (actual & (actual - 1)) != 0 { return false; }
+    let scope .= checker.arrow_scopes[checker.arrow_scopes.len - 1];
+    if scope.property_offset < 0 || scope.contextual_start < 1 { return false; }
+    let expressions = checker.expressions;
+    let nodes = checker.type_members;
+    let arrow .= expressions[scope.expression];
+    if arrow.async_function || arrow.generator || arrow.type_start != arrow.type_end ||
+       arrow.generic_start != arrow.generic_end { return false; }
+    let start = scope.contextual_start - 1;
+    if nodes[start].kind != TypeSyntaxKind.Function || (arrow.body < 0 && (start == 0 || !nodes[start - 1].optional)) {
+        return false;
+    }
+    let signature = callable_annotation(checker, source, start, nodes[start].end);
+    let result = signature.returns;
+    if result.start + 2 != result.end || nodes[result.start].kind != TypeSyntaxKind.Name ||
+       nodes[result.start + 1].kind != TypeSyntaxKind.ArraySuffix { return false; }
+    let returned = sole_return_expression(checker, arrow);
+    if returned < 0 { return false; }
+    let array .= expressions[ungroup(expressions, returned)];
+    if array.kind != ExpressionKind.Array || array.left < 0 { return false; }
+    let element .= expressions[array.left];
+    if element.right >= 0 || element.left < 0 || spells(source, element.token, "...") { return false; }
+    let record .= expressions[ungroup(expressions, element.left)];
+    if record.kind != ExpressionKind.Object || record.left < 0 || expressions[record.left].left != field.left { return false; }
+    let indexed = target.start >= 2 && nodes[target.start - 2].kind == TypeSyntaxKind.IndexSignature &&
+                  nodes[target.start - 2].base_end == target.start;
+    if !indexed && (target.start < 1 || nodes[target.start - 1].kind != TypeSyntaxKind.ObjectProperty ||
+       nodes[target.start - 1].optional) { return false; }
+    var left = Diagnostics {};
+    var right = Diagnostics {};
+    left.text.push('(');
+    right.text.push('(');
+    var next = arrow.right;
+    var at = signature.parameters.start;
+    while at < signature.parameters.end {
+        let formal .= nodes[at];
+        if formal.optional || formal.rest || formal.end != at + 2 ||
+           primitive_type(source, nodes[at + 1].token) == TYPE_UNKNOWN { return false; }
+        if at != signature.parameters.start { right.text.append(", "); }
+        append_token(source, formal.token, right.text);
+        right.text.append(": ");
+        append_token(source, nodes[at + 1].token, right.text);
+        if next >= 0 {
+            let param .= expressions[next];
+            if param.optional || param.rest || param.binding >= 0 || param.default_value >= 0 ||
+               (param.left < param.alternate && (param.left + 1 != param.alternate ||
+                !spells(source, nodes[param.left].token, object_member_name(source, nodes[at + 1].token)))) { return false; }
+            if next != arrow.right { left.text.append(", "); }
+            append_token(source, param.token, left.text);
+            left.text.append(": ");
+            append_token(source, nodes[at + 1].token, left.text);
+            next = param.right;
+        }
+        at = formal.end;
+    }
+    if next >= 0 { return false; }
+    left.text.append(") => ");
+    right.text.append(") => ");
+    let from = left.text.len;
+    let to = right.text.len;
+    left.text.append("{ ");
+    if !append_index_property_name(source, field.token, left) { return false; }
+    left.text.append(": ");
+    append_type(left, actual);
+    left.text.append("; }[]");
+    append_token(source, nodes[result.start].token, right.text);
+    right.text.append("[]");
+    report_assignment_difference(checker, source, path, scope.property_offset, left.text, right.text, false);
+    let message = checker.diagnostics;
+    message.text.append("  Type '");
+    message.text.append(left.text[from..]);
+    message.text.append("' is not assignable to type '");
+    message.text.append(right.text[to..]);
+    message.text.append("'.\n    Type '");
+    message.text.append(left.text[from..left.text.len - 2]);
+    message.text.append("' is not assignable to type '");
+    append_token(source, nodes[result.start].token, message.text);
+    message.text.append("'.\n      ");
+    if indexed {
+        message.text.append("Property '");
+        append_token(source, field.token, message.text);
+        message.text.append("' is incompatible with index signature.");
+    } else {
+        message.text.append("Types of property '");
+        message.text.append(object_member_name(source, field.token));
+        message.text.append("' are incompatible.");
+    }
+    message.text.append("\n        Type '");
+    append_type(message, actual);
+    message.text.append("' is not assignable to type '");
+    append_token(source, nodes[target.start].token, message.text);
+    message.text.append("'.\n");
+    return true;
+}
+
 fn check_callback_array_results(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                 target: Span, value: i64) -> bool {
     let nodes = checker.type_members;

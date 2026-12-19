@@ -1048,6 +1048,7 @@ struct ObjectGetter {
 
 struct ArrowScope {
     owner: i64,
+    property_offset: i64 = -1,
     flow_start: i64 = -1,
     expression: i64,
     immediately_called: bool,
@@ -33362,7 +33363,8 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 check_expression(checker, source, path, declarations, expressions, owner, member.left, report,
                                  property_context, tagged_context, callback_context, object_context,
                                  contextual_types, expression.kind == ExpressionKind.Object, nested_array,
-                                 expression.kind == ExpressionKind.Array && !spread)
+                                 expression.kind == ExpressionKind.Array && !spread,
+                                 if expression.kind == ExpressionKind.Object && named && simple { member.token.start } else { -1 })
             };
             checker.asserted_context = assertion;
             checker.const_literal = frozen;
@@ -33494,7 +33496,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                                                                              object_annotation, computed_type);
                         }
                         incompatible = true;
-                        if !index_mismatch {
+                        if !index_mismatch && !report_callback_record_return(checker, source, path, member, property_context, actual) {
                             seek_diagnostic(checker, source, item_offset);
                             report_type_mismatch(checker.diagnostics, path, checker.position, actual, expected);
                             checker.failed = true;
@@ -33513,6 +33515,10 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
                 } else if (expression.kind == ExpressionKind.Array || numeric_indexed) && !(optional && actual == TYPE_UNDEFINED) &&
                           check_primitive_structure(checker, source, path, owner, property_context, member.left,
                                                     actual, member.token.start, false, true) {
+                    incompatible = true;
+                } else if checker.strict_null_checks && !optional && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) &&
+                          structural_target(checker, source, property_context) &&
+                          report_callback_record_return(checker, source, path, member, property_context, actual) {
                     incompatible = true;
                 } else if check_nullish_structure(checker, source, path, owner, property_context, actual, member.token.start, optional) {
                     incompatible = true;
@@ -37138,7 +37144,8 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
                               imported_context: Span = Span { start: -1, end: -1 },
                               imported_object: Span = Span { start: 0, end: 0 },
                               contextual_types: const ContextualTypeArguments& = EMPTY_CONTEXTUAL_TYPE_ARGUMENTS,
-                              object_member: bool = false, array_elements: bool = false, array_member: bool = false) -> u8 {
+                              object_member: bool = false, array_elements: bool = false, array_member: bool = false,
+                              property_offset: i64 = -1) -> u8 {
     let expression .= expressions[index];
     if report && checker.function_tests.len > 0 && checker.function_test_root != index &&
        (expression.kind == ExpressionKind.Leaf || expression.kind == ExpressionKind.Property) {
@@ -37214,7 +37221,7 @@ recursive fn check_expression(checker: Checker&, source: const u8[:], path: cons
     }
     return check_compound_expression(checker, source, path, declarations, expressions, owner, index, report, context,
                                      array_context, imported_context, imported_object, contextual_types, object_member,
-                                     array_elements, array_member);
+                                     array_elements, array_member, property_offset);
 }
 
 recursive fn check_logical_expression(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -37297,7 +37304,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
                               imported_context: Span,
                               imported_object: Span,
                               contextual_types: const ContextualTypeArguments&,
-                              object_member: bool, array_elements: bool, array_member: bool) -> u8 {
+                              object_member: bool, array_elements: bool, array_member: bool, property_offset: i64) -> u8 {
     let expression .= expressions[index];
     let token = expression.token;
     if (object_member || context.start < context.end || array_context.parameters > 0 || imported_context.start >= 0 ||
@@ -37305,7 +37312,7 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
        expression.kind == ExpressionKind.Group {
         return check_expression(checker, source, path, declarations, expressions,
                                 owner, expression.left, report, context, array_context,
-                                imported_context, imported_object, contextual_types, object_member, array_elements);
+                                imported_context, imported_object, contextual_types, object_member, array_elements, false, property_offset);
     }
     if expression.kind == ExpressionKind.Class {
         if report {
@@ -37586,7 +37593,8 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if row_context { checker.contextual_row_scopes += 1; }
         if declared_context { checker.declared_context_scopes += 1; }
         checker.arrow_scopes.push(ArrowScope {
-            owner: owner, flow_start: if checker.saved_facts.len > 0 { checker.flow_facts.len } else { -1 },
+            owner: owner, property_offset: property_offset,
+            flow_start: if checker.saved_facts.len > 0 { checker.flow_facts.len } else { -1 },
             expression: index, immediately_called: checker.immediate_function_expression == index,
             first_parameter: first_parameter, expected: expected, self_name: expression.alternate,
             async_function: expression.async_function, generic_start: expression.generic_start,
