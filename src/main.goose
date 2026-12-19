@@ -25202,7 +25202,7 @@ fn check_spread_arguments(checker: Checker&, source: const u8[:], path: const u8
 // An unannotated parameter of an immediately invoked function gets its
 // contextual type from the corresponding argument, including omitted ones.
 fn immediate_call_context(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
-                          call: const Expression&, first: i64, report: bool) -> Span {
+                          call: const Expression&, first: i64, report: bool, forwarded: bool = false) -> Span {
     let expressions = checker.expressions;
     let start = checker.imported_context_types.len;
     var parameter = first;
@@ -25211,7 +25211,7 @@ fn immediate_call_context(checker: Checker&, source: const u8[:], path: const u8
         parameter = expressions[parameter].right;
     }
     let end = checker.imported_context_types.len;
-    var argument = call.right;
+    var argument = if forwarded { expressions[call.right].right } else { call.right };
     parameter = first;
     for slot in start..end {
         let formal .= expressions[parameter];
@@ -25239,7 +25239,7 @@ fn immediate_call_context(checker: Checker&, source: const u8[:], path: const u8
                 checker.imported_context_types[slot] = CallbackParameter { rest: true, array: true, array_element: element };
             }
         } else if formal.left == formal.alternate && !formal.rest {
-            if argument < 0 && !call.spread_arguments && formal.default_value < 0 && checker.strict_null_checks {
+            if argument < 0 && !forwarded && !call.spread_arguments && formal.default_value < 0 && checker.strict_null_checks {
                 if formal.binding < 0 { checker.imported_context_types[slot].types = TYPE_UNDEFINED; }
                 else if report { check_undefined_pattern(checker, source, path, formal.binding); }
             } else if argument >= 0 && formal.binding < 0 && !call.spread_arguments {
@@ -26578,9 +26578,29 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     let typed_constructor = report && call.construct && !signature_known && !handled_callee &&
                             call.type_arguments == 0 && !call.spread_arguments &&
                             typed_array_constructor(checker, source, expressions, owner, callee_index) != TYPE_UNKNOWN;
-    let builtin = if report && !signature_known && !handled_callee && (checker.libraries & LIB_ES5) != 0 {
+    var builtin = if report && !signature_known && !handled_callee && (checker.libraries & LIB_ES5) != 0 {
         builtin_call_arity(checker, source, expressions, owner, callee_index, call)
     } else { CallableArity {} };
+    // Promise.try takes a callback and the same tuple of arguments that it accepts.
+    var forwarded_parameter = -1;
+    var forwarded_rest = TYPE_UNKNOWN;
+    if report && !signature_known && !handled_callee && !call.construct && !call.spread_arguments &&
+       call.type_arguments == 0 && callee.kind == ExpressionKind.Property && spells(source, token, "try") &&
+       (checker.libraries & LIB_PROMISE_TRY) != 0 && !contains(checker.interface_heads, "PromiseConstructor") &&
+       standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Promise") {
+        if call.right < 0 {
+            builtin = CallableArity { minimum: 1, maximum: -1 };
+        } else {
+            let callback .= expressions[ungroup(expressions, expressions[call.right].left)];
+            let signature = arrow_call_signature(checker, source, declarations, expressions, callback);
+            if signature.known && signature.type_count == 0 {
+                builtin = CallableArity { minimum: (signature.minimum + 1) as i32,
+                                          maximum: if signature.rest { -1 } else { (signature.count + 1) as i32 } };
+                forwarded_parameter = runtime_arrow_parameters(source, expressions, callback.right);
+                forwarded_rest = signature.rest_element;
+            }
+        }
+    }
     let builtin_arity = builtin.minimum >= 0 && call.type_arguments == 0;
     let arity_known = signature_known || recovered_arity || typed_constructor || builtin_arity;
     if builtin_arity {
@@ -27034,6 +27054,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 array_context.observer = kind;
                 array_context.nested_element = InferenceShape { kind: InferenceShapeKind.Array };
             }
+        }
+        if index == 0 && forwarded_parameter >= 0 {
+            imported_context = immediate_call_context(checker, source, path, owner, call, forwarded_parameter, report, true);
         }
         if report && builtin_promise && index == 0 && !call.spread_arguments {
             if checker.promise_executor_context.start == checker.promise_executor_context.end {
@@ -27767,6 +27790,24 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
             if callback.kind == ExpressionKind.Arrow && callback.generator {
                 rejected_argument = check_generator_callback_return(checker, source, path, arrow_generic,
                                                                      context, callback, argument.token.start);
+            }
+        }
+        if index > 0 && forwarded_parameter >= 0 && !rejected_argument && call.alternate >= required &&
+           (maximum < 0 || call.alternate <= maximum) {
+            let formal .= expressions[forwarded_parameter];
+            var expected = forwarded_rest;
+            if !formal.rest {
+                expected = resolve_annotation(checker, source, declarations, checker.type_members, formal.left, formal.alternate);
+                if expected != TYPE_UNKNOWN && checker.strict_null_checks && (formal.optional || formal.default_value >= 0) {
+                    expected |= TYPE_UNDEFINED;
+                }
+                forwarded_parameter = formal.right;
+            }
+            if actual != TYPE_UNKNOWN && expected != TYPE_UNKNOWN && !assignable(actual, expected, checker.strict_null_checks) {
+                seek_diagnostic(checker, source, argument.token.start);
+                report_argument_type(checker.diagnostics, path, checker.position, actual, expected);
+                rejected_argument = true;
+                checker.failed = true;
             }
         }
         if report && !rejected_argument && signature_known && !invalid_arrow_types && !invalid_arrow_constraint && !call.spread_arguments &&
@@ -38999,6 +39040,12 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if report && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "Symbol") &&
            standard_static_receiver(checker, source, declarations, expressions, owner, expression.left, "Symbol") {
             check_symbol_member(checker, source, path, token);
+        } else if report && receiver.kind == ExpressionKind.Leaf && spells(source, token, "try") &&
+                  (checker.libraries & LIB_PROMISE_TRY) == 0 && !contains(checker.interface_heads, "PromiseConstructor") &&
+                  standard_static_receiver(checker, source, declarations, expressions, owner, expression.left, "Promise") {
+            seek_diagnostic(checker, source, token.start);
+            report_library_member(checker.diagnostics, path, checker.position, "try", "PromiseConstructor", "es2025");
+            checker.failed = true;
         } else if report && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "Object") &&
                   standard_static_receiver(checker, source, declarations, expressions, owner, expression.left, "Object") &&
                   lexical_namespace_member(checker, source, "Object", false) < 0 {
@@ -76411,7 +76458,7 @@ fn configure_project(program: Program&, resolver: PackageResolver&, command: Pro
     program.disposable_library = !program.no_lib && (config.options.disposable_library == 1 ||
         (config.options.disposable_library < 0 && target == 9999));
     program.libraries = if program.no_lib { 0 }
-                        else if config.options.libraries >= 0 { config.options.libraries }
+                        else if config.options.has_libraries { config.options.libraries }
                         else { library_for_target(target) | LIB_DOM | LIB_SCRIPT_HOST };
     let block_emit = if command.no_emit_on_error >= 0 { command.no_emit_on_error } else { config.options.no_emit_on_error };
     return no_emit, block_emit != 1;

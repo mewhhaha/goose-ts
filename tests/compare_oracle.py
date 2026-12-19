@@ -12799,6 +12799,55 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"promise_try_config_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "base.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True, "lib": base}}),
+                "tsconfig.json": json.dumps({"extends": "./base.json", "compilerOptions": options, "files": ["index.ts"]}),
+                "index.ts": 'Promise.try(x=>x.foo,"a");',
+            },
+        )
+        for name, base, options in (
+            ("inherit", ["es2025"], {}),
+            ("override", ["es2015"], {"lib": ["es2025"]}),
+            ("remove", ["es2025"], {"lib": ["es2015"]}),
+            ("partial", ["es2015"], {"lib": ["es2015", "es2025.promise"]}),
+            ("modern", ["esnext", "dom", "scripthost"], {}),
+        )
+    },
+    **{
+        f"promise_try_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ESNext", "strict": True, **options}, "files": ["index.ts"]}),
+                "index.ts": source,
+            },
+        )
+        for name, options, source in (
+            ("context", {}, 'Promise.try(x=>x.foo,"a");'),
+            ("async", {}, 'Promise.try(async x=>x.foo,"a");'),
+            ("valid", {}, 'Promise.try((x,y)=>x.toFixed()+y.toUpperCase(),1,"a");'),
+            ("two", {}, 'Promise.try((x,y)=>x.foo+y.foo,1,"a");'),
+            ("missing", {}, 'Promise.try(x=>x);'),
+            ("extra", {}, 'Promise.try(()=>0,"a");'),
+            ("empty", {}, 'Promise.try();'),
+            ("argument", {}, 'Promise.try((x:string)=>x,1);'),
+            ("rest", {}, 'Promise.try((...x:string[])=>0,"a",3);'),
+            ("optional", {}, 'Promise.try((x:string,y?:number)=>x,"a");'),
+            ("optional_missing", {}, 'Promise.try((x:string,y?:number)=>x);'),
+            ("optional_extra", {}, 'Promise.try((x:string,y?:number)=>x,"a",1,"b");'),
+            ("optional_invalid", {}, 'Promise.try((x:string,y?:number)=>x,"a","b");'),
+            ("undefined", {}, 'Promise.try((x:string,y?:number)=>x,"a",undefined);'),
+            ("shadow", {}, 'function f(Promise:{try(cb:(x:string)=>void,v:number):void}){Promise.try(x=>x.toFixed(),1);}'),
+            ("old", {"target": "ES2024"}, 'Promise.try(x=>x.foo,"a");'),
+            ("new", {"target": "ES2025"}, 'Promise.try(x=>x.foo,1);'),
+            ("explicit", {"lib": ["es2015", "es2025.promise"]}, 'Promise.try(x=>x.foo,"a");'),
+            ("iterator", {"lib": ["es2024", "es2025.iterator"]}, 'Promise.try(()=>0,"a");'),
+        )
+    },
+    **{
         f"typeof_any_guard_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

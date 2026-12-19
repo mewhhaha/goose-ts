@@ -91,7 +91,9 @@ struct ProjectOptions {
     verbatim_module_syntax: i64 = -1,
     erasable_syntax_only: i64 = -1,
     force_modules: i64 = -1,
-    libraries: i64 = -1,
+    // Every bit of the library mask can be set, including the sign bit.
+    has_libraries: bool = false,
+    libraries: i64 = 0,
     disposable_library: i64 = -1,
     no_lib: i64 = -1,
     skip_lib_check: i64 = -1,
@@ -190,7 +192,7 @@ fn append_target_error(message: Diagnostics&, code: i64) {
 fn collect_option_errors(config: ProjectConfig&, output: u8[>..]&) {
     let options .= config.options;
     var errors: OptionDiagnostic[>..] = [];
-    if options.no_lib == 1 && options.libraries >= 0 {
+    if options.no_lib == 1 && options.has_libraries {
         errors.push(OptionDiagnostic { offset: config.library_key, code: 5053, option: "lib" });
     }
     if options.preserve_const_enums == 0 && (options.isolated_modules == 1 || options.verbatim_module_syntax == 1) {
@@ -730,13 +732,15 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
     let strict = read_config_bool(config, json::member(compiler, "strict"), path);
     let no_implicit_any = read_config_bool(config, json::member(compiler, "noImplicitAny"), path);
     let no_unchecked_indexed_access = read_config_bool(config, json::member(compiler, "noUncheckedIndexedAccess"), path);
-    var library_mask = -1;
+    var has_libraries = false;
+    var library_mask: i64 = 0;
     var disposable_library = -1;
     let library_node = json::member(compiler, "lib");
     if library_node != null {
         match library_node.val {
             Arr => {
                 var selected: i64 = 0;
+                has_libraries = true;
                 disposable_library = 0;
                 var item = library_node.first;
                 while item {
@@ -797,7 +801,7 @@ fn remember_config(config: ProjectConfig&, path: const u8[:]) -> i64 {
             verbatim_module_syntax: read_config_bool(config, verbatim, path),
             erasable_syntax_only: read_config_bool(config, json::member(compiler, "erasableSyntaxOnly"), path),
             force_modules: force_modules,
-            libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
+            has_libraries: has_libraries, libraries: library_mask, disposable_library: disposable_library, no_lib: no_lib,
             skip_lib_check: read_config_bool(config, json::member(compiler, "skipLibCheck"), path),
             strict: strict,
             strict_null_checks: read_config_bool(config, json::member(compiler, "strictNullChecks"), path),
@@ -877,7 +881,10 @@ fn merge_config(base: ProjectOptions&, override: ProjectOptions) {
     if override.verbatim_module_syntax >= 0 { base.verbatim_module_syntax = override.verbatim_module_syntax; }
     if override.erasable_syntax_only >= 0 { base.erasable_syntax_only = override.erasable_syntax_only; }
     if override.force_modules >= 0 { base.force_modules = override.force_modules; }
-    if override.libraries >= 0 { base.libraries = override.libraries; }
+    if override.has_libraries {
+        base.has_libraries = true;
+        base.libraries = override.libraries;
+    }
     if override.disposable_library >= 0 { base.disposable_library = override.disposable_library; }
     if override.no_lib >= 0 { base.no_lib = override.no_lib; }
     if override.skip_lib_check >= 0 { base.skip_lib_check = override.skip_lib_check; }

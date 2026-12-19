@@ -64,6 +64,7 @@ let LIB_SCRIPT_HOST: i64 = 1 << 59;
 let LIB_DATE_2017: i64 = 1 << 60;
 let LIB_SYMBOL_DESCRIPTION: i64 = 1 << 61;
 let LIB_OBJECT_FROM_ENTRIES: i64 = 1 << 62;
+let LIB_PROMISE_TRY: i64 = 1 << 63;
 let LIB_INTL_BASE: i64 = LIB_ES5 | LIB_DOM;
 let LIB_INTL_VALUES: i64 = LIB_INTL_BASE | LIB_INTL_2016 | LIB_INTL_2018 | LIB_INTL_2020 |
                           LIB_INTL_2021 | LIB_INTL_2022 | LIB_INTL_2025;
@@ -82,7 +83,7 @@ let LIB_ES2022: i64 = LIB_ES2021 | LIB_ERROR_OPTIONS | LIB_ARRAY_AT | LIB_INTL_2
 let LIB_MODERN: i64 = LIB_ES2022 | LIB_ARRAY_COPY | LIB_INTL_2023;
 let LIB_ES2024: i64 = LIB_MODERN | LIB_PROMISE_RESOLVERS | LIB_STRING_WELL_FORMED | LIB_OBJECT_GROUP_BY | LIB_MAP_GROUP_BY |
                       LIB_RESIZABLE_BUFFER | LIB_GROWABLE_BUFFER | LIB_REGEXP_UNICODE_SETS;
-let LIB_ES2025: i64 = LIB_ES2024 | LIB_INTL_2025 | LIB_FLOAT16 | LIB_ITERATOR_HELPERS;
+let LIB_ES2025: i64 = LIB_ES2024 | LIB_INTL_2025 | LIB_FLOAT16 | LIB_ITERATOR_HELPERS | LIB_PROMISE_TRY;
 let LIB_ESNEXT: i64 = LIB_ES2025 | LIB_JSON_CONTEXT | LIB_INTL_NEXT | LIB_UINT8_ENCODING | LIB_SYMBOL_METADATA |
                       LIB_MAP_UPSERT | LIB_TEMPORAL_DATE | LIB_ARRAY_FROM_ASYNC;
 
@@ -147,6 +148,7 @@ fn library_option(name: const u8[:]) -> i64 {
     if name == "es2024.arraybuffer" { return LIB_RESIZABLE_BUFFER; }
     if name == "es2025.float16" { return LIB_FLOAT16; }
     if name == "es2025.iterator" { return LIB_ITERATOR_HELPERS | LIB_ITERABLE; }
+    if name == "es2025.promise" { return LIB_PROMISE_TRY; }
     if name == "es2019.array" { return LIB_ARRAY_FLAT; }
     if name == "es2019.object" { return LIB_OBJECT_FROM_ENTRIES; }
     if name == "es2021.promise" { return LIB_AGGREGATE_ERROR; }
@@ -274,7 +276,7 @@ fn standard_name_libraries(name: const u8[:]) -> i64, i64 {
                 name == "PropertyKey" { return LIB_ES5, 0; }
             if name == "Promise" { return LIB_ES5, LIB_PROMISE; }
             if name == "PromiseConstructor" {
-                return LIB_PROMISE | LIB_ITERABLE | LIB_PROMISE_SETTLED | LIB_AGGREGATE_ERROR | LIB_PROMISE_RESOLVERS, 0;
+                return LIB_PROMISE | LIB_ITERABLE | LIB_PROMISE_SETTLED | LIB_AGGREGATE_ERROR | LIB_PROMISE_RESOLVERS | LIB_PROMISE_TRY, 0;
             }
             if name == "PromiseWithResolvers" { return LIB_PROMISE_RESOLVERS, 0; }
             if name == "Proxy" { return 0, LIB_PROXY; }
