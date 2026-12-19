@@ -12465,6 +12465,44 @@ fn inferred_factory_expression(checker: Checker&, source: const u8[:], declarati
     return callback, forwarded_arrow_result(checker, expressions, first);
 }
 
+// A return type inferred from several direct T parameters has no unique
+// source argument. Merge the element types of the common array property.
+recursive fn shared_array_property(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                                   owner: i64, target: i64, call: const Expression&, property: Token) -> InferenceShape {
+    let fn_decl .= checker.declarations[target];
+    if call.alternate < 2 || call.type_arguments > 0 || call.optional || call.spread_arguments || call.construct ||
+       fn_decl.generic_count != 1 || fn_decl.async_function || fn_decl.generator || fn_decl.rest_parameter ||
+       checker.values[target].first_overload >= 0 || call.alternate < fn_decl.minimum_arguments ||
+       call.alternate > fn_decl.parameter_end - fn_decl.parameter_start { return InferenceShape {}; }
+    let nodes = checker.type_members;
+    let generic = Span { start: fn_decl.generic_start, end: fn_decl.generic_end };
+    let result = Span { start: fn_decl.type_start, end: fn_decl.type_end };
+    if nodes[generic.start].const_parameter || generic.start + 1 != generic.end ||
+       type_parameter_index(source, nodes, generic, result) != 0 { return InferenceShape {}; }
+    let name = object_member_name(source, property);
+    var argument = call.right;
+    var types = TYPE_NEVER;
+    for slot in fn_decl.parameter_start..fn_decl.parameter_end {
+        let param .= checker.parameters[slot];
+        if argument < 0 { break; }
+        let span = Span { start: param.type_start, end: param.type_end };
+        if spells(source, param.name, "this") || type_parameter_index(source, nodes, generic, span) != 0 ||
+           expressions[argument].left < 0 { return InferenceShape {}; }
+        let object .= expressions[ungroup(expressions, expressions[argument].left)];
+        if object.kind != ExpressionKind.Object || object.object_spread { return InferenceShape {}; }
+        let value = object_literal_property(source, expressions, object.left, name);
+        if value < 0 || expressions[ungroup(expressions, value)].kind != ExpressionKind.Array { return InferenceShape {}; }
+        let known, element = array_callback_receiver(checker, source, checker.declarations, expressions, owner,
+                                                     value, expression_start(expressions, call.left));
+        if !known || element == TYPE_UNKNOWN { return InferenceShape {}; }
+        types = union_types(types, element);
+        argument = expressions[argument].right;
+    }
+    if !checker.strict_null_checks { types &= ~TYPE_NULLISH; }
+    if types == TYPE_NEVER || types == TYPE_UNKNOWN { return InferenceShape {}; }
+    return InferenceShape { kind: InferenceShapeKind.Array, types: types };
+}
+
 recursive fn inferred_call_array(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                                  expressions: const Expression[:], owner: i64, call: const Expression&, awaited: bool,
                                  property: Token = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false }) -> InferenceShape {
@@ -12497,6 +12535,10 @@ recursive fn inferred_call_array(checker: Checker&, source: const u8[:], declara
                 let target: i64 = symbol;
                 if declarations[target].async_function && !awaited { return InferenceShape {}; }
                 if property.kind != TokenKind.End {
+                    if declarations[target].generic_count > 0 && call.alternate > 1 {
+                        let shape = shared_array_property(checker, source, expressions, owner, target, call, property);
+                        if shape.kind != InferenceShapeKind.Unknown { return shape; }
+                    }
                     return inferred_function_array_property(checker, source, declarations, expressions, target, property);
                 }
                 if checker.has_promise_import {

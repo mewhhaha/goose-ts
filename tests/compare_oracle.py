@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"shared_array_property_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "function f<T>(x:T, y:T):T{return x;} " + body,
+            },
+        )
+        for name, strict, body in [
+            ("null_first", False, 'f({x:[null]},{x:[1]}).x[0]="";'),
+            ("null_last", False, 'f({x:[1]},{x:[null]}).x[0]="";'),
+            ("empty", False, 'f({x:[]},{x:[1]}).x[0]="";'),
+            ("number", False, 'f({x:[1, 2]},{x:[3]}).x[0]=false;'),
+            ("boolean", True, 'f({x:[true]},{x:[false]}).x[0]=1;'),
+            ("string", False, 'f({x:[null]},{x:["x"]}).x[0]=1;'),
+            ("both_null", False, 'f({x:[null]},{x:[null]}).x[0]=1;'),
+            ("valid_null", True, 'f({x:[null]},{x:[1]}).x[0]=null;'),
+            ("invalid_null", True, 'f({x:[1]},{x:[1]}).x[0]=null;'),
+            ("union", True, 'f({x:[1]},{x:[""]}).x[0]=false;'),
+            ("either", True, 'f({x:[1]},{x:[""]}).x[0]="";'),
+            ("read", False, 'const a:string=f({x:[1]},{x:[null]}).x[0];'),
+            ("explicit", False, 'f<any>({x:[1]},{x:[1]}).x[0]="";'),
+        ]
+    },
+    **{
         f"satisfies_literal_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
