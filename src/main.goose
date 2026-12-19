@@ -21027,6 +21027,126 @@ fn call_parameter_bound(checker: Checker&, source: const u8[:], generics: Span, 
     return Span { start: index + 1, end: parameter.base_end };
 }
 
+// Compare a plain inferred object with a constraint that remaps each of
+// its string keys through one template substitution.
+fn check_template_key_constraint(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                 generic: Span, value: i64, offset: i64) -> bool {
+    let bound = parameter_constraint(checker, generic.start);
+    let nodes = checker.type_members;
+    let start = bound.start;
+    if start < 0 || start + 7 > bound.end || nodes[start].kind != TypeSyntaxKind.Mapped ||
+       nodes[start].base_end != bound.end || nodes[start].end != bound.end { return false; }
+    let key .= nodes[start + 1];
+    let keys .= nodes[start + 2];
+    let pattern .= nodes[start + 3];
+    if key.kind != TypeSyntaxKind.MappedKey || key.optional || keys.kind != TypeSyntaxKind.Name ||
+       !keys.keyof || keys.end != start + 3 || !spells(source, keys.token, object_member_name(source, nodes[generic.start].token)) ||
+       pattern.kind != TypeSyntaxKind.Template || pattern.keyof || pattern.base_end != pattern.end ||
+       pattern.end >= bound.end { return false; }
+    let name = object_member_name(source, key.token);
+    let hole .= nodes[start + 4];
+    var close = scan(source, nodes[pattern.end - 1].token.end);
+    if hole.kind == TypeSyntaxKind.Generic && hole.arguments == 2 && pattern.end == start + 7 &&
+       spells(source, hole.token, "Extract") && unshadowed_standard_type(checker, source, hole.token) &&
+       spells(source, nodes[start + 5].token, name) && spells(source, nodes[start + 6].token, "string") &&
+       spells(source, close, ">") {
+        close = scan(source, close.end);
+    } else if pattern.end == start + 6 && scan_spells(source, hole.token.end, "&") {
+        let other = nodes[start + 5].token;
+        if !(spells(source, hole.token, name) && spells(source, other, "string")) &&
+           !(spells(source, hole.token, "string") && spells(source, other, name)) { return false; }
+    } else { return false; }
+    if !spells(source, close, "}") { return false; }
+    let split = template_delimiter(source, pattern.token.end);
+    let stop = template_delimiter(source, close.end);
+    if split < 0 || source[split] != '$' || stop < 0 || source[stop] != '`' { return false; }
+    let prefix = source[pattern.token.end..split];
+    let suffix = source[close.end..stop];
+    if prefix.len + suffix.len == 0 { return false; }
+    for byte in prefix { if !identifier_start(byte) { return false; } }
+    for byte in suffix { if !identifier_start(byte) && !decimal_digit(byte) { return false; } }
+    let result .= nodes[pattern.end];
+    if result.kind != TypeSyntaxKind.Name || result.keyof || result.end != bound.end { return false; }
+    let projected = pattern.end + 3 == bound.end && nodes[pattern.end + 1].kind == TypeSyntaxKind.IndexSuffix &&
+                      spells(source, result.token, object_member_name(source, keys.token)) &&
+                      spells(source, nodes[pattern.end + 2].token, name);
+    if !projected && (pattern.end + 1 != bound.end ||
+       !contains_sorted_name("boolean number string unknown", object_member_name(source, result.token))) { return false; }
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, value);
+    let fresh = expressions[input].kind == ExpressionKind.Object;
+    let object = if fresh { input } else { prior_variable_initializer(checker, source, expressions, owner, input,
+                                                                      offset, true, false, false, true) };
+    if object < 0 || expressions[object].kind != ExpressionKind.Object { return false; }
+    var fields: i64[>..<] = [];
+    var next = expressions[object].left;
+    while next >= 0 {
+        let field .= expressions[next];
+        if fields.len >= 4 || field.token.kind != TokenKind.Identifier || field.left < 0 || field.alternate >= 0 ||
+           expressions[field.left].kind != ExpressionKind.Leaf { return false; }
+        let types = literal_type(source, expressions[field.left].token);
+        if types != TYPE_NUMBER && types != TYPE_STRING && types != TYPE_BOOLEAN { return false; }
+        fields.push(next);
+        next = field.right;
+    }
+    if fields.len == 0 { return false; }
+    var supplied = Diagnostics {};
+    if !append_closed_index_object(checker, source, expressions, object, false, supplied, 12) { return false; }
+    sort(fields) { a, b => compare(object_member_name(source, expressions[a].token), object_member_name(source, expressions[b].token)) < 0 }
+    var wanted = Diagnostics {};
+    var missing: Span[>..<] = [];
+    var mapped: Span[>..<] = [];
+    wanted.text.push('{');
+    for i in fields {
+        let field .= expressions[i];
+        wanted.text.push(' ');
+        let begin = wanted.text.len;
+        wanted.text.append(prefix);
+        append_token(source, field.token, wanted.text);
+        wanted.text.append(suffix);
+        let member = Span { start: begin, end: wanted.text.len };
+        mapped.push(member);
+        if object_literal_property(source, expressions, expressions[object].left, wanted.text[begin..]) < 0 {
+            missing.push(member);
+        }
+        wanted.text.append(": ");
+        if projected { append_type(wanted, literal_type(source, expressions[field.left].token)); }
+        else { append_token(source, result.token, wanted.text); }
+        wanted.text.push(';');
+    }
+    wanted.text.append(" }");
+    if missing.len == 0 { return false; }
+    if fresh {
+        var index = expressions[object].left;
+        while index >= 0 {
+            let token = expressions[index].token;
+            let original = object_member_name(source, token);
+            var found = false;
+            var best = (original.len * 2 / 5 + 1) * 10;
+            var suggestion = Span { start: 0, end: 0 };
+            for entry in mapped {
+                let text = wanted.text[entry.start..entry.end];
+                if original == text { found = true; break; }
+                let score = property_spelling_distance(original, text, best);
+                if score < best { best = score; suggestion = entry; }
+            }
+            if !found {
+                seek_diagnostic(checker, source, token.start);
+                report_excess_property(checker.diagnostics, path, checker.position, original, wanted.text,
+                                       wanted.text[suggestion.start..suggestion.end]);
+                checker.failed = true;
+                return true;
+            }
+            index = expressions[index].right;
+        }
+        return false;
+    }
+    seek_diagnostic(checker, source, offset);
+    report_missing_required_properties(checker.diagnostics, path, checker.position, supplied.text, wanted.text, wanted.text, missing);
+    checker.failed = true;
+    return true;
+}
+
 // A map copying every property P[K] preserves the contextual types of P.
 // For a deferred conditional, both branches must preserve the same P.
 fn mapped_input_constraint(checker: Checker&, source: const u8[:], owner: i64, input: Span) -> Span {
@@ -27085,6 +27205,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     }
                 }
             }
+        }
+        if report && !rejected_argument && single_input && local_generic && local_signature && generic_count == 1 &&
+           parameter_count == 1 && !rest_parameter && !local_overload && !invalid_arrow_constraint && actual == TYPE_UNKNOWN &&
+           arrow_generic.start < arrow_generic.end && type_parameter_index(source, checker.type_members, arrow_generic,
+               Span { start: checker.parameters[parameter_start].type_start, end: checker.parameters[parameter_start].type_end }) == 0 {
+            rejected_argument = check_template_key_constraint(checker, source, path, owner, arrow_generic, argument.left, argument.token.start);
         }
         if report && !rejected_argument && signature_known && !invalid_arrow_types && !invalid_arrow_constraint && !call.spread_arguments &&
            call.alternate >= minimum_arguments &&

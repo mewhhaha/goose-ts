@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"mapped_template_constraint_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "function f<T extends { [K in keyof T as `" + template + "`]: " + result +
+                            " }>(input: T) {}\n" + body,
+            },
+        )
+        for name, template, result, body in [
+            ("suffix", "${Extract<K, string>}y", "number", "const obj = { x: 1 }; f(obj);"),
+            ("prefix", "get${Extract<K, string>}", "string", "const obj = { x: true }; f(obj);"),
+            ("both", "pre${Extract<K, string>}post", "boolean", "let obj = { x: 1 }; f(obj);"),
+            ("multiple", "get${Extract<K, string>}", "string", "const obj = { z: 1, a: 2 }; f(obj);"),
+            ("overlap", "${Extract<K, string>}y", "number", "const obj = { x: 1, xy: 2 }; f(obj);"),
+            ("empty", "${Extract<K, string>}y", "number", "const obj = {}; f(obj);"),
+            ("numeric", "${Extract<K, string>}y", "number", "const obj = { 1: 1 }; f(obj);"),
+            ("fresh", "${Extract<K, string>}y", "number", "f({ x: 1 });"),
+            ("suggestion", "${Extract<K, string>}x", "number", "f({ name: 1 });"),
+            ("projected", "get${Extract<K, string>}", "T[K]", "const obj = { x: true }; f(obj);"),
+            ("intersection", "${K & string}y", "number", "const obj = { x: 1 }; f(obj);"),
+            ("reversed", "${string & K}y", "number", "const obj = { x: 1 }; f(obj);"),
+            ("unchanged", "${Extract<K, string>}", "number", "const obj = { x: 1 }; f(obj);"),
+        ]
+    },
+    **{
         f"nested_callback_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
