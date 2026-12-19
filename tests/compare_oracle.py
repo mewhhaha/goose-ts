@@ -12799,6 +12799,27 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"conditional_presence_{name}_{exact}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True, "exactOptionalPropertyTypes": exact,
+                }, "files": ["index.ts"]}),
+                "index.ts": "function f(a:string[]|undefined){const z=" + choice + "; " + body + "}\n",
+            },
+        )
+        for exact in (True, False)
+        for name, choice, body in [
+            ("shorthand", 'a?{a}:{b:["x"]}', '"a" in z ? z.a.toString() : z.b.toString();'),
+            ("swapped", 'a?{b:1}:{a:2}', 'if("a" in z) z.a.toString();'),
+            ("bracket", 'a?{a:1}:{b:2}', 'if("a" in z) z["a"].toString();'),
+            ("guard", 'a?{a:1}:{b:2}', 'if("a" in z && z.a) z.a.toString();'),
+            ("optional", 'a?{a:1}:{b:2}', 'if("a" in z) z.a?.toString();'),
+            ("required", 'a?{a:1}:{a:2}', 'if("a" in z) z.a.toString();'),
+        ]
+    },
+    **{
         f"captured_var_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

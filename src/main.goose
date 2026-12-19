@@ -40828,6 +40828,53 @@ fn optional_member_types(checker: Checker&, source: const u8[:], owner: i64, ind
     return if indexed { union_types(types, TYPE_UNDEFINED) } else { types | TYPE_UNDEFINED };
 }
 
+// A conditional object literal fills in keys missing from one arm as
+// optional. Without exact optional types, even a present key can therefore
+// have the value undefined. Keep any subsequent member narrowing.
+fn conditional_presence_nullish(checker: Checker&, source: const u8[:], owner: i64,
+                                index: i64, slot: i64, fact: FlowFact) -> u8 {
+    if fact.discriminant < 0 || slot >= checker.locals.len || checker.exact_optional_property_types { return 0; }
+    let test .= checker.flow_discriminants[fact.discriminant];
+    if !test.property_presence || test.exclude || test.receiver >= 0 { return 0; }
+    let local .= checker.locals[slot];
+    if local.mutable || local.type_start != local.type_end || local.initializer < 0 || local.binding_root >= 0 { return 0; }
+    let expressions = checker.expressions;
+    let choice .= expressions[ungroup(expressions, local.initializer)];
+    if choice.kind != ExpressionKind.Conditional { return 0; }
+    let token = member_key(expressions, index, true);
+    if token.kind == TokenKind.End { return 0; }
+    let name = object_member_name(source, token);
+    if name != object_member_name(source, test.key) { return 0; }
+    var value = -1;
+    for arm in 2 {
+        let object .= expressions[ungroup(expressions, if arm == 0 { choice.right } else { choice.alternate })];
+        if object.kind != ExpressionKind.Object { return 0; }
+        var next = object.left;
+        while next >= 0 {
+            let member .= expressions[next];
+            if member.alternate >= 0 || spells(source, member.token, "...") { return 0; }
+            if object_member_name(source, member.token) == name {
+                if value >= 0 || member.left < 0 { return 0; }
+                value = ungroup(expressions, member.left);
+            }
+            next = member.right;
+        }
+    }
+    if value < 0 { return 0; }
+    let input .= expressions[value];
+    var types = TYPE_UNDEFINED;
+    if input.kind == ExpressionKind.Leaf && input.token.kind == TokenKind.Identifier {
+        let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, value);
+        if first >= last || annotation_absorbs_nullish(checker, source, Span { start: first, end: last }) { return 0; }
+        let declared = annotation_nullish_type(checker, source, first, last);
+        let binding = saved_flow_slot(checker, source, checker.declarations[owner], expressions, value);
+        let flow = if binding >= 0 { flow_at(checker, binding, value).value } else { -1 };
+        types |= narrow_nullish_type(checker, source, owner, flow, declared);
+    } else if input.kind != ExpressionKind.Array && input.kind != ExpressionKind.Object &&
+              (input.kind != ExpressionKind.Leaf || literal_type(source, input.token) == TYPE_UNKNOWN) { return 0; }
+    return narrow_member_nullish_type(checker, source, expressions, index, fact.value, types);
+}
+
 fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: const Declaration[:],
                          expressions: const Expression[:], owner: i64, index: i64, cached: Span&) -> u8 {
     let expression .= expressions[index];
@@ -40852,6 +40899,10 @@ fn property_nullish_type(checker: Checker&, source: const u8[:], declarations: c
         if slot < checker.locals.len {
             if checker.local_states[slot].function_expression != scope.expression { return 0; }
         } else if scope.flow_start < 0 || slot < scope.flow_start { return 0; }
+    }
+    if slot < checker.locals.len && ungroup(expressions, expression.left) == root {
+        let inferred = conditional_presence_nullish(checker, source, owner, index, slot, flow_at(checker, slot, root));
+        if inferred != 0 { return inferred; }
     }
     if cached.start < 0 {
         let first, last, _ = expression_annotation(checker, source, declarations, expressions, owner, index);
