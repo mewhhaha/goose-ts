@@ -7927,12 +7927,80 @@ fn check_named_array_source(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// A literal in a (keyof T)[] initializer is checked against the keys
+// guaranteed by T's constraint, even though its widened type is string.
+fn check_keyof_array(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                     context: Span, first: i64) -> bool {
+    if owner < 0 || first < 0 { return false; }
+    let declaration .= checker.declarations[owner];
+    if declaration.generic_count == 0 { return false; }
+    let nodes = checker.type_members;
+    let array = inference_projection(checker, source, nodes, context.start, context.end);
+    if array.kind != InferenceShapeKind.Array && array.kind != InferenceShapeKind.ReadonlyArray { return false; }
+    var at = array.start;
+    while at < array.end && nodes[at].kind == TypeSyntaxKind.Group && nodes[at].base_end == array.end { at += 1; }
+    if at + 1 != array.end || nodes[at].kind != TypeSyntaxKind.Name || !nodes[at].keyof { return false; }
+    let name = object_member_name(source, nodes[at].token);
+    let parameter = find_type_parameter(nodes, source, name, declaration.generic_start, declaration.generic_end);
+    if parameter < 0 { return false; }
+    let bound = parameter_constraint(checker, parameter);
+    let start, end = object_member_span(checker, source, checker.declarations, bound.start, bound.end);
+    if start >= end { return false; }
+    var keys: Token[>..<] = [];
+    var field = start;
+    while field < end {
+        let member .= nodes[field];
+        if member.kind != TypeSyntaxKind.ObjectProperty || member.token.kind != TokenKind.Identifier ||
+           member.end <= field || member.end > end { return false; }
+        keys.push(member.token);
+        field = member.end;
+    }
+    var allowed = Diagnostics {};
+    if !append_sorted_string_literals(source, keys, allowed) { return false; }
+    var wanted = Diagnostics {};
+    wanted.text.append("keyof ");
+    wanted.text.append(name);
+    var reported = false;
+    var item = first;
+    while item >= 0 {
+        let entry .= checker.expressions[item];
+        item = entry.right;
+        if entry.left < 0 || spells(source, entry.token, "...") { continue; }
+        let literal .= checker.expressions[ungroup(checker.expressions, entry.left)];
+        if literal.kind != ExpressionKind.Leaf { continue; }
+        let token = literal.token;
+        let types = literal_type(source, token);
+        var actual = Diagnostics {};
+        if types == TYPE_STRING {
+            if !append_jsx_string_literal(source, token, actual) { continue; }
+            let key = object_member_name(source, token);
+            var found = false;
+            for candidate in keys {
+                if spells(source, candidate, key) { found = true; break; }
+            }
+            if found { continue; }
+        } else if types == TYPE_NUMBER { actual.text.append("number"); }
+        else if types == TYPE_BOOLEAN { append_token(source, token, actual.text); }
+        else { continue; }
+        report_assignment_difference(checker, source, path, token.start, primitive_name(types), wanted.text, false);
+        checker.diagnostics.text.append("  Type '");
+        checker.diagnostics.text.append(actual.text);
+        checker.diagnostics.text.append("' is not assignable to type '");
+        checker.diagnostics.text.append(allowed.text);
+        checker.diagnostics.text.append("'.\n");
+        reported = true;
+    }
+    return reported;
+}
+
 fn check_array_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                           inferred_element: Span = Span { start: 0, end: 0 }, signature: i64 = -1) -> bool {
     if value < 0 || actual == TYPE_NEVER || context.start >= context.end { return false; }
     let index = ungroup(checker.expressions, value);
     let array .= checker.expressions[index];
+    if !argument && array.kind == ExpressionKind.Array && inferred_element.start == inferred_element.end &&
+       check_keyof_array(checker, source, path, owner, context, array.left) { return true; }
     if array.kind == ExpressionKind.Leaf && inferred_element.start == inferred_element.end &&
        check_module_union_source(checker, source, path, owner, context, index, offset, argument) { return true; }
     if !argument && actual == TYPE_UNKNOWN && inferred_element.start == inferred_element.end &&

@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"literal_key_array_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface Row { a:string; b:number }\n"
+                            "declare function select<T, K extends keyof T>(source:T, keys:K[]): Pick<T,K>;\n"
+                            + source + "\n",
+            },
+        )
+        for name, source in (
+            ("missing", 'function f<T extends {a:string,b:string}>(){ let keys:(keyof T)[]=["a","c"]; }'),
+            ("known", 'function f<T extends Row>(){ let keys:(keyof T)[]=["a","b"]; }'),
+            ("multiple", 'function f<T extends Row>(){ let keys:(keyof T)[]=["x","y"]; }'),
+            ("generic", 'function f<X extends Row>(){ let keys:Array<keyof X>=["x"]; }'),
+            ("readonly", 'function f<T extends Row>(){ let keys:readonly (keyof T)[]=["x"]; }'),
+            ("number", 'function f<T extends Row>(){ let keys:(keyof T)[]=[1]; }'),
+            ("boolean", 'function f<T extends Row>(){ let keys:(keyof T)[]=[true]; }'),
+            ("index", 'function f<T extends {[key:string]:string}>(){ let keys:(keyof T)[]=["x"]; }'),
+            ("pick", 'let v=select({a:1,b:2,c:3}, ["a","c"]); let y=v.b;'),
+            ("pick_order", 'const v=select({z:1,b:true,a:"ok"}, ["z","a"]); v.b;'),
+            ("pick_single", 'const v=select({a:1,b:2}, ["a"]); v.b;'),
+            ("pick_duplicate", 'let v=select({a:1,b:2}, ["a","a"]); v.b;'),
+            ("pick_empty", 'let v=select({a:1,b:2}, []); v.b;'),
+            ("pick_known", 'let v=select({a:1,b:2,c:3}, ["a","c"]); v.a; v.c;'),
+            ("pick_write", 'let v=select({a:1,b:2}, ["a"]); v.b=1;'),
+        )
+    },
+    **{
         f"nullable_spread_identity_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -5483,6 +5483,81 @@ fn generic_result_argument_type(checker: Checker&, source: const u8[:], expressi
     return Span { start: first, end: last };
 }
 
+// Resolve a Pick<T, K> where the call infers T from a fresh object and
+// K extends keyof T from a literal array. An empty array infers never.
+fn literal_pick_member(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                       receiver: i64, token: Token, report: bool) -> u8 {
+    let expressions = checker.expressions;
+    if owner < 0 || expressions[receiver].kind != ExpressionKind.Leaf { return TYPE_UNKNOWN; }
+    let symbol = module_value_reference(checker, source, expressions, owner, receiver);
+    if symbol < 0 { return TYPE_UNKNOWN; }
+    let binding .= checker.declarations[symbol];
+    if binding.initializer < 0 || binding.type_start != binding.type_end || binding.binding_leaf { return TYPE_UNKNOWN; }
+    let call .= expressions[ungroup(expressions, binding.initializer)];
+    if call.kind != ExpressionKind.Call || call.construct || call.optional || call.spread_arguments ||
+       call.type_arguments != 0 || call.alternate != 2 || call.right < 0 { return TYPE_UNKNOWN; }
+    let head .= expressions[call.right];
+    if head.right < 0 || head.left < 0 || expressions[head.right].left < 0 { return TYPE_UNKNOWN; }
+    let object .= expressions[ungroup(expressions, head.left)];
+    let list .= expressions[ungroup(expressions, expressions[head.right].left)];
+    if object.kind != ExpressionKind.Object || object.left < 0 || list.kind != ExpressionKind.Array { return TYPE_UNKNOWN; }
+    let origin = module_value_reference(checker, source, expressions, symbol, call.left);
+    if origin < 0 || checker.values[origin].first_overload >= 0 { return TYPE_UNKNOWN; }
+    let function .= checker.declarations[origin];
+    if !function.function_declaration || function.generic_count != 2 || function.type_start + 3 != function.type_end ||
+       function.parameter_start + 2 != function.parameter_end || function.rest_parameter { return TYPE_UNKNOWN; }
+    let nodes = checker.type_members;
+    let result .= nodes[function.type_start];
+    if result.kind != TypeSyntaxKind.Generic || result.arguments != 2 || result.base_end != function.type_end ||
+       !spells(source, result.token, "Pick") || !unshadowed_standard_type(checker, source, result.token) { return TYPE_UNKNOWN; }
+    let first = function.generic_start;
+    let second = nodes[first].end;
+    if second != first + 1 || second + 2 != function.generic_end || !nodes[second + 1].keyof { return TYPE_UNKNOWN; }
+    let base = object_member_name(source, nodes[first].token);
+    let key = object_member_name(source, nodes[second].token);
+    let input .= checker.parameters[function.parameter_start];
+    let keys .= checker.parameters[function.parameter_start + 1];
+    let element = array_element_annotation(checker, source, keys.type_start, keys.type_end);
+    if !spells(source, nodes[second + 1].token, base) || !spells(source, nodes[function.type_start + 1].token, base) ||
+       !spells(source, nodes[function.type_start + 2].token, key) || input.type_start + 1 != input.type_end ||
+       !spells(source, nodes[input.type_start].token, base) || !signature_atom(checker, element) ||
+       !spells(source, nodes[element.start].token, key) { return TYPE_UNKNOWN; }
+    let name = object_member_name(source, token);
+    var selected: Token[>..<] = [];
+    var field = -1;
+    var item = list.left;
+    while item >= 0 {
+        let entry .= expressions[item];
+        if entry.left < 0 || spells(source, entry.token, "...") { return TYPE_UNKNOWN; }
+        let literal .= expressions[ungroup(expressions, entry.left)];
+        if literal.kind != ExpressionKind.Leaf || literal.token.kind != TokenKind.String ||
+           !literal_pick_key(source, literal.token) { return TYPE_UNKNOWN; }
+        let property = object_member_name(source, literal.token);
+        let value = object_literal_property(source, expressions, object.left, property);
+        if value < 0 { return TYPE_UNKNOWN; }
+        if property == name { field = value; }
+        selected.push(literal.token);
+        item = entry.right;
+    }
+    if field >= 0 {
+        let value = literal_assignment_field(checker, source, field);
+        return if value.array { TYPE_UNKNOWN } else { value.types };
+    }
+    if !report || object_prototype_property(name) { return TYPE_UNKNOWN; }
+    for entry in checker.module_property_guards[..checker.module_property_guard_count] {
+        if entry.symbol == symbol && object_member_name(source, entry.key) == name { return TYPE_UNKNOWN; }
+    }
+    var display = Diagnostics {};
+    display.text.append("Pick<");
+    if !append_assignment_record(checker, source, AssignmentRecord { literal: object.left }, display) { return TYPE_UNKNOWN; }
+    display.text.append(", ");
+    if selected.len == 0 { display.text.append("never"); }
+    else if !append_sorted_string_literals(source, selected, display) { return TYPE_UNKNOWN; }
+    display.text.push('>');
+    missing_binding_member(checker, source, path, token, display.text);
+    return TYPE_UNKNOWN;
+}
+
 fn check_generic_result_property(checker: Checker&, source: const u8[:], path: const u8[:],
                                  expressions: const Expression[:], owner: i64, receiver: i64, token: Token) -> bool {
     let name = object_member_name(source, token);
@@ -40836,6 +40911,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
             if call.kind == ExpressionKind.Call {
                 property = literal_result_member(checker, source, path, owner, call, token, report);
             }
+        }
+        if property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
+           expressions[expression.left].kind == ExpressionKind.Leaf {
+            property = literal_pick_member(checker, source, path, owner, expression.left, token, report);
         }
         if report && property == TYPE_UNKNOWN && receiver == TYPE_UNKNOWN && expression.kind == ExpressionKind.Property &&
            (checker.has_generic_object_result || checker.namespace_declarations.count > 0) &&
