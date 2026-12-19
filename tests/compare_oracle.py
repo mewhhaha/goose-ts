@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"class_input_constraint_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": required + "\n" + actual + "\nclass Base<T extends Foo> {}\n" + usage,
+            },
+        )
+        for name, required, actual, usage in [
+            ("method", "class Foo { m() {} }", "class S {}", "class Derived extends Base<S> {}"),
+            ("field", "class Foo { x!:number }", "class S {}", "class Derived extends Base<S> {}"),
+            ("multiple", "class Foo { m() {} n() {} }", "class S {}", "class Derived extends Base<S> {}"),
+            ("partial", "class Foo { m() {} n() {} }", "class S { m() {} }", "class Derived extends Base<S> {}"),
+            ("interface", "interface Foo { m():void }", "class S {}", "class Derived extends Base<S> {}"),
+            ("static", "class Foo { m() {} }", "class S { static m() {} }", "class Derived extends Base<S> {}"),
+            ("optional", "class Foo { m?():void }", "class S {}", "class Derived extends Base<S> {}"),
+            ("inherited", "class Foo { m() {} }", "class S extends Foo {}", "class Derived extends Base<S> {}"),
+            ("property", "interface Foo { x:number }", "class S {constructor(public x:number){}}", "type X = Base<S>;"),
+            ("merged", "class Foo { m() {} }", "class S {} interface S {m():void}", "type X = Base<S>;"),
+            ("alias", "class Foo { m() {} }", "class S {}", "type X = Base<S>;"),
+            ("constructor", "class Foo { m() {} }", "class S {}", "new Base<S>();"),
+            ("call", "class Foo { m() {} }", "class S {}", "function f<T extends Foo>(){} f<S>();"),
+            ("shadow", "class Foo { m() {} }", "class S {}", "class Derived<S extends Foo> extends Base<S> {}"),
+            ("empty_child", "class Foo { m() {} }", "class P {} class S extends P {}", "class Derived extends Base<S> {}"),
+            ("chain", "interface Foo { m():void }", "class Q {} class P extends Q {} class S extends P {}", "type X = Base<S>;"),
+            ("child_field", "class Foo { m() {} }", "class P {} class S extends P { x=1 }", "type X = Base<S>;"),
+        ]
+    },
+    **{
         f"mapped_template_constraint_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
