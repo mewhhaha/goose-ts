@@ -776,13 +776,59 @@ fn variable_signature(checker: Checker&, source: const u8[:], input: VariableIde
     return generics.end - generics.start, required;
 }
 
+// Primitive masks alone lose the class constituent when a typeof guard splits
+// a union. Only compare complementary narrowings of the same original binding.
+fn compare_typeof_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
+                            name: const u8[:], left: VariableIdentity, right: VariableIdentity) -> bool {
+    let owner = left.view.owner;
+    if owner < 0 || owner != right.view.owner || checker.saved_facts.len == 0 { return false; }
+    let expressions = checker.expressions;
+    let x = ungroup(expressions, left.initializer);
+    let y = ungroup(expressions, right.initializer);
+    if expressions[x].kind != ExpressionKind.Leaf || expressions[y].kind != ExpressionKind.Leaf ||
+       expressions[x].token.kind != TokenKind.Identifier || expressions[y].token.kind != TokenKind.Identifier { return false; }
+    let a .= checker.saved_facts[x];
+    let b .= checker.saved_facts[y];
+    if a.slot < 0 || a.slot != b.slot || a.fact.value < 0 || b.fact.value < 0 { return false; }
+    let first .= checker.flow_values[a.fact.value];
+    let second .= checker.flow_values[b.fact.value];
+    let test_id = first.typeof_guard as i64;
+    if test_id == -1 || test_id != -2 - (second.typeof_guard as i64) || first.left >= 0 || second.left >= 0 { return false; }
+    let start, end, initial = expression_annotation(checker, source, checker.declarations, expressions, owner, x);
+    if initial >= 0 { return false; }
+    let member, scalar = class_primitive_pair(checker, source, Span { start: start, end: end });
+    if member < 0 { return false; }
+    let tag = expressions[if test_id >= 0 { test_id } else { -2 - test_id }].token;
+    let mask = typeof_mask(source, tag);
+    var positive = Diagnostics {};
+    var negative = Diagnostics {};
+    let instance = checker.type_members[member].token;
+    if mask == scalar {
+        append_type(positive, scalar);
+        append_token(source, instance, negative.text);
+    } else if mask == TYPE_NULL || invalid_typeof_tag(source, tag) {
+        append_token(source, instance, positive.text);
+        append_type(negative, scalar);
+    } else {
+        positive.text.append("never");
+        append_type(negative, scalar);
+        negative.text.append(" | ");
+        append_token(source, instance, negative.text);
+    }
+    report_redeclared_variable_type(checker, source, path, token, name, TYPE_UNKNOWN, TYPE_UNKNOWN,
+        if test_id >= 0 { positive.text } else { negative.text }, if test_id >= 0 { negative.text } else { positive.text });
+    return true;
+}
+
 fn compare_variables(checker: Checker&, source: const u8[:], path: const u8[:], token: Token,
                      name: const u8[:], left: VariableIdentity, right: VariableIdentity) {
     let first = variable_array_annotation(checker, source, left);
     let second = variable_array_annotation(checker, source, right);
+    let inferred = left.initializer >= 0 && right.initializer >= 0 && first.start == first.end && second.start == second.end;
+    if inferred && compare_typeof_variables(checker, source, path, token, name, left, right) { return; }
     var before = Diagnostics {};
     var after = Diagnostics {};
-    if left.initializer >= 0 && right.initializer >= 0 && first.start == first.end && second.start == second.end {
+    if inferred {
         var types: u8[>..] = [];
         let left_count, left_min = variable_signature(checker, source, left, before, types);
         if left_count >= 0 {

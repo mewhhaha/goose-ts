@@ -677,8 +677,34 @@ fn compare_class_values(checker: Checker&, source: const u8[:], path: const u8[:
     checker.failed = true;
 }
 
+let TYPEOF_RESULT = "\"bigint\" | \"boolean\" | \"function\" | \"number\" | \"object\" | \"string\" | \"symbol\" | \"undefined\"";
+
+fn invalid_typeof_tag(source: const u8[:], token: Token) -> bool {
+    if token.kind != TokenKind.String || !plain_discriminant_literal(source, token) { return false; }
+    let name = object_member_name(source, token);
+    return typeof_mask(source, token) == TYPE_UNKNOWN && name != "symbol" && name != "function";
+}
+
 fn check_equality_overlap(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           expression: const Expression&, lhs: u8, rhs: u8) {
+    if lhs == TYPE_STRING && rhs == TYPE_STRING {
+        let expressions = checker.expressions;
+        let a .= expressions[ungroup(expressions, expression.left)];
+        let b .= expressions[ungroup(expressions, expression.right)];
+        let reverse = b.kind == ExpressionKind.Unary;
+        let query = if reverse { b } else { a };
+        let literal = if reverse { a } else { b };
+        if query.kind == ExpressionKind.Unary && spells(source, query.token, "typeof") &&
+           literal.kind == ExpressionKind.Leaf && invalid_typeof_tag(source, literal.token) {
+            var display = Diagnostics {};
+            if !assignment_literal_text(source, literal.token, display) { return; }
+            seek_diagnostic(checker, source, expression_start(expressions, expression.left));
+            report_disjoint_comparison(checker.diagnostics, path, checker.position,
+                if reverse { display.text } else { TYPEOF_RESULT }, if reverse { TYPEOF_RESULT } else { display.text });
+            checker.failed = true;
+            return;
+        }
+    }
     if fresh_reference_operand(checker.expressions[expression.left]) ||
        fresh_reference_operand(checker.expressions[expression.right]) {
         seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));

@@ -477,7 +477,7 @@ struct ValueState {
     invalid_inferred_promise: bool = false,
     guarded_receiver: bool = false,
     object_rest_source: bool = false,
-    const_union: bool = false,
+    tracked_union: bool = false,
     publish_signature: bool = false,
     forwards_parameters: bool = false,
     first_overload: i64 = -1,
@@ -895,6 +895,8 @@ struct FlowValue {
     instance_constructor: i32 = -1,
     // A member array guard survives only in the control flow where it was tested.
     array_guard_scope: i32 = -2,
+    // The typeof string expression, or -2 - expression on the unequal branch.
+    typeof_guard: i32 = -1,
     // Narrow values store a local predicate annotation or an encoded published shape.
     right: i64 = -1,
     cache_epoch: i64 = -1,
@@ -14336,7 +14338,7 @@ fn flow_slot(checker: Checker&, source: const u8[:], function: const Declaration
     let symbol = flow_value_binding(checker, source, function, name);
     if symbol < 0 { return -1; }
     let slot = checker.values[symbol].module_flow_slot as i64;
-    if checker.values[symbol].const_union { return slot; }
+    if checker.values[symbol].tracked_union { return slot; }
     return if evolving_module_slot(checker, slot) ||
               (mutable_module_slot(checker, slot) && (checker.module_assignment_flow ||
                function.function_declaration || checker.arrow_scopes.len > 0)) {
@@ -14408,7 +14410,7 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
                     expressions: const Expression[:], index: i64, mask: u8, structural: bool = false,
                     predicate: i64 = -1, asserts_type: bool = false, class_origin: i32 = -1, included_literal: i32 = -1,
                     guarded_key: i32 = -1, instance_constructor: i32 = -1, interface_guard: i32 = -1,
-                    function_guard: bool = false, object_equality: bool = false) {
+                    function_guard: bool = false, object_equality: bool = false, typeof_guard: i32 = -1) {
     if checker.flow_facts.len == 0 { return; }
     var target = ungroup(expressions, index);
     while expressions[target].kind == ExpressionKind.NonNullAssertion {
@@ -14431,14 +14433,15 @@ fn narrow_reference(checker: Checker&, source: const u8[:], function: const Decl
            (guarded_key < 0 || value.guarded_key == guarded_key) &&
            (instance_constructor == -1 || value.instance_constructor == instance_constructor) &&
            (interface_guard == -1 || value.interface_guard == interface_guard) &&
+           (typeof_guard == -1 || value.typeof_guard == typeof_guard) &&
            (class_origin < 0 || fact.class_origin == class_origin) &&
            (!asserts_type || value.asserts_type) && (included_literal < 0 || value.included_literal == included_literal) { return; }
     }
     let value = checker.flow_values.len;
     checker.flow_values.push(FlowValue { kind: FlowValueKind.Narrow, left: fact.value, interface_guard: interface_guard,
                                        included_literal: included_literal, guarded_key: guarded_key, instance_constructor: instance_constructor,
-                                       right: predicate, mask: mask, structural: structural, asserts_type: asserts_type,
-                                       function_guard: function_guard, object_equality: object_equality });
+                                       typeof_guard: typeof_guard, right: predicate, mask: mask, structural: structural,
+                                       function_guard: function_guard, object_equality: object_equality, asserts_type: asserts_type });
     var narrowed = fact;
     narrowed.value = value;
     // An uninitialized binding can hold undefined until a guard excludes it.
@@ -14979,6 +14982,32 @@ fn object_guard_result(checker: Checker&, source: const u8[:], function: const D
         if spells(source, checker.type_members[i].token, "undefined") { return TYPE_UNDEFINED; }
     }
     return TYPE_NEVER;
+}
+
+// A class and a primitive cannot both be represented by the scalar flow mask.
+// Save the tag only for an ambient binding or a required parameter with its
+// original declared type. Unassigned variables still need assignment checks.
+fn typeof_class_union(checker: Checker&, source: const u8[:], function: const Declaration&,
+                      expressions: const Expression[:], target: i64) -> bool {
+    if !checker.has_class_binding || checker.flow_facts.len == 0 { return false; }
+    let index = ungroup(expressions, target);
+    let slot = flow_slot(checker, source, function, expressions, index);
+    if slot < checker.locals.len || slot >= checker.module_flow_slots.end || checker.flow_facts[slot].value >= 0 { return false; }
+    var annotation = Span { start: 0, end: 0 };
+    if is_module_flow_slot(checker, slot) {
+        let token = expressions[index].token;
+        let symbol = flow_value_binding(checker, source, function, source[token.start..token.end]);
+        if symbol < 0 { return false; }
+        let binding .= checker.declarations[symbol];
+        if !binding.ambient || binding.initializer >= 0 { return false; }
+        annotation = Span { start: binding.type_start, end: binding.type_end };
+    } else {
+        let parameter .= checker.parameters[slot - checker.locals.len];
+        if parameter.optional || parameter.default_value >= 0 { return false; }
+        annotation = Span { start: parameter.type_start, end: parameter.type_end };
+    }
+    let member, _ = class_primitive_pair(checker, source, annotation);
+    return member >= 0;
 }
 
 fn typeof_mask(source: const u8[:], token: const Token&) -> u8 {
@@ -16074,6 +16103,7 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             let equal = source[token.start] == '=';
             var structural = false;
             var function_guard = false;
+            var typeof_guard: i32 = -1;
             let strict = token.end - token.start == 3;
             if other.kind == ExpressionKind.Leaf && literal_type(source, other.token) == TYPE_BOOLEAN &&
                (operand.kind == ExpressionKind.Call || boolean_guard_expression(checker, source, function, expressions, target, 0)) {
@@ -16090,6 +16120,10 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
             if operand.kind == ExpressionKind.Unary && spells(source, operand.token, "typeof") {
                 if other.kind == ExpressionKind.Leaf || (other.kind == ExpressionKind.Template && other.left < 0) {
                     mask = typeof_mask(source, other.token);
+                    if other.token.kind == TokenKind.String && plain_discriminant_literal(source, other.token) &&
+                       typeof_class_union(checker, source, function, expressions, operand.left) {
+                        typeof_guard = (if equal == truthy { compared } else { -2 - compared }) as i32;
+                    }
                     if equal == truthy && other.token.kind == TokenKind.String {
                         let name = object_member_name(source, other.token);
                         structural = name == "object" || name == "function" || name == "symbol";
@@ -16121,10 +16155,13 @@ recursive fn narrow_condition(checker: Checker&, source: const u8[:], function: 
                     if narrowed != TYPE_UNKNOWN { mask = narrowed; }
                 }
                 narrow_reference(checker, source, function, expressions, target, mask, structural, -1, primitive || mask == TYPE_NEVER,
-                                 -1, -1, -1, -1, -1, function_guard);
+                                 -1, -1, -1, -1, -1, function_guard, false, typeof_guard);
                 if (operand.kind != ExpressionKind.Unary || equal == truthy) && (mask & (TYPE_UNDEFINED | TYPE_VOID)) == 0 {
                     narrow_optional_chain(checker, source, function, expressions, target);
                 }
+            } else if typeof_guard != -1 {
+                narrow_reference(checker, source, function, expressions, target, TYPE_ALL, structural,
+                                 -1, false, -1, -1, -1, -1, -1, function_guard, false, typeof_guard);
             } else if structural {
                 narrow_reference(checker, source, function, expressions, target, TYPE_ALL, true);
             } else if strict && checker.has_enum_bindings &&
@@ -72665,7 +72702,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if empty || nullable || null_literal || (types & TYPE_NULLISH) != 0 || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
                    callable_variable(checker, source, declaration) ||
                    (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) {
-                    checker.values[index].const_union = true;
+                    checker.values[index].tracked_union = true;
                     checker.module_const_unions = true;
                 }
                 flow_slots += 1;
@@ -72762,6 +72799,16 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };
+                if declaration.ambient && declaration.initializer < 0 && test.kind == ExpressionKind.Unary {
+                    let member, _ = class_primitive_pair(checker, source, annotation);
+                    if member >= 0 {
+                        // Track this union without enabling assertion flow for unrelated module reads.
+                        checker.values[symbol].tracked_union = true;
+                        if spells(source, declaration.keyword, "const") { checker.module_const_unions = true; }
+                        else { checker.values[symbol].guarded_receiver = true; }
+                        continue;
+                    }
+                }
                 if string_test >= 0 {
                     if !signature_atom(checker, annotation) || !spells(source, type_members[annotation.start].token, "string") { continue; }
                 } else if constructor {
@@ -72825,7 +72872,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
             if symbol != null && checker.values[symbol].module_flow_slot >= 0 &&
                spells(source, declarations[symbol].keyword, "const") &&
                declarations[symbol].type_start < declarations[symbol].type_end {
-                checker.values[symbol].const_union = true;
+                checker.values[symbol].tracked_union = true;
                 checker.module_const_unions = true;
             }
         }

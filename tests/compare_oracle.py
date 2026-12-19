@@ -12799,6 +12799,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"typeof_tag_guard_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "class C { private a!: number; } declare const x:C | string; if("
+                + condition + "){var r=x;}else{var r=x;}",
+            },
+        )
+        for name, condition in [
+            ("invalid", 'typeof x == "Object"'),
+            ("unequal", 'typeof x != "Object"'),
+            ("reverse", '"Object" === typeof x'),
+            ("case", '"String" !== typeof x'),
+            ("object", 'typeof x === "object"'),
+            ("scalar", 'typeof x !== "string"'),
+            ("symbol", 'typeof x === "symbol"'),
+            ("function", 'typeof x !== "function"'),
+            ("bigint", 'typeof x == "bigint"'),
+        ]
+    },
+    "typeof_tag_guard_unassigned": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+            "index.ts": "class C { private a!: number; } declare var x: C | string;\n"
+            "var y: string | number | boolean;\n"
+            'if (typeof x == "Object") { var r = x; } else { var r = x; }\n'
+            'if (typeof y == "Object") {} else { let z: string | number | boolean = y; }\n',
+        },
+    ),
+    **{
         f"generator_callback_return_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -9152,8 +9152,7 @@ fn check_typeof_target(checker: Checker&, source: const u8[:], path: const u8[:]
     if expected != TYPE_UNKNOWN { append_type(wanted, expected); }
     let expanded = expected == TYPE_UNKNOWN || (expected & (TYPE_NULLISH | TYPE_NEVER)) != 0 ||
                    (expected != TYPE_BOOLEAN && (expected & TYPE_BOOLEAN) != 0);
-    let values = "\"bigint\" | \"boolean\" | \"function\" | \"number\" | \"object\" | \"string\" | \"symbol\" | \"undefined\"";
-    report_assignment_difference(checker, source, path, offset, if expanded { values } else { "string" }, wanted.text, argument);
+    report_assignment_difference(checker, source, path, offset, if expanded { TYPEOF_RESULT } else { "string" }, wanted.text, argument);
     let detail = argument_target(TYPE_STRING, expected);
     let first = if expanded && detail == expected {
         if wanted.text == "\"bigint\"" { "\"boolean\"" } else { "\"bigint\"" }
