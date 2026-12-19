@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"lexical_value_type_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "declare function f<T>(): void; function g" + body,
+            },
+        )
+        for name, body in {
+            "binary_ambiguity": "(){var a,b,c; if (a<b, b>(c + 1)) {}}",
+            "var": "(){var b; f<b>();}",
+            "let_array": "(){let b = 1; var a; a<b[]>();}",
+            "const_property": "(){const b = 's'; var a; a<{x:b}>();}",
+            "annotation": "(){const n = 0; let t:n;}",
+            "alias": "(){const n = 0; type T = n;}",
+            "later": "(){f<n>(); let n = 1;}",
+            "block": "(){let n; {f<n>();}}",
+            "out_of_scope": "(){{let n = 1;} f<n>();}",
+            "query": "(){const n = 0; f<typeof n>();}",
+            "parameter": "(n:number){f<n>();}",
+            "type_parameter": "<n>(){const n = 1; f<n>();}",
+            "type_alias": "(){const n = 1; type n = string; f<n>();}",
+            "unknown": "(){f<n>();}",
+        }.items()
+    },
+    **{
         f"instance_field_override_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -51529,7 +51529,7 @@ fn check_type_names(checker: Checker&, source: const u8[:], path: const u8[:],
             report_namespace_as_type(checker.diagnostics, path, checker.position, name);
         } else if imported != null || contains(checker.symbols, name) ||
            signature_query_parameter(source, checker.type_members, start, start + index, name) ||
-           parameter_in_type(checker, source, token, name) {
+           lexical_value_in_type(checker, source, token, name) {
             report_value_as_type(checker.diagnostics, path, checker.position, name);
         } else if builtin_namespace(checker.libraries, name) != null ||
                   (name == "Intl" && (checker.libraries & LIB_INTL_NAMESPACE) != 0) {
