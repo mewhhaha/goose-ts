@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"bare_callable_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015"}, "files": ["index.ts"]}),
+                "index.ts": "type X = " + annotation + ";",
+            },
+        )
+        for name, annotation in (
+            ("union", "string | () => void"),
+            ("intersection", "string & (x: number) => void"),
+            ("leading_union", "| new () => number"),
+            ("leading_intersection", "& new () => boolean & null"),
+            ("generic", "number | <T>(x:T) => T"),
+            ("generic_new", "string & new <T>() => T"),
+            ("abstract", "number | abstract new () => object"),
+            ("mixed", "string & () => void | () => void"),
+            ("array", "Array<string | () => void>"),
+            ("multiline", "string |\n/* next */ new () => void"),
+            ("grouped", "string | (() => void)"),
+            ("grouped_new", "string & (new () => void)"),
+            ("return_union", "() => string | number"),
+            ("return_intersection", "new () => string & number"),
+            ("signature", "string | { (): void }"),
+        )
+    },
+    **{
         f"interface_arguments_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

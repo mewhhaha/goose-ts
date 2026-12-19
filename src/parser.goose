@@ -3435,6 +3435,17 @@ fn recover_private_type_index(parser: Parser&, source: const u8[:], context: Typ
     }
 }
 
+fn recover_bare_callable(parser: Parser&, start: i64, separator: u8, constructor: bool) {
+    let message = if separator == '&' {
+        if constructor { "TS1388: Constructor type notation must be parenthesized when used in an intersection type." }
+        else { "TS1387: Function type notation must be parenthesized when used in an intersection type." }
+    } else {
+        if constructor { "TS1386: Constructor type notation must be parenthesized when used in a union type." }
+        else { "TS1385: Function type notation must be parenthesized when used in a union type." }
+    };
+    parser.recovered.push(ParseIssue { start: start, message: message });
+}
+
 recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_conditional: bool = true,
                                context: TypeContext = TypeContext.Other, heritage: bool = false,
                                tuple_element: bool = false) -> bool {
@@ -3449,14 +3460,20 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             return parse_return_type(parser, source);
         }
     }
+    // A leading separator also requires parentheses, but does not join
+    // the first member to a preceding node in the type arena.
+    var separator: u8 = 0;
     if spells(source, parser.current, "|") || spells(source, parser.current, "&") {
+        separator = source[parser.current.start];
         advance(parser, source);
     }
-    var intersection = false;
     let first_type = parser.type_members.len;
     loop {
         if spells(source, parser.current, "*=") { parser.current.end = parser.current.start + 1; }
+        // The callable's diagnostic span includes all trivia after the separator.
+        let full_start = parser.previous_end;
         var member = advance(parser, source);
+        let start = member.start;
         var prefix: i32 = -1;
         while spells(source, member, "?") || spells(source, member, "!") || spells(source, member, "??") {
             if prefix < 0 { prefix = member.start as! i32; }
@@ -3512,7 +3529,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
         if readonly_array { member = advance(parser, source); }
         let index = parser.type_members.len;
         parser.type_members.push(TypeSyntax {
-            kind: TypeSyntaxKind.Name, token: member, keyof: keyof, intersection: intersection,
+            kind: TypeSyntaxKind.Name, token: member, keyof: keyof, intersection: separator == '&' && index != first_type,
             invalid_unique: unique && !valid_symbol,
             readonly_start: if readonly_array { readonly_start } else { -1 },
             abstract_constructor: abstract_constructor,
@@ -3675,6 +3692,9 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
         } else if spells(source, member, "<") ||
                   (spells(source, member, "new") && (spells(source, parser.current, "(") || spells(source, parser.current, "<"))) {
             let constructor = spells(source, member, "new");
+            if separator != 0 && (start == member.start || abstract_constructor) {
+                recover_bare_callable(parser, full_start, separator, constructor);
+            }
             let count = if !constructor || spells(source, parser.current, "<") {
                 parse_type_parameters(parser, source, !constructor)
             } else { 0 };
@@ -3706,6 +3726,7 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             // A record, tuple or readonly array may be a grouped type until we see the arrow.
             if parameter && ((first.kind == TokenKind.Identifier && !grouped_readonly) || spells(source, first, ")") ||
                              spells(source, following, "=>") || wrong_colon) {
+                if separator != 0 && start == member.start { recover_bare_callable(parser, full_start, separator, false); }
                 parser.type_members[index].kind = TypeSyntaxKind.Function;
                 if !parse_signature_parameters(parser, source) { return false; }
                 if wrong_colon { recover_syntax(parser, "TS1005: '=>' expected."); }
@@ -3799,8 +3820,8 @@ recursive fn parse_type_members(parser: Parser&, source: const u8[:], allow_cond
             }
             return true;
         }
-        intersection = spells(source, parser.current, "&");
-        if !intersection && !spells(source, parser.current, "|") { break; }
+        if !spells(source, parser.current, "&") && !spells(source, parser.current, "|") { break; }
+        separator = source[parser.current.start];
         advance(parser, source);
     }
     if !allow_conditional || parser.current.line_break || !spells(source, parser.current, "extends") { return true; }
