@@ -2606,6 +2606,9 @@ fn diagnostic_sort_key(text: const u8[:], entry: const DiagnosticEntry&) -> i64 
         code = code * 10 + (text[at] - '0');
         at += 1;
     }
+    // Checks on nested ?? operands run from shortest to longest. Give
+    // both outcomes equal sort priority to preserve that order on ties.
+    if code == 2869 || code == 2871 { return 2869; }
     // At a shared start, TypeScript puts the shorter span first, then
     // orders by code. Character ranges, binary expressions and invalid
     // heritage clauses extend beyond the first atom or identifier.

@@ -27828,16 +27828,27 @@ fn literal_token_truthiness(source: const u8[:], token: Token) -> i64 {
 
 recursive fn syntactic_nullishness(source: const u8[:], expressions: const Expression[:], index: i64) -> i64 {
     let expression = expressions[ungroup(expressions, index)];
-    if expression.kind == ExpressionKind.Object { return 0; }
+    if expression.kind == ExpressionKind.Object || expression.kind == ExpressionKind.Template ||
+       expression.kind == ExpressionKind.Update { return 0; }
     if expression.kind == ExpressionKind.Leaf {
         let token = expression.token;
         if spells(source, token, "null") || spells(source, token, "undefined") { return 1; }
         if literal_type(source, token) != TYPE_UNKNOWN { return 0; }
     } else if expression.kind == ExpressionKind.Unary && spells(source, expression.token, "void") {
         return 1;
-    } else if (expression.kind == ExpressionKind.Unary && !spells(source, expression.token, "await")) ||
-              (expression.kind == ExpressionKind.Binary &&
-               logical_operator(source, expression.token) == LogicalOperator.None) {
+    } else if expression.kind == ExpressionKind.Binary {
+        if spells(source, expression.token, ",") { return syntactic_nullishness(source, expressions, expression.right); }
+        let operator = logical_operator(source, expression.token);
+        if operator == LogicalOperator.None { return 0; }
+        if operator == LogicalOperator.Coalesce {
+            // Either operand being definitely present guarantees a result.
+            // Both must be nullish for the chain to be always nullish.
+            let right = syntactic_nullishness(source, expressions, expression.right);
+            if right == 0 { return 0; }
+            let left = syntactic_nullishness(source, expressions, expression.left);
+            if left == 0 || left == right { return left; }
+        }
+    } else if expression.kind == ExpressionKind.Unary && !spells(source, expression.token, "await") {
         return 0;
     } else if expression.kind == ExpressionKind.Conditional {
         let left = syntactic_nullishness(source, expressions, expression.right);
@@ -38166,15 +38177,6 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
     let expression .= expressions[index];
     let token = expression.token;
     if report {
-        if operator == LogicalOperator.Coalesce {
-            let nullish = syntactic_nullishness(source, expressions, expression.left);
-            if nullish >= 0 {
-                let operand = ungroup(expressions, expression.left);
-                seek_diagnostic(checker, source, expression_start(expressions, operand));
-                report_coalesce_operand(checker.diagnostics, path, checker.position, nullish == 1);
-                checker.failed = true;
-            }
-        }
         check_logical_mix(checker, source, path, expressions, expression.left, token, operator, true);
     }
     let fallback = operator == LogicalOperator.Coalesce || operator == LogicalOperator.Or;
@@ -38199,7 +38201,16 @@ recursive fn check_logical_expression(checker: Checker&, source: const u8[:], pa
         left = check_expression(checker, source, path, declarations, expressions, owner, expression.left, report);
     }
     if report {
-        if operator != LogicalOperator.Coalesce {
+        if operator == LogicalOperator.Coalesce {
+            // Nested left operands can start at the same position. Diagnose
+            // the shorter expression first, then the enclosing chain.
+            let nullish = syntactic_nullishness(source, expressions, lhs);
+            if nullish >= 0 {
+                seek_diagnostic(checker, source, expression_start(expressions, lhs));
+                report_coalesce_operand(checker.diagnostics, path, checker.position, nullish == 1);
+                checker.failed = true;
+            }
+        } else {
             check_condition(checker, source, path, expressions, owner, expression.left, left);
         }
         check_logical_mix(checker, source, path, expressions, expression.right, token, operator, false);

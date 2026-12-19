@@ -12799,6 +12799,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"syntactic_nullish_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["index.ts"]}',
+                "index.ts": (
+                    "declare function tag(s: TemplateStringsArray): string | null;\n"
+                    "declare let obj: number | undefined; let i = 0;\n"
+                    f"const r = {operand} ?? 2;"
+                ),
+            },
+        )
+        for name, operand in [
+            ("chain", "null ?? 1"),
+            ("triple", "null ?? null ?? null"),
+            ("mixed_chain", "null ?? null ?? 1"),
+            ("unknown", "obj ?? null"),
+            ("fallback", "obj ?? 1"),
+            ("left", "1 ?? obj"),
+            ("conditional", "(obj ? null : undefined) ?? 1"),
+            ("comma_unknown", "(i++, obj)"),
+            ("comma_null", "(i++, null)"),
+            ("comma_update", "(obj, i++)"),
+            ("postfix", "i++"),
+            ("prefix", "++i"),
+            ("template", "`hello`"),
+            ("interpolated", "`a${i}`"),
+            ("tagged", "tag`test`"),
+        ]
+    },
+    **{
         f"object_fallback_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
