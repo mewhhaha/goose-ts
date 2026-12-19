@@ -43140,7 +43140,8 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                     annotation_error = check_inferred_constructor_write(checker, source, path, owner, target_index, statement.expression);
                 }
                 if !annotation_error {
-                    annotation_error = check_string_overload_write(checker, source, path, owner, target_index, statement.expression) ||
+                    annotation_error = check_inferred_parameter_write(checker, source, path, owner, target_index, statement.expression) ||
+                                       check_string_overload_write(checker, source, path, owner, target_index, statement.expression) ||
                                        check_declared_function_write(checker, source, path, owner, target_index, statement.expression) ||
                                        check_generic_function_write(checker, source, path, owner, target_index, statement.expression);
                 }

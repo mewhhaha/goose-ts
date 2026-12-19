@@ -2199,6 +2199,53 @@ fn append_missing_array_properties(checker: Checker&, message: Diagnostics&, act
     message.text.append(" more.\n");
 }
 
+// A concrete subtype of the constraint is not an arbitrary instantiation of T.
+// For an assertion, also require evidence that the reverse assignment fails.
+fn named_constraint_source(checker: Checker&, source: const u8[:], owner: i64, target: i64,
+                           input: Span, assertion: bool) -> bool {
+    let nodes = checker.type_members;
+    let bound = Span { start: target + 1, end: nodes[target].base_end };
+    if !signature_atom(checker, input) || !signature_atom(checker, bound) ||
+       assignment_type_parameter(checker, source, bound.start, bound.end) >= 0 { return false; }
+    let actual = type_view_declaration(checker, source, TypeView { syntax: input, owner: owner });
+    let base = type_view_declaration(checker, source, TypeView { syntax: bound, owner: owner });
+    if actual < 0 || base < 0 { return false; }
+    let supplied .= checker.declarations[actual];
+    let required .= checker.declarations[base];
+    if supplied.generic_count != 0 || required.generic_count != 0 { return false; }
+    if supplied.class_declaration && required.class_declaration {
+        let derived = checker.declaration_base + actual;
+        let parent = checker.declaration_base + base;
+        if actual == base { return !assertion; }
+        if !derives_from_class(checker, derived, parent) { return false; }
+        return !assertion || compare_class_fields(checker, source, parent, derived).count > 0;
+    }
+    if !supplied.interface_type || !required.interface_type { return false; }
+    if actual == base { return !assertion; }
+    let fields = declaration_type_shape(nodes, supplied);
+    let end = interface_heritage_end(nodes, fields.start, fields.end);
+    var index = fields.start;
+    while index < end {
+        let heritage = Span { start: index, end: nodes[index].end };
+        if signature_atom(checker, heritage) &&
+           type_view_declaration(checker, source, TypeView { syntax: heritage, owner: actual }) == base { break; }
+        index = heritage.end;
+    }
+    if index == end { return false; }
+    if !assertion { return true; }
+    index = end;
+    while index < fields.end {
+        let field .= nodes[index];
+        if field.kind == TypeSyntaxKind.ObjectProperty && !field.optional && field.token.kind == TokenKind.Identifier {
+            let key = object_member_name(source, field.token);
+            let presence, _ = object_property_presence(checker, source, checker.declarations, bound, key, 12);
+            if presence == PropertyPresence.Missing && !object_prototype_property(key) { return true; }
+        }
+        index = field.end;
+    }
+    return false;
+}
+
 fn check_parameter_assertion(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              operand: i64, left: u8, target: i64, offset: i64) {
     let nodes = checker.type_members;
@@ -2226,6 +2273,10 @@ fn check_parameter_assertion(checker: Checker&, source: const u8[:], path: const
                      (bound == "{}" && (origin == "object" || origin == "Date" ||
                         (mask != TYPE_UNKNOWN && (mask & TYPE_NULLISH) == 0))) ||
                      (bound == "object" && (origin == "Date" || origin == "{}"));
+    } else if left == TYPE_UNKNOWN && value.kind == ExpressionKind.Leaf &&
+              named_constraint_source(checker, source, owner, target, Span { start: start, end: end }, true) {
+        append_token(source, nodes[start].token, actual.text);
+        compatible = true;
     } else {
         if constraint.start >= constraint.end || bound == "unknown" { return; }
         if left != TYPE_UNKNOWN && left != TYPE_NEVER {
@@ -10967,6 +11018,34 @@ fn check_intersection_source(checker: Checker&, source: const u8[:], path: const
                                     if satisfied { constraint } else { "" });
 }
 
+// A mutable local initialized from an unnarrowed parameter keeps its type T
+// across writes, even when both T and its constraint have no scalar mask.
+fn check_inferred_parameter_write(checker: Checker&, source: const u8[:], path: const u8[:],
+                                  owner: i64, target: i64, value: i64) -> bool {
+    if checker.generic_start == checker.generic_end || checker.arrow_scopes.len > 0 { return false; }
+    let expressions = checker.expressions;
+    let input = ungroup(expressions, value);
+    if expressions[input].kind != ExpressionKind.Leaf { return false; }
+    let local = local_reference(checker, target);
+    if local < 0 { return false; }
+    let binding .= checker.locals[local];
+    if !binding.mutable || binding.initializer < 0 || binding.binding_root >= 0 ||
+       binding.type_start != binding.type_end { return false; }
+    let init = ungroup(expressions, binding.initializer);
+    let token = expressions[init].token;
+    if expressions[init].kind != ExpressionKind.Leaf || token.kind != TokenKind.Identifier ||
+       local_reference(checker, init) >= 0 ||
+       (init < checker.saved_facts.len && checker.saved_facts[init].fact.value >= 0) { return false; }
+    let index = find_parameter(checker, source, checker.declarations[owner], source[token.start..token.end]);
+    if index < 0 { return false; }
+    let formal .= checker.parameters[index];
+    if formal.optional || formal.type_start + 1 != formal.type_end { return false; }
+    let parameter = assignment_type_parameter(checker, source, formal.type_start, formal.type_end);
+    if parameter < 0 || checker.type_members[parameter].base_end != parameter + 2 { return false; }
+    return check_parameter_source(checker, source, path, owner, parameter, formal.type_start, input,
+                                  expressions[target].token.start, formal.type_end);
+}
+
 fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           target: i64, first: i64, index: i64, offset: i64, last: i64 = -1,
                           argument: bool = false) -> bool {
@@ -11028,6 +11107,12 @@ fn check_parameter_source(checker: Checker&, source: const u8[:], path: const u8
                 return false;
             }
         }
+    }
+    if parameter < 0 && target >= 0 && !argument &&
+       named_constraint_source(checker, source, owner, target, Span { start: start, end: end }, false) {
+        let constraint = checker.type_members[target + 1].token;
+        return compare_parameter_source(checker, source, path, target, first, offset, actual,
+                                        source[constraint.start..constraint.end]);
     }
     if parameter < 0 && (target < 0 || (actual != "Object" && actual != "Date" && actual != "object" &&
        (boxed_primitive(actual).len == 0 || !unshadowed_standard_type(checker, source, input.token)))) { return false; }

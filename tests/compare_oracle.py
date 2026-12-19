@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_bound_write_{kind}_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": declarations + "\ndeclare var a: A, b: B, d: D;\n"
+                "function f<T extends A>(x: T) { " + body + " }\n",
+            },
+        )
+        for kind, declarations in [
+            ("class", 'class A { foo() { return ""; } } class B extends A { bar() { return 1; } } '
+             "class D extends A { other?: number; }"),
+            ("interface", "interface A { foo(): string; } interface B extends A { bar(): number; } "
+             "interface D extends A { other?: number; }"),
+        ]
+        for name, body in [
+            ("inferred", "var y = x; y = a; y = b; y = <T>a; y = <T>b;"),
+            ("declared", "let y: T = x; y = b;"),
+            ("parameter", "x = a; x = b;"),
+            ("assertion", "let y = x; y = b as T;"),
+            ("optional", "var y = x; y = d as T;"),
+            ("same", "let y = x; y = x; y = a as T;"),
+            ("widened", "let y: A = x; y = b;"),
+            ("unknown", "var y = x; y = b as unknown as T;"),
+        ]
+    },
+    **{
         f"typeof_tag_guard_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
