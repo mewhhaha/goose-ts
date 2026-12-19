@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"parameter_object_literal_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, code, strict in (
+            ("extra", 'function f<T extends {a:string}>(x:T){x={a:"a",b:1,c:2}}', False),
+            ("wrong", 'function f<T extends {a:string}>(x:T){x={a:1}}', False),
+            ("subtype", 'function f<T extends {a:string}>(x:T){x={a:"a"}}', False),
+            ("required", 'function f<T extends {a:string;b:number}>(x:T){x={a:"a"}}', True),
+            ("optional", 'function f<T extends {a?:string}>(x:T){x={a:"a"}}', True),
+            ("empty", 'function f<T extends {a:string}>(x:T){x={}}', True),
+            ("boolean", 'function f<T extends {a:boolean}>(x:T){x={a:true}}', True),
+            ("widen", 'function f<T extends {a:string}>(x:T){x={a:true}}', True),
+            ("named", 'interface I{a:string} function f<T extends I>(x:T){x={a:"a"}}', True),
+            ("object", 'function f<T extends object>(x:T){x={a:1}}', True),
+            ("unknown", 'function f<T extends unknown>(x:T){x={a:1}}', True),
+            ("return", 'function f<T extends {a:string}>():T{return {a:"a"}}', True),
+            ("local", 'function f<T extends {a:string}>(){const x:T={a:"a"}}', True),
+            ("default", 'function f<T extends {a:string}>(x:T={a:"a"}){}', True),
+            ("identity", 'function f<T extends {a:string}>(x:T,y:T){x=y;return x}', True),
+            ("asserted", 'function f<T extends {a:string}>(x:T){x={a:"a"} as T}', True),
+        )
+    },
+    **{
         f"weak_symbol_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

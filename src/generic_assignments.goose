@@ -12062,6 +12062,73 @@ fn compare_parameter_source(checker: Checker&, source: const u8[:], path: const 
     return true;
 }
 
+// Fresh object literals must also pass the constraint's excess property
+// check before we can explain the error in terms of a narrower subtype.
+fn check_parameter_object_literal(checker: Checker&, source: const u8[:], path: const u8[:],
+                                 parameter: i64, index: i64, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let formal .= nodes[parameter];
+    let start = parameter + 1;
+    if start >= formal.base_end { return false; }
+    let bound .= nodes[start];
+    if bound.kind != TypeSyntaxKind.Object && bound.kind != TypeSyntaxKind.Name { return false; }
+    if bound.base_end != formal.base_end || bound.keyof { return false; }
+    let name = object_member_name(source, bound.token);
+    let broad = bound.kind == TypeSyntaxKind.Name && (name == "object" || name == "unknown");
+    let first, last = object_member_span(checker, source, checker.declarations, start, formal.base_end);
+    if !broad && first == 0 && last == 0 { return false; }
+    let expressions = checker.expressions;
+    let fields = expressions[index].left;
+    var compatible = true;
+    var at = first;
+    while at < last {
+        let property .= nodes[at];
+        if property.kind != TypeSyntaxKind.ObjectProperty || property.end != at + 2 ||
+           nodes[at + 1].kind != TypeSyntaxKind.Name || primitive_type(source, nodes[at + 1].token) == TYPE_UNKNOWN {
+            return false;
+        }
+        let key = object_member_name(source, property.token);
+        if !property.optional && object_literal_property(source, expressions, fields, key) < 0 { compatible = false; }
+        at = property.end;
+    }
+    var supplied = Diagnostics {};
+    supplied.text.push('{');
+    var next = fields;
+    while next >= 0 {
+        let field .= expressions[next];
+        if field.left < 0 || field.alternate >= 0 || spells(source, field.token, "...") { return false; }
+        let key = object_member_name(source, field.token);
+        if object_literal_property(source, expressions, fields, key) != field.left { return false; }
+        let value .= expressions[ungroup(expressions, field.left)];
+        if value.kind != ExpressionKind.Leaf { return false; }
+        let actual = literal_type(source, value.token);
+        if actual != TYPE_STRING && actual != TYPE_NUMBER && actual != TYPE_BOOLEAN && actual != TYPE_BIGINT { return false; }
+        let left, right = own_property_annotation(checker, source, key, first, last);
+        let expected = if left < right { primitive_type(source, nodes[left].token) } else { TYPE_UNKNOWN };
+        if first < last && actual != expected { compatible = false; }
+        supplied.text.push(' ');
+        if !append_index_property_name(source, field.token, supplied) { return false; }
+        supplied.text.append(": ");
+        if actual == TYPE_BOOLEAN && expected == TYPE_BOOLEAN { append_token(source, value.token, supplied.text); }
+        else { append_type(supplied, actual); }
+        supplied.text.push(';');
+        next = field.right;
+    }
+    if fields >= 0 { supplied.text.push(' '); }
+    supplied.text.push('}');
+    var constraint = Diagnostics {};
+    if compatible {
+        if bound.kind == TypeSyntaxKind.Name { constraint.text.append(name); }
+        else if !append_jsx_object_annotation(checker, source, checker.declarations, Span { start: first, end: last },
+                                              constraint, 8) { return false; }
+    }
+    seek_diagnostic(checker, source, offset);
+    report_parameter_assignment(checker.diagnostics, path, checker.position, supplied.text,
+                                object_member_name(source, formal.token), constraint.text);
+    checker.failed = true;
+    return true;
+}
+
 // A concrete value assignable to a constraint need not be assignable to every
 // instantiation of its type parameter. Keep these diagnostics distinct from
 // ordinary primitive assignments and preserve the type parameter's name.
@@ -12087,6 +12154,8 @@ fn check_parameter_assignment(checker: Checker&, source: const u8[:], path: cons
        symbol_factory(checker, source, owner, index) {
         return compare_parameter_source(checker, source, path, parameter, first, offset, "symbol", "symbol", argument);
     }
+    if !argument && index >= 0 && checker.expressions[index].kind == ExpressionKind.Object &&
+       check_parameter_object_literal(checker, source, path, parameter, index, offset) { return true; }
     let empty = index >= 0 && checker.expressions[index].kind == ExpressionKind.Object && checker.expressions[index].left < 0;
     if argument && index >= 0 && !empty && actual == TYPE_UNKNOWN {
         var annotation = Span { start: -1, end: -1 };
