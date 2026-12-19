@@ -39872,16 +39872,20 @@ fn explicit_operand_parameter(checker: Checker&, source: const u8[:], owner: i64
     return formal.kind == ExpressionKind.ArrowParameter && formal.left < formal.alternate;
 }
 
-fn generic_addend_name(checker: Checker&, source: const u8[:], owner: i64, value: i64, types: u8) -> const u8[:] {
-    if types != TYPE_UNKNOWN { return ""; }
+fn operand_type_parameter(checker: Checker&, source: const u8[:], owner: i64, value: i64) -> i64 {
     let expressions = checker.expressions;
     let index = ungroup(expressions, value);
     if expressions[index].kind != ExpressionKind.Leaf || expressions[index].token.kind != TokenKind.Identifier ||
-       !explicit_operand_parameter(checker, source, owner, index) { return ""; }
+       !explicit_operand_parameter(checker, source, owner, index) { return -1; }
     let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
-    if !uses_declared_operand_type(checker, slot, index) { return ""; }
+    if !uses_declared_operand_type(checker, slot, index) { return -1; }
     let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
-    let parameter = assignment_type_parameter(checker, source, first, last);
+    return assignment_type_parameter(checker, source, first, last);
+}
+
+fn generic_addend_name(checker: Checker&, source: const u8[:], owner: i64, value: i64, types: u8) -> const u8[:] {
+    if types != TYPE_UNKNOWN { return ""; }
+    let parameter = operand_type_parameter(checker, source, owner, value);
     if parameter < 0 { return ""; }
     let bound, _, known = assignment_constraint(checker, source, parameter, -1);
     if !known || (bound.len > 0 && bound != "unknown") { return ""; }
@@ -40119,6 +40123,10 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
         }
         if left == TYPE_BIGINT && right == TYPE_BIGINT && !unsigned_shift { return TYPE_BIGINT; }
         return TYPE_NUMBER;
+    }
+    if report && (precedence == PRECEDENCE_EQUALITY || precedence == PRECEDENCE_RELATIONAL) &&
+       check_generic_comparison(checker, source, path, owner, expression, left, right, precedence == PRECEDENCE_EQUALITY) {
+        return TYPE_BOOLEAN;
     }
     if precedence == PRECEDENCE_EQUALITY {
         if report { check_equality_overlap(checker, source, path, owner, expression, left, right); }

@@ -367,6 +367,54 @@ fn incompatible_operands(checker: Checker&, source: const u8[:], path: const u8[
     checker.failed = true;
 }
 
+// Related type parameters can be compared in either direction. A common
+// numeric constraint allows ordering but does not establish overlap for
+// equality between two independently instantiated type parameters.
+fn check_generic_comparison(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                            expression: const Expression&, left: u8, right: u8, equality: bool) -> bool {
+    if owner < 0 || (left != TYPE_UNKNOWN && right != TYPE_UNKNOWN) ||
+       (checker.generic_start == checker.generic_end && checker.arrow_scopes.len == 0 &&
+        checker.enclosing_class_generics.start == checker.enclosing_class_generics.end) { return false; }
+    let op = expression.token;
+    let operator = source[op.start..op.end];
+    if !equality && operator != "<" && operator != ">" && operator != "<=" && operator != ">=" { return false; }
+    let a = operand_type_parameter(checker, source, owner, expression.left);
+    let b = operand_type_parameter(checker, source, owner, expression.right);
+    if a == b { return false; }
+    if a >= 0 && b >= 0 {
+        let x, forward, known_x = assignment_constraint(checker, source, a, b);
+        let y, reverse, known_y = assignment_constraint(checker, source, b, a);
+        if !known_x || !known_y || forward || reverse { return false; }
+        if !equality && (x == "number" || x == "bigint") && (y == "number" || y == "bigint") { return false; }
+        let first = checker.type_members[a].token;
+        let second = checker.type_members[b].token;
+        seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
+        if equality {
+            report_disjoint_comparison(checker.diagnostics, path, checker.position,
+                                       source[first.start..first.end], source[second.start..second.end]);
+        } else {
+            report_incompatible_operator(checker.diagnostics, path, checker.position, operator,
+                                         source[first.start..first.end], source[second.start..second.end]);
+        }
+    } else {
+        let numeric = if a >= 0 { right } else { left };
+        if equality || (numeric != TYPE_NUMBER && numeric != TYPE_BIGINT) { return false; }
+        let index = if a >= 0 { expression.right } else { expression.left };
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+        if assignment_type_parameter(checker, source, start, end) >= 0 { return false; }
+        let parameter = if a >= 0 { a } else { b };
+        let bound, _, known = assignment_constraint(checker, source, parameter, -1);
+        if !known || bound == "number" || bound == "bigint" { return false; }
+        let token = checker.type_members[parameter].token;
+        let name = source[token.start..token.end];
+        seek_diagnostic(checker, source, expression_start(checker.expressions, expression.left));
+        report_incompatible_operator(checker.diagnostics, path, checker.position, operator,
+            if a >= 0 { name } else { primitive_name(numeric) }, if b >= 0 { name } else { primitive_name(numeric) });
+    }
+    checker.failed = true;
+    return true;
+}
+
 fn check_numeric_comparison(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                             expression: const Expression&, number_first: bool) {
     let expressions = checker.expressions;

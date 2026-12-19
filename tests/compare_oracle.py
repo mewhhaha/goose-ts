@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_compare_operand_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2020","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in [
+            ("order", "function f<T,U>(a:T,b:U){a<b;b>a;a<=b;b>=a;}"),
+            ("equality", "function f<T,U>(a:T,b:U){a==b;a!=b;b===a;b!==a;}"),
+            ("same", "function f<T>(a:T,b:T){a<b;a===b;}"),
+            ("subtype", "function f<T,U extends T>(a:T,b:U){a<b;b>a;a===b;}"),
+            ("transitive", "function f<T,U extends T,V extends U>(a:T,b:V){a<b;b===a;}"),
+            ("number", "function f<T>(a:T,b:number){a<b;b>=a;a===b;}"),
+            ("bigint", "function f<T>(a:T){a<1n;1n>a;}"),
+            ("enum", "enum E { X,Y }function f<T>(a:T,b:E){a<b;b>=a;}"),
+            ("arrow", "const f=<T,U>(a:T,b:U)=>a<b;"),
+            ("class", "class C<T,U>{f(a:T,b:U){a===b;}}"),
+            ("context", "declare function f<T,U>(t:T,u:U,g:(a:T,b:U)=>boolean):void;f(1,2,(a,b)=>a<b);"),
+            ("strings", "function f<T>(a:T,b:string){a<b;a===b;}"),
+            ("numeric_bound", "function f<T extends number>(a:T,b:number){a<b;a===b;}"),
+            ("narrow", 'function f<T,U>(a:T,b:U){if(typeof a==="number"&&typeof b==="number"){a<b;}}'),
+        ]
+    },
+    **{
         f"array_reduce_value_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
