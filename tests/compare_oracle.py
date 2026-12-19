@@ -12799,6 +12799,28 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"tuple_target_diagnostic_order_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "declare let o:{x:number}|undefined; let x:any; "
+                            f"const f=(t:{source_type})=>{{[{targets}] = t;}};\n",
+            },
+        )
+        for name, source_type, targets in [
+            ("global", "[any]", "this.test, this.test1, this.test2"),
+            ("empty", "[]", "this.x"),
+            ("element", "[]", 'this["x"]'),
+            ("in_bounds", "[any]", 'this["x"]'),
+            ("nested", "[]", "this.x.y"),
+            ("nullable", "[any]", "o.x,o.x"),
+            ("nullable_element", "[]", 'o["x"]'),
+            ("simple", "[]", "x"),
+            ("mixed", "[any]", "x,this.test,o.x"),
+        ]
+    },
+    **{
         f"implicit_computed_member_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

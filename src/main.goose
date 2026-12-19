@@ -8832,6 +8832,9 @@ fn global_literal_index(checker: Checker&, source: const u8[:], path: const u8[:
         seek_diagnostic(checker, source, expression_start(expressions, access));
         if code == 2339 { report_missing_property(checker.diagnostics, path, checker.position, name, "typeof globalThis"); }
         else { report_missing_global_index(checker.diagnostics, path, checker.position, name, name, token.kind != TokenKind.Number, ""); }
+        if checker.diagnostics.track_entries {
+            checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+        }
         checker.failed = true;
     }
     return types;
@@ -41977,6 +41980,7 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         let displayed = argument_target(assigned, target);
         let value = if update || projected { target_expression } else { expressions[ungroup(expressions, statement.expression)] };
         let literal_target = projected && (target == TYPE_UNDEFINED || target == TYPE_NULL || target == TYPE_NEVER);
+        let first_mismatch = checker.diagnostics.entries.len;
         if literal_target {
             // Both diagnostics point at the binding. TypeScript orders equal
             // codes by message and emits identical messages only once.
@@ -42014,6 +42018,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                 defined
             } else { target };
             report_type_mismatch(checker.diagnostics, path, checker.position, default_type, expected);
+        }
+        if projected && property && checker.diagnostics.track_entries {
+            for entry in first_mismatch..checker.diagnostics.entries.len {
+                checker.diagnostics.entries[entry].extended_span = true;
+            }
         }
         checker.failed = true;
     }

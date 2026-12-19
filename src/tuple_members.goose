@@ -375,6 +375,12 @@ fn report_tuple_pattern_bounds(checker: Checker&, source: const u8[:], path: con
                     report_non_iterable(checker.diagnostics, path, checker.position, "undefined", false);
                 }
                 report_tuple_index_out_of_bounds(checker.diagnostics, path, checker.position, display.text, length, position);
+                // A member target spans the entire access. Diagnostics on
+                // just its receiver sort before the tuple bounds error.
+                if checker.diagnostics.track_entries &&
+                   (target.kind == ExpressionKind.Property || target.kind == ExpressionKind.Element) {
+                    checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+                }
                 checker.failed = true;
                 if target.kind == ExpressionKind.Object {
                     var field = target.left;
