@@ -39832,6 +39832,87 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
     return check_binary_right(checker, source, path, declarations, expressions, owner, expression, report, left);
 }
 
+// Writes to T preserve the declared parameter type. A guard may instead have
+// established a more specific type, for example T & number.
+fn uses_declared_operand_type(checker: Checker&, slot: i64, index: i64) -> bool {
+    if slot < 0 { return true; }
+    let fact = flow_at(checker, slot, index);
+    return fact.discriminant < 0 && !fact.array &&
+           (fact.value < 0 || checker.flow_values[fact.value].kind == FlowValueKind.Assignment);
+}
+
+// A contextual parameter can refer to the callee's type variable even
+// after inference has supplied a concrete type for this callback.
+fn explicit_operand_parameter(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> bool {
+    if checker.arrow_scopes.len == 0 { return true; }
+    let token = checker.expressions[index].token;
+    let arrow = arrow_parameter(checker, source, checker.expressions, owner, source[token.start..token.end]);
+    if arrow < 0 { return true; }
+    let formal .= checker.expressions[arrow];
+    return formal.kind == ExpressionKind.ArrowParameter && formal.left < formal.alternate;
+}
+
+fn generic_addend_name(checker: Checker&, source: const u8[:], owner: i64, value: i64, types: u8) -> const u8[:] {
+    if types != TYPE_UNKNOWN { return ""; }
+    let expressions = checker.expressions;
+    let index = ungroup(expressions, value);
+    if expressions[index].kind != ExpressionKind.Leaf || expressions[index].token.kind != TokenKind.Identifier ||
+       !explicit_operand_parameter(checker, source, owner, index) { return ""; }
+    let slot = saved_flow_slot(checker, source, checker.declarations[owner], expressions, index);
+    if !uses_declared_operand_type(checker, slot, index) { return ""; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+    let parameter = assignment_type_parameter(checker, source, first, last);
+    if parameter < 0 { return ""; }
+    let bound, _, known = assignment_constraint(checker, source, parameter, -1);
+    if !known || (bound.len > 0 && bound != "unknown") { return ""; }
+    let token = checker.type_members[parameter].token;
+    return source[token.start..token.end];
+}
+
+fn append_generic_addend(checker: Checker&, source: const u8[:], owner: i64, index: i64, types: u8,
+                         annotation: Span, display: Diagnostics&) -> bool {
+    let node .= checker.expressions[index];
+    if checker.has_enum_bindings && types == TYPE_NUMBER {
+        if primitive_enum_display(checker, source, owner, index, annotation, display, true) { return true; }
+    }
+    if types == TYPE_NUMBER || types == TYPE_BOOLEAN || types == TYPE_BIGINT || types == TYPE_VOID {
+        display.text.append(primitive_name(types));
+        return true;
+    }
+    if types != TYPE_UNKNOWN { return false; }
+    if node.kind == ExpressionKind.Array && node.left < 0 { display.text.append("never[]"); return true; }
+    if node.kind == ExpressionKind.Arrow { return append_function_value(checker, source, owner, index, display); }
+    if node.kind == ExpressionKind.Leaf && annotation.start + 1 == annotation.end &&
+       spells(source, checker.type_members[annotation.start].token, "Object") &&
+       object_operand_annotation(checker, source, owner, annotation) {
+        display.text.append("Object");
+        return true;
+    }
+    return false;
+}
+
+// Addition diagnoses the pair of operands together. Either side can still
+// permit concatenation or an unchecked operation through string or any.
+fn check_generic_addition(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                          lhs: i64, rhs: i64, left: u8, right: u8, operator: const u8[:]) {
+    if owner < 0 || (left != TYPE_UNKNOWN && right != TYPE_UNKNOWN) ||
+       (checker.generic_start == checker.generic_end && checker.arrow_scopes.len == 0 &&
+        checker.enclosing_class_generics.start == checker.enclosing_class_generics.end) { return; }
+    let x = generic_addend_name(checker, source, owner, lhs, left);
+    let y = generic_addend_name(checker, source, owner, rhs, right);
+    if x.len == 0 && y.len == 0 { return; }
+    let index = ungroup(checker.expressions, if x.len > 0 { rhs } else { lhs });
+    let types = if x.len > 0 { right } else { left };
+    let start, end, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    var other = Diagnostics {};
+    if x.len > 0 && y.len > 0 { other.text.append(y); }
+    else if !append_generic_addend(checker, source, owner, index, types, Span { start: start, end: end }, other) { return; }
+    seek_diagnostic(checker, source, expression_start(checker.expressions, lhs));
+    if x.len > 0 { report_incompatible_operator(checker.diagnostics, path, checker.position, operator, x, other.text); }
+    else { report_incompatible_operator(checker.diagnostics, path, checker.position, operator, other.text, y); }
+    checker.failed = true;
+}
+
 fn nonnumeric_annotated_operand(checker: Checker&, source: const u8[:], owner: i64, value: i64, update: bool) -> bool {
     var annotation = Span { start: 0, end: 0 };
     if assignment_source_annotation(checker, source, owner, value, annotation).len > 0 { return true; }
@@ -39846,7 +39927,8 @@ fn nonnumeric_annotated_operand(checker: Checker&, source: const u8[:], owner: i
         let initial = inferred_array_initializer(checker, source, checker.expressions, owner, value, node.token.start);
         return initial >= 0 && checker.expressions[initial].kind == ExpressionKind.Array;
     }
-    if update {
+    if update || (checker.expressions[value].kind == ExpressionKind.Leaf && uses_declared_operand_type(checker, slot, value) &&
+                  explicit_operand_parameter(checker, source, owner, value)) {
         let parameter = assignment_type_parameter(checker, source, annotation.start, annotation.end);
         if parameter >= 0 {
             let node .= checker.expressions[value];
@@ -40027,6 +40109,9 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     }
     if precedence == PRECEDENCE_RELATIONAL || spells(source, token, "+") {
         let relational = precedence == PRECEDENCE_RELATIONAL;
+        if !relational && report {
+            check_generic_addition(checker, source, path, owner, expression.left, expression.right, left, right, "+");
+        }
         if !relational && report && left == TYPE_UNKNOWN && right == TYPE_UNKNOWN &&
            standard_assignment_source(checker, source, owner, ungroup(expressions, expression.left)) == "Number" &&
            standard_assignment_source(checker, source, owner, ungroup(expressions, expression.right)) == "Number" {
@@ -43268,6 +43353,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                          (!addition || (left != TYPE_UNKNOWN && right != TYPE_UNKNOWN));
     let check_left = check_operands && (code == 0 || code == 2448);
     if reads_target && !projected && addition && (left == TYPE_UNKNOWN || right == TYPE_UNKNOWN) {
+        if code == 0 {
+            check_generic_addition(checker, source, path, owner, statement.child, statement.expression, left, right, "+=");
+        }
         check_symbol_operator(checker, source, path, owner, statement.child, statement.expression, left, right,
                               "+=", false, code != 0 && code != 2448);
     }

@@ -12799,6 +12799,40 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"generic_arithmetic_operand_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2020","strict":true},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in [
+            ("expression", "var f = function g<T>(a:T,b:T){ var p=a+b, q=a-b, r=a*b, s=a/b; };"),
+            ("arrow", "const f = <T>(a:T,b:T) => { a+b; a*b; };"),
+            ("distinct", "function f<T,U>(a:T,b:U){ a+b; a-b; }"),
+            ("class", "class C<T> { f(a:T,b:T){ a+b; a/b; } }"),
+            ("compound", "function f<T>(a:T,b:T){ a+=b; a-=b; }"),
+            ("bitwise", "function f<T>(a:T,b:T){ a|b; a>>b; }"),
+            ("number", "function f<T>(a:T){ a+1; 1+a; 1/a; a*2; }"),
+            ("enum", "enum E { X,Y } function f<T>(a:T){ let b!:E; a+b; b+a; a+E.X; }"),
+            ("object", "function f<T>(a:T,b:Object,c:void){ a+b; b+a; a+c; c+a; }"),
+            ("literal", "function f<T>(a:T){ a+[]; a+(()=>{}); }"),
+            ("inferred", "declare function use<T>(c:{params:T;cb:()=> (a:T,b:T)=>number}):void;"
+                         "use({params:1,cb:()=>{return (a,b)=>a+1;}});"),
+            ("comparator", "declare function f<T>(a:T[],b:T[],cmp:(x:T,y:T)=>number):void;"
+                           "f(Array.from([0]),[],(x,y)=>x-y);"),
+            ("exponent", "function f<T>(a:T,b:T){ a**b; a%b; }"),
+            ("any_constraint", "function f<T extends any>(a:T,b:T){ a+b; a-b; }"),
+            ("numeric_constraint", "function f<T extends number>(a:T,b:T){ a+b; a-b; }"),
+            ("bigint_constraint", "function f<T extends bigint>(a:T,b:T){ a+b; a-b; }"),
+            ("string_constraint", "function f<T extends string>(a:T,b:T){ a+b; a-b; }"),
+            ("concatenation", "function f<T>(a:T,b:string){ a+b; b+a; }"),
+            ("any", "function f<T>(a:T,b:any){ a+b; b+a; }"),
+            ("narrowed", 'function f<T>(a:T,b:T){ if(typeof a==="number" && typeof b==="number"){ a+b; a-b; } }'),
+        ]
+    },
+    **{
         f"typeof_wide_tag_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
