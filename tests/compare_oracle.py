@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"union_property_call_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "type A = {kind:'A'; a:(x:number)=>string};\n"
+                            "type B = {kind:'B'; a:(x:boolean)=>string};\n" + code + "\n",
+            },
+        )
+        for name, code in {
+            "plain": "function f(p:A|B){ p.a('s'); }",
+            "constraint": "function f<T extends A|B>(p:T){ p.a(1); }",
+            "reverse": "function f(p:B|A){ p.a(true); }",
+            "null": "function f(p:A|B){ p.a(null); }",
+            "projected": "function f<T extends A|B>(p:T){ var a:T['a']=p.a; a(''); }",
+            "extra": "function f<T extends A|B>(p:T){ var a:T['a']=p.a; a('', '', '', ''); }",
+            "local": "function f(p:A|B){ const a=p.a; a(1); }",
+            "missing": "function f(p:A|B){ p.a(); }",
+            "module": "declare const p:A|B; p.a(false);",
+            "never": "function f(p:A|B){ p.a(1 as never); }",
+            "narrowed": "function f(p:A|B){ if (p.kind==='A') p.a(1); }",
+            "narrowed_local": "function f(p:A|B){ if (p.kind==='B'){ const a=p.a; a(true); } }",
+            "early_return": "function f(p:A|B){ if (p.kind!=='A') return; p.a(1); }",
+            "overlap": "function f(p:A|{a:(x:string|number)=>string}){ p.a(1); }",
+        }.items()
+    },
+    **{
         f"recursive_array_property_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -189,6 +189,105 @@ fn union_receiver_requirement(checker: Checker&, source: const u8[:], binding: c
     return source[required.start..required.end];
 }
 
+// A callback selected from a union must accept the argument in every
+// constituent. Disjoint primitive parameters intersect to never.
+fn primitive_callback_parameter(checker: Checker&, source: const u8[:], part: Span, key: const u8[:]) -> u8 {
+    let first, last = object_member_span(checker, source, checker.declarations, part.start, part.end);
+    if first >= last { return TYPE_UNKNOWN; }
+    let start, end = own_property_annotation(checker, source, key, first, last);
+    let nodes = checker.type_members;
+    if start >= end || nodes[start - 1].optional { return TYPE_UNKNOWN; }
+    let signature = callable_annotation(checker, source, start, end);
+    let p = signature.parameters;
+    if signature.generic_count != 0 || p.start + 2 != p.end ||
+       nodes[p.start].end != p.end || nodes[p.start].optional || nodes[p.start].rest ||
+       spells(source, nodes[p.start].token, "this") ||
+       !signature_atom(checker, Span { start: p.start + 1, end: p.end }) { return TYPE_UNKNOWN; }
+    let kind = primitive_type(source, nodes[p.start + 1].token);
+    return if kind == TYPE_NUMBER || kind == TYPE_STRING || kind == TYPE_BOOLEAN || kind == TYPE_BIGINT {
+        kind
+    } else { TYPE_UNKNOWN };
+}
+
+fn check_union_property_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                             call: const Expression&, callee: i64) {
+    if owner < 0 || call.construct || call.spread_arguments || call.optional || call.type_arguments > 0 ||
+       checker.arrow_scopes.len > 0 { return; }
+    let nodes = checker.expressions;
+    let members = checker.type_members;
+    let function .= checker.declarations[owner];
+    var method = callee;
+    var annotation = Span { start: 0, end: 0 };
+    if nodes[callee].kind == ExpressionKind.Leaf {
+        let local = local_reference(checker, callee);
+        if local < 0 || checker.locals[local].initializer < 0 { return; }
+        let binding .= checker.locals[local];
+        method = ungroup(nodes, binding.initializer);
+        annotation = Span { start: binding.type_start, end: binding.type_end };
+    }
+    if nodes[method].kind != ExpressionKind.Property || nodes[method].optional { return; }
+    let receiver = ungroup(nodes, nodes[method].left);
+    if nodes[receiver].kind != ExpressionKind.Leaf || local_reference(checker, receiver) >= 0 { return; }
+    let name = object_member_name(source, nodes[receiver].token);
+    var input = Span { start: 0, end: 0 };
+    if function.function_declaration {
+        let slot = find_parameter(checker, source, function, name);
+        if slot < 0 || checker.parameters[slot].optional || function.body < 0 { return; }
+        input = Span { start: checker.parameters[slot].type_start, end: checker.parameters[slot].type_end };
+    } else if function.executable_statement {
+        let origin = assignment_origin(checker, source, owner, receiver);
+        if origin < 0 || !checker.declarations[origin].ambient { return; }
+        input = Span { start: checker.declarations[origin].type_start, end: checker.declarations[origin].type_end };
+    } else { return; }
+    if input.start >= input.end || function.body < 0 { return; }
+    let key = object_member_name(source, nodes[method].token);
+    if annotation.start < annotation.end {
+        // A projected local must retain exactly the receiver's property type.
+        let at = annotation.start;
+        if !signature_atom(checker, input) || at + 3 != annotation.end || members[at].base_end != at + 1 ||
+           !spells(source, members[at].token, object_member_name(source, members[input.start].token)) ||
+           members[at + 1].kind != TypeSyntaxKind.IndexSuffix || members[at + 2].token.kind != TokenKind.String ||
+           object_member_name(source, members[at + 2].token) != key { return; }
+    }
+    if signature_atom(checker, input) && function.generic_count == 1 &&
+       type_parameter_index(source, members, Span { start: function.generic_start, end: function.generic_end }, input) == 0 {
+        input = parameter_constraint(checker, function.generic_start);
+    }
+    if input.start >= input.end { return; }
+    let split = members[input.start].end;
+    if split <= input.start || split >= input.end || members[split].intersection || members[split].end != input.end { return; }
+    let left = primitive_callback_parameter(checker, source, Span { start: input.start, end: split }, key);
+    if left == TYPE_UNKNOWN { return; }
+    let right = primitive_callback_parameter(checker, source, Span { start: split, end: input.end }, key);
+    if right == TYPE_UNKNOWN || left == right { return; }
+    // Restrict the declared union to straight-line calls. Branches or writes
+    // can narrow the receiver or change a captured property.
+    var step = if function.function_declaration { checker.statements[function.body].child } else { function.body };
+    while step >= 0 {
+        let statement .= checker.statements[step];
+        if statement.kind == StatementKind.Expression && statement.expression >= 0 &&
+           nodes[statement.expression].kind == ExpressionKind.Call {
+            if nodes[statement.expression].token.start == call.token.start { break; }
+        } else if statement.kind != StatementKind.Local { return; }
+        step = statement.next;
+    }
+    if step < 0 { return; }
+    if call.alternate != 1 {
+        let offset = if call.alternate == 0 { nodes[callee].token.start } else { nodes[nodes[call.right].right].token.start };
+        seek_diagnostic(checker, source, offset);
+        report_argument_count(checker.diagnostics, path, checker.position, 1, 1, call.alternate);
+        checker.failed = true;
+        return;
+    }
+    let arg .= nodes[call.right];
+    let value .= nodes[ungroup(nodes, arg.left)];
+    if value.kind != ExpressionKind.Leaf { return; }
+    var display = Diagnostics {};
+    if spells(source, value.token, "null") { display.text.append("null"); }
+    else if !assignment_literal_text(source, value.token, display) { return; }
+    report_assignment_difference(checker, source, path, arg.token.start, display.text, "never", true);
+}
+
 fn check_declared_union_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              call: const Expression&, binding: const Declaration&, offset: i64) {
     if !binding.ambient || !spells(source, binding.keyword, "const") || binding.type_start >= binding.type_end { return; }

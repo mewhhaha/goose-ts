@@ -25268,6 +25268,9 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     if report && checker.function_tests.len > 0 {
         record_tested_reference(checker, source, expressions, owner, callee_index);
     }
+    if report && (callee.kind == ExpressionKind.Property || callee.kind == ExpressionKind.Leaf) {
+        check_union_property_call(checker, source, path, owner, call, callee_index);
+    }
     if report && checker.strict_null_checks && !call.construct && callee.kind == ExpressionKind.Leaf &&
        nullish_only_object(checker, source, owner, callee_index, true) {
         seek_diagnostic(checker, source, callee.token.start);
