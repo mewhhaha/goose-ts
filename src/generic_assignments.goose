@@ -5232,11 +5232,13 @@ fn check_generic_interface_fields(checker: Checker&, source: const u8[:], path: 
                                     source[name.start..name.end], required.text, fields, implementation);
 }
 
+enum FieldArrayContext { None, Literal, Mutable, ToReadonly, Readonly }
+
 // The interface's own fields precede inherited ones in a missing-property
 // diagnostic, and a redeclaration replaces the corresponding base member.
 fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                             instance: i64, contract: i64, to_class: bool, from: const u8[:], to: const u8[:], shape: Span,
-                            implementation: bool = false, array: bool = false) -> bool {
+                            implementation: bool = false, context: FieldArrayContext = FieldArrayContext.None) -> bool {
     let members = checker.type_members;
     let first = if contract < 0 { shape.start } else { interface_heritage_end(members, shape.start, shape.end) };
     var parent = -1;
@@ -5281,6 +5283,7 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
     if to_class {
         for &key, index in keys {
             if key.static_member || object_prototype_property(key.name) { continue; }
+            if context == FieldArrayContext.Literal && contains_sorted_name(ARRAY_MEMBERS, key.name) { continue; }
             let present, _ = own_property_annotation(checker, source, key.name, first, shape.end);
             if present > 0 { continue; }
             var found = false;
@@ -5332,10 +5335,13 @@ fn missing_interface_fields(checker: Checker&, source: const u8[:], path: const 
             if !member.static_member && !member.static_block { nested = false; break; }
         }
     }
+    let array = context != FieldArrayContext.None && context != FieldArrayContext.Literal;
     if array {
         if nested { return false; }
         var left = Diagnostics {};
         var right = Diagnostics {};
+        if context == FieldArrayContext.Readonly { left.text.append("readonly "); }
+        if context != FieldArrayContext.Mutable { right.text.append("readonly "); }
         left.text.append(from);
         left.text.append("[]");
         right.text.append(to);
@@ -5700,6 +5706,31 @@ fn check_optional_instance_field(checker: Checker&, source: const u8[:], path: c
     return true;
 }
 
+fn check_interface_array_elements(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                                  instance: i64, frozen: bool, annotation: Span, to_class: bool) -> bool {
+    let limit = checker.declaration_base + checker.declarations.len;
+    if instance < checker.declaration_base || instance >= limit { return false; }
+    let list = inference_projection(checker, source, checker.type_members, annotation.start, annotation.end);
+    let immutable = list.kind == InferenceShapeKind.ReadonlyArray;
+    if (!immutable && list.kind != InferenceShapeKind.Array) || list.start + 1 != list.end ||
+       checker.type_members[list.start].kind != TypeSyntaxKind.Name { return false; }
+    let readonly_source = if to_class { immutable } else { frozen };
+    let readonly_target = if to_class { frozen } else { immutable };
+    if readonly_source && !readonly_target { return false; }
+    // A suffix array shares its first syntax node with the element.
+    let contract, _ = named_annotation_origin(checker, source, list.start, checker.type_members[list.start]);
+    if contract < checker.declaration_base || contract >= limit || contains(checker.augmentation_heads, contract) { return false; }
+    let item .= checker.all_declarations[contract];
+    if !item.interface_type || item.generic_count != 0 { return false; }
+    let name = object_member_name(source, item.name);
+    let class_name = object_member_name(source, checker.all_declarations[instance].name);
+    let context = if readonly_source { FieldArrayContext.Readonly }
+                  else if readonly_target { FieldArrayContext.ToReadonly } else { FieldArrayContext.Mutable };
+    return missing_interface_fields(checker, source, path, offset, instance, contract, to_class,
+        if to_class { name } else { class_name }, if to_class { class_name } else { name },
+        declaration_type_shape(checker.type_members, item), false, context);
+}
+
 fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                           context: Span, value: i64, offset: i64, argument: bool, inferred: i64 = -1) -> bool {
     if inferred < 0 && context.start >= 0 && context.start < context.end &&
@@ -5726,6 +5757,15 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         return check_instance_argument(checker, source, path, owner, expected,
             instance_primitive_argument(checker, source, outputs), index, offset, argument);
     }
+    if node.kind == ExpressionKind.Array && !array && !argument && declared >= 0 && inferred < 0 &&
+       !augmented_array(checker) && !contains(checker.augmentation_heads, declared) {
+        var from = Diagnostics {};
+        if node.left < 0 && !checker.strict_null_checks { from.text.append("undefined[]"); }
+        else if !append_nested_array(checker, source, node.left, false, from) { return false; }
+        return missing_interface_fields(checker, source, path, offset, declared, -1, true, from.text,
+            object_member_name(source, checker.all_declarations[declared].name), Span { start: 0, end: 0 },
+            false, FieldArrayContext.Literal);
+    }
     if node.kind != ExpressionKind.Leaf && !node.construct { return false; }
     if !argument && !array && !node.construct && (inferred >= 0 || context.start + 1 == context.end) &&
        check_constructor_as_instance(checker, source, path, owner, context, index, offset, inferred) { return true; }
@@ -5735,6 +5775,10 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
     let start, end, initializer = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
     let supplied = Span { start: start, end: end };
     if target < 0 {
+        if !argument && !node.construct && start >= 0 && start < end {
+            let actual, many, readonly = assignment_class(checker, source, supplied);
+            if many && check_interface_array_elements(checker, source, path, offset, actual, readonly, context, false) { return true; }
+        }
         let expected, outputs = class_annotation_origin(checker, source, context.start, context.end);
         if check_instance_argument(checker, source, path, owner, expected,
            instance_primitive_argument(checker, source, outputs), index, offset, argument) { return true; }
@@ -5743,23 +5787,8 @@ fn check_class_assignment(checker: Checker&, source: const u8[:], path: const u8
         return check_class_method_assignment(checker, source, path, offset, actual, expected, inputs, outputs, argument);
     }
     var instance, many, readonly = assignment_class(checker, source, supplied);
-    if array && !frozen && instance < 0 && !node.construct && !argument && start >= 0 && start < end {
-        let list = inference_projection(checker, source, checker.type_members, start, end);
-        if list.kind == InferenceShapeKind.Array && list.start + 1 == list.end &&
-           checker.type_members[list.start].kind == TypeSyntaxKind.Name {
-            // A suffix array shares its first syntax node with the element.
-            // Resolve the name without requiring the suffix to end there.
-            let contract, _ = named_annotation_origin(checker, source, list.start, checker.type_members[list.start]);
-            let limit = checker.declaration_base + checker.declarations.len;
-            if contract >= checker.declaration_base && contract < limit && target >= checker.declaration_base && target < limit {
-                let item .= checker.all_declarations[contract];
-                if item.interface_type && item.generic_count == 0 && !contains(checker.augmentation_heads, contract) &&
-                   missing_interface_fields(checker, source, path, offset, target, contract, true,
-                       object_member_name(source, item.name), object_member_name(source, checker.all_declarations[target].name),
-                       declaration_type_shape(checker.type_members, item), false, true) { return true; }
-            }
-        }
-    }
+    if array && instance < 0 && !node.construct && !argument && start >= 0 && start < end &&
+       check_interface_array_elements(checker, source, path, offset, target, frozen, supplied, true) { return true; }
     if array && instance < 0 && !node.construct && start >= 0 && start + 2 == end &&
        checker.type_members[start + 1].kind == TypeSyntaxKind.Name {
         let item, immutable = inherited_array_element(checker, source, supplied);

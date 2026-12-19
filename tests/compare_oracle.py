@@ -12799,6 +12799,40 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"array_class_contract_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": "class Base {run(){}} class Child extends Base {}\n"
+                            "class Derived extends Base {foo=1;bar=2;} class Sized {length=2;}\n"
+                            "class Row {foo=1;static run(){} length=2;}\n"
+                            "interface Item {run():void;} interface Pair {foo:number;bar:number;}\n"
+                            "declare const rows:Row[], items:Item[], views:Derived[];\n"
+                            "declare const fixed:readonly Row[], input:readonly Item[];\n"
+                            f"const dst:{target}={value};\n",
+            },
+        )
+        for name, strict, target, value in (
+            ("empty", True, "Base", "[]"),
+            ("loose", False, "Base", "[]"),
+            ("inherited", True, "Derived", "[]"),
+            ("base", True, "Child", "[]"),
+            ("length", True, "Sized", "[]"),
+            ("partial", True, "Row", "[1,2]"),
+            ("nonempty", False, "Derived", "['x']"),
+            ("missing", True, "Item[]", "rows"),
+            ("generic", True, "Array<Pair>", "rows"),
+            ("readonly", True, "readonly Item[]", "fixed"),
+            ("mutable_source", True, "readonly Pair[]", "rows"),
+            ("readonly_source", True, "readonly Derived[]", "input"),
+            ("compatible", True, "Pair[]", "views"),
+            ("reverse", True, "Base[]", "items"),
+        )
+    },
+    **{
         f"array_related_source_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
