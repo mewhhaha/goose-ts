@@ -12799,6 +12799,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"outer_signature_parameter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": "interface A<S> { <X extends S>(foo: " + left + ")" + result + " }\n"
+                            "interface B<T> { <Y extends T>(bar: " + right + ")" + result + " }\n"
+                            "declare var a: A<" + source + ">;\n"
+                            + ("declare var b: B<" + target + ">; b = a;\n" if strict else
+                               "var b: B<" + target + "> = a;\n"),
+            },
+        )
+        for name, left, right, source, target, strict, result in [
+            ("implicit", "X[]", "Y", "string", "string", False, ""),
+            ("array", "X[]", "Y", "boolean", "boolean", True, ": void"),
+            ("reverse", "X", "Y[]", "number", "number", False, ": number"),
+            ("direct_source", "S[]", "Y", "string", "string", True, ": void"),
+            ("direct_target", "X[]", "T", "number", "number", True, ": number"),
+            ("outer_array", "X", "T[]", "string", "string", False, ": void"),
+            ("outer_scalar", "S", "Y[]", "number", "number", True, ": boolean"),
+            ("distinct", "X", "Y", "string", "number", True, ": number"),
+            ("elements", "X[]", "Y[]", "number", "string", True, ": number"),
+            ("dimensions", "X[][]", "Y[]", "number", "number", True, ": void"),
+            ("compatible", "X", "Y", "string", "string", False, ": number"),
+            ("compatible_array", "X[]", "Y[]", "number", "number", True, ": void"),
+            ("any", "X[]", "Y", "any", "any", False, ": void"),
+            ("unknown", "X", "Y[]", "unknown", "unknown", True, ": void"),
+        ]
+    },
+    **{
         f"literal_overload_class_result_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

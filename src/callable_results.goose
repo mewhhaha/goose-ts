@@ -4209,13 +4209,91 @@ fn factory_constructor(checker: Checker&, source: const u8[:], owner: i64, targe
     return construct;
 }
 
+// For an interface F<T> with one call signature <U extends T>(x: U),
+// keep the declared parameter and its array depth until comparison.
+fn outer_bound_parameter(checker: Checker&, source: const u8[:], span: Span) -> i64, i64, bool {
+    let nodes = checker.type_members;
+    if span.start + 2 != span.end || !signature_atom(checker, Span { start: span.start + 1, end: span.end }) {
+        return -1, 0, false;
+    }
+    let kind = primitive_type(source, nodes[span.start + 1].token);
+    if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_BOOLEAN && kind != TYPE_BIGINT {
+        return -1, 0, false;
+    }
+    let index = generic_callable_target(checker, source, span);
+    if index < 0 { return -1, 0, false; }
+    let decl .= checker.declarations[index];
+    if !decl.interface_type || decl.generic_count != 1 || decl.generic_start + 1 != decl.generic_end ||
+       interface_heritage_end(nodes, decl.type_start, decl.type_end) > decl.type_start { return -1, 0, false; }
+    let fields = declaration_type_shape(nodes, decl);
+    let signature = callable_annotation(checker, source, fields.start, fields.end);
+    let at = signature.parameters.start;
+    if signature.generic_count != 1 || at >= signature.parameters.end || nodes[at].rest ||
+       nodes[at].end != signature.parameters.end { return -1, 0, false; }
+    let outer = Span { start: decl.generic_start, end: decl.generic_end };
+    let constraint = parameter_constraint(checker, signature.generics.start);
+    if type_parameter_index(source, nodes, outer, constraint) != 0 { return -1, 0, false; }
+    let inner = nodes[signature.generics.start].token;
+    let name = source[inner.start..inner.end];
+    if spells(source, nodes[outer.start].token, name) { return -1, 0, false; }
+    let depth = parameter_array_depth(checker, source, at, name);
+    if depth >= 0 { return at, depth, true; }
+    let token = nodes[outer.start].token;
+    let direct = parameter_array_depth(checker, source, at, source[token.start..token.end]);
+    if direct < 0 { return -1, 0, false; }
+    return at, direct, false;
+}
+
+fn check_outer_bound_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                target: Span, value: i64, offset: i64) -> bool {
+    if target.start + 2 != target.end || checker.expressions[ungroup(checker.expressions, value)].kind != ExpressionKind.Leaf {
+        return false;
+    }
+    let right, from, constrained = outer_bound_parameter(checker, source, target);
+    if right < 0 { return false; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+    if first < 0 || first >= last { return false; }
+    let input = Span { start: first, end: last };
+    let left, to, _ = outer_bound_parameter(checker, source, input);
+    if left < 0 { return false; }
+    let nodes = checker.type_members;
+    let a = nodes[first + 1].token;
+    let b = nodes[target.start + 1].token;
+    if from == to && spells(source, a, source[b.start..b.end]) { return false; }
+    var supplied = Diagnostics {};
+    var required = Diagnostics {};
+    if !append_jsx_prop_annotation(checker, source, checker.declarations, input, false, supplied) ||
+       !append_jsx_prop_annotation(checker, source, checker.declarations, target, false, required) { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, required.text, false);
+    let message = checker.diagnostics;
+    append_parameter_conflict(source, nodes[left].token, nodes[right].token, message);
+    // The target's parameter flows into the source signature. Preserve U
+    // in the first failure, then show its bound once the arrays are peeled.
+    let shared = if from < to { from } else { to };
+    let lines = if constrained && from == shared { shared + 2 } else { shared + 1 };
+    for line in lines {
+        let level = if line > shared { shared } else { line };
+        for _ in 4 + line * 2 { message.text.push(' '); }
+        message.text.append("Type '");
+        append_token(source, if constrained && line <= shared { nodes[right + 1].token } else { b }, message.text);
+        for _ in from - level { message.text.append("[]"); }
+        message.text.append("' is not assignable to type '");
+        append_token(source, a, message.text);
+        for _ in to - level { message.text.append("[]"); }
+        message.text.append("'.\n");
+    }
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
     if target.start >= target.end { return false; }
     if !argument && actual == TYPE_UNKNOWN && owner >= 0 && value >= 0 && element.start == element.end &&
-       checker.type_members[target.start].kind == TypeSyntaxKind.Generic &&
-       check_callback_alias_result(checker, source, path, owner, target, value, offset) { return true; }
+       checker.type_members[target.start].kind == TypeSyntaxKind.Generic {
+        if check_callback_alias_result(checker, source, path, owner, target, value, offset) ||
+           check_outer_bound_assignment(checker, source, path, owner, target, value, offset) { return true; }
+    }
     if argument && actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && checker.type_members[target.start].kind == TypeSyntaxKind.Object &&
        check_callback_array_results(checker, source, path, owner, target, value) { return true; }
     if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && element.start == element.end &&
