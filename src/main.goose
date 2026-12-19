@@ -393,6 +393,7 @@ struct AliasState {
     types: u8 = TYPE_UNKNOWN,
     duplicate_name: bool = false,
     inconsistent_export: bool = false,
+    variable_functions_bound: bool = false,
     exported_overload_ambient_error: bool = false,
     merge_error: i32 = 0,
     parameter_source: i32 = -1,
@@ -71012,6 +71013,42 @@ fn compile_json_module(program: Program&, file_id: i64, no_emit: bool, output: u
     program.parsed[file_id].checked = true;
 }
 
+// A conflicting variable can occupy the value slot before any of the
+// functions are bound. Collect the whole group once, including signatures
+// that do not themselves introduce another value binding.
+fn bind_variable_functions(checker: Checker&, source: const u8[:], variable: i64, function: i64) -> bool {
+    let declarations = checker.declarations;
+    let binding .= declarations[variable];
+    if binding.namespace_owner >= 0 || !module_variable_declaration(source, binding) ||
+       declarations[function].default_export || checker.values[function].paired_class_function >= 0 { return false; }
+    if checker.alias_states[variable].variable_functions_bound { return true; }
+    let name = source[binding.name.start..binding.name.end];
+    var functions: i64[>..<] = [];
+    var bodies = 0;
+    var exported = 0;
+    for i in declarations.len {
+        let part .= declarations[i];
+        if !part.function_declaration || part.namespace_owner >= 0 || part.class_member || part.anonymous ||
+           part.default_export || !spells(source, part.name, name) { continue; }
+        functions.push(i);
+        if part.body >= 0 { bodies += 1; }
+        if part.exported { exported += 1; }
+    }
+    if functions.len == 0 { return false; }
+    checker.alias_states[variable].variable_functions_bound = true;
+    let mixed = !binding.exported && exported == functions.len;
+    if mixed { checker.alias_states[variable].inconsistent_export = true; }
+    else { checker.alias_states[variable].duplicate_name = true; }
+    for i in functions {
+        if mixed { checker.alias_states[i].inconsistent_export = true; }
+        else { checker.alias_states[i].duplicate_name = true; }
+        if bodies > 1 && declarations[i].body >= 0 && (exported == 0 || exported == functions.len) {
+            checker.alias_states[i].merge_error = 2393;
+        }
+    }
+    return true;
+}
+
 // A class contributes the construct signature and a same-named function
 // contributes call signatures, even when the class cannot implement them.
 fn pair_class_function(checker: Checker&, class: i64, function: i64) {
@@ -72448,6 +72485,8 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     continue;
                 }
                 if !declaration.function_declaration || !earlier.function_declaration {
+                    if declaration.function_declaration && bind_variable_functions(checker, source, previous_index, index) { continue; }
+                    if earlier.function_declaration && bind_variable_functions(checker, source, index, previous_index) { continue; }
                     if declaration.class_declaration && (spells(source, earlier.keyword, "let") ||
                                                          spells(source, earlier.keyword, "const")) {
                         checker.alias_states[previous_index].merge_error = 2451;

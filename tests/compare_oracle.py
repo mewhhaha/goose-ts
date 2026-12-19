@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"variable_function_group_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","module":"commonjs","strict":false},"files":["index.ts"]}',
+                "index.ts": code,
+            },
+        )
+        for name, code in [
+            ("typed", "var f: string; function f(): number {} function f(): number {}"),
+            ("first", "var f = 1; function f() {} function f() {}"),
+            ("last", "function f() {} function f() {} var f = 1;"),
+            ("between", "function f() {} let f = 1; function f() {}"),
+            ("separated", "var f = 1; function f() {} const x = 0; function f() {}"),
+            ("overloaded", "var f = 1; function f(); function f() {}"),
+            ("mixed", "var f = 1; export function f(); export function f() {}"),
+            ("reverse", "export function f(); export function f() {} var f = 1;"),
+            ("exported", "export var f = 1; export function f(); export function f() {}"),
+            ("exported_bodies", "let f = 1; export function f() {} export function f() {}"),
+            ("ambient", "var f = 1; export declare function f(): number;"),
+            ("method", "var f = 1; export function f() {} class C { f() {} }"),
+            ("distinct", "var f = 1; function g() {} class C { f() {} }"),
+        ]
+    },
+    **{
         f"syntactic_nullish_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
