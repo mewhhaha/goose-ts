@@ -75054,6 +75054,7 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         let issues = program.grammar[parsed.grammar.start..parsed.grammar.end];
         for issue in issues {
             if issue.strict_null_only && !checker.strict_null_checks { continue; }
+            if (issue.code == 1346 || issue.code == 1347) && checker.target_year < 2016 { continue; }
             if issue.code == 1294 && (!program.erasable_syntax_only || checker.javascript || declaration_file) { continue; }
             if issue.checked_expression >= 0 && declarations.len > 0 {
                 var owner = 0;

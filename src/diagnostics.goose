@@ -471,6 +471,8 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1332 => { message.text.append("TS1332: A variable whose type is a 'unique symbol' type must be 'const'.\n"); },
         1333 => { message.text.append("TS1333: 'unique symbol' types may not be used on a variable declaration with a binding name.\n"); },
         1335 => { message.text.append("TS1335: 'unique symbol' types are not allowed here.\n"); },
+        1346 => { message.text.append("TS1346: This parameter is not allowed with 'use strict' directive.\n"); },
+        1347 => { message.text.append("TS1347: 'use strict' directive cannot be used with non-simple parameter list.\n"); },
         1354 => { message.text.append("TS1354: 'readonly' type modifier is only permitted on array and tuple literal types.\n"); },
         17012 => {
             message.text.append("TS17012: '");

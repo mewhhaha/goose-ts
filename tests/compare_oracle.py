@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"strict_parameters_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": target, "strict": False}, "files": ["index.ts"]}),
+                "index.ts": statement,
+            },
+        )
+        for name, target, statement in (
+            ("default", "ES2016", 'function f(a=1){"use strict";}'),
+            ("old_target", "ES2015", 'function f(a=1){"use strict";}'),
+            ("rest", "ES2022", "function f(...args:any[]){'use strict';}"),
+            ("object", "ES2016", 'function f({a}:any){"use strict";}'),
+            ("array", "ES2016", 'function f([x]:any[]){"use strict";}'),
+            ("multiple", "ES2016", 'function f(a=1,...args:any[]){"foo"; "use strict";}'),
+            ("typed", "ES2016", 'function f(a?:number){"use strict";}'),
+            ("late", "ES2016", 'function f(a=1){"foo"; const c=1; "use strict";}'),
+            ("grouped", "ES2016", 'function f(a=1){("use strict");}'),
+            ("escaped", "ES2016", r'function f(a=1){"use\x20strict";}'),
+            ("nested", "ES2016", 'function f(a=1){function inner(){"use strict";}}'),
+            ("arrow", "ES2016", 'const f=(a=1)=>{"use strict";};'),
+            ("method", "ES2016", 'class C {f(a=1){"use strict";}}'),
+            ("expression", "ES2016", 'const f=function(a=1){"use strict";};'),
+            ("constructor", "ESNext", 'class C {constructor(public x=1){"use strict";}}'),
+            ("repeated", "ES2016", 'function f(a=1){"use strict"; "use strict";}'),
+        )
+    },
+    **{
         f"namespace_factory_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

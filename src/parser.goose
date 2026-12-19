@@ -2361,6 +2361,7 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         parser.new_target_allowed = previous_new_target;
         if body < 0 && !signature { return -1; }
         if !signature {
+            if block_body && head >= 0 { check_strict_parameters(parser, source, body, head, -1); }
             var next = head;
             while next >= 0 {
                 let parameter .= parser.expressions[next];
@@ -5400,6 +5401,43 @@ fn finish_statement(parser: Parser&, source: const u8[:]) -> bool {
            spells(source, parser.current, "}") || recovered_statement_start(parser, source);
 }
 
+// Only an unescaped string literal in this body's directive prologue
+// triggers the non-simple parameter rule. Inherited strictness is irrelevant.
+fn check_strict_parameters(parser: Parser&, source: const u8[:], body: i64, first: i64, end: i64) {
+    if body < 0 || first == end || parser.statements[body].kind != StatementKind.Block { return; }
+    var child = parser.statements[body].child;
+    while child >= 0 {
+        let statement .= parser.statements[child];
+        if statement.kind != StatementKind.Expression || statement.expression < 0 { return; }
+        let value .= parser.expressions[statement.expression];
+        if value.kind != ExpressionKind.Leaf || value.token.kind != TokenKind.String { return; }
+        let text = source[value.token.start..value.token.end];
+        if text == "\"use strict\"" || text == "'use strict'" {
+            let before = parser.grammar.len;
+            if end < 0 {
+                var next = first;
+                while next >= 0 {
+                    let parameter .= parser.expressions[next];
+                    if parameter.rest || parameter.default_value >= 0 || parameter.binding >= 0 {
+                        parser.grammar.push(GrammarIssue { start: parameter.parameter_start, code: 1346 });
+                    }
+                    next = parameter.right;
+                }
+            } else {
+                for parameter in parser.parameters[first..end] {
+                    if !parameter.rest && parameter.default_value < 0 && parameter.binding < 0 { continue; }
+                    let start = if parameter.rest { parameter.rest_start }
+                                else if parameter.property_start >= 0 { parameter.property_start } else { parameter.name.start };
+                    parser.grammar.push(GrammarIssue { start: start, code: 1346 });
+                }
+            }
+            if parser.grammar.len > before { parser.grammar.push(GrammarIssue { start: value.token.start, code: 1347 }); }
+            return;
+        }
+        child = statement.next;
+    }
+}
+
 recursive fn parse_function_body(parser: Parser&, source: const u8[:], class_body: bool = false,
                                  missing_brace: bool = false, statement_list: bool = false) -> i64 {
     let enclosing = parser.function_variable_scope;
@@ -7493,6 +7531,7 @@ fn parse_function(parser: Parser&, source: const u8[:], declaration: Declaration
         }
     }
     declaration.body = parse_function_body(parser, source, declaration.class_member && !object_method);
+    check_strict_parameters(parser, source, declaration.body, declaration.parameter_start, declaration.parameter_end);
     if arrow_body && spells(source, parser.current, "}") { recover_syntax(parser, "TS1128: Declaration or statement expected."); }
     if declaration.accessor == 's' { check_setter_returns(parser, declaration.body); }
     if declaration.body >= 0 && declaration.accessor == 'g' && !declaration.ambient &&
