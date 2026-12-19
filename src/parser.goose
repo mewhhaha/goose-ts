@@ -5941,8 +5941,8 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
     if spells(source, token, "return") {
         advance(parser, source);
         var expression = -1;
-        if !parser.current.line_break && !spells(source, parser.current, ";") &&
-           !spells(source, parser.current, "}") {
+        if parser.current.kind != TokenKind.End && !parser.current.line_break &&
+           !spells(source, parser.current, ";") && !spells(source, parser.current, "}") {
             expression = parse_sequence(parser, source);
             if expression < 0 { return -1; }
         }

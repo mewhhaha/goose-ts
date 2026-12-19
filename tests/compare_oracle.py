@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"return_eof_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("bare", "return"),
+            ("line_comment", "return // note"),
+            ("block_comment", "return /* note */"),
+            ("conditional", "if(true) return"),
+            ("module", "export {};return"),
+            ("unclosed", "function f(){ return"),
+            ("newline", "return\n"),
+            ("semicolon", "return;"),
+            ("value", "return 1"),
+            ("body", "function f(){ return }"),
+            ("throw", "throw"),
+        ]
+    },
+    **{
         f"callback_record_return_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
