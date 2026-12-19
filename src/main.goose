@@ -27091,6 +27091,23 @@ fn bigint_operand_name(source: const u8[:], expressions: const Expression[:], in
     return primitive_name(types);
 }
 
+fn check_bigint_exponent(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                         left: i64, right: i64, left_types: u8, right_types: u8) {
+    if checker.target_year >= 2016 { return; }
+    let a = left_types & ~TYPE_NULLISH;
+    let b = right_types & ~TYPE_NULLISH;
+    if a != TYPE_BIGINT && b != TYPE_BIGINT { return; }
+    let other = if a == TYPE_BIGINT { right_types } else { left_types };
+    if other == TYPE_UNKNOWN {
+        // The primitive mask also uses zero for objects, which fail arithmetic checks.
+        let value = ungroup(checker.expressions, if a == TYPE_BIGINT { right } else { left });
+        if !untyped_call_value(checker, source, checker.declarations, checker.expressions, owner, value, 16) &&
+           unknown_binding_type(checker, source, checker.declarations, checker.expressions, owner, value) != UnknownBindingType.Unknown &&
+           !expression_has_unknown_type(checker, source, checker.declarations, checker.expressions, owner, value) { return; }
+    } else if (other & ~(TYPE_BIGINT | TYPE_NEVER | TYPE_NULLISH)) != 0 { return; }
+    grammar_error_at(checker, source, path, expression_start(checker.expressions, left), 2791);
+}
+
 fn check_bigint_operator(checker: Checker&, source: const u8[:], path: const u8[:], expressions: const Expression[:],
                          left: i64, right: i64, left_types: u8, right_types: u8, operator: const u8[:]) {
     let show_literals = operator == "+" || operator == ">>>";
@@ -36727,6 +36744,9 @@ recursive fn check_leaf_expression(checker: Checker&, source: const u8[:], path:
         if report { check_regexp_literal(checker, source, path, token); }
         return TYPE_UNKNOWN;
     }
+    if report && token.kind == TokenKind.BigInt && checker.target_year < 2020 && !declarations[owner].ambient {
+        grammar_error_at(checker, source, path, token.start, 2737);
+    }
     if report { check_strict_identifier(checker, source, path, owner, token); }
     if spells(source, token, "this") {
         if report && before_super(checker, source, owner, index) { grammar_error_at(checker, source, path, token.start, 17009); }
@@ -39037,6 +39057,12 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
         let a = left & ~TYPE_NULLISH;
         let b = right & ~TYPE_NULLISH;
         if a == TYPE_BIGINT || b == TYPE_BIGINT {
+            if precedence == PRECEDENCE_EXPONENT {
+                if report {
+                    check_bigint_exponent(checker, source, path, owner, expression.left, expression.right, left, right);
+                }
+                if a == TYPE_NEVER || b == TYPE_NEVER { return TYPE_BIGINT; }
+            }
             if a == TYPE_UNKNOWN || b == TYPE_UNKNOWN || a == b { return TYPE_BIGINT; }
             if report {
                 check_bigint_operator(checker, source, path, expressions, expression.left, expression.right,
@@ -41915,6 +41941,9 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
         check_arguments_write(checker, source, path, statement, right, update);
     }
     let logical = logical_assignment(operator);
+    if !update && !projected && operator == ASSIGNMENT_EXPONENT {
+        check_bigint_exponent(checker, source, path, owner, statement.child, statement.expression, left, right);
+    }
     if !update && !logical && operator != '=' && (mixed_bigint(left, right) ||
        (operator == ASSIGNMENT_SHIFT_UNSIGNED && left == TYPE_BIGINT && right == TYPE_BIGINT)) {
         let token = expression_operator(source, scan(source, statement.assignment_operator_start));

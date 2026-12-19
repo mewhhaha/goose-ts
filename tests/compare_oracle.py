@@ -12799,6 +12799,39 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"bigint_target_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({
+                    "compilerOptions": {"target": target, "lib": ["esnext"]}, "files": ["index.ts"],
+                }),
+                "index.ts": source,
+            },
+        )
+        for name, target, source in [
+            ("power", "es2015", "BigInt(1) ** BigInt(2);"),
+            ("compound", "es2015", "let b=BigInt(1); b **= BigInt(2);"),
+            ("member", "es2015", "declare const o:{x:bigint}; o.x **= BigInt(2);"),
+            ("parameter", "es2015", "function f(a:bigint,b:bigint){return a ** b;}"),
+            ("dynamic", "es2015", "declare let x:any; x ** BigInt(2);"),
+            ("unknown", "es2015", "declare let x:unknown; x ** BigInt(2);"),
+            ("nullable", "es2015", "declare let x:bigint|undefined; x ** BigInt(2);"),
+            ("nullable_assignment", "es2015", "declare let x:bigint|undefined; x **= BigInt(2);"),
+            ("mixed", "es2015", "BigInt(1) ** 2;"),
+            ("mixed_assignment", "es2015", "let b=BigInt(1); b **= 2;"),
+            ("multiply", "es2015", "let b=BigInt(1); b *= BigInt(2);"),
+            ("number", "es2015", "let x=2; x **= 2;"),
+            ("power_available", "es2016", "let b=BigInt(1); b **= b ** b;"),
+            ("literal_power", "es2015", "1n ** 2n;"),
+            ("literal_only", "es2016", "1n ** 2n;"),
+            ("negative", "es2019", "const x=-3n;"),
+            ("type", "es2019", "type T=1n;"),
+            ("ambient", "es2019", "declare const x=1n;"),
+            ("literal_available", "es2020", "1n ** 2n;"),
+        ]
+    },
+    **{
         f"yield_parameter_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

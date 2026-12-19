@@ -688,6 +688,10 @@ fn report_grammar_issue(message: Diagnostics&, path: const u8[:], position: Diag
         1308 => { message.text.append("TS1308: 'await' expressions are only allowed within async functions and at the top levels of modules.\n"); },
         2523 => { message.text.append("TS2523: 'yield' expressions cannot be used in a parameter initializer.\n"); },
         2524 => { message.text.append("TS2524: 'await' expressions cannot be used in a parameter initializer.\n"); },
+        2737 => { message.text.append("TS2737: BigInt literals are not available when targeting lower than ES2020.\n"); },
+        2791 => {
+            message.text.append("TS2791: Exponentiation cannot be performed on 'bigint' values unless the 'target' option is set to 'es2016' or later.\n");
+        },
         18019 => {
             message.text.append("TS18019: '");
             append_token(source, scan(source, issue.start), message.text);
@@ -2574,7 +2578,8 @@ fn diagnostic_sort_key(text: const u8[:], entry: const DiagnosticEntry&) -> i64 
     // At a shared start, TypeScript puts the shorter span first, then
     // orders by code. Character ranges, binary expressions and invalid
     // heritage clauses extend beyond the first atom or identifier.
-    let extended = code == 1517 || code == 2365 || code == 2367 || code == 1171 || code == 2499 || code == 2500;
+    let extended = code == 1517 || code == 2365 || code == 2367 || code == 2791 ||
+                   code == 1171 || code == 2499 || code == 2500;
     return if extended || entry.extended_span { (1 << 32) + code } else { code };
 }
 
