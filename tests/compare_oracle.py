@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"inferred_record_key_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface A {x:number} interface B {y:string} declare let a:A; declare let b:B; "
+                            'let obj:{3:string}={3:"three"}; ' + source,
+            },
+        )
+        for name, source in [
+            ("assignment", "const key=a=b; obj[key];"),
+            ("direct", "obj[a=b];"),
+            ("grouped", "obj[(a=b)];"),
+            ("alias", "const key=b; obj[key];"),
+            ("chain", "const key=a=b; const again=key; obj[again];"),
+            ("local", "function f(){const key=a=b; obj[key];}"),
+            ("write", 'const key=a=b; obj[key]="x";'),
+            ("repeated", "const key=a=b; obj[key]; obj[key];"),
+            ("guard", 'const key=b; if(typeof key==="string") obj[key];'),
+            ("symbol", 'const key=a=b; if(typeof key==="symbol") obj[key];'),
+            ("guard_alias", 'const key=b; if(typeof key==="number"){const k=key; obj[k];}'),
+            ("annotated", "obj[b];"),
+            ("number", "const key=3; obj[key];"),
+            ("other", "const key=a=b; obj[3];"),
+        ]
+    },
+    **{
         f"namespace_export_conflict_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

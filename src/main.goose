@@ -71548,9 +71548,17 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     if annotation.start >= annotation.end || type_members[annotation.start].end >= annotation.end ||
                        (!spells(source, declaration.keyword, "var") && !spells(source, declaration.keyword, "let")) { continue; }
                 } else if annotation.start >= annotation.end {
-                    if declaration.initializer < 0 ||
-                       expressions[ungroup(expressions, declaration.initializer)].kind != ExpressionKind.Array { continue; }
+                    if declaration.initializer < 0 { continue; }
+                    // A const can carry a named record through an alias or
+                    // assignment. Preserve typeof narrowing at its uses.
+                    let init .= expressions[ungroup(expressions, declaration.initializer)];
+                    let alias = spells(source, declaration.keyword, "const") &&
+                                ((init.kind == ExpressionKind.Leaf && init.token.kind == TokenKind.Identifier) ||
+                                 (init.kind == ExpressionKind.Assignment && spells(source, init.token, "=")));
+                    if init.kind != ExpressionKind.Array && !alias { continue; }
                 } else if !object_or_null_annotation(checker, source, annotation) &&
+                          !(signature_atom(checker, annotation) &&
+                            annotated_record(checker, source, symbol, annotation.start, annotation.end).site >= 0) &&
                           !object_operand_annotation(checker, source, symbol, annotation, false) &&
                           dom_assignment_name(checker, source, annotation).len == 0 &&
                           standard_signature_input(checker, source, -1, -1, annotation).len == 0 { continue; }

@@ -264,6 +264,48 @@ fn check_key_annotation(checker: Checker&, source: const u8[:], path: const u8[:
     if type_access { check_primitive_key(checker, source, path, offset, types); }
 }
 
+// An assignment has the type of its right operand, even when that operand
+// fails the assignment check. Follow inferred constants to the named key type.
+fn check_inferred_record_key(checker: Checker&, source: const u8[:], path: const u8[:],
+                             owner: i64, value: i64, offset: i64) {
+    let nodes = checker.expressions;
+    var at = ungroup(nodes, value);
+    loop {
+        let item .= nodes[at];
+        if item.kind == ExpressionKind.Assignment && spells(source, item.token, "=") {
+            at = ungroup(nodes, item.right);
+            continue;
+        }
+        if item.kind != ExpressionKind.Leaf || item.token.kind != TokenKind.Identifier { return; }
+        // A guard may already have narrowed the key or one of its aliases.
+        if checker.saved_facts.len > 0 {
+            let saved .= checker.saved_facts[at];
+            if saved.slot >= 0 && saved.fact.value >= 0 {
+                let flow .= checker.flow_values[saved.fact.value];
+                if flow.kind == FlowValueKind.Narrow &&
+                   (flow.asserts_type || (flow.structural && flow.mask != TYPE_NULL)) { return; }
+            }
+        }
+        let first, last, initializer = expression_annotation(checker, source, checker.declarations, nodes, owner, at);
+        if first < last {
+            if first + 1 == last && checker.type_members[first].kind == TypeSyntaxKind.Name {
+                let token = checker.type_members[first].token;
+                let name = source[token.start..token.end];
+                if contains(checker.aliases, name) && annotated_record(checker, source, owner, first, last).site >= 0 {
+                    invalid_index_key(checker, source, path, offset, name);
+                    if nodes[value].kind == ExpressionKind.Assignment && checker.diagnostics.track_entries {
+                        checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+                    }
+                }
+            }
+            return;
+        }
+        // Earlier initializers only, so a circular alias cannot re-enter.
+        if initializer < 0 || initializer >= at { return; }
+        at = ungroup(nodes, initializer);
+    }
+}
+
 fn check_index_key(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, key: i64, types: u8) {
     let nodes = checker.expressions;
     let input = ungroup(nodes, key);
@@ -295,7 +337,9 @@ fn check_index_key(checker: Checker&, source: const u8[:], path: const u8[:], ow
         check_primitive_key(checker, source, path, offset, types);
         return;
     }
-    if node.kind == ExpressionKind.Array || node.kind == ExpressionKind.Object {
+    if node.kind == ExpressionKind.Assignment {
+        check_inferred_record_key(checker, source, path, owner, input, offset);
+    } else if node.kind == ExpressionKind.Array || node.kind == ExpressionKind.Object {
         var display = Diagnostics {};
         if append_collection_source(checker, source, input, display) {
             invalid_index_key(checker, source, path, offset, display.text[..]);
@@ -351,6 +395,8 @@ fn check_index_key(checker: Checker&, source: const u8[:], path: const u8[:], ow
             if append_collection_source(checker, source, initializer, display) {
                 invalid_index_key(checker, source, path, offset, display.text[..]);
             }
+        } else if initializer >= 0 && node.kind == ExpressionKind.Leaf {
+            check_inferred_record_key(checker, source, path, owner, input, offset);
         }
     }
 }
