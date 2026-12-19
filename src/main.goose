@@ -44997,6 +44997,11 @@ recursive fn check_assignment(checker: Checker&, source: const u8[:], path: cons
                 report_arithmetic_operand(checker.diagnostics, path, checker.position, 2356);
             } else {
                 report_invalid_write(checker.diagnostics, path, checker.position, update, false);
+                // The write spans the type arguments as well as the callee.
+                // Report shorter diagnostics on the callee first.
+                if kind == ExpressionKind.Instantiation && checker.diagnostics.track_entries {
+                    checker.diagnostics.entries[checker.diagnostics.entries.len - 1].extended_span = true;
+                }
                 if update && (left & TYPE_NULLISH) != 0 {
                     check_arithmetic_operand(checker, source, path, expressions, statement.child, left, 2356);
                 }

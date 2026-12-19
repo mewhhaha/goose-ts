@@ -12813,6 +12813,38 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"instantiation_write_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": declaration + "\n" + use + "\n",
+            },
+        )
+        for name, declaration, use in [
+            ("function", "declare function f<T>(): T;", "f<number> = () => 1;"),
+            ("unassigned", "let f: <T>() => T;", "f<number> = () => 1;"),
+            ("local", "declare function f<T>(): T;", "function test() { let g: <T>() => T; g<number> = f; }"),
+            ("unassigned_or", "let f: <T>() => T;", "f<number> ||= () => 1;"),
+            ("asserted", "let f!: <T>() => T;", "f<number> = () => 1;"),
+            ("property", "let obj: { f?: <T>() => T } = {};", "obj.f<number> = () => 1;"),
+            ("element", "declare let obj: { f: <T>() => T };", "obj['f']<number> = 1;"),
+            ("class", "class C<T> {}", "C<boolean> = 1;"),
+            ("const", "declare const f: <T>() => T;", "f<string> = 1;"),
+            ("or", "declare function f<T>(): T;", "f<number> ||= f;"),
+            ("and", "declare function f<T>(): T;", "f<number> &&= f;"),
+            ("nullish", "declare function f<T>(): T;", "f<number> ??= f;"),
+            ("expression", "declare function f<T>(): T;", "const y = f<number> = () => 1;"),
+            ("rhs", "declare function f<T>(): T;", "f<number> = missing;"),
+            ("group", "declare function f<T>(): T;", "(f<number>) = 1;"),
+            ("branch", "declare function f<T>(): T;", "if (Math.random()) f<number> = f;"),
+            ("value", "declare function f<T>(): T;", "const y = f<number>;"),
+            ("call", "declare function f<T>(): T;", "const y = f<number>();"),
+        ]
+    },
+    **{
         f"block_assignment_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -1153,6 +1153,10 @@ fn type_arguments_followed_by_expression_end(source: const u8[:], token: Token) 
     if token.line_break && token.kind == TokenKind.Identifier { return true; }
     if spells(source, token, "?.") || spells(source, token, ".") { return true; }
     if spells(source, token, "as") || spells(source, token, "satisfies") { return true; }
+    // Keep an instantiation intact on the left of a simple or logical
+    // assignment. The checker validates the reference and the write.
+    if spells(source, token, "=") || spells(source, token, "&&=") ||
+       spells(source, token, "||=") || spells(source, token, "??=") { return true; }
     if binary_precedence(source, token) > 0 {
         return !spells(source, token, "+") && !spells(source, token, "-") &&
                !spells(source, token, "<") && !spells(source, token, ">");
