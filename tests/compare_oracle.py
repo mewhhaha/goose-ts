@@ -12799,6 +12799,47 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"declared_signature_assignment_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": declaration + "\n" + assignment + "\n",
+            },
+        )
+        for name, declaration, assignment in [
+            ("result", "function f(x:string):string {return x;}", "var g:(s:string)=>number; g=f;"),
+            ("initializer", "declare function f(a:string):string;", "let g:(y:string)=>number=f;"),
+            ("local", "declare function f(a:string):string;", "function use() {let g:(y:string)=>number=f;}"),
+            ("any_parameter", "declare function f(a:any):number; declare function f(b:boolean):string;",
+             "let g:(s:string)=>string=f;"),
+            ("input", "function f(x:number):number {return x;}", "var g:(s:string)=>number; g=f;"),
+            ("void", "function f(x:string):void {}", "let g:(y:string)=>boolean=f;"),
+            ("discard", "declare function f(a:string):string;", "var g:(s:string)=>void; g=f;"),
+            ("exact", "function f(a:string):number {return 1;}", "let g:(s:string)=>number=f;"),
+            ("implementation", "function f(a:string):string; function f(b:number):number; function f(x:any):any {}",
+             "var g:(s:string)=>number; g=f;"),
+            ("reverse", "declare function f(b:number):number; declare function f(a:string):string;",
+             "let g:(s:string)=>number=f;"),
+            ("later", "declare function f(b:number):number; declare function f(a:string):string;",
+             "let g:(s:string)=>string=f;"),
+            ("same_input", "declare function f(a:string):number; declare function f(b:string):string;",
+             "let g:(s:string)=>string=f;"),
+            ("shadow", "declare function f(b:number):number;",
+             "var g:(s:string)=>void; function use(f:(v:string)=>void) {g=f;}"),
+            ("constructor", "class C {constructor(x:string); constructor(x:any) {}}",
+             "var g:new(y:number)=>void; g=C;"),
+            ("instance", "class C {constructor(x:string); constructor(x:any) {}}",
+             "var g:new(y:boolean)=>C; g=C;"),
+            ("constructors", "class C {constructor(x:number); constructor(z:string); constructor(x:any) {}}",
+             "var g:new(y:boolean)=>void; g=C;"),
+            ("later_constructor", "class C {constructor(x:number); constructor(z:string); constructor(x:any) {}}",
+             "var g:new(y:string)=>C; g=C;"),
+            ("constructor_any", "class C {constructor(x:string); constructor(x:any) {}}",
+             "var g:new(y:any)=>void; g=C;"),
+        ]
+    },
+    **{
         f"outer_signature_parameter_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

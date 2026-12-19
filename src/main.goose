@@ -42389,13 +42389,12 @@ fn check_local_declaration(checker: Checker&, source: const u8[:], path: const u
         report_name_error(checker.diagnostics, path, checker.position, text, 2300);
         checker.failed = true;
     }
-    check_callable_result(checker, source, path, expressions, owner, declaration.initializer,
-                                   Span { start: declaration.type_start, end: declaration.type_end }, name.start,
-                                   EMPTY_CONTEXTUAL_TYPE_ARGUMENTS);
+    let callable_error = check_callable_result(checker, source, path, expressions, owner, declaration.initializer,
+        Span { start: declaration.type_start, end: declaration.type_end }, name.start, EMPTY_CONTEXTUAL_TYPE_ARGUMENTS);
     let enum_error = check_enum_initializer_type(checker, source, path, expressions, owner, name,
         Span { start: declaration.type_start, end: declaration.type_end }, declaration.initializer, state.annotation, state.inferred);
-    let annotation_error = !enum_error && check_annotated_assignment(checker, source, path, owner, declaration.type_start,
-        declaration.type_end, declaration.initializer, state.inferred, name.start, !declaration.mutable);
+    let annotation_error = callable_error || (!enum_error && check_annotated_assignment(checker, source, path, owner,
+        declaration.type_start, declaration.type_end, declaration.initializer, state.inferred, name.start, !declaration.mutable));
     if !enum_error && !annotation_error && state.annotation != TYPE_UNKNOWN && state.inferred != TYPE_UNKNOWN &&
        !assignable(state.inferred, state.annotation, checker.strict_null_checks) {
         seek_diagnostic(checker, source, name.start);
@@ -76642,20 +76641,19 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
         if declaration.resource != ResourceKind.None && declaration.binding_pattern < 0 {
             check_resource_initializer(checker, source, input_path, index, declaration.initializer, actual, declaration.resource);
         }
-        if !declaration.function_declaration {
-            if declaration.type_start == declaration.type_end && declaration.binding_pattern < 0 {
-                check_widening_properties(checker, source, input_path, index, declaration.initializer);
-            }
-            check_callable_result(checker, source, input_path, expressions, index, declaration.initializer,
-                                           Span { start: declaration.type_start, end: declaration.type_end },
-                                           declaration.name.start, EMPTY_CONTEXTUAL_TYPE_ARGUMENTS);
+        if !declaration.function_declaration && declaration.type_start == declaration.type_end && declaration.binding_pattern < 0 {
+            check_widening_properties(checker, source, input_path, index, declaration.initializer);
         }
+        let callable_error = !declaration.function_declaration &&
+            check_callable_result(checker, source, input_path, expressions, index, declaration.initializer,
+                Span { start: declaration.type_start, end: declaration.type_end }, declaration.name.start,
+                EMPTY_CONTEXTUAL_TYPE_ARGUMENTS);
         let enum_error = !declaration.function_declaration &&
             check_enum_initializer_type(checker, source, input_path, expressions, index, declaration.name,
                 Span { start: declaration.type_start, end: declaration.type_end }, declaration.initializer, annotation, actual);
-        let annotation_error = !declaration.function_declaration && !enum_error &&
+        let annotation_error = callable_error || (!declaration.function_declaration && !enum_error &&
             check_annotated_assignment(checker, source, input_path, index, declaration.type_start, declaration.type_end,
-                                       declaration.initializer, actual, declaration.name.start, spells(source, declaration.keyword, "const"));
+                                       declaration.initializer, actual, declaration.name.start, spells(source, declaration.keyword, "const")));
         if !enum_error && !annotation_error && !declaration.function_declaration && annotation != TYPE_UNKNOWN &&
            actual != TYPE_UNKNOWN && !assignable(actual, annotation, checker.strict_null_checks) {
             seek_diagnostic(checker, source, declaration.name.start);

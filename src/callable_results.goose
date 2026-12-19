@@ -526,7 +526,7 @@ fn string_overloads(checker: Checker&, source: const u8[:], owner: i64, value: i
     return Span { start: first, end: end };
 }
 
-fn append_string_overloads(checker: Checker&, source: const u8[:], signatures: Span, display: Diagnostics&) -> bool {
+fn append_declared_overloads(checker: Checker&, source: const u8[:], signatures: Span, display: Diagnostics&) -> bool {
     let multiple = signatures.start + 1 < signatures.end;
     if multiple { display.text.append("{ "); }
     for i in signatures.start..signatures.end {
@@ -562,8 +562,8 @@ fn check_string_overload_write(checker: Checker&, source: const u8[:], path: con
         if accepted { continue; }
         var left = Diagnostics {};
         var right = Diagnostics {};
-        if !append_string_overloads(checker, source, supplied, left) ||
-           !append_string_overloads(checker, source, wanted, right) { return false; }
+        if !append_declared_overloads(checker, source, supplied, left) ||
+           !append_declared_overloads(checker, source, wanted, right) { return false; }
         let actual .= checker.parameters[checker.declarations[supplied.start].parameter_start];
         report_assignment_difference(checker, source, path, checker.expressions[target].token.start, left.text, right.text, false);
         append_parameter_conflict(source, actual.name, expected.name, checker.diagnostics);
@@ -4285,6 +4285,75 @@ fn check_outer_bound_assignment(checker: Checker&, source: const u8[:], path: co
     return true;
 }
 
+// A single target signature can match any public overload. If every
+// overload fails, the first one supplies the diagnostic detail.
+fn check_declared_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                       value: i64, target: CallableAnnotation, construct: bool, offset: i64) -> bool {
+    let nodes = checker.type_members;
+    let at = target.parameters.start;
+    if target.generic_count != 0 || at >= target.parameters.end || nodes[at].end != target.parameters.end ||
+       nodes[at].optional || nodes[at].rest || spells(source, nodes[at].token, "this") ||
+       !signature_atom(checker, Span { start: at + 1, end: target.parameters.end }) ||
+       !signature_atom(checker, target.returns) || primitive_type(source, nodes[at + 1].token) == TYPE_UNKNOWN {
+        return false;
+    }
+    let expressions = checker.expressions;
+    var signatures = Span { start: -1, end: -1 };
+    var local = -1;
+    if construct {
+        local = class_value_origin(checker, source, expressions, owner, value) - checker.declaration_base;
+        if local < 0 || local >= checker.declarations.len { return false; }
+        let class .= checker.declarations[local];
+        if !class.class_declaration || class.anonymous || class.generic_count != 0 || class.abstract_start >= 0 { return false; }
+        let _, _, overloads = local_constructor(checker, source, checker.declarations, expressions, local);
+        signatures = overloads;
+    } else {
+        let index = result_function_target(checker, source, expressions, owner, value);
+        if index < 0 || primitive_type(source, nodes[target.returns.start].token) == TYPE_UNKNOWN { return false; }
+        let first = checker.values[index].first_overload;
+        signatures.start = if first < 0 { index } else { first };
+        signatures.end = if first < 0 || checker.declarations[index].ambient { index + 1 } else { index };
+    }
+    if signatures.start < 0 || signatures.start >= signatures.end { return false; }
+    let first .= checker.declarations[signatures.start];
+    var detail = Diagnostics {};
+    for i in signatures.start..signatures.end {
+        let decl .= checker.declarations[i];
+        if !decl.function_declaration || decl.generic_count != 0 || decl.generator || decl.async_function ||
+           decl.class_member != construct || decl.namespace_owner != first.namespace_owner ||
+           !spells(source, decl.name, source[first.name.start..first.name.end]) ||
+           decl.parameter_start + 1 != decl.parameter_end { return false; }
+        if construct {
+            let visibility, _ = member_modifiers(source, decl.statement_start, decl.name.start);
+            if visibility != 0 { return false; }
+        } else if !signature_atom(checker, Span { start: decl.type_start, end: decl.type_end }) ||
+                  primitive_type(source, nodes[decl.type_start].token) == TYPE_UNKNOWN { return false; }
+        let param .= checker.parameters[decl.parameter_start];
+        if param.optional || param.rest || param.binding >= 0 || param.default_value >= 0 ||
+           spells(source, param.name, "this") || !signature_atom(checker, Span { start: param.type_start, end: param.type_end }) ||
+           (primitive_type(source, nodes[param.type_start].token) == TYPE_UNKNOWN &&
+            !spells(source, nodes[param.type_start].token, "any")) { return false; }
+        var failure = Diagnostics {};
+        if !signature_atom_difference(checker, source, at + 1, param.type_start, false, false, true,
+                                      failure, false, param.name, nodes[at].token) &&
+           (construct || !signature_atom_difference(checker, source, decl.type_start, target.returns.start,
+                                                    false, false, false, failure)) { return false; }
+        if i == signatures.start { detail.text.append(failure.text); }
+    }
+    var supplied = Diagnostics {};
+    var wanted = Diagnostics {};
+    if construct {
+        supplied.text.append("typeof ");
+        append_token(source, checker.declarations[local].name, supplied.text);
+        wanted.text.append("new ");
+    } else if !append_declared_overloads(checker, source, signatures, supplied) { return false; }
+    let _, count = append_simple_signature(checker, source, target, wanted);
+    if count < 0 { return false; }
+    report_assignment_difference(checker, source, path, offset, supplied.text, wanted.text, false);
+    checker.diagnostics.text.append(detail.text);
+    return true;
+}
+
 fn check_signature_assignment(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                                target: Span, value: i64, actual: u8, offset: i64, argument: bool = false,
                                element: Span = Span { start: 0, end: 0 }) -> bool {
@@ -4299,6 +4368,10 @@ fn check_signature_assignment(checker: Checker&, source: const u8[:], path: cons
     if actual == TYPE_UNKNOWN && value >= 0 && owner >= 0 && element.start == element.end &&
        check_record_signature_target(checker, source, path, owner, target, value, offset, argument) { return true; }
     var expected, construct, abstract_target = assignment_signature(checker, source, target);
+    if !argument && actual == TYPE_UNKNOWN && owner >= 0 && value >= 0 && element.start == element.end &&
+       checker.type_members[target.start].kind == TypeSyntaxKind.Function && !abstract_target &&
+       checker.expressions[ungroup(checker.expressions, value)].kind == ExpressionKind.Leaf &&
+       check_declared_signature_assignment(checker, source, path, owner, value, expected, construct, offset) { return true; }
     if expected.returns.start == expected.returns.end && !argument && actual == TYPE_UNKNOWN &&
        value >= 0 && owner >= 0 && element.start == element.end && signature_atom(checker, target) {
         let missing = factory_constructor(checker, source, owner, target, value);
@@ -4946,40 +5019,40 @@ fn check_apply_arguments(checker: Checker&, source: const u8[:], path: const u8[
 
 fn check_callable_result(checker: Checker&, source: const u8[:], path: const u8[:],
                          expressions: const Expression[:], owner: i64, value: i64,
-                         property: Span, offset: i64, context: const ContextualTypeArguments&) {
-    if value < 0 || property.start >= property.end || expressions[value].kind != ExpressionKind.Leaf { return; }
+                         property: Span, offset: i64, context: const ContextualTypeArguments&) -> bool {
+    if value < 0 || property.start >= property.end || expressions[value].kind != ExpressionKind.Leaf { return false; }
     let expected = callable_annotation(checker, source, property.start, property.end);
-    if expected.generic_count != 0 || expected.parameters.start >= expected.parameters.end { return; }
+    if expected.generic_count != 0 || expected.parameters.start >= expected.parameters.end { return false; }
     let parameter .= checker.type_members[expected.parameters.start];
-    if parameter.end != expected.parameters.end || parameter.optional || parameter.rest { return; }
+    if parameter.end != expected.parameters.end || parameter.optional || parameter.rest { return false; }
     let input = Span { start: expected.parameters.start + 1, end: parameter.end };
-    if !signature_atom(checker, input) || expected.returns.start >= expected.returns.end { return; }
+    if !signature_atom(checker, input) || expected.returns.start >= expected.returns.end { return false; }
     let target = result_function_target(checker, source, expressions, owner, value);
-    if target < 0 || checker.values[target].first_overload >= 0 { return; }
+    if target < 0 || checker.values[target].first_overload >= 0 { return false; }
     let function .= checker.declarations[target];
-    if function.parameter_start + 1 != function.parameter_end || function.generic_count > 1 || function.rest_parameter { return; }
+    if function.parameter_start + 1 != function.parameter_end || function.generic_count > 1 || function.rest_parameter { return false; }
     let argument .= checker.parameters[function.parameter_start];
-    if argument.optional || argument.default_value >= 0 || argument.binding >= 0 { return; }
+    if argument.optional || argument.default_value >= 0 || argument.binding >= 0 { return false; }
     let from = Span { start: argument.type_start, end: argument.type_end };
     let result = Span { start: function.type_start, end: function.type_end };
-    if result.start >= result.end { return; }
+    if result.start >= result.end { return false; }
     let returned = callable_result_payload(checker, source, result);
     var wanted = callable_result_payload(checker, source, expected.returns);
     let wrapped = returned.start != result.start;
     let wrapper = checker.type_members[result.start].token;
     if wrapped != (wanted.start != expected.returns.start) ||
        (wrapped && !spells(source, checker.type_members[expected.returns.start].token, source[wrapper.start..wrapper.end])) ||
-       !signature_atom(checker, from) || !signature_atom(checker, returned) || !signature_atom(checker, wanted) { return; }
+       !signature_atom(checker, from) || !signature_atom(checker, returned) || !signature_atom(checker, wanted) { return false; }
     let input_token = checker.type_members[input.start].token;
     let from_token = checker.type_members[from.start].token;
     let generic = function.generic_count == 1;
     var actual = returned;
     if generic {
-        if function.generic_start + 1 != function.generic_end { return; }
+        if function.generic_start + 1 != function.generic_end { return false; }
         let name = checker.type_members[function.generic_start].token;
-        if !spells(source, from_token, source[name.start..name.end]) { return; }
+        if !spells(source, from_token, source[name.start..name.end]) { return false; }
         if spells(source, checker.type_members[returned.start].token, source[name.start..name.end]) { actual = input; }
-    } else if !spells(source, from_token, source[input_token.start..input_token.end]) { return; }
+    } else if !spells(source, from_token, source[input_token.start..input_token.end]) { return false; }
     if context.callable_source >= 0 && context.explicit_arguments.start < context.explicit_arguments.end {
         let callee .= checker.declarations[context.callable_source];
         let name = checker.type_members[callee.generic_start].token;
@@ -4996,23 +5069,23 @@ fn check_callable_result(checker: Checker&, source: const u8[:], path: const u8[
     var seed = Diagnostics {};
     let object = callable_seed_expression(checker, source, expressions, owner, context, wanted, value);
     if object >= 0 {
-        if actual.start != input.start || !callable_seed_difference(checker, source, expressions, owner, object, actual, seed, detail) { return; }
-    } else if !callable_result_difference(checker, source, actual, wanted, detail) { return; }
+        if actual.start != input.start || !callable_seed_difference(checker, source, expressions, owner, object, actual, seed, detail) { return false; }
+    } else if !callable_result_difference(checker, source, actual, wanted, detail) { return false; }
     var supplied = Diagnostics {};
     if generic {
         supplied.text.push('<');
         append_token(source, from_token, supplied.text);
         supplied.text.push('>');
     }
-    if !append_callable_parameter(checker, source, argument.name, from, supplied) { return; }
-    if !append_callable_type(checker, source, wrapper, wrapped, returned, "", supplied) { return; }
+    if !append_callable_parameter(checker, source, argument.name, from, supplied) { return false; }
+    if !append_callable_type(checker, source, wrapper, wrapped, returned, "", supplied) { return false; }
     var required = Diagnostics {};
-    if !append_callable_parameter(checker, source, parameter.token, input, required) { return; }
+    if !append_callable_parameter(checker, source, parameter.token, input, required) { return false; }
     var required_result = Diagnostics {};
-    if !append_callable_type(checker, source, wrapper, wrapped, wanted, seed.text, required_result) { return; }
+    if !append_callable_type(checker, source, wrapper, wrapped, wanted, seed.text, required_result) { return false; }
     required.text.append(required_result.text);
     var actual_result = Diagnostics {};
-    if wrapped && !append_callable_type(checker, source, wrapper, true, actual, "", actual_result) { return; }
+    if wrapped && !append_callable_type(checker, source, wrapper, true, actual, "", actual_result) { return false; }
     seek_diagnostic(checker, source, offset);
     report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, required.text);
     if wrapped {
@@ -5029,6 +5102,7 @@ fn check_callable_result(checker: Checker&, source: const u8[:], path: const u8[
         }
     } else { checker.diagnostics.text.append(detail.text); }
     checker.failed = true;
+    return true;
 }
 
 struct CallableResultTemplate {
