@@ -25798,10 +25798,15 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
        standard_static_receiver(checker, source, declarations, expressions, owner, callee.left, "Math") {
         result = TYPE_NUMBER;
     }
-    let returned_arity = if report && !signature_known && !handled_callee && !call.construct &&
+    var returned_arity = if report && !signature_known && !handled_callee && !call.construct &&
                            !call.spread_arguments && call.type_arguments == 0 && checker.has_returned_callable_import {
         imported_returned_callable_arity(checker, source, declarations, expressions, owner, callee_index)
     } else { CallableArity {} };
+    if report && !signature_known && !handled_callee && returned_arity.minimum < 0 && !call.construct &&
+       !call.spread_arguments && call.type_arguments == 0 && callee.kind == ExpressionKind.Leaf &&
+       checker.strict_null_checks && checker.strict_function_types && !checker.javascript {
+        returned_arity = conditional_function_arity(checker, source, owner, callee_index);
+    }
     let recovered_arity = returned_arity.minimum >= 0;
     let typed_constructor = report && call.construct && !signature_known && !handled_callee &&
                             call.type_arguments == 0 && !call.spread_arguments &&
@@ -57528,6 +57533,66 @@ fn exported_expression_kind(checker: Checker&, source: const u8[:], owner: i64, 
     return if untyped_call_value(checker, source, checker.declarations, checker.expressions, owner, index, 32, false, false) {
         UntypedKind.Any
     } else { UntypedKind.Unresolved };
+}
+
+// A single primitive parameter (possibly a literal union) and a void result
+// suffice to compare both directions without instantiating either signature.
+fn conditional_function_parameter(checker: Checker&, source: const u8[:], owner: i64, input: i64) -> Span {
+    let invalid = Span { start: -1, end: -1 };
+    let index = ungroup(checker.expressions, input);
+    if checker.expressions[index].kind != ExpressionKind.Leaf { return invalid; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, index);
+    if first >= last { return invalid; }
+    let signature = callable_annotation(checker, source, first, last);
+    let nodes = checker.type_members;
+    if signature.generic_count != 0 || signature.returns.start + 1 != signature.returns.end ||
+       !spells(source, nodes[signature.returns.start].token, "void") { return invalid; }
+    let parameters = signature.parameters;
+    if parameters.start == parameters.end { return parameters; }
+    let part .= nodes[parameters.start];
+    if part.rest || part.end != parameters.end || spells(source, part.token, "this") ||
+       parameters.start + 1 >= parameters.end { return invalid; }
+    for i in parameters.start + 1..parameters.end {
+        let node .= nodes[i];
+        if node.kind != TypeSyntaxKind.Name || node.end != i + 1 || node.keyof || node.intersection { return invalid; }
+        let kind = annotation_member_type(source, node.token);
+        if kind != TYPE_STRING && kind != TYPE_NUMBER && kind != TYPE_UNDEFINED { return invalid; }
+        if literal_type(source, node.token) != TYPE_UNKNOWN && !plain_discriminant_literal(source, node.token) { return invalid; }
+    }
+    return parameters;
+}
+
+fn conditional_function_arity(checker: Checker&, source: const u8[:], owner: i64, index: i64) -> CallableArity {
+    let local = local_reference(checker, index);
+    if local < 0 { return CallableArity {}; }
+    let binding .= checker.locals[local];
+    if binding.type_start != binding.type_end || binding.binding_source >= 0 || binding.initializer < 0 ||
+       binding.name.start >= checker.expressions[index].token.start { return CallableArity {}; }
+    let value .= checker.expressions[ungroup(checker.expressions, binding.initializer)];
+    if value.kind != ExpressionKind.Conditional { return CallableArity {}; }
+    let left = conditional_function_parameter(checker, source, owner, value.right);
+    let right = conditional_function_parameter(checker, source, owner, value.alternate);
+    if left.start < 0 || right.start < 0 { return CallableArity {}; }
+    let nodes = checker.type_members;
+    let a = left.start < left.end && !nodes[left.start].optional;
+    let b = right.start < right.end && !nodes[right.start].optional;
+    if !a && !b { return CallableArity { minimum: 0, maximum: if left.start == left.end && right.start == right.end { 0 } else { 1 } }; }
+    let required = CallableArity { minimum: 1, maximum: 1 };
+    if a && b || left.start == left.end || right.start == right.end { return required; }
+    // The required branch can disappear during subtype reduction only if
+    // it accepts every input to the optional branch, including undefined.
+    let target = if a { left } else { right };
+    let optional = if a { right } else { left };
+    var kinds = TYPE_UNKNOWN;
+    for i in target.start + 1..target.end { kinds |= primitive_type(source, nodes[i].token); }
+    if (kinds & TYPE_UNDEFINED) == 0 { return required; }
+    let choices = Span { start: target.start + 1, end: target.end };
+    for i in optional.start + 1..optional.end {
+        let token = nodes[i].token;
+        if (kinds & annotation_member_type(source, token)) == 0 &&
+           !literal_target_accepts(checker, source, choices, token) { return required; }
+    }
+    return CallableArity { minimum: 0, maximum: 1 };
 }
 
 fn annotated_callable_arity(checker: Checker&, source: const u8[:], annotation: Span) -> CallableArity {

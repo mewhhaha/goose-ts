@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"conditional_callable_parameter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "function test(x: (" + left + ") => void, y: (" + right +
+                            ") => void) { let f = !!true ? x : y; " + call + " }",
+            },
+        )
+        for name, left, right, call in [
+            ("literal", "a: 'hello' | undefined", "a?: string", "f();"),
+            ("reverse", "a?: string", "a: 'hello' | undefined", "f();"),
+            ("valid", "a: 'hello' | undefined", "a?: string", "f('hello');"),
+            ("same", "a: string | undefined", "a?: string", "f();"),
+            ("subset", "a: string | undefined", "a?: 'hello'", "f();"),
+            ("two_literals", "a: 'a' | 'b' | undefined", "a?: 'a'", "f();"),
+            ("different", "a: 'a' | undefined", "a?: 'b'", "f();"),
+            ("required", "a: string", "a?: string", "f();"),
+            ("both_optional", "a?: string", "a?: number", "f();"),
+            ("numeric", "a: 1 | undefined", "a?: number", "f();"),
+            ("empty", "", "a?: string", "f();"),
+            ("too_many", "a: 'hello' | undefined", "a?: string", "f('hello', 1);"),
+        ]
+    },
+    **{
         f"binding_length_default_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
