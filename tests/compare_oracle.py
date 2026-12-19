@@ -12799,6 +12799,41 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"constructor_inference_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", **options,
+                }, "files": ["index.ts"]}),
+                "index.ts": "interface C<V>{new(a:V):V;}\ndeclare var c:C<" + value + ">;\n"
+                            "declare function run<T,U>(x:T,cb:new(a:T)=>U):U;\n"
+                            "declare function reverse<T,U>(cb:new(a:T)=>U,x:T):U;\n"
+                            "declare function three<T,U>(x:T,cb:new(a:T)=>U,y:U):U;\n"
+                            + source + "\n",
+            },
+        )
+        for name, options, value, source in (
+            ("string", {}, "string", "var r=run(1,c);"),
+            ("number", {}, "number", 'run("s",c);'),
+            ("boolean", {}, "boolean", "run(1,c);"),
+            ("null", {}, "number", "run(null,c);"),
+            ("null_allowed", {"strictNullChecks": False}, "number", "run(null,c);"),
+            ("undefined", {}, "string", "run(undefined,c);"),
+            ("array", {}, "string", "run([1],c);"),
+            ("reverse", {}, "string", "reverse(c,1);"),
+            ("reverse_loose", {"strictFunctionTypes": False}, "string", "reverse(c,1);"),
+            ("first", {}, "string", "three(1,c,1);"),
+            ("last", {}, "string", 'three("s",c,1);'),
+            ("match", {}, "string", 'three("s",c,"ok");'),
+            ("explicit", {}, "string", 'run<string,string>("s",c);'),
+            ("any", {}, "any", "run(1,c);"),
+            ("union", {}, "string|number", "run(1,c);"),
+            ("overload", {}, "string", "interface D<V>{new(a:V):V;new(a:number):number;} "
+                                       "declare var d:D<string>; run(1,d);"),
+        )
+    },
+    **{
         f"in_operand_structure_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

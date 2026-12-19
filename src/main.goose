@@ -3644,6 +3644,66 @@ fn local_generic_interface_call(checker: Checker&, source: const u8[:], annotati
     return signature, generics, argument, array_element;
 }
 
+// A concrete construct signature supplies a contravariant inference
+// candidate for T in new (value: T) => U. In non-strict function checking
+// an earlier value argument can instead determine the parameter type.
+fn check_constructor_candidates(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                call: const Expression&, start: i64, generics: Span, base: i64) {
+    let nodes = checker.type_members;
+    for at in generics.start..generics.end {
+        if nodes[at].end != at + 1 || nodes[at].const_parameter { return; }
+    }
+    var position = -1;
+    for i in call.alternate {
+        let formal .= checker.parameters[start + i];
+        if formal.optional || formal.default_value >= 0 { return; }
+        let span = Span { start: formal.type_start, end: formal.type_end };
+        if type_parameter_index(source, nodes, generics, span) >= 0 { continue; }
+        if position >= 0 || span.start >= span.end || nodes[span.start].end != span.end { return; }
+        position = i;
+    }
+    if position < 0 { return; }
+    let target = construct_signature_at(checker, source, checker.parameters[start + position].type_start);
+    if target.marker < 0 || target.abstract || target.generic_count != 0 || target.minimum != 1 || target.maximum != 1 { return; }
+    let input = Span { start: target.parameters.start + 1, end: target.parameters.end };
+    let parameter = type_parameter_index(source, nodes, generics, input);
+    let result = type_parameter_index(source, nodes, generics, target.returned);
+    if parameter < 0 || result < 0 { return; }
+    let value = pipeline_argument(checker.expressions, call, position as i32);
+    if value < 0 || checker.expressions[value].kind != ExpressionKind.Leaf { return; }
+    let first, last, _ = expression_annotation(checker, source, checker.declarations, checker.expressions, owner, value);
+    if first >= last || nodes[first].kind != TypeSyntaxKind.Generic || nodes[first].end != last { return; }
+    let signature, outer, argument, _ = local_generic_interface_call(checker, source, Span { start: first, end: last }, true);
+    if signature.start >= signature.end { return; }
+    let actual = construct_signature_at(checker, source, signature.start);
+    if actual.minimum != 1 || actual.maximum != 1 || actual.abstract { return; }
+    let annotation = Span { start: actual.parameters.start + 1, end: actual.parameters.end };
+    if type_parameter_index(source, nodes, outer, annotation) != 0 { return; }
+    let types = primitive_type(source, nodes[argument.start].token);
+    if types != TYPE_STRING && types != TYPE_NUMBER && types != TYPE_BOOLEAN && types != TYPE_BIGINT { return; }
+    let same = type_parameter_index(source, nodes, outer, actual.returned) == 0;
+    if !same && result == parameter { return; }
+    for at in base..checker.inference_arguments.len {
+        let item = checker.inference_arguments[at];
+        let earlier = item.offset < checker.expressions[value].token.start;
+        if item.ordinal == parameter {
+            if earlier && !checker.strict_function_types { return; }
+        } else if item.ordinal != result || !same || earlier { continue; }
+        if item.types != TYPE_UNKNOWN && assignable(item.types, types, checker.strict_null_checks) { continue; }
+        var supplied = Diagnostics {};
+        if item.types == TYPE_UNKNOWN {
+            if !append_collection_source(checker, source, ungroup(checker.expressions, item.value), supplied) { return; }
+        } else {
+            if (item.types & (item.types - 1)) != 0 { return; }
+            append_type(supplied, item.types);
+        }
+        var expected = Diagnostics {};
+        append_type(expected, types);
+        report_assignment_difference(checker, source, path, item.offset, supplied.text, expected.text, true);
+        return;
+    }
+}
+
 // A method inherited from I<number> keeps the base's type argument.
 // In a conflicting heritage list the first base supplies the call signature.
 fn generic_method_receiver(checker: Checker&, source: const u8[:], owner: i64, receiver: i64) -> Span {
@@ -28639,6 +28699,12 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
     }
     if checker.inference_arguments.len > inference_start {
         if report { check_inference_arguments(checker, source, path, owner, inference_start); }
+        if report && owner >= 0 && local_generic && local_signature && !local_overload && !rest_parameter &&
+           !call.construct && !call.optional && !call.spread_arguments && call.type_arguments == 0 &&
+           callee.kind == ExpressionKind.Leaf && call.alternate == parameter_count && parameter_count >= 2 &&
+           checker.diagnostics.text.len == before_arguments && arrow_generic.start < arrow_generic.end {
+            check_constructor_candidates(checker, source, path, owner, call, parameter_start, arrow_generic, inference_start);
+        }
         if returned_generic >= 0 && result == TYPE_UNKNOWN {
             result = inferred_primitive_result(checker, source, owner, call, arrow_generic, returned_generic, inference_start);
         }
