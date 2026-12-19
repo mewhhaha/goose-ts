@@ -36507,6 +36507,21 @@ fn append_jsx_union_literals(checker: Checker&, source: const u8[:], span: Span,
     return append_sorted_string_literals(source, literals, display);
 }
 
+fn report_literal_suggestion(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
+                             supplied: const u8[:], expected: const u8[:], suggestion: Token) {
+    seek_diagnostic(checker, source, offset);
+    let message = checker.diagnostics;
+    append_diagnostic_position(message, path, checker.position);
+    message.text.append("TS2820: Type '");
+    message.text.append(supplied);
+    message.text.append("' is not assignable to type '");
+    message.text.append(expected);
+    message.text.append("'. Did you mean '");
+    append_jsx_string_literal(source, suggestion, message);
+    message.text.append("'?\n");
+    checker.failed = true;
+}
+
 fn append_sorted_string_literals(source: const u8[:], literals: Token[>..<]&, display: Diagnostics&) -> bool {
     let start = display.text.len;
     sort(literals) { a, b => compare(object_member_name(source, a), object_member_name(source, b)) < 0 }
@@ -37859,17 +37874,8 @@ fn check_jsx_literal_value(checker: Checker&, source: const u8[:], path: const u
             if distance < best { best = distance; closest = index; }
         }
         if closest >= 0 {
-            seek_diagnostic(checker, source, part.alternate);
-            let message = checker.diagnostics;
-            append_diagnostic_position(message, path, checker.position);
-            message.text.append("TS2820: Type '");
-            message.text.append(supplied.text);
-            message.text.append("' is not assignable to type '");
-            message.text.append(expected.text);
-            message.text.append("'. Did you mean '");
-            append_jsx_string_literal(source, checker.type_members[closest].token, message);
-            message.text.append("'?\n");
-            checker.failed = true;
+            report_literal_suggestion(checker, source, path, part.alternate, supplied.text, expected.text,
+                                      checker.type_members[closest].token);
             return true;
         }
     }

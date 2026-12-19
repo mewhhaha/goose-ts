@@ -512,13 +512,29 @@ fn check_union_tag(checker: Checker&, source: const u8[:], path: const u8[:], ow
     if choices.len == 0 || (optional && actual == TYPE_UNDEFINED && !checker.exact_optional_property_types) { return; }
     var expected = Diagnostics {};
     if !append_sorted_string_literals(source, choices, expected) { return; }
-    if optional && checker.strict_null_checks && !checker.exact_optional_property_types { expected.text.append(" | undefined"); }
+    let distinct = object_member_name(source, choices[0]) != object_member_name(source, choices[choices.len - 1]);
+    if optional && checker.strict_null_checks && !checker.exact_optional_property_types &&
+       (distinct || item.token.kind != TokenKind.String) { expected.text.append(" | undefined"); }
     var supplied = Diagnostics {};
     if item.token.kind == TokenKind.String || literal_type(source, item.token) == TYPE_BOOLEAN {
         if !append_assignment_literal(source, item.token, supplied) { return; }
     } else if actual == TYPE_NULL || actual == TYPE_UNDEFINED || actual == TYPE_NUMBER || actual == TYPE_BOOLEAN || actual == TYPE_STRING {
         append_type(supplied, actual);
     } else { return; }
+    if distinct && item.token.kind == TokenKind.String {
+        let name = object_member_name(source, item.token);
+        var best = (name.len * 2 / 5 + 1) * 10;
+        var closest = -1;
+        // A tie goes to the first literal in the displayed union.
+        for choice, index in choices {
+            let distance = property_spelling_distance(name, object_member_name(source, choice), best);
+            if distance < best { best = distance; closest = index; }
+        }
+        if closest >= 0 {
+            report_literal_suggestion(checker, source, path, field.token.start, supplied.text, expected.text, choices[closest]);
+            return;
+        }
+    }
     seek_diagnostic(checker, source, field.token.start);
     report_named_type_mismatch(checker.diagnostics, path, checker.position, supplied.text, expected.text);
     checker.failed = true;

@@ -12813,6 +12813,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"union_tag_suggestion_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": "function test() {\n" + declaration + "\n" + code + "\n}\n",
+            },
+        )
+        for disc in ['type D = {kind:"hddvd"} | {kind:"bluray"};']
+        for name, declaration, code in [
+            ("call", disc, 'function f(a:D[]){} f([{kind:"bluray"}, {kind:"hdpvd"}]);'),
+            ("array", disc, 'const a:D[] = [{kind:"bluray"}, {kind:"hdpvd"}];'),
+            ("assignment", disc, 'const a:D = {kind:"blurai"};'),
+            ("argument", disc, 'function f(a:D){} f({kind:"hdvd"});'),
+            ("valid", disc, 'const a:D[] = [{kind:"bluray"}, {kind:"hddvd"}];'),
+            ("distant", disc, 'const a:D = {kind:"apple"};'),
+            ("case", disc, 'const a:D = {kind:"HDDVD"};'),
+            ("short", 'type D = {kind:"ab"} | {kind:"bc"};', 'const a:D = {kind:"a"};'),
+            ("short_case", 'type D = {kind:"a"} | {kind:"b"};', 'const a:D = {kind:"A"};'),
+            ("tie", 'type D = {kind:"stony"} | {kind:"stone"};', 'const a:D = {kind:"stona"};'),
+            ("ordered", 'type D = {kind:"stone"} | {kind:"stony"};', 'const a:D = {kind:"stona"};'),
+            ("optional", 'type D = {kind?:"stone"} | {kind?:"stony"};', 'const a:D = {kind:"stona"};'),
+            ("duplicate", 'type D = {kind:"stone"} | {kind:"stone"};', 'const a:D = {kind:"stona"};'),
+            ("duplicate_optional", 'type D = {kind?:"stone"} | {kind?:"stone"};', 'const a:D = {kind:"stona"};'),
+        ]
+    },
+    **{
         f"function_separator_recovery_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
