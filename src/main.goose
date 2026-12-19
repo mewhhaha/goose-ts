@@ -38247,14 +38247,44 @@ fn constant_condition_start(checker: Checker&, source: const u8[:], expressions:
     return expression_start(expressions, index);
 }
 
+// An undefined initializer may narrow a void binding to undefined. For
+// truthiness, keep the declared void type distinct from plain undefined.
+fn declared_void_condition(checker: Checker&, source: const u8[:], expressions: const Expression[:],
+                           owner: i64, condition: i64, types: u8) -> bool {
+    if owner < 0 || (types != TYPE_UNDEFINED && types != TYPE_UNKNOWN) { return false; }
+    let index = ungroup(expressions, condition);
+    let node .= expressions[index];
+    if node.kind == ExpressionKind.Leaf && node.token.kind == TokenKind.Identifier {
+        let start, end, _ = expression_annotation(checker, source, checker.declarations, expressions, owner, index);
+        return signature_atom(checker, Span { start: start, end: end }) && spells(source, checker.type_members[start].token, "void");
+    }
+    // A callable field has its return type in the field annotation, unlike
+    // a method whose declaration carries that type directly.
+    if node.kind != ExpressionKind.Call || node.construct || node.optional || node.type_arguments != 0 ||
+       !checker.has_class_binding { return false; }
+    let callee .= expressions[ungroup(expressions, node.left)];
+    if callee.kind != ExpressionKind.Property || callee.optional { return false; }
+    let receiver = class_property_receiver(checker, source, expressions, owner, ungroup(expressions, callee.left));
+    if receiver.origin < checker.declaration_base || receiver.origin >= checker.declaration_base + checker.declarations.len {
+        return false;
+    }
+    let view = DeclaredType { file: checker.file_id, owner: receiver.origin };
+    let field = declared_class_member(checker, view, object_member_name(source, callee.token), -1, receiver.static);
+    if field.field < 0 || field.optional { return false; }
+    let annotation = field.annotation.syntax;
+    let signature = callable_annotation(checker, source, annotation.start, annotation.end);
+    return signature_atom(checker, signature.returns) && spells(source, checker.type_members[signature.returns.start].token, "void");
+}
+
 fn check_condition(checker: Checker&, source: const u8[:], path: const u8[:],
                    expressions: const Expression[:], owner: i64, condition: i64, types: u8) {
     let truth = condition_truthiness(checker, source, expressions, owner, condition);
-    if truth < 0 && types != TYPE_VOID { return; }
+    let is_void = types == TYPE_VOID || declared_void_condition(checker, source, expressions, owner, condition, types);
+    if truth < 0 && !is_void { return; }
     let offset = if truth >= 0 { constant_condition_start(checker, source, expressions, condition) }
                  else { expression_start(expressions, condition) };
     seek_diagnostic(checker, source, offset);
-    if types == TYPE_VOID { report_void_condition(checker.diagnostics, path, checker.position); }
+    if is_void { report_void_condition(checker.diagnostics, path, checker.position); }
     if truth >= 0 { report_constant_condition(checker.diagnostics, path, checker.position, truth == 1); }
     checker.failed = true;
 }

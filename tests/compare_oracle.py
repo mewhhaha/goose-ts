@@ -12813,6 +12813,37 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"declared_void_condition_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": strict,
+                }, "files": ["index.ts"]}),
+                "index.ts": declaration + "\n" + use + "\n",
+            },
+        )
+        for name, strict, declaration, use in [
+            ("and", True, "const v:void=undefined;", "const a=v && 2;"),
+            ("or", False, "let v:void=undefined;", "const a=v || 2;"),
+            ("negate", True, "const v:void=void 0;", "const a=!!v;"),
+            ("branch", True, "const v:void=undefined;", "if (v) {}"),
+            ("conditional", True, "let v:void=undefined;", "const a=(v) ? 1:2;"),
+            ("reassigned", True, "let v:void=undefined; v=undefined;", "if(v) {}"),
+            ("shadow", True, "const v:void=undefined;", "function g(v:number){return v && true;}"),
+            ("undefined", True, "const v:undefined=undefined;", "const a=v && 2;"),
+            ("union", True, "const v:void|undefined=undefined;", "const a=v && 2;"),
+            ("coalesce", True, "const v:void=undefined;", "const a=v ?? 2;"),
+            ("right", True, "const v:void=undefined;", "const a=1 && v;"),
+            ("field", True, "class C {static f:()=>void;}", "const a=C.f() ? 1:2;"),
+            ("field_argument", True, "class C {static f:(s:string)=>void;}", 'if(C.f("a")) {}'),
+            ("instance", True, "class C {f!:()=>void;} declare const c:C;", "const a=c.f() && 2;"),
+            ("method", True, "class C {static f():void{}}", "const a=C.f() && 2;"),
+            ("field_value", False, "class C {static f:()=>number;}", "const a=C.f() ? 1:2;"),
+            ("field_nullish", True, "class C {static f:()=>void;}", "const a=C.f() ?? 1;"),
+        ]
+    },
+    **{
         f"ambient_assignment_assertion_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
