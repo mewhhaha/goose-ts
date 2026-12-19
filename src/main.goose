@@ -55026,8 +55026,9 @@ fn emit_declaration(source: const u8[:], declaration: Declaration, body: BodySyn
     else { output.append(", "); }
 }
 
-fn emit_enum_key(source: const u8[:], token: Token, output: u8[>..]&) {
-    if token.kind == TokenKind.Number {
+fn emit_enum_key(source: const u8[:], member: const Expression&, output: u8[>..]&) {
+    let token = member.token;
+    if member.alternate >= 0 || token.kind == TokenKind.Number {
         append_token(source, token, output);
     } else if token.kind == TokenKind.String {
         var decoded: u8[>..] = [];
@@ -55065,7 +55066,7 @@ fn emit_enum_declaration(source: const u8[:], declaration: Declaration, body: Bo
         output.append(name);
         output.push('[');
         if numeric { output.append(name); output.push('['); }
-        emit_enum_key(source, member.token, output);
+        emit_enum_key(source, member, output);
         output.append("] = ");
         if constant != null && constant.known {
             emit_enum_constant(constant, body.enum_text, output);
@@ -55073,7 +55074,7 @@ fn emit_enum_declaration(source: const u8[:], declaration: Declaration, body: Bo
         else { output.append("void 0"); }
         if numeric {
             output.append("] = ");
-            emit_enum_key(source, member.token, output);
+            emit_enum_key(source, member, output);
         }
         output.append(";\n");
         index = member.right;
@@ -55281,9 +55282,12 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
         }
         let token = member.token;
         let name = object_member_name(source, token);
+        let site = if member.alternate >= 0 && expressions[member.alternate].kind == ExpressionKind.Group {
+            expressions[member.alternate].token
+        } else { token };
         if token.kind == TokenKind.Number || token.kind == TokenKind.BigInt ||
            (token.kind == TokenKind.String && decimal_index_name(name)) {
-            seek_diagnostic(checker, source, token.start);
+            seek_diagnostic(checker, source, site.start);
             report_enum_error(checker.diagnostics, path, checker.position, 2452);
             checker.failed = true;
         }
@@ -55311,12 +55315,13 @@ fn check_enum_declaration(checker: Checker&, source: const u8[:], path: const u8
             report_enum_error(checker.diagnostics, path, checker.position, 18024);
             checker.failed = true;
         } else if duplicate {
-            seek_diagnostic(checker, source, token.start);
-            report_name_error(checker.diagnostics, path, checker.position, name, 2300);
+            seek_diagnostic(checker, source, site.start);
+            let label = if site.start == token.start { name } else { source[site.start..site.end] };
+            report_name_error(checker.diagnostics, path, checker.position, label, 2300);
             checker.failed = true;
         }
         if uninitialized && index == declaration.member_start && member.left < 0 {
-            seek_diagnostic(checker, source, token.start);
+            seek_diagnostic(checker, source, site.start);
             report_enum_error(checker.diagnostics, path, checker.position, 2432);
             checker.failed = true;
         }

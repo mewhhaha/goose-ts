@@ -8702,9 +8702,19 @@ fn parse_enum(parser: Parser&, source: const u8[:], declaration: Declaration&) -
         if spells(source, name, "[") {
             key = parse_expression(parser, source, 1);
             if key < 0 || !spells(source, parser.current, "]") { return false; }
-            advance(parser, source);
-            parser.grammar.push(GrammarIssue { start: name.start, code: 1164 });
-            name = parser.expressions[key].token;
+            let close = advance(parser, source);
+            let kind = parser.expressions[key].kind;
+            let literal = parser.expressions[key].token;
+            if (kind == ExpressionKind.Leaf && (literal.kind == TokenKind.String || literal.kind == TokenKind.Number)) ||
+               (kind == ExpressionKind.Template && parser.expressions[key].right < 0) {
+                // Keep the bracketed span for diagnostics and the literal
+                // token for member lookup and enum constant evaluation.
+                name.end = close.end;
+                key = add_expression(parser, Expression { kind: ExpressionKind.Group, token: name, left: key });
+            } else {
+                parser.grammar.push(GrammarIssue { start: name.start, code: 1164 });
+            }
+            name = literal;
         }
         if name.kind != TokenKind.Identifier && name.kind != TokenKind.String &&
            name.kind != TokenKind.Number && name.kind != TokenKind.BigInt {
