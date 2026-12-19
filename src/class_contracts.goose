@@ -2078,6 +2078,37 @@ fn check_builtin_array_contract(checker: Checker&, source: const u8[:], path: co
     checker.failed = true;
 }
 
+fn check_wrapper_contract(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, entry: i64) {
+    let node .= checker.type_members[entry];
+    if node.kind != TypeSyntaxKind.Name || node.keyof || node.intersection { return; }
+    let target = object_member_name(source, node.token);
+    if (target != "String" && target != "Number") || !unshadowed_standard_type(checker, source, node.token) ||
+       global_binding(checker, target).has_type { return; }
+    let declaration .= checker.declarations[owner];
+    if declaration.anonymous || declaration.initializer >= 0 ||
+       find_type_parameter(checker.type_members, source, target, declaration.generic_start, declaration.generic_end) >= 0 { return; }
+    let origin = checker.declaration_base + owner;
+    collect_class_members(checker, origin);
+    if !checker.class_members_complete { return; }
+    // A conflicting member takes precedence over the list of missing ones.
+    var incompatible = false;
+    for index in origin + 1..origin + 1 + declaration.class_member_count {
+        let member .= checker.all_declarations[index];
+        if member.static_member || member.static_block || member.computed_key >= 0 { continue; }
+        let key = object_member_name(source, member.name);
+        let length = target == "String" && key == "length";
+        if !length && key != "valueOf" && key != "toString" { continue; }
+        let expected = if length || (key == "valueOf" && target == "Number") { TYPE_NUMBER } else { TYPE_STRING };
+        if check_contract_member(checker, source, path, declaration.name, node.token, index, expected, !length, false, owner) {
+            incompatible = true;
+        }
+    }
+    if incompatible { return; }
+    var supplied = Diagnostics {};
+    append_declared_generic_name(checker, source, declaration, supplied);
+    missing_wrapper_members(checker, path, supplied.text, target, source, Span { start: 0, end: 0 }, owner);
+}
+
 // Missing members of the standard Function shape. Defer cases that would
 // need signature compatibility or an unresolved inherited/computed member.
 fn check_builtin_function_contract(checker: Checker&, source: const u8[:], path: const u8[:],
@@ -2520,6 +2551,8 @@ fn check_class_contracts(checker: Checker&, source: const u8[:], path: const u8[
         let target = local_record_declaration(checker, source, Span { start: entry, end: next }, owner);
         if target < 0 && checker.type_members[entry].kind == TypeSyntaxKind.Generic {
             check_builtin_array_contract(checker, source, path, owner, entry, next);
+        } else if target < 0 && entry + 1 == next {
+            check_wrapper_contract(checker, source, path, owner, entry);
         }
         if declaration.class_index_start >= 0 && target >= 0 && checker.declarations[target].interface_type {
             check_index_contract(checker, source, path, owner, target, Span { start: entry + 1, end: next });

@@ -12799,6 +12799,32 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"implements_wrapper_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": target, "strict": True,
+                }, "files": ["index.ts"]}),
+                "index.ts": source + "\n",
+            },
+        )
+        for name, target, source in (
+            ("string", "ES2015", "class TextValue implements String {}"),
+            ("modern", "ES2022", "class TextValue implements String {length=1;}"),
+            ("generic", "ES2020", "class TextValue<T> implements String {}"),
+            ("indexed", "ES2015", "class TextValue implements String {[n:number]:string;}"),
+            ("partial", "ES2015", "declare class TextValue implements String {charAt(i:number):string;}"),
+            ("number", "ES2015", "class Amount implements Number {}"),
+            ("fixed", "ES2015", "declare class Amount implements Number {toFixed(n?:number):string;}"),
+            ("static", "ES2015", "class Amount implements Number {static toFixed() {return '';}}"),
+            ("length", "ES2015", "class TextValue implements String {length='';}"),
+            ("value", "ES2015", "declare class Amount implements Number {valueOf():boolean;}"),
+            ("shadow", "ES2015", "export {}; interface String { own:number; } class C implements String {own=1;}"),
+            ("parameter", "ES2015", "class C<Number> implements Number {}"),
+        )
+    },
+    **{
         f"implements_intersection_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

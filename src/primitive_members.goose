@@ -924,7 +924,8 @@ fn check_structural_member(checker: Checker&, source: const u8[:], path: const u
 // Missing properties are displayed in declaration order. Exclude members
 // inherited from Object, and count only augmentations in the selected libs.
 fn missing_wrapper_members(checker: Checker&, path: const u8[:], supplied: const u8[:], expected: const u8[:],
-                           source: const u8[:] = "", fields: Span = Span { start: 0, end: 0 }) -> bool {
+                           source: const u8[:] = "", fields: Span = Span { start: 0, end: 0 },
+                           implementation: i64 = -1) -> bool {
     let names = if expected == "Number" { "toFixed toExponential toPrecision" }
                 else { "charAt charCodeAt concat indexOf lastIndexOf localeCompare match replace search slice split substring toLowerCase toLocaleLowerCase toUpperCase toLocaleUpperCase trim length substr codePointAt includes endsWith normalize repeat startsWith anchor big blink bold fixed fontcolor fontsize italics link small strike sub sup [Symbol.iterator] padStart padEnd trimEnd trimStart trimLeft trimRight matchAll replaceAll at isWellFormed toWellFormed" };
     var missing: Span[5] = default<Span[5]>();
@@ -943,15 +944,38 @@ fn missing_wrapper_members(checker: Checker&, path: const u8[:], supplied: const
                            else { LIB_ES2015_CORE };
             if (checker.libraries & required) == 0 { continue; }
         }
-        let first, last = own_property_annotation(checker, source, name, fields.start, fields.end);
-        if first < last { continue; }
+        if implementation >= 0 {
+            var found = false;
+            for &member in checker.class_members[checker.class_members_range.start..checker.class_members_range.end] {
+                if member.static_member || member.name != name { continue; }
+                if member.visibility != 0 || member.declaration < checker.declaration_base { return false; }
+                let field .= checker.all_declarations[member.declaration];
+                if name != "length" && !field.function_declaration { return false; }
+                found = true;
+                break;
+            }
+            if found { continue; }
+        } else {
+            let first, last = own_property_annotation(checker, source, name, fields.start, fields.end);
+            if first < last { continue; }
+        }
         if count < missing.len { missing[count] = Span { start: start, end: index - 1 }; }
         count += 1;
     }
     if count == 0 { return false; }
     let shown = if count > 5 { 4 } else { count };
+    if implementation >= 0 {
+        seek_diagnostic(checker, source, checker.declarations[implementation].name.start);
+        let message = checker.diagnostics;
+        append_diagnostic_position(message, path, checker.position);
+        message.text.append("TS2420: Class '");
+        message.text.append(supplied);
+        message.text.append("' incorrectly implements interface '");
+        message.text.append(expected);
+        message.text.append("'.\n");
+    }
     report_missing_required_properties(checker.diagnostics, path, checker.position, supplied, expected, names,
-                                       missing[..shown], count - shown);
+                                       missing[..shown], count - shown, implementation >= 0);
     checker.failed = true;
     return true;
 }
