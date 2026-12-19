@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"callback_arity_inference_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "class C{x!:string} class D extends C{y!:string}\n"
+                            f"declare function f<T extends C>(cb:({params})=>void):T; f({callback});\n",
+            },
+        )
+        for name, strict, params, callback in [
+            ("first", False, "a:T,b:T", "(a:D,b,c)=>{}"),
+            ("second", False, "a:T,b:T", "(a,b:D,c)=>{}"),
+            ("extra", False, "a:T,b:T", "(a,b,c:D)=>{}"),
+            ("none", False, "a:T,b:T", "(a,b,c)=>{}"),
+            ("both", False, "a:T,b:T", "(a:D,b:D,c)=>{}"),
+            ("function", False, "a:T,b:T", "function(a:D,b,c){}"),
+            ("distinct", False, "a:T,b:number", "(a:D,b,c)=>{}"),
+            ("strict", True, "a:T,b:T", "(a:D,b,c)=>{}"),
+            ("optional", True, "a:T,b?:T", "(a:D,b,c)=>{}"),
+            ("valid", False, "a:T,b:T", "(a:D,b)=>{}"),
+        ]
+    },
+    **{
         f"parameter_property_default_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

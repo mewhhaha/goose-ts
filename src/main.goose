@@ -24888,6 +24888,7 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                            call.alternate >= minimum_arguments && call.alternate <= parameter_count {
                             contextual_types = contextual_type_arguments(checker, source, expressions, target, function, call);
                             if !local_overload && parameter_count == 1 && call.alternate == 1 {
+                                if generic_count == 1 { contextual_types.parameters = local_generics; }
                                 prepare_mapped_handlers(checker, source, target, local_generics,
                                                         checker.parameters[parameter_start], pipeline_argument(expressions, call, 0));
                             }

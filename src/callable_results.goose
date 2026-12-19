@@ -38,6 +38,8 @@ struct SignatureScope {
     bindings: const TypeViewBinding[:] = [],
     outer: Span = Span { start: 0, end: 0 },
     uninferred: Span = Span { start: 0, end: 0 },
+    callback_generic: i64 = -1,
+    callback_inference: i64 = -1,
 }
 
 // Signature parameters shadow interface parameters. Keep the declaration
@@ -123,6 +125,17 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         let atom = Span { start: index + 1, end: end };
         if !signature_atom(checker, atom) { return -1, -1; }
         var bound = signature_binding(checker, source, signature, atom.start, scope);
+        let substituted = scope.callback_generic >= 0 &&
+            spells(source, nodes[scope.callback_generic].token, object_member_name(source, nodes[atom.start].token));
+        if substituted {
+            if scope.callback_inference < 0 {
+                display.text.append("any");
+                count += 1;
+                index = param.end;
+                continue;
+            }
+            bound = scope.callback_inference;
+        }
         if type_parameter_index(source, nodes, scope.uninferred, atom) >= 0 {
             let formal .= nodes[scope.uninferred.start];
             if formal.base_end != formal.end { return -1, -1; }
@@ -139,7 +152,7 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         if param.rest { display.text.append("[]"); }
         let types = annotation_member_type(source, nodes[bound].token);
         if param.optional && !param.initialized && checker.strict_null_checks &&
-           (nodes[bound].kind == TypeSyntaxKind.TypeParameter || types != TYPE_UNKNOWN) && types != TYPE_UNDEFINED {
+           (substituted || nodes[bound].kind == TypeSyntaxKind.TypeParameter || types != TYPE_UNKNOWN) && types != TYPE_UNDEFINED {
             display.text.append(" | undefined");
         }
         count += 1;
@@ -1598,6 +1611,58 @@ fn check_callback_property(checker: Checker&, source: const u8[:], path: const u
     }
 }
 
+// Too many required parameters prevent contextual typing of the arrow.
+// For one inferred type parameter, use the matching input annotations
+// when displaying the target. An implicit any participates in covariant
+// inference but is ignored alongside a concrete contravariant candidate.
+fn callback_arity_scope(checker: Checker&, source: const u8[:], generic: Span,
+                        signature: CallableAnnotation, arrow: const Expression&) -> i64, i64 {
+    let nodes = checker.type_members;
+    if generic.start >= generic.end || nodes[generic.start].end != generic.end ||
+       nodes[generic.start].base_end != generic.end || generic.end > generic.start + 2 { return -1, -1; }
+    var inferred = -1;
+    var any = false;
+    var at = signature.parameters.start;
+    var next = arrow.right;
+    while at < signature.parameters.end && next >= 0 {
+        let formal .= nodes[at];
+        let supplied .= checker.expressions[next];
+        if formal.rest { return -1, -1; }
+        if type_parameter_index(source, nodes, generic, Span { start: at + 1, end: formal.end }) == 0 {
+            let input = Span { start: supplied.left, end: supplied.alternate };
+            if input.start == input.end || (input.start + 1 == input.end && spells(source, nodes[input.start].token, "any")) {
+                any = true;
+            } else if !signature_atom(checker, input) || nodes[input.start].token.kind != TokenKind.Identifier { return -1, -1; }
+            else if inferred < 0 { inferred = input.start; }
+            else if !spells(source, nodes[inferred].token, object_member_name(source, nodes[input.start].token)) {
+                let a = get(checker.aliases, object_member_name(source, nodes[inferred].token));
+                let b = get(checker.aliases, object_member_name(source, nodes[input.start].token));
+                if a == null || b == null || !checker.declarations[a].class_declaration || !checker.declarations[b].class_declaration {
+                    return -1, -1;
+                }
+                let sub = derives_from_class(checker, checker.declaration_base + b, checker.declaration_base + a);
+                let sup = derives_from_class(checker, checker.declaration_base + a, checker.declaration_base + b);
+                if !sub && !sup { return -1, -1; }
+                if (if checker.strict_function_types { sub } else { sup }) { inferred = input.start; }
+            }
+        }
+        next = supplied.right;
+        at = formal.end;
+    }
+    if !any && inferred < 0 { return -1, -1; }
+    if any && !checker.strict_function_types { inferred = -1; }
+    if inferred >= 0 && generic.end == generic.start + 2 {
+        let constraint = generic.start + 1;
+        if nodes[constraint].kind != TypeSyntaxKind.Name { return -1, -1; }
+        let actual = primitive_type(source, nodes[inferred].token);
+        let expected = primitive_type(source, nodes[constraint].token);
+        if actual != TYPE_UNKNOWN && (expected == TYPE_UNKNOWN || !assignable(actual, expected, checker.strict_null_checks)) {
+            return -1, -1;
+        }
+    }
+    return generic.start, inferred;
+}
+
 // A concise callback with inferred parameters reports a bad result on the
 // expression. Explicitly typed callbacks compare signatures at the assignment.
 fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
@@ -1717,7 +1782,13 @@ fn check_contextual_arrow(checker: Checker&, source: const u8[:], path: const u8
     }
     if !argument && selected != index { return; }
     var wanted = Diagnostics {};
-    let _, maximum = append_simple_signature(checker, source, expected, wanted, false, true);
+    var generic = -1;
+    var inferred = -1;
+    if arity && argument {
+        generic, inferred = callback_arity_scope(checker, source, context.parameters, expected, arrow);
+    }
+    let _, maximum = append_simple_signature(checker, source, expected, wanted, false, true,
+        SignatureScope { callback_generic: generic, callback_inference: inferred });
     if maximum < 0 { return; }
     if signature_atom(checker, target) {
         wanted.text.clear();
