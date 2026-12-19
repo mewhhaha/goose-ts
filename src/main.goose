@@ -51950,11 +51950,14 @@ fn check_global_export_list(checker: Checker&, source: const u8[:], path: const 
 }
 
 fn check_missing_export(checker: Checker&, source: const u8[:], path: const u8[:],
-                        token: Token, remote_module: const u8[:], suggest_default: bool = false) {
+                        token: Token, remote_module: const u8[:], suggest_default: bool = false,
+                        type_only: bool = false) {
     seek_diagnostic(checker, source, token.start);
     let name = source[token.start..token.end];
     if remote_module.len == 0 && global_export_source(checker, name) {
         report_name_error(checker.diagnostics, path, checker.position, name, 2661);
+    } else if remote_module.len == 0 && checker.is_module {
+        report_unknown_export(checker, path, name, type_only);
     } else if remote_module.len == 0 {
         report_unknown_name(checker.diagnostics, path, checker.position, name);
     } else {
@@ -51975,7 +51978,7 @@ fn check_export_specifier(checker: Checker&, source: const u8[:], path: const u8
     let duplicate = entry.count > 1;
     let conflict = first && ((entry.value && has_value) || (entry.type_alias && has_type));
     if !name_found && specifier.start == specifier.local.start {
-        check_missing_export(checker, source, path, specifier.local, remote_module);
+        check_missing_export(checker, source, path, specifier.local, remote_module, false, specifier.type_only);
     }
     if duplicate && token.start == specifier.start && !entry.block_scoped {
         export_error(checker, source, path, token.start, name, 2300);
@@ -51986,7 +51989,7 @@ fn check_export_specifier(checker: Checker&, source: const u8[:], path: const u8
     }
     if conflict { export_error(checker, source, path, specifier.start, name, 2484); }
     if !name_found && specifier.start != specifier.local.start {
-        check_missing_export(checker, source, path, specifier.local, remote_module);
+        check_missing_export(checker, source, path, specifier.local, remote_module, false, specifier.type_only);
     }
     if duplicate && token.start != specifier.start {
         var code = 2300;

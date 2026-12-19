@@ -12799,6 +12799,30 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"export_suggestion_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","module":"commonjs","strict":true},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("alias", "type RoomInterfae = {}; export type { RoomInterface };"),
+            ("inline", "interface RoomInterfae {} export { type RoomInterface };"),
+            ("renamed", "type RoomInterfae = {}; export type { RoomInterface as Room };"),
+            ("value", "const RoomInterfae = 1; export { RoomInterface };"),
+            ("type_for_value", "const RoomInterfae = 1; export type { RoomInterface };"),
+            ("class", "class RoomInterfae {} export { RoomInterface };"),
+            ("namespace", "namespace RoomInterfae {export const x=1} export {RoomInterface};"),
+            ("both", "type RoomInterfae = {}; export {RoomInterface};"),
+            ("builtin", "export type { Promis };"),
+            ("local", "type RoomInterface = {}; export type { RoomInterface };"),
+            ("unrelated", "type RoomInterfae = {}; export type { OtherName };"),
+            ("remote", "type RoomInterfae = {}; export type { RoomInterface } from './absent';"),
+        ]
+    },
+    **{
         f"object_member_assertion_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -91,6 +91,34 @@ fn type_only_name(checker: Checker&, source: const u8[:], owner: i64, name: cons
            standard_type(checker.libraries, name);
 }
 
+// A local export can name a type or a value. A runtime export also resolves
+// the value separately and can get a different spelling suggestion.
+fn report_unknown_export(checker: Checker&, path: const u8[:], name: const u8[:], type_only: bool) {
+    var search = NameSuggestion { name: name, distance: (name.len * 2 / 5 + 1) * 10 };
+    for entry in checker.symbols.slots {
+        if entry.tag != 0 { consider_name(search, entry.key); }
+    }
+    for entry in checker.namespace_declarations.slots {
+        if entry.tag != 0 { consider_name(search, entry.key); }
+    }
+    for entry in checker.imports.slots {
+        if entry.tag != 0 { consider_name(search, entry.key); }
+    }
+    var value = search;
+    for entry in checker.aliases.slots {
+        if entry.tag != 0 { consider_name(search, entry.key); }
+    }
+    if value.best.len == 0 { suggest_library_name(value, checker.libraries, false); }
+    if search.best.len == 0 {
+        search = value;
+        suggest_library_name(search, checker.libraries, true);
+    }
+    if !type_only && value.best != search.best {
+        report_unknown_name(checker.diagnostics, path, checker.position, name, value.best);
+    }
+    report_unknown_name(checker.diagnostics, path, checker.position, name, search.best);
+}
+
 fn unresolved_name(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                    name: const u8[:], type_name: bool, shorthand: bool = false) {
     if resolve_namespace_import(checker, source, path, owner, name) { return; }
