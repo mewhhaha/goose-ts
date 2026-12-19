@@ -12799,6 +12799,35 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"constructor_return_shape_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": body,
+            },
+        )
+        for name, body in [
+            ("object", "class C { x!: string; constructor(){ return {x:1}; } }"),
+            ("matching", "class C { x!: number; constructor(){ return {x:1}; } }"),
+            ("generic", "class C<T> { x!: T; constructor(){ return {x:1}; } }"),
+            ("asserted", "class C<T> { x!: T; constructor(){ return {x:<T>null}; } }"),
+            ("constraint", "class C<U extends number> { x!: U; constructor(){ return {x:1}; } }"),
+            ("other_constraint", "class C<T extends string> { x!: T; constructor(){ return {x:1}; } }"),
+            ("null", "class C { x!: string; constructor(){ return {x:null}; } }"),
+            ("property_literal", 'class C { x!: "foo"; constructor(){ return {x:"test"}; } }'),
+            ("asserted_primitive", 'class C { x!: "foo"; constructor(){ return {x:3 as number}; } }'),
+            ("asserted_constraint", "class C<U extends number> { x!: U; constructor(){ return {x:3 as number}; } }"),
+            ("inherited", "class A{foo!:string;} class B{foo(){}} class C extends A { constructor(){super();return new B();} }"),
+            ("method", "class B{foo():number{return 1;}} class C{foo!:number; constructor(){return new B();} }"),
+            ("field", "class B{foo!:number;} class C{foo!:string; constructor(){return new B();} }"),
+            ("same", "class B{foo!:string;} class C{foo!:string; constructor(){return new B();} }"),
+            ("base", "class A{foo!:string;} class C extends A { constructor(){super();return new A();} }"),
+            ("this", "class C { x!: string; constructor(){ return this; } }"),
+            ("static", "class C { static x:string; constructor(){ return {x:1}; } }"),
+        ]
+    },
+    **{
         f"mapped_intersection_write_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

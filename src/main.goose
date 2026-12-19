@@ -28217,6 +28217,102 @@ fn class_index_signature(checker: Checker&, source: const u8[:], origin: i64,
     return result, found, signature_index;
 }
 
+fn constructor_object_difference(checker: Checker&, source: const u8[:], path: const u8[:],
+                                 owner: i64, target: i64, object: const Expression&) -> bool {
+    let expressions = checker.expressions;
+    if object.left < 0 || object.object_spread { return false; }
+    let property .= expressions[object.left];
+    if property.alternate >= 0 || property.right >= 0 || property.left < 0 || property.token.kind != TokenKind.Identifier {
+        return false;
+    }
+    let item = ungroup(expressions, property.left);
+    let value .= expressions[item];
+    if value.kind != ExpressionKind.Leaf && value.kind != ExpressionKind.TypeAssertion { return false; }
+    let actual = check_expression(checker, source, "", checker.declarations, expressions, owner, item, false);
+    if actual == TYPE_UNKNOWN || actual == TYPE_NEVER || (actual & (actual - 1)) != 0 ||
+       (!checker.strict_null_checks && (actual & TYPE_NULLISH) != 0) { return false; }
+    let nodes = checker.type_members;
+    if value.kind == ExpressionKind.TypeAssertion {
+        let asserted = Span { start: value.type_start, end: value.type_end };
+        if !signature_atom(checker, asserted) || primitive_type(source, nodes[asserted.start].token) != actual { return false; }
+    } else if literal_type(source, value.token) != actual && actual != TYPE_UNDEFINED { return false; }
+    let parent .= checker.all_declarations[target];
+    let name = object_member_name(source, property.token);
+    for index in target + 1..target + 1 + parent.class_member_count {
+        let field .= checker.all_declarations[index];
+        if field.static_member || field.function_declaration || field.computed_key >= 0 ||
+           field.type_start >= field.type_end || object_member_name(source, field.name) != name { continue; }
+        let offset = property.token.start;
+        let span = Span { start: field.type_start, end: field.type_end };
+        let optional = scan_spells(source, field.name.end, "?");
+        if optional && actual == TYPE_UNDEFINED { return false; }
+        if check_contextual_literal(checker, source, path, value, span, actual, offset, optional) { return true; }
+        if value.kind == ExpressionKind.TypeAssertion && !optional {
+            var literal = Diagnostics {};
+            if describe_literal_target(checker, source, span, literal) {
+                report_assignment_difference(checker, source, path, offset, primitive_name(actual), literal.text, false);
+                return true;
+            }
+        }
+        if signature_atom(checker, span) && parent.generic_count > 0 {
+            let key = object_member_name(source, nodes[span.start].token);
+            let param = find_type_parameter(nodes, source, key, parent.generic_start, parent.generic_end);
+            if param >= 0 {
+                let bound = parameter_constraint(checker, param);
+                var constraint = TYPE_UNKNOWN;
+                if bound.start < bound.end {
+                    if !signature_atom(checker, bound) { return false; }
+                    constraint = primitive_type(source, nodes[bound.start].token);
+                    if constraint == TYPE_UNKNOWN { return false; }
+                }
+                seek_diagnostic(checker, source, offset);
+                report_parameter_assignment(checker.diagnostics, path, checker.position, primitive_name(actual), key,
+                    if constraint == actual { primitive_name(constraint) } else { "" });
+                checker.failed = true;
+                return true;
+            }
+        }
+        let expected = class_field_primitive(checker, source, index);
+        if expected == TYPE_UNKNOWN || assignable(actual, expected, checker.strict_null_checks) { return false; }
+        var display = Diagnostics {};
+        append_type(display, expected);
+        report_assignment_difference(checker, source, path, offset, primitive_name(actual), display.text, false);
+        return true;
+    }
+    return false;
+}
+
+fn constructor_instance_difference(checker: Checker&, source: const u8[:], path: const u8[:],
+                                   owner: i64, target: i64, value: i64, offset: i64) -> bool {
+    let call .= checker.expressions[value];
+    let base = checker.declaration_base;
+    let end = base + checker.declarations.len;
+    if checker.all_declarations[target].generic_count != 0 || call.type_arguments > 0 { return false; }
+    let instance = class_value_origin(checker, source, checker.expressions, owner, call.left);
+    if instance < base || instance >= end || instance == target || checker.all_declarations[instance].anonymous ||
+       checker.all_declarations[instance].generic_count > 0 { return false; }
+    if check_instance_assignment(checker, source, path, instance, target, offset, false) { return true; }
+    // Field masks omit method signatures. A returned method can conflict
+    // with an instance data property, including one inherited by the class.
+    collect_class_members(checker, target);
+    let fields = checker.class_members_range;
+    for &field in checker.class_members[fields.start..fields.end] {
+        if field.static_member || field.visibility != 0 || field.declaration < base || field.declaration >= end { continue; }
+        let expected = class_field_primitive(checker, source, field.declaration);
+        if expected != TYPE_NUMBER && expected != TYPE_STRING && expected != TYPE_BOOLEAN { continue; }
+        let method = single_instance_method(checker, source, instance, field.name);
+        if method < 0 || checker.all_declarations[method].accessor != 0 { continue; }
+        var signature = Diagnostics {};
+        if !index_method_type(checker, source, checker.all_declarations[method], signature) { continue; }
+        report_assignment_difference(checker, source, path, offset,
+            object_member_name(source, checker.all_declarations[instance].name),
+            object_member_name(source, checker.all_declarations[target].name), false);
+        append_assignment_property_detail(checker, field.name, signature.text, primitive_name(expected));
+        return true;
+    }
+    return false;
+}
+
 fn check_primitive_instance(checker: Checker&, source: const u8[:], path: const u8[:], offset: i64,
                             actual: u8, parent: const Declaration&, members: const Declaration[:], returned: bool) {
     if parent.anonymous || parent.generic_count > 0 || actual == TYPE_UNKNOWN || actual == TYPE_NEVER ||
@@ -46689,8 +46785,21 @@ recursive fn check_statement(checker: Checker&, source: const u8[:], path: const
             if has_expression && !arrow && checker.this_class >= 0 && is_constructor(source, declarations[owner]) {
                 let first = checker.this_class + 1;
                 let parent .= declarations[checker.this_class];
-                check_primitive_instance(checker, source, path, statement.token.start, actual, parent,
-                                         declarations[first..first + parent.class_member_count], true);
+                let value = ungroup(expressions, statement.expression);
+                let result .= expressions[value];
+                let target = checker.this_class + checker.declaration_base;
+                if !parent.anonymous && result.kind == ExpressionKind.Object {
+                    if constructor_object_difference(checker, source, path, owner, target, result) {
+                        grammar_error_at(checker, source, path, statement.token.start, 2409);
+                    }
+                } else if !parent.anonymous && result.kind == ExpressionKind.Call && result.construct {
+                    if constructor_instance_difference(checker, source, path, owner, target, value, statement.token.start) {
+                        grammar_error_at(checker, source, path, statement.token.start, 2409);
+                    }
+                } else {
+                    check_primitive_instance(checker, source, path, statement.token.start, actual, parent,
+                                             declarations[first..first + parent.class_member_count], true);
+                }
             }
             let expected = if setter { TYPE_UNKNOWN } else if generator {
                                resolve_annotation(checker, source, declarations, checker.type_members,
