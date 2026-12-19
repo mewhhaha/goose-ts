@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"explicit_nullish_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": "interface I{x:number} class C{x=1} declare function f<T>(x:T):T; "
+                            "declare function opt<T>(x?:T):T; class A<T>{constructor(x:T){}} " + code,
+            },
+        )
+        for name, code, strict in (
+            ("interface", "f<I>(undefined);", True),
+            ("object", "f<{x:number}>(null);", True),
+            ("class", "f<C>(null);", True),
+            ("array", "f<string[]>(undefined);", True),
+            ("callback", "f<(x:string)=>string>(null);", True),
+            ("ctor", "new A<I>(undefined);", True),
+            ("ctor_object", "new A<{x:number}>(null);", True),
+            ("extends", "function base<T>(v:T){return C} class D extends base<I>(undefined){}", True),
+            ("optional", "opt<I>(undefined);", True),
+            ("optional_null", "opt<I>(null);", True),
+            ("any", "f<any>(undefined);", True),
+            ("unknown", "f<unknown>(null);", True),
+            ("nullable", "f<I|null>(null);", True),
+            ("loose", "f<I>(undefined);", False),
+        )
+    },
+    **{
         f"bound_nullish_{kind}_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

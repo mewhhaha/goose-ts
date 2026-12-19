@@ -28193,12 +28193,14 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                     if base_argument && allows_undefined && expected != TYPE_UNKNOWN { expected |= TYPE_UNDEFINED; }
                 } else if checker.strict_null_checks && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) &&
                           local_signature && local_generic && generic_count == 1 && !local_overload && !rest_parameter &&
-                          !base_argument && call.type_arguments == 0 && call.alternate == 1 &&
-                          expected == TYPE_UNKNOWN && bound.start < bound.end && checker.type_members[bound.start].end == bound.end {
-                    // A nullish inference candidate cannot satisfy a structural
-                    // constraint. Check against the fallback for both calls and new.
+                          !base_argument && call.alternate == 1 && expected == TYPE_UNKNOWN &&
+                          bound.start < bound.end && checker.type_members[bound.start].end == bound.end &&
+                          (call.type_arguments == 0 || (call.type_arguments == 1 && !invalid_arrow_constraint &&
+                           !invalid_arrow_types && structural_target(checker, source, bound))) {
+                    // The formal T is instantiated from the explicit type argument
+                    // or, when nullish inference fails, its constraint.
                     structural_bound = bound;
-                    inferred_structure = true;
+                    inferred_structure = call.type_arguments == 0;
                     allows_undefined = checker.parameters[slot].optional || checker.parameters[slot].default_value >= 0;
                 } else if local_signature && local_generic && generic_count == 1 && !local_overload && !rest_parameter &&
                           !call.construct && call.type_arguments == 0 && bound.start < bound.end &&
@@ -28264,7 +28266,8 @@ recursive fn check_call(checker: Checker&, source: const u8[:], path: const u8[:
                 // A compatible primitive (e.g. a string for { length: number })
                 // participates in inference before checking subsequent arguments.
                 let infer = inferred_structure && (actual & TYPE_NULLISH) == 0 && call.alternate > 1;
-                if inferred_structure && (actual == TYPE_NULL || actual == TYPE_UNDEFINED) && checker.strict_null_checks &&
+                if (inferred_structure || call.type_arguments == 1) &&
+                   (actual == TYPE_NULL || actual == TYPE_UNDEFINED) && checker.strict_null_checks &&
                    (checker.type_members[structural_bound.start].kind == TypeSyntaxKind.Function ||
                     checker.type_members[structural_bound.start].kind == TypeSyntaxKind.GenericFunction) {
                     rejected_argument = check_nullish_callable_bound(checker, source, path, structural_bound, actual,
