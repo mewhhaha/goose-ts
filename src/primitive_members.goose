@@ -158,6 +158,61 @@ fn check_script_host_member(checker: Checker&, source: const u8[:], path: const 
     checker.failed = true;
 }
 
+fn check_object_constructor_member(checker: Checker&, source: const u8[:], path: const u8[:], receiver: i64, token: Token) {
+    let name = source[token.start..token.end];
+    let base = "create defineProperties defineProperty freeze getOwnPropertyDescriptor getOwnPropertyNames getPrototypeOf isExtensible isFrozen isSealed keys preventExtensions seal";
+    let core = "assign getOwnPropertySymbols is setPrototypeOf";
+    let enumeration = "entries getOwnPropertyDescriptors values";
+    // check_library_member handles the ES2017 and ES2024 availability errors.
+    if function_object_property(name) || object_prototype_property(name) || contains_sorted_name(base, name) ||
+       contains_sorted_name(core, name) || contains_sorted_name(enumeration, name) ||
+       name == "groupBy" || name == "hasOwn" { return; }
+    let libraries = checker.libraries;
+    if (libraries & LIB_ES5) == 0 || global_binding(checker, "ObjectConstructor").has_type ||
+       contains(checker.interface_heads, "ObjectConstructor") || contains(checker.interface_heads, "Function") ||
+       contains(checker.interface_heads, "Object") || global_binding(checker, "Function").has_type ||
+       global_binding(checker, "Object").has_type { return; }
+    var display = Diagnostics {};
+    if checker.object_constructor_slot >= 0 && receiver < checker.saved_facts.len &&
+       checker.saved_facts[receiver].slot == checker.object_constructor_slot {
+        var index = checker.saved_facts[receiver].fact.discriminant;
+        while index >= 0 {
+            let test .= checker.flow_discriminants[index];
+            index = test.previous_conjunction;
+            if !test.property_presence || test.exclude || test.receiver >= 0 { continue; }
+            let key = object_member_name(source, test.key);
+            if key == name { return; }
+            if function_object_property(key) || object_prototype_property(key) || contains_sorted_name(base, key) ||
+               contains_sorted_name(core, key) || contains_sorted_name(enumeration, key) ||
+               key == "groupBy" || key == "hasOwn" || key == "fromEntries" { continue; }
+            if display.text.len == 0 { display.text.append("ObjectConstructor"); }
+            display.text.append(" & Record<");
+            if test.key.kind != TokenKind.String || !append_jsx_string_literal(source, test.key, display) {
+                append_token(source, test.key, display.text);
+            }
+            display.text.append(", unknown>");
+        }
+    }
+    if name == "fromEntries" {
+        if (libraries & LIB_OBJECT_FROM_ENTRIES) != 0 { return; }
+        seek_diagnostic(checker, source, token.start);
+        report_library_member(checker.diagnostics, path, checker.position, name, "ObjectConstructor", "es2019");
+    } else {
+        var members: u8[>..] = [];
+        members.append(base);
+        members.append(" prototype");
+        if (libraries & LIB_ES2015_CORE) != 0 { members.push(' '); members.append(core); }
+        if (libraries & LIB_OBJECT_ENUMERATION) != 0 { members.push(' '); members.append(enumeration); }
+        if (libraries & LIB_OBJECT_FROM_ENTRIES) != 0 { members.append(" fromEntries"); }
+        if (libraries & LIB_OBJECT_GROUP_BY) != 0 { members.append(" groupBy"); }
+        seek_diagnostic(checker, source, token.start);
+        report_missing_property(checker.diagnostics, path, checker.position, name,
+                                if display.text.len > 0 { display.text[..] } else { "ObjectConstructor" },
+                                primitive_suggestion(name, members));
+    }
+    checker.failed = true;
+}
+
 fn check_symbol_member(checker: Checker&, source: const u8[:], path: const u8[:], token: Token) {
     let name = source[token.start..token.end];
     if name == "for" || name == "keyFor" || function_object_property(name) || object_prototype_property(name) { return; }
@@ -748,7 +803,7 @@ fn primitive_members(types: u8) -> const u8[:] {
 }
 
 fn primitive_suggestion(name: const u8[:], members: const u8[:]) -> const u8[:] {
-    var closest = "";
+    var closest = Span { start: 0, end: 0 };
     var distance = (name.len * 2 / 5 + 1) * 10;
     var index = 0;
     while index < members.len {
@@ -756,10 +811,10 @@ fn primitive_suggestion(name: const u8[:], members: const u8[:]) -> const u8[:] 
         while index < members.len && members[index] != ' ' { index += 1; }
         let member = members[first..index];
         let score = property_spelling_distance(name, member, distance);
-        if score < distance { distance = score; closest = member; }
+        if score < distance { distance = score; closest = Span { start: first, end: index }; }
         index += 1;
     }
-    return closest;
+    return members[closest.start..closest.end];
 }
 
 fn primitive_enum_display(checker: Checker&, source: const u8[:], owner: i64, receiver: i64,

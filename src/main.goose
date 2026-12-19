@@ -1993,6 +1993,7 @@ root struct Checker {
     // Module slots sit between named function parameters and temporary arrow parameters.
     module_flow_slots: Span = Span { start: 0, end: 0 },
     this_flow_slot: i64 = -1,
+    object_constructor_slot: i64 = -1,
     mutable_module_types: u8[>..] = [],
     module_evolving_start: i64 = -1,
     has_module_discriminants: bool = false,
@@ -14179,8 +14180,8 @@ fn module_binding_flow_slot(checker: Checker&, source: const u8[:], function: co
     if leaf.kind != ExpressionKind.Leaf || leaf.token.kind != TokenKind.Identifier { return -1; }
     let name = source[leaf.token.start..leaf.token.end];
     let symbol = flow_value_binding(checker, source, function, name);
-    if symbol < 0 { return -1; }
-    let slot = checker.values[symbol].module_flow_slot as i64;
+    let slot = if symbol >= 0 { checker.values[symbol].module_flow_slot as i64 }
+               else if name == "Object" { checker.object_constructor_slot } else { -1 };
     if slot < 0 || local_reference(checker, index) >= 0 || find_parameter(checker, source, function, name) >= 0 {
         return -1;
     }
@@ -14426,10 +14427,12 @@ fn narrow_property_presence(checker: Checker&, source: const u8[:], function: co
     let slot = discriminant_flow_slot(checker, source, function, expressions, root);
     if slot < 0 || (aliased && !stable_guard_receiver(checker, source, expressions, root, receiver, slot)) { return; }
     var fact = checker.flow_facts[slot];
-    if fact.discriminant >= 0 { return; }
+    let previous = fact.discriminant;
+    if previous >= 0 && slot != checker.object_constructor_slot { return; }
     fact.discriminant = checker.flow_discriminants.len as i32;
     checker.flow_discriminants.push(DiscriminantFilter { key: key, exclude: !truthy, property_presence: true,
-                                                      receiver: if receiver == root { -1 } else { receiver } });
+                                                      receiver: if receiver == root { -1 } else { receiver },
+                                                      previous_conjunction: previous });
     write_flow(checker, slot, fact);
 }
 
@@ -37787,6 +37790,10 @@ recursive fn check_compound_expression(checker: Checker&, source: const u8[:], p
         if report && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "Symbol") &&
            standard_static_receiver(checker, source, declarations, expressions, owner, expression.left, "Symbol") {
             check_symbol_member(checker, source, path, token);
+        } else if report && receiver.kind == ExpressionKind.Leaf && spells(source, receiver.token, "Object") &&
+                  standard_static_receiver(checker, source, declarations, expressions, owner, expression.left, "Object") &&
+                  lexical_namespace_member(checker, source, "Object", false) < 0 {
+            check_object_constructor_member(checker, source, path, expression.left, token);
         } else if report && receiver.kind == ExpressionKind.Leaf && (checker.libraries & LIB_SCRIPT_HOST) != 0 &&
                   (spells(source, receiver.token, "WScript") || spells(source, receiver.token, "WSH")) {
             let host = source[receiver.token.start..receiver.token.end];
@@ -71776,6 +71783,15 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                 let value .= expressions[input];
                 if value.kind != ExpressionKind.Leaf || local_reference(checker, input) >= 0 { continue; }
                 let symbol = get(checker.symbols, source[value.token.start..value.token.end]);
+                // A built-in has no declaration, but an in-test narrows its
+                // shape through the same branches as a module constant.
+                if presence && symbol == null && checker.object_constructor_slot < 0 &&
+                   spells(source, value.token, "Object") && !contains(checker.imports, "Object") &&
+                   !global_binding(checker, "Object").has_value {
+                    checker.object_constructor_slot = flow_slots;
+                    checker.module_const_declarations.push(-1);
+                    flow_slots += 1;
+                }
                 if symbol == null { continue; }
                 let declaration .= declarations[symbol];
                 let annotation = Span { start: declaration.type_start, end: declaration.type_end };

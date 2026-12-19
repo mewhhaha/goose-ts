@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"object_constructor_member_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true,"lib":' + libs + '},"files":["index.ts"]}',
+                "index.ts": body,
+            },
+        )
+        for name, libs, body in [
+            ("typo", '["es2015"]', "Object.getOwnPropertyNamess(null);"),
+            ("valid", '["es2015"]', "Object.getOwnPropertyNames({});"),
+            ("unknown", '["es2015"]', "Object.unknown;"),
+            ("core", '["es2015"]', "Object.assiggn;"),
+            ("enum_before", '["es2015"]', "Object.valuees;"),
+            ("enum_after", '["es2015","es2017.object"]', "Object.valuees;"),
+            ("entries_before", '["es2015"]', "Object.fromEntries;"),
+            ("entries_after", '["es2015","es2019.object"]', "Object.fromEntries;"),
+            ("entries_spelling", '["es2015","es2019.object"]', "Object.fromentries;"),
+            ("inherited", '["es2015"]', "Object.call; Object.hasOwnProperty;"),
+            ("guard", '["es2015"]', "if ('unknown' in Object) Object.unknown;"),
+            ("logical", '["es2015"]', "function f(){ if ('x' in Object && Object.x) {} }"),
+            ("conditional", '["es2015"]', "function f(){ return 'x' in Object ? Object.x : 0; }"),
+            ("early_return", '["es2015"]', "function f(){ if (!('x' in Object)) return; Object.x; }"),
+            ("different_key", '["es2015"]', "function f(){ if ('x' in Object) Object.y; }"),
+            ("negative_guard", '["es2015"]', "if (!('unknown' in Object)) Object.unknown;"),
+            ("shadow", '["es2015"]', "function f(Object: {unknown: string}) { return Object.unknown; }"),
+            ("augmented", '["es2015"]', "interface ObjectConstructor { unknown: string } Object.unknown;"),
+        ]
+    },
+    **{
         f"conditional_index_bound_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
