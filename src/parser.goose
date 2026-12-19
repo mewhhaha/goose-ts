@@ -4927,7 +4927,7 @@ fn parse_ambient_type(parser: Parser&, source: const u8[:]) -> bool {
     parser.type_members.push(TypeSyntax {
         kind: if alias { TypeSyntaxKind.AmbientAlias } else { TypeSyntaxKind.AmbientInterface }, token: name,
     });
-    let parameters = if spells(source, parser.current, "<") { parse_type_parameters(parser, source) } else { 0 };
+    let parameters = if spells(source, parser.current, "<") { parse_type_parameters(parser, source, false, false) } else { 0 };
     if parameters < 0 { return false; }
     parser.type_members[index].arguments = parameters;
     parser.type_members[index].base_end = parser.type_members.len;
@@ -5784,7 +5784,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             advance(parser, source);
             check_type_declaration_name(parser, source, name, 2457);
             let generic_start = parser.type_members.len;
-            if generic && parse_type_parameters(parser, source) < 0 { return -1; }
+            if generic && parse_type_parameters(parser, source, false, false) < 0 { return -1; }
             if spells(source, parser.current, ";") {
                 recover_syntax(parser, "TS1005: '=' expected.");
                 return parse_statement(parser, source);
@@ -5810,7 +5810,7 @@ recursive fn parse_statement(parser: Parser&, source: const u8[:], ambient: bool
             advance(parser, source);
             check_type_declaration_name(parser, source, name, 2427);
             let generic_start = parser.type_members.len;
-            if spells(source, parser.current, "<") && parse_type_parameters(parser, source) < 0 { return -1; }
+            if spells(source, parser.current, "<") && parse_type_parameters(parser, source, false, false) < 0 { return -1; }
             let start = parser.type_members.len;
             parser.type_members.push(TypeSyntax { kind: TypeSyntaxKind.Object, token: token });
             if !parse_interface_body(parser, source) { return -1; }
@@ -6948,7 +6948,8 @@ fn check_parameter_list(parser: Parser&, source: const u8[:], first: i64) {
     }
 }
 
-recursive fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed: bool = false) -> i64 {
+recursive fn parse_type_parameters(parser: Parser&, source: const u8[:], opening_consumed: bool = false,
+                                   allow_const: bool = true) -> i64 {
     if !opening_consumed { advance(parser, source); }
     if spells(source, parser.current, ">") {
         advance(parser, source);
@@ -6963,16 +6964,24 @@ recursive fn parse_type_parameters(parser: Parser&, source: const u8[:], opening
         var input = false;
         while parser.current.kind == TokenKind.Identifier && !spells(source, parser.current, "extends") &&
               (spells(source, name, "const") || spells(source, name, "in") || spells(source, name, "out")) {
-            constant = constant || spells(source, name, "const");
+            if spells(source, name, "const") {
+                if parser.current.line_break {
+                    parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: 1359 });
+                } else if !allow_const && !constant {
+                    parser.grammar.push(GrammarIssue { start: name.start, code: 1277 });
+                }
+                constant = true;
+            }
             output = output || spells(source, name, "out");
             input = input || spells(source, name, "in");
             name = advance(parser, source);
         }
         if name.kind != TokenKind.Identifier { return -1; }
-        // The variance modifier needs a following name. A final 'in'
-        // occupies the name slot and is a reserved word there.
-        if spells(source, name, "in") {
-            parser.recovered.push(ParseIssue { start: name.start, message: "", grammar_code: 1359 });
+        // Unlike 'out', 'in' and 'const' cannot be parameter names.
+        if spells(source, name, "in") || spells(source, name, "const") {
+            let missing = spells(source, name, "const") && spells(source, parser.current, "extends") && !parser.current.line_break;
+            let position = if missing { parser.current.start } else { name.start };
+            parser.recovered.push(ParseIssue { start: position, message: "", grammar_code: 1359 });
         } else { check_type_declaration_name(parser, source, name, 2368); }
         let index = parser.type_members.len;
         var prior = first;
@@ -7013,7 +7022,7 @@ fn parse_declaration_type_parameters(parser: Parser&, source: const u8[:], decla
     if !spells(source, parser.current, "<") { return true; }
     let opening = parser.current;
     declaration.generic_start = parser.type_members.len;
-    declaration.generic_count = parse_type_parameters(parser, source);
+    declaration.generic_count = parse_type_parameters(parser, source, false, !declaration.alias);
     if declaration.generic_count < 0 { return false; }
     if declaration.generic_count == 0 && !spells(source, declaration.keyword, "type") &&
        !spells(source, declaration.keyword, "interface") {

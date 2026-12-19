@@ -12799,6 +12799,36 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"const_type_parameter_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": declaration + "\n",
+            },
+        )
+        for name, declaration in [
+            ("interface", "interface Box<const T> { x: T }"),
+            ("alias", "type Box<const T> = T;"),
+            ("second", "interface Box<U, const T extends string> {x: T}"),
+            ("default", "type Box<const T, const U=T> = [T, U];"),
+            ("ambient", "declare namespace N {interface Box<const T> {readonly x:T}}"),
+            ("module", 'declare module "lib" {type Box<const T> = T;}'),
+            ("local", "function f() {type Box<const T> = T;}"),
+            ("nested", "namespace N {export interface Box<const T> {x:T}}"),
+            ("variance", "interface Box<out const T> { readonly x:T }"),
+            ("comments", "type Box</*before*/ const /*after*/ T> = T;"),
+            ("newline", "declare function f<const\n T>(x:T):T;"),
+            ("missing_name", "interface Box<const> {}"),
+            ("missing_before_bound", "type Box<const extends number> = number;"),
+            ("class", "class Box<const T> { f<const U>(x:U) {return x;} }"),
+            ("method", "interface Box { f<const T>(x:T):T }"),
+            ("construct", "type Box = new <const T>(x:T)=>T;"),
+            ("signature", "type Box = { <const T>(x:T):T };"),
+            ("arrow", "const f = <const T>(x:T) => x;"),
+        ]
+    },
+    **{
         f"declared_signature_assignment_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
