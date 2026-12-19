@@ -12799,6 +12799,42 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"binding_length_default_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":' +
+                                 str(strict).lower() + '},"files":["index.ts"]}',
+                "index.ts": "function f(x: " + annotation + ") { let { length" + binding +
+                            " }: " + annotation + " = x; }",
+            },
+        )
+        for name, annotation, binding, strict in [
+            ("object", "[number]", " = {a: 1}", False),
+            ("empty", "[]", " = 1", True),
+            ("right", "[number]", " = 1", True),
+            ("renamed", "[number]", ": n = 'wrong'", True),
+            ("negative", "[number]", " = -1", True),
+            ("optional", "[number?]", " = 2", True),
+            ("optional_zero", "[number?]", " = 0", True),
+            ("readonly", "readonly [number]", " = 2", True),
+            ("variadic", "[number, ...string[]]", " = 4", True),
+            ("array", "number[]", " = false", True),
+            ("generic_array", "Array<number>", " = [1]", True),
+            ("strict_null", "[number]", " = null", True),
+            ("loose_null", "[number]", " = null", False),
+            ("undefined", "[number]", " = undefined", True),
+        ]
+    },
+    "binding_length_default_shadow": (
+        ["-p", "tsconfig.json", "--noEmit"],
+        "dist",
+        {
+            "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+            "index.ts": "function f(undefined: 1, x: [number]) { let { length = undefined }: [number] = x; }",
+        },
+    ),
+    **{
         f"switch_literal_return_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

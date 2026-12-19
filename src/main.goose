@@ -39522,6 +39522,50 @@ recursive fn check_binary_right(checker: Checker&, source: const u8[:], path: co
     return TYPE_NUMBER;
 }
 
+// A tuple's length is a union of numeric literals, even when the binding
+// has a default. Arrays and tuples with a rest element use number instead.
+fn check_binding_length_default(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
+                                annotation: Span, binding: const Expression&) {
+    let expressions = checker.expressions;
+    if binding.kind != ExpressionKind.BindingDefault || expressions[binding.left].kind != ExpressionKind.Leaf { return; }
+    let view = readonly_operand_span(checker, source, contextual_type_span(checker, source, annotation.start, annotation.end));
+    if view.start >= view.end { return; }
+    let span, tuple, array = indexed_collection_annotation(checker, source, checker.declarations, view.start, view.end);
+    if !tuple && array.kind == InferenceShapeKind.Unknown { return; }
+    let shape = if tuple { tuple_shape(checker, source, span, -1, false) } else { AssignmentTuple { unbounded: true } };
+    if tuple && shape.syntax.start == shape.syntax.end { return; }
+    let index = ungroup(expressions, binding.right);
+    let value .= expressions[index];
+    var supplied = Diagnostics {};
+    if value.kind == ExpressionKind.Leaf {
+        let actual = literal_type(source, value.token);
+        if actual == TYPE_UNKNOWN {
+            if !checker.strict_null_checks || !undefined_guard(checker, source, checker.declarations[owner], expressions, index) { return; }
+            supplied.text.append("undefined");
+        } else if actual == TYPE_NULL && !checker.strict_null_checks { return; }
+        else if shape.unbounded {
+            if actual == TYPE_NUMBER { return; }
+            append_type(supplied, actual);
+        } else if !assignment_literal_text(source, value.token, supplied) { return; }
+    } else if value.kind == ExpressionKind.Unary && spells(source, value.token, "-") && !shape.unbounded {
+        let operand .= expressions[ungroup(expressions, value.left)];
+        if operand.kind != ExpressionKind.Leaf || operand.token.kind != TokenKind.Number { return; }
+        append_numeric_or_literal(source, operand.token, true, supplied);
+        if supplied.text.len == 0 { return; }
+    } else if !append_collection_source(checker, source, index, supplied) { return; }
+    var wanted = Diagnostics {};
+    if shape.unbounded { wanted.text.append("number"); }
+    else {
+        for size in shape.required..shape.fixed + 1 {
+            if size > shape.required { wanted.text.append(" | "); }
+            let start = wanted.text.len;
+            format(wanted.text, size);
+            if wanted.text[start..] == supplied.text { return; }
+        }
+    }
+    report_assignment_difference(checker, source, path, expressions[binding.left].token.start, supplied.text, wanted.text, false);
+}
+
 recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], path: const u8[:],
                                     declarations: const Declaration[:], expressions: const Expression[:],
                                     owner: i64, index: i64, annotation: Span = Span { start: 0, end: 0 },
@@ -39593,6 +39637,9 @@ recursive fn check_pattern_expressions(checker: Checker&, source: const u8[:], p
                                else { object_member_name(source, item.token) };
                     let first, last = property_annotation_named(checker, source, declarations, name, annotation.start, annotation.end);
                     child = Span { start: first, end: last };
+                    if name == "length" && first == last {
+                        check_binding_length_default(checker, source, path, owner, annotation, expressions[item.left]);
+                    }
                 }
             }
             check_pattern_expressions(checker, source, path, declarations, expressions, owner, item.left, child, false, parameter, arrow);
