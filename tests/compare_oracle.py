@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"switch_literal_return_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "type U = unknown; type R = 'a' | 'b'; function f(x: " + annotation +
+                            "): R { switch (x) { " + cases + " default: throw new Error(); } }",
+            },
+        )
+        for name, annotation, cases in [
+            ("wrong", "unknown", "case 'a': case 'c': case 'b': return x;"),
+            ("right", "unknown", "case 'b': case 'a': return x;"),
+            ("alias", "U", "case 'c': case 'a': return (x);"),
+            ("string", "string", "case 'c': case 'a': return x;"),
+            ("string_matching", "string", "case 'a': case 'b': return x;"),
+            ("union", "'a' | 'b' | 'c'", "case 'c': case 'a': return x;"),
+            ("any", "any", "case 'a': case 'c': return x;"),
+            ("separate", "unknown", "case 'a': return x; case 'c': return x;"),
+            ("block", "unknown", "case 'a': case 'c': { return x; }"),
+            ("other", "unknown", "case 'a': case 'c': return 'a';"),
+        ]
+    },
+    **{
         f"symbol_value_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

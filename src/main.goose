@@ -43666,6 +43666,45 @@ fn close_exit_frame(checker: Checker&) -> bool {
     return frame.has_exit;
 }
 
+// Empty case labels lead to the same block as a chain of equality guards.
+// Only retain their choices when no preceding statements can flow into it.
+fn remember_switch_strings(checker: Checker&, source: const u8[:], function: const Declaration&,
+                           expressions: const Expression[:], subject: i64, first: i64, last: i64) {
+    let slot = flow_slot(checker, source, function, expressions, ungroup(expressions, subject));
+    if slot < 0 || slot >= checker.flow_facts.len { return; }
+    var annotation = Span { start: 0, end: 0 };
+    if slot < checker.locals.len {
+        let local .= checker.locals[slot];
+        annotation = Span { start: local.type_start, end: local.type_end };
+    } else if slot - checker.locals.len < checker.parameters.len {
+        let parameter .= checker.parameters[slot - checker.locals.len];
+        annotation = Span { start: parameter.type_start, end: parameter.type_end };
+    }
+    if annotation.start >= annotation.end { return; }
+    let view = contextual_type_span(checker, source, annotation.start, annotation.end);
+    if view.start >= view.end { return; }
+    let union = string_literal_union_annotation(source, checker.type_members, view.start, view.end);
+    if !union && !annotation_is_unknown(checker, source, annotation) &&
+       !(view.start + 1 == view.end && spells(source, checker.type_members[view.start].token, "string")) { return; }
+    let start = checker.literal_guards.len;
+    var clause = first;
+    while clause >= 0 {
+        let branch .= checker.statements[clause];
+        if branch.expression < 0 { return; }
+        let test .= expressions[ungroup(expressions, branch.expression)];
+        if test.kind != ExpressionKind.Leaf || test.token.kind != TokenKind.String ||
+           !plain_discriminant_literal(source, test.token) ||
+           (union && !literal_target_accepts(checker, source, view, test.token)) { return; }
+        for token in checker.literal_guards[start..checker.literal_guards.len] {
+            if discriminant_literal_equal(source, token, test.token) { return; }
+        }
+        checker.literal_guards.push(test.token);
+        if clause == last { break; }
+        clause = branch.next;
+    }
+    remember_literal_choices(checker, slot, start);
+}
+
 recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: const Declaration&,
                             expressions: const Expression[:], index: i64, reachable: bool) -> ControlFlow {
     let statement .= checker.statements[index];
@@ -43680,8 +43719,10 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
     let switch_true = subject.kind == ExpressionKind.Leaf && spells(source, subject.token, "true");
     let remaining, nullish = remaining_enum_cases(checker, source, expressions, statement);
     var clause = statement.child;
+    var first_label = -1;
     while clause >= 0 {
         let branch .= checker.statements[clause];
+        if !fallthrough { first_label = clause; }
         let start = checker.branch_facts.len;
         capture_branch(checker, baseline);
         let middle = checker.branch_facts.len;
@@ -43726,6 +43767,12 @@ recursive fn prepare_switch(checker: Checker&, source: const u8[:], function: co
         }
         capture_branch(checker, baseline);
         merge_branches(checker, start, middle, fallthrough, true, true);
+        if branch.child >= 0 {
+            if first_label >= 0 && first_label != clause {
+                remember_switch_strings(checker, source, function, expressions, statement.expression, first_label, clause);
+            }
+            first_label = -1;
+        }
         fallthrough = true;
         var child = branch.child;
         var in_run = false;
