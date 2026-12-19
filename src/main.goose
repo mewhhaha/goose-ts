@@ -33867,6 +33867,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
     var union_record = Span { start: 0, end: 0 };
     var sole_record = Span { start: 0, end: 0 };
     var callable_union = false;
+    var intersection = Span { start: 0, end: 0 };
     var selected_union = Span { start: 0, end: 0 };
     let site = checker.union_site;
     if report && expression.kind == ExpressionKind.Object && context.start < context.end {
@@ -33876,7 +33877,14 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
             class_fields = literal_class_fields(checker, source, context);
         }
         let branch = contextual_object_branch(checker, source, owner, expression.left, span);
-        if branch.start < branch.end {
+        let record = if context == span && context != contextual_types.constraint &&
+                        (context.start < checker.asserted_context.start || context.start >= checker.asserted_context.end) {
+            sole_intersection_record(checker, source, owner, context)
+        } else { Span { start: 0, end: 0 } };
+        if record.start < record.end {
+            intersection = context;
+            object_annotation = record;
+        } else if branch.start < branch.end {
             object_annotation = branch;
             selected_union = span;
         }
@@ -34434,7 +34442,7 @@ recursive fn check_collection_expression(checker: Checker&, source: const u8[:],
         let target = if partial { context } else if sole_record.start < sole_record.end { sole_record } else { object_annotation };
         let union = if callable_union { contextual_type_span(checker, source, context.start, context.end) }
                     else { Span { start: 0, end: 0 } };
-        check_excess_property(checker, source, path, owner, target, expressions[excess].token, class_fields, union);
+        check_excess_property(checker, source, path, owner, target, expressions[excess].token, class_fields, union, intersection);
     }
 }
 

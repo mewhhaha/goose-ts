@@ -12798,6 +12798,31 @@ batch(new Sized(), new Sized());
                         "use(special, { props: { children: ({ x }) => x.toFixed() } });\n",
         },
     ),
+    **{
+        f"empty_intersection_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":true},"files":["index.ts"]}',
+                "index.ts": "interface A { x?: string } interface Empty {}\n" + code,
+            },
+        )
+        for name, code in (
+            ("marker", "let a: A & ThisType<any> = { y: 1 };"),
+            ("reverse", "let a: ThisType<A> & A = { y: 1 };"),
+            ("interface", "let x: Empty & { x: number } = { y: 'hello' };"),
+            ("object", "let x: object & { x: string } = { x: 'ok', y: 0 };"),
+            ("valid", "let x: Empty & A = {x:'ok'}; let y: A & ThisType<any> = {};"),
+            ("both_empty", "let x: Empty & Empty = { y: 0 };"),
+            ("index", "let x: A & Record<string,any> = {y:0};"),
+            ("assertion", "const x = { y: 1 } as A & ThisType<any>;"),
+            ("descriptor", 'Object.defineProperty(window,"prop",{ value:"v1",readonly:false });'),
+            ("descriptor_spelling", 'Object.defineProperty({},"a",{ writble:false });'),
+            ("descriptor_valid", 'Object.defineProperty({},"a",{ value:42, writable:false, configurable:true });'),
+            ("descriptor_shadow", 'function f(Object:any){Object.defineProperty({},"x",{readonly:true});}'),
+            ("descriptor_augmented", 'interface PropertyDescriptor { z?:number } Object.defineProperty({},"a",{z:1});'),
+        )
+    },
     "common_type_argument_implicit_fields": (
         ["-p", "tsconfig.json", "--noEmit"],
         "dist",

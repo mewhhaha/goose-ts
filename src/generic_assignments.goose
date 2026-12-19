@@ -337,9 +337,65 @@ fn declared_union_name(checker: Checker&, source: const u8[:], union: Span) -> c
     return "";
 }
 
+// A fieldless interface or ThisType marker does not introduce any keys.
+// Contextually type the literal with the other constituent, but retain
+// the whole intersection when reporting an unknown key.
+fn sole_intersection_record(checker: Checker&, source: const u8[:], owner: i64, context: Span) -> Span {
+    let empty = Span { start: 0, end: 0 };
+    let nodes = checker.type_members;
+    let split = nodes[context.start].end;
+    if split <= context.start || split >= context.end || !nodes[split].intersection ||
+       nodes[split].end != context.end { return empty; }
+    var selected = empty;
+    var at = context.start;
+    while at < context.end {
+        let part .= nodes[at];
+        let span = Span { start: at, end: part.end };
+        at = part.end;
+        if part.keyof || part.base_end != part.end { return empty; }
+        if part.kind == TypeSyntaxKind.Name && spells(source, part.token, "object") { continue; }
+        if part.kind == TypeSyntaxKind.Generic && part.arguments == 1 && spells(source, part.token, "ThisType") &&
+           unshadowed_standard_type(checker, source, part.token) { continue; }
+        let record = annotated_record(checker, source, owner, span.start, span.end);
+        if record.site < 0 || record.parameters.start < record.parameters.end ||
+           merged_assignment_record(checker, source, record) { return empty; }
+        if record.fields.start == record.fields.end && record.interface_index >= 0 { continue; }
+        if selected.start < selected.end || record.fields.start >= record.fields.end { return empty; }
+        selected = span;
+    }
+    return selected;
+}
+
+fn check_descriptor_keys(checker: Checker&, source: const u8[:], path: const u8[:], literal: const Expression&,
+                         display: const u8[:]) {
+    if literal.kind != ExpressionKind.Object || contains(checker.interface_heads, "PropertyDescriptor") ||
+       global_binding(checker, "PropertyDescriptor").has_type { return; }
+    let keys = "configurable enumerable get set value writable";
+    var excess = -1;
+    var next = literal.left;
+    while next >= 0 {
+        let entry .= checker.expressions[next];
+        if entry.alternate >= 0 || entry.left < 0 || spells(source, entry.token, "...") { return; }
+        let name = object_member_name(source, entry.token);
+        if !contains_sorted_name(keys, name) {
+            if excess < 0 { excess = next; }
+        } else if name == "configurable" || name == "enumerable" || name == "writable" {
+            // A bad value takes precedence over excess properties.
+            if literal_assignment_field(checker, source, entry.left).types != TYPE_BOOLEAN { return; }
+        }
+        next = entry.right;
+    }
+    if excess < 0 { return; }
+    let token = checker.expressions[excess].token;
+    seek_diagnostic(checker, source, token.start);
+    report_excess_property(checker.diagnostics, path, checker.position, source[token.start..token.end], display,
+                           primitive_suggestion(object_member_name(source, token), keys));
+    checker.failed = true;
+}
+
 fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                          context: Span, token: Token, class_fields: Span = Span { start: 0, end: 0 },
-                         union: Span = Span { start: 0, end: 0 }) {
+                         union: Span = Span { start: 0, end: 0 }, intersection: Span = Span { start: 0, end: 0 }) {
     if context.start >= context.end { return; }
     let node .= checker.type_members[context.start];
     let target = if node.kind == TypeSyntaxKind.Object && node.base_end == context.end && !node.keyof {
@@ -405,6 +461,14 @@ fn check_excess_property(checker: Checker&, source: const u8[:], path: const u8[
         let alias = declared_union_name(checker, source, union);
         if alias.len == 0 { return; }
         display.text.append(alias);
+    } else if intersection.start < intersection.end {
+        var index = intersection.start;
+        while index < intersection.end {
+            if index != intersection.start { display.text.append(" & "); }
+            let part = if index == target.site { target } else { AssignmentRecord { site: index } };
+            if !append_assignment_record(checker, source, part, display) { return; }
+            index = checker.type_members[index].end;
+        }
     } else if class_fields.start < class_fields.end { append_token(source, node.token, display.text); }
     else if !(target.parameters.start < target.parameters.end &&
               append_assertion_target(checker, source, owner, context, display)) &&
@@ -4000,6 +4064,13 @@ fn builtin_method_signature(checker: Checker&, source: const u8[:], path: const 
         }
         signature = BuiltinMethodSignature { first: TYPE_NUMBER, minimum: 1, maximum: 1,
                                              result: if name == "charAt" { TYPE_STRING } else { TYPE_NUMBER } };
+    } else if report && name == "defineProperty" && !call.spread_arguments && call.alternate == 3 &&
+              !contains(checker.interface_heads, "ObjectConstructor") && !contains(checker.interface_heads, "ThisType") &&
+              !global_binding(checker, "ObjectConstructor").has_type &&
+              standard_static_receiver(checker, source, checker.declarations, checker.expressions, owner, callee.left, "Object") {
+        let args = checker.expressions;
+        let descriptor = args[args[call.right].right].right;
+        check_descriptor_keys(checker, source, path, args[ungroup(args, args[descriptor].left)], "PropertyDescriptor & ThisType<any>");
     } else if name == "create" && !contains(checker.interface_heads, "ObjectConstructor") &&
               standard_static_receiver(checker, source, checker.declarations, checker.expressions, owner, callee.left, "Object") {
         signature = BuiltinMethodSignature { minimum: 1, maximum: 2, prototype_argument: true };
