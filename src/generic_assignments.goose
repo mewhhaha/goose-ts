@@ -3154,9 +3154,34 @@ fn inherited_signature_difference(checker: Checker&, source: const u8[:], suppli
     return false;
 }
 
+// Interface method overloads are sibling properties. Collect them in source
+// order only after a parameter mismatch, keeping the failing pair for detail.
+fn inherited_method_overloads(checker: Checker&, source: const u8[:], declaration: i64, name: const u8[:],
+                              display: Diagnostics&) -> bool {
+    let members = checker.type_members;
+    let span = declaration_type_shape(members, checker.declarations[declaration]);
+    var index = interface_heritage_end(members, span.start, span.end);
+    var count = 0;
+    display.text.append("{ ");
+    while index < span.end {
+        let item .= members[index];
+        index = item.end;
+        if item.kind != TypeSyntaxKind.ObjectProperty || object_member_name(source, item.token) != name { continue; }
+        if !scan_spells(source, item.token.end, "(") || item.optional { return false; }
+        let target = callable_annotation(checker, source, item.base_end, item.end);
+        if target.returns.start >= target.returns.end { return false; }
+        let _, size = append_simple_signature(checker, source, target, display, true, true);
+        if size < 0 { return false; }
+        display.text.append("; ");
+        count += 1;
+    }
+    display.text.push('}');
+    return count > 1;
+}
+
 fn inherited_signature_pair(checker: Checker&, source: const u8[:], supplied: TypeSyntax, expected: TypeSyntax,
                             detail: Diagnostics&, supplied_scope: SignatureScope,
-                            expected_scope: SignatureScope, overloads: const u8[:]) -> bool {
+                            expected_scope: SignatureScope, overloads: const u8[:], declaration: i64 = -1) -> bool {
     let signature, creates, abstract_input = assignment_signature(checker, source, Span { start: supplied.base_end, end: supplied.end });
     let target, construct, abstract_target = assignment_signature(checker, source, Span { start: expected.base_end, end: expected.end });
     if abstract_input || abstract_target { return false; }
@@ -3165,8 +3190,14 @@ fn inherited_signature_pair(checker: Checker&, source: const u8[:], supplied: Ty
     var right = Diagnostics {};
     if creates { left.text.append("new "); }
     if construct { right.text.append("new "); }
-    let minimum, total = append_simple_signature(checker, source, signature, left, false, true, supplied_scope);
-    let _, count = append_simple_signature(checker, source, target, right, false, true, expected_scope);
+    // A required input against a zero-argument method fails by count alone,
+    // even if the input or the return type is itself a callback.
+    let nested = declaration >= 0 && target.parameters.start == target.parameters.end &&
+                 signature.parameters.start < signature.parameters.end &&
+                 !checker.type_members[signature.parameters.start].optional &&
+                 !checker.type_members[signature.parameters.start].rest;
+    let minimum, total = append_simple_signature(checker, source, signature, left, false, true, supplied_scope, false, nested);
+    let _, count = append_simple_signature(checker, source, target, right, false, true, expected_scope, false, nested);
     if minimum < 0 || count < 0 { return false; }
     let method = scan_spells(source, expected.token.end, "(");
     let name = object_member_name(source, expected.token);
@@ -3187,8 +3218,11 @@ fn inherited_signature_pair(checker: Checker&, source: const u8[:], supplied: Ty
         detail.text.append("' are incompatible.\n    Type '");
         detail.text.append(left.text);
         detail.text.append("' is not assignable to type '");
+        var methods = Diagnostics {};
         if overloads.len > 0 { detail.text.append(overloads); }
-        else { detail.text.append(right.text); }
+        else if declaration >= 0 && method && inherited_method_overloads(checker, source, declaration, name, methods) {
+            detail.text.append(methods.text);
+        } else { detail.text.append(right.text); }
         detail.text.append("'.\n");
     } else {
         if !inherited_result_difference(checker, source, signature, target, supplied_scope, expected_scope, explanation) { return false; }
@@ -3497,7 +3531,7 @@ fn inherited_named_difference(checker: Checker&, source: const u8[:], owner: i64
 }
 
 fn check_inherited_property(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64, base: i64,
-                            previous: InheritedProperty, index: i64, key: const u8[:]) -> bool {
+                            previous: InheritedProperty, index: i64, key: const u8[:], declaration: i64 = -1) -> bool {
     let members = checker.type_members;
     let supplied .= members[previous.index];
     let expected .= members[index];
@@ -3510,7 +3544,11 @@ fn check_inherited_property(checker: Checker&, source: const u8[:], path: const 
        (members[supplied.base_end].kind == TypeSyntaxKind.Function || members[supplied.base_end].kind == TypeSyntaxKind.GenericFunction) &&
        (members[expected.base_end].kind == TypeSyntaxKind.Function || members[expected.base_end].kind == TypeSyntaxKind.GenericFunction ||
         members[expected.base_end].kind == TypeSyntaxKind.Object) {
-        if !inherited_signature_difference(checker, source, supplied, expected, detail) { return false; }
+        if declaration >= 0 && members[expected.base_end].kind == TypeSyntaxKind.Function &&
+           scan_spells(source, expected.token.end, "(") {
+            if !inherited_signature_pair(checker, source, supplied, expected, detail,
+                                         SignatureScope {}, SignatureScope {}, "", declaration) { return false; }
+        } else if !inherited_signature_difference(checker, source, supplied, expected, detail) { return false; }
     }
     var nested = -1;
     if key.len == 0 && supplied.base_end < supplied.end && expected.base_end < expected.end &&

@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"method_heritage_display_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": f"interface A {{ {base} }}\ninterface B extends A {{ {derived} }}\n",
+            },
+        )
+        for name, base, derived in [
+            ("literal", "f(x:string):any;f(x:'foo'):string", "f(x:'bar'):string"),
+            ("reverse", "f(x:'foo'):string;f(x:string):any", "f(x:'bar'):string"),
+            ("separated", "f(x:string):any;g():string;f(x:'foo'):string;f(x:'z'):string", "f(y:'foo'):string"),
+            ("arity", "f(x:'foo'):string;f(x:'bar'):string", "f(a:number,b:string):number"),
+            ("compatible", "f(x:'foo'):string;f(x:'bar'):string", "f(x:string):string"),
+            ("single", "f(x:'foo'):string", "f(x:'bar'):string"),
+            ("both", "x():(d:any,i?:number)=>number;y():string", "x(a:(d:any,i?:number)=>number):B;y(z:string):B"),
+            ("result", "x():()=>number", "x(a:string):B"),
+            ("input", "x():number", "x(a:(d:string)=>number):void"),
+            ("rest", "x():(v:any,...names:string[])=>void", "x(a:(v:any,...names:string[])=>void):B"),
+            ("unchanged", "x():(v:string)=>number", "x():(v:string)=>number"),
+        ]
+    },
+    **{
         f"callback_arity_inference_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

@@ -96,9 +96,10 @@ fn append_generic_record(checker: Checker&, source: const u8[:], signature: Call
     return true;
 }
 
-fn append_simple_signature(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
-                           display: Diagnostics&, declaration: bool = false, allow_rest: bool = false,
-                           scope: SignatureScope = SignatureScope {}, records: bool = false) -> i64, i64 {
+recursive fn append_simple_signature(checker: Checker&, source: const u8[:], signature: CallableAnnotation,
+                                     display: Diagnostics&, declaration: bool = false, allow_rest: bool = false,
+                                     scope: SignatureScope = SignatureScope {}, records: bool = false,
+                                     nested: bool = false) -> i64, i64 {
     let nodes = checker.type_members;
     var required = 0;
     var count = 0;
@@ -123,6 +124,16 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
         }
         let end = if param.rest { param.end - 1 } else { param.end };
         let atom = Span { start: index + 1, end: end };
+        if nested && !param.optional && !param.rest && atom.start < atom.end &&
+           nodes[atom.start].kind == TypeSyntaxKind.Function {
+            let callback = callable_annotation(checker, source, atom.start, atom.end);
+            if callback.returns.start >= callback.returns.end { return -1, -1; }
+            let _, size = append_simple_signature(checker, source, callback, display, false, true, scope);
+            if size < 0 { return -1, -1; }
+            count += 1;
+            index = param.end;
+            continue;
+        }
         if !signature_atom(checker, atom) { return -1, -1; }
         var bound = signature_binding(checker, source, signature, atom.start, scope);
         let substituted = scope.callback_generic >= 0 &&
@@ -171,6 +182,13 @@ fn append_simple_signature(checker: Checker&, source: const u8[:], signature: Ca
     if signature.returns.start < signature.returns.end && nodes[signature.returns.start].kind == TypeSyntaxKind.Object {
         let record = annotated_record(checker, source, -1, signature.returns.start, signature.returns.end);
         if record.site < 0 || !append_assignment_record(checker, source, record, display) { return -1, -1; }
+        return required, count;
+    }
+    if nested && signature.returns.start < signature.returns.end && nodes[signature.returns.start].kind == TypeSyntaxKind.Function {
+        let callback = callable_annotation(checker, source, signature.returns.start, signature.returns.end);
+        if callback.returns.start >= callback.returns.end { return -1, -1; }
+        let _, size = append_simple_signature(checker, source, callback, display, false, true, scope);
+        if size < 0 { return -1, -1; }
         return required, count;
     }
     if !signature_atom(checker, signature.returns) { return -1, -1; }

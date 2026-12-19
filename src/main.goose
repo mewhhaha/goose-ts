@@ -48687,7 +48687,7 @@ fn check_interface_heritage(checker: Checker&, source: const u8[:], path: const 
                           compare_base_members(checker, source, path, owner, name, previous, property, comparison) {
                     insert(reported, current.reference, true);
                 } else if previous.branch < 0 && compare &&
-                          check_inherited_property(checker, source, path, owner, current.branch, previous, index, "") {
+                          check_inherited_property(checker, source, path, owner, current.branch, previous, index, "", current.declaration) {
                     insert(reported, current.reference, true);
                 }
             } else if item.kind == TypeSyntaxKind.IndexSignature {
