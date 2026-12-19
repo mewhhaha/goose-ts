@@ -12799,6 +12799,29 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"namespace_export_conflict_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false,"module":"commonjs"},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("merged", "export namespace M { export let x; } const x=0; export namespace M { export {x}; }"),
+            ("same", "namespace M { export const x=1; export {x}; }"),
+            ("different", "namespace M { export let x; } namespace N { const x=1; export {x}; }"),
+            ("renamed", "namespace M { export let x; } namespace M { const y=1; export {y as x}; }"),
+            ("new_name", "namespace M { export let x; } namespace M { export {x as y}; }"),
+            ("type", "namespace M { export type x=number; } namespace M { export type {x}; }"),
+            ("type_and_value", "namespace M { export interface x {} } namespace M { const x=1; export {x}; }"),
+            ("value_and_type", "namespace M { export let x; } namespace M { interface y {} export {y as x}; }"),
+            ("classes", "namespace M { export class x {} } namespace M { interface y {} export {y as x}; }"),
+            ("instantiated", "namespace M { export namespace x { export const a=1; } } namespace M { const y=1; export {y as x}; }"),
+            ("erased", "namespace M { export namespace x {} } namespace M { const y=1; export {y as x}; }"),
+        ]
+    },
+    **{
         f"missing_namespace_alias_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

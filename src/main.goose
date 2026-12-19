@@ -51753,6 +51753,35 @@ fn export_error(checker: Checker&, source: const u8[:], path: const u8[:],
     checker.failed = true;
 }
 
+fn check_namespace_export_specifier(checker: Checker&, source: const u8[:], path: const u8[:],
+                                    parent: i64, spec: const ExportSpecifier&) {
+    let name = module_export_name(checker, source, spec.public_name);
+    let local = source[spec.local.start..spec.local.end];
+    // A local binding shadows exports of the same name from other blocks.
+    let value = own_namespace_member(checker, source, parent, local, false);
+    let alias = own_namespace_member(checker, source, parent, local, true);
+    let space = own_namespace_member(checker, source, parent, local, false, true);
+    let direct = local == name && value < 0 && alias < 0 && space < 0;
+    let runtime = value >= 0 || (space >= 0 && instantiated_namespace(checker, source, space));
+    var conflict = false;
+    for &other, index in checker.declarations {
+        if other.namespace_owner < 0 || other.class_member || other.executable_statement ||
+           !same_namespace_scope(source, checker.declarations, parent, other.namespace_owner) { continue; }
+        if other.export_list {
+            // Only the first alias participates in conflict checking.
+            for &prior in checker.namespace_specifiers[other.export_start..other.export_end] {
+                if prior.start < spec.start && module_export_name(checker, source, prior.public_name) == name { return; }
+            }
+        } else if other.exported && !other.module_import && spells(source, other.name, name) {
+            let has_type = other.alias || other.class_declaration || other.enum_declaration;
+            let has_value = !other.alias && (!other.namespace_declaration || instantiated_namespace(checker, source, index));
+            if direct || (alias >= 0 && has_type) || (runtime && has_value) ||
+               (space >= 0 && other.namespace_declaration) { conflict = true; }
+        }
+    }
+    if conflict { export_error(checker, source, path, spec.start, name, 2484); }
+}
+
 fn check_namespace_export_merge(checker: Checker&, source: const u8[:], path: const u8[:],
                                  index: i64) {
     let declaration .= checker.declarations[index];
@@ -71974,6 +72003,9 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                     for &spec in export_specifiers[declaration.export_start..declaration.export_end] {
                         let name = source[spec.local.start..spec.local.end];
                         let parent = declaration.namespace_owner;
+                        if !declarations[parent].ambient {
+                            check_namespace_export_specifier(checker, source, input_path, parent, spec);
+                        }
                         if !resolve_namespace_import(checker, source, input_path, index, name) &&
                            declarations[parent].ambient &&
                            (if is_module { global_export_source(checker, name) } else { outer_export_source(checker, name) }) &&
