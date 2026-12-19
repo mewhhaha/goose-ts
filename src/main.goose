@@ -42255,12 +42255,20 @@ fn callback_property_string_union(checker: Checker&, fields: Span, name: const u
     return distinct;
 }
 
-// A short-circuit expression contributes only one boolean literal from
-// the left operand, unless the right operand can also produce a boolean.
 recursive fn logical_boolean_label(checker: Checker&, source: const u8[:], owner: i64,
                                    index: i64, types: u8) -> const u8[:] {
     if index < 0 || (types & TYPE_BOOLEAN) == 0 || (types & ~TYPE_BOOLEAN) == 0 { return ""; }
-    let node .= checker.expressions[ungroup(checker.expressions, index)];
+    let root = ungroup(checker.expressions, index);
+    let node .= checker.expressions[root];
+    // A guard can leave just one boolean literal in a primitive union.
+    if node.kind == ExpressionKind.Leaf && root < checker.saved_facts.len &&
+       checker.saved_facts[root].slot >= 0 && (types & (TYPE_STRING | TYPE_NUMBER | TYPE_BIGINT)) != 0 {
+        let values = checker.saved_facts[root].fact.boolean_values;
+        if values == BOOLEAN_TRUE { return "true"; }
+        if values == BOOLEAN_FALSE { return "false"; }
+    }
+    // A short-circuit expression contributes only one boolean literal from
+    // the left operand, unless the right operand can also produce a boolean.
     if node.kind != ExpressionKind.Binary { return ""; }
     let operator = logical_operator(source, node.token);
     if operator != LogicalOperator.And && operator != LogicalOperator.Or { return ""; }
@@ -50788,14 +50796,27 @@ recursive fn tuple_element_at(checker: Checker&, source: const u8[:], declaratio
     var offset = 0;
     while index < end {
         let element = members[index];
-        if element.rest && !all && element.end != end { return TYPE_UNKNOWN; }
         if all || offset == position || element.rest {
             var types = if element.rest {
                 array_annotation_shape(checker, source, declarations, index + 1, element.end).types
             } else {
                 resolve_annotation(checker, source, declarations, members, index + 1, element.end)
             };
-            if types != TYPE_UNKNOWN && (element.optional || (element.rest && unchecked_read)) {
+            // From the rest onward, a numeric key selects the union of all
+            // variable positions. Required trailing elements raise the minimum
+            // length even though their individual positions are not fixed.
+            var minimum = offset;
+            if element.rest && !all {
+                var next = element.end;
+                while next < end {
+                    let suffix = members[next];
+                    if suffix.rest || suffix.optional { return TYPE_UNKNOWN; }
+                    types = union_types(types, resolve_annotation(checker, source, declarations, members, next + 1, suffix.end));
+                    minimum += 1;
+                    next = suffix.end;
+                }
+            }
+            if types != TYPE_UNKNOWN && (element.optional || (element.rest && unchecked_read && (all || position >= minimum))) {
                 types = union_types(types, TYPE_UNDEFINED);
             }
             if !all { return types; }
@@ -75369,7 +75390,12 @@ fn compile_file(program: Program&, file_id: i64, no_emit: bool, emit_errors: boo
                                     spells(source, expressions[declaration.initializer].token, "undefined"));
                 let empty = checker.no_implicit_any && declaration.type_start == declaration.type_end &&
                             empty_array_initializer(expressions, declaration.initializer);
-                if empty || nullable || null_literal || (types & TYPE_NULLISH) != 0 || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
+                // An indexed read can introduce undefined with no annotation
+                // on the constant. Its inferred union participates in guards.
+                let indexed = checker.strict_null_checks && checker.no_unchecked_indexed_access &&
+                              declaration.type_start == declaration.type_end && declaration.initializer >= 0 &&
+                              expressions[ungroup(expressions, declaration.initializer)].kind == ExpressionKind.Element;
+                if empty || nullable || indexed || null_literal || (types & TYPE_NULLISH) != 0 || checker.values[index].annotation_unknown || types == TYPE_BOOLEAN ||
                    callable_variable(checker, source, declaration) ||
                    (types != TYPE_UNKNOWN && (types & (types - 1)) != 0) {
                     checker.values[index].tracked_union = true;

@@ -12813,6 +12813,41 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"rest_tuple_index_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {
+                    "target": "ES2015", "strict": True, "noUncheckedIndexedAccess": checked,
+                }, "files": ["index.ts"]}),
+                "index.ts": f"type Tuple = {shape};\ndeclare let xs: Tuple;\n{use}\n",
+            },
+        )
+        for name, checked, shape, use in [
+            ("first", True, "[...number[], number]", "const a: number = xs[0];"),
+            ("past", True, "[...number[], number]", "const a: number = xs[1];"),
+            ("off", False, "[...number[], number]", "const a: number = xs[1];"),
+            ("prefix", True, "[string, ...number[], number]", "const a: string = xs[0];"),
+            ("middle", True, "[string, ...number[], number]", "const a: number = xs[1];"),
+            ("past_middle", True, "[string, ...number[], number]", "const a: number = xs[2];"),
+            ("two", True, "[...Array<number>, number, number]", "const a: number = xs[1];"),
+            ("past_two", True, "[...Array<number>, number, number]", "const a: number = xs[2];"),
+            ("readonly", True, "readonly [string, ...number[], number]", "const a: number = xs[2];"),
+            ("string_key", True, "[...number[], number]", "const a: number = xs['1'];"),
+            ("mixed", False, "[...number[], string]", "const a: number = xs[0];"),
+            ("mixed_tail", True, "[...number[], number, string]", "const a: number = xs[0];"),
+            ("mixed_past", True, "[...number[], string]", "const a: number = xs[2];"),
+            ("write", True, "[...number[], number]", "xs[2] = 's';"),
+            ("write_union", True, "[...number[], string]", "xs[2] = 's';"),
+            ("guard", True, "[...number[], number]", "const v = xs[2]; if (v !== undefined) { const a: number = v; }"),
+            ("guard_union", True, "[...number[], string]", "const v = xs[2]; if (v !== undefined) { const a: number = v; }"),
+            ("truthy", True, "[...number[], string, boolean]", "const v = xs[2]; if (v) { const a: number = v; }"),
+            ("after_guard", True, "[...number[], number]", "const v = xs[2]; if (v !== undefined) {} const a: number = v;"),
+            ("dynamic", True, "[...number[], number]", "declare const i: number; const a: number = xs[i];"),
+            ("terminal", True, "[number, ...number[]]", "const a: number = xs[1];"),
+        ]
+    },
+    **{
         f"declared_void_condition_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
