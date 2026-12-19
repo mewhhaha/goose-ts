@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"parameter_heritage_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": strict}, "files": ["index.ts"]}),
+                "index.ts": f"interface Base {{ x: {target} }}\ninterface Derived<{params}> extends Base {{ x: {value} }}\n",
+            },
+        )
+        for name, strict, target, params, value in [
+            ("dictionary", True, "{ [key:string]:any }", "T", "T"),
+            ("second", True, "{ [k:number]:number }", "T, U", "U"),
+            ("readonly", True, "{ readonly [name:string]:string }", "T", "T"),
+            ("unknown", True, "{ [key:string]:any }", "T extends unknown", "T"),
+            ("default", True, "{ [key:string]:any }", "T=string", "T"),
+            ("named", True, "{ [key:string]:any; count:number }", "T", "T"),
+            ("empty", True, "{}", "T", "T"),
+            ("primitive", True, "string", "T", "T"),
+            ("loose", False, "{ [key:string]:any }", "T", "T"),
+            ("bound", True, "{ [key:string]:any }", "T extends object", "T"),
+            ("partial", True, "{ [key:string]:any }", "T", "Partial<T>"),
+            ("readonly_mapped", True, "{ [key:string]:any }", "T", "Readonly<T>"),
+            ("accept_unknown", True, "unknown", "T", "T"),
+        ]
+    },
+    **{
         f"method_heritage_display_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

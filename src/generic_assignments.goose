@@ -3317,6 +3317,38 @@ fn append_declared_generic_name(checker: Checker&, source: const u8[:], derived:
     if derived.generic_count > 0 { label.text.push('>'); }
 }
 
+// With strict null checks an unconstrained type parameter can include
+// null and undefined. A default type argument does not constrain it.
+fn inherited_parameter_difference(checker: Checker&, source: const u8[:], name: const u8[:],
+                                  parameter: i64, target: Span, detail: Diagnostics&) -> bool {
+    if !checker.strict_null_checks || target.start >= target.end { return false; }
+    let nodes = checker.type_members;
+    let param .= nodes[parameter];
+    if param.base_end != parameter + 1 {
+        if param.base_end != parameter + 2 || nodes[parameter + 1].kind != TypeSyntaxKind.Name ||
+           (!spells(source, nodes[parameter + 1].token, "unknown") &&
+            !spells(source, nodes[parameter + 1].token, "any")) { return false; }
+    }
+    let head .= nodes[target.start];
+    if head.end != target.end || head.base_end != target.end || head.keyof || head.intersection { return false; }
+    var required = Diagnostics {};
+    if head.kind == TypeSyntaxKind.Object {
+        if !append_jsx_object_annotation(checker, source, checker.declarations,
+                                         Span { start: target.start + 1, end: target.end }, required, 8, true) { return false; }
+    } else if signature_atom(checker, target) &&
+              (primitive_type(source, head.token) != TYPE_UNKNOWN || spells(source, head.token, "object")) {
+        append_token(source, head.token, required.text);
+    } else { return false; }
+    detail.text.append("Types of property '");
+    detail.text.append(name);
+    detail.text.append("' are incompatible.\n    Type '");
+    append_token(source, param.token, detail.text);
+    detail.text.append("' is not assignable to type '");
+    detail.text.append(required.text);
+    detail.text.append("'.\n");
+    return true;
+}
+
 fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                         name: const u8[:], previous: InheritedProperty, property: InheritedProperty,
                         comparison: IdentityComparison&) -> bool {
@@ -3372,8 +3404,11 @@ fn compare_base_members(checker: Checker&, source: const u8[:], path: const u8[:
         let b = resolve_type_view(checker, source, right, comparison.bindings);
         from = ambient_primitive_type(source, checker.type_members, a.syntax.start, a.syntax.end);
         to = ambient_primitive_type(source, checker.type_members, b.syntax.start, b.syntax.end);
-        if from == TYPE_UNKNOWN || from == TYPE_NEVER { return false; }
-        if b.generic >= 0 && checker.type_members[b.syntax.start].base_end == b.syntax.start + 1 &&
+        if a.generic >= 0 && b.generic < 0 && !optional && !accepts_optional && !property.class_field &&
+           signature_atom(checker, left.syntax) && right.owner >= 0 && checker.declarations[right.owner].generic_count == 0 {
+            if !inherited_parameter_difference(checker, source, name, a.syntax.start, right.syntax, detail) { return false; }
+        } else if from == TYPE_UNKNOWN || from == TYPE_NEVER { return false; }
+        else if b.generic >= 0 && checker.type_members[b.syntax.start].base_end == b.syntax.start + 1 &&
            (from & (from - 1)) == 0 {
             parameter_target = b.syntax.start;
         } else if to == TYPE_UNKNOWN || assignable(from, to, checker.strict_null_checks) { return false; }
