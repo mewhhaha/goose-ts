@@ -12799,6 +12799,33 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"union_this_receiver_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015"},"files":["index.ts"]}',
+                "index.ts": "interface A { (this:void,b?:number):void; } "
+                            f"interface B {{ (this:{receiver},b?:number):void; }} "
+                            "interface C { (i:number):void; } "
+                            f"declare const fn:{annotation}; fn({argument});",
+            },
+        )
+        for name, receiver, annotation, argument in [
+            ("conflict", "number", "A | B | C", "0"),
+            ("reverse", "number", "C | B | A", "0"),
+            ("unconstrained", "number", "A | C", "0"),
+            ("required", "number", "B | C", "0"),
+            ("same", "void", "A | B", "0"),
+            ("unknown", "unknown", "A | B", "0"),
+            ("any", "any", "A | B", "0"),
+            ("bottom", "never", "A | B", "0"),
+            ("undefined", "undefined", "A | B", "0"),
+            ("object", "object", "A | B", "0"),
+            ("intersection", "string", "A & B", "0"),
+            ("priority", "boolean", "A | B | C", '"s"'),
+        ]
+    },
+    **{
         f"inferred_record_key_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",

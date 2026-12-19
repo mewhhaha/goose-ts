@@ -2189,6 +2189,14 @@ fn report_object_not_callable(message: Diagnostics&, path: const u8[:], position
     message.text.append("' has no call signatures.\n");
 }
 
+fn report_bare_call_receiver(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
+                             required: const u8[:]) {
+    append_diagnostic_position(message, path, position);
+    message.text.append("TS2684: The 'this' context of type 'void' is not assignable to method's 'this' of type '");
+    message.text.append(required);
+    message.text.append("'.\n");
+}
+
 fn report_union_call(message: Diagnostics&, path: const u8[:], position: DiagnosticPosition,
                      left: const u8[:], right: const u8[:], first: bool, second: bool) {
     append_diagnostic_position(message, path, position);

@@ -145,11 +145,55 @@ fn union_call_constraint(checker: Checker&, source: const u8[:], signature: Call
     return if kind == TYPE_UNKNOWN { -1 } else { kind as i64 };
 }
 
+// A bare call supplies void as its receiver. Each callable constituent
+// must accept it, so explicit this parameters combine by intersection.
+fn union_receiver_requirement(checker: Checker&, source: const u8[:], binding: const Declaration&,
+                              call: const Expression&) -> const u8[:] {
+    if call.spread_arguments || call.type_arguments > 0 { return ""; }
+    let nodes = checker.type_members;
+    var required = Token { kind: TokenKind.End, start: 0, end: 0, line_break: false };
+    var disjoint = false;
+    var has_any = false;
+    var at = binding.type_start;
+    while at < binding.type_end {
+        let part .= nodes[at];
+        if part.intersection || !signature_atom(checker, Span { start: at, end: part.end }) { return ""; }
+        let name = source[part.token.start..part.token.end];
+        let target = type_view_target(checker, source, annotation_scope(checker, part.token), name);
+        if target < 0 || contains(checker.augmentation_heads, checker.declaration_base + target) { return ""; }
+        let declaration .= checker.declarations[target];
+        if !declaration.interface_type || declaration.generic_count != 0 { return ""; }
+        let signature = single_object_call_signature(checker, source, declaration_type_shape(nodes, declaration));
+        if signature.start >= signature.end || nodes[signature.start].kind != TypeSyntaxKind.Function { return ""; }
+        let arity = annotated_callable_arity(checker, source, signature);
+        if arity.minimum < 0 || call.alternate < arity.minimum || call.alternate > arity.maximum { return ""; }
+        at = part.end;
+        let first = signature.start + 1;
+        if first >= signature.end || nodes[first].kind != TypeSyntaxKind.SignatureParameter ||
+           !spells(source, nodes[first].token, "this") { continue; }
+        if !signature_atom(checker, Span { start: first + 1, end: nodes[first].end }) { return ""; }
+        let token = nodes[first + 1].token;
+        let receiver = source[token.start..token.end];
+        if receiver == "unknown" { continue; }
+        if receiver == "any" { has_any = true; continue; }
+        if receiver != "object" && receiver != "symbol" &&
+           (primitive_type(source, token) == TYPE_UNKNOWN || receiver == "null") { return ""; }
+        if required.start == required.end || (spells(source, required, "void") && receiver == "undefined") {
+            required = token;
+        } else if !spells(source, required, receiver) && !(spells(source, required, "undefined") && receiver == "void") {
+            disjoint = true;
+        }
+    }
+    if disjoint || spells(source, required, "never") { return "never"; }
+    if has_any || spells(source, required, "void") { return ""; }
+    return source[required.start..required.end];
+}
+
 fn check_declared_union_call(checker: Checker&, source: const u8[:], path: const u8[:], owner: i64,
                              call: const Expression&, binding: const Declaration&, offset: i64) {
     if !binding.ambient || !spells(source, binding.keyword, "const") || binding.type_start >= binding.type_end { return; }
     let middle = checker.type_members[binding.type_start].end;
-    if middle <= binding.type_start || middle >= binding.type_end || checker.type_members[middle].end != binding.type_end { return; }
+    if middle <= binding.type_start || middle >= binding.type_end { return; }
     // Inside a conditional the callee can already be narrowed to one constituent.
     let context .= checker.declarations[owner];
     let root = if context.executable_statement && context.body >= 0 &&
@@ -157,6 +201,16 @@ fn check_declared_union_call(checker: Checker&, source: const u8[:], path: const
         checker.statements[context.body].expression
     } else { context.initializer };
     if root < 0 || checker.expressions[ungroup(checker.expressions, root)].token.start != call.token.start { return; }
+    if checker.type_members[binding.type_start].kind == TypeSyntaxKind.Name {
+        let required = union_receiver_requirement(checker, source, binding, call);
+        if required.len > 0 {
+            seek_diagnostic(checker, source, offset);
+            report_bare_call_receiver(checker.diagnostics, path, checker.position, required);
+            checker.failed = true;
+        }
+        return;
+    }
+    if checker.type_members[middle].end != binding.type_end { return; }
     var left = Diagnostics {};
     var right = Diagnostics {};
     let ok, a = union_call_part(checker, source, Span { start: binding.type_start, end: middle }, left);
