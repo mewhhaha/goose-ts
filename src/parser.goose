@@ -2454,8 +2454,11 @@ recursive fn parse_expression(parser: Parser&, source: const u8[:], minimum: i64
         var head = -1;
         var tail = -1;
         var comma_offset = -1;
-        while !spells(source, parser.current, "]") {
+        while parser.current.kind != TokenKind.End && !spells(source, parser.current, "]") {
             let token = parser.current;
+            if spells(source, token, "}") || spells(source, token, ")") || spells(source, token, ";") {
+                return syntax_error(parser, token.start, "TS1137: Expression or comma expected.");
+            }
             var value = -1;
             if !spells(source, token, ",") {
                 if spells(source, token, "...") { advance(parser, source); }

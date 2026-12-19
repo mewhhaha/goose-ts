@@ -12799,6 +12799,31 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"array_literal_end_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": '{"compilerOptions":{"target":"ES2015","strict":false},"files":["index.ts"]}',
+                "index.ts": source,
+            },
+        )
+        for name, source in [
+            ("field", "class C{ a=[ // note\n}"),
+            ("field_comma", "class C{ a=[1,}"),
+            ("return", "function f(){ return [}"),
+            ("object", "const a={x:[}"),
+            ("call", "const a=foo([,);"),
+            ("semicolon", "const a=[;"),
+            ("eof", "const a=["),
+            ("eof_comment", "const a=[1,// comment\n"),
+            ("missing_comma", "class C{ a=[1}"),
+            ("spread_operand", "const a=[...;"),
+            ("empty", "class C{ a=[] }"),
+            ("elision", "const a=[,1,];"),
+            ("spread", "const a=[...[]];"),
+        ]
+    },
+    **{
         f"unmatched_closer_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
