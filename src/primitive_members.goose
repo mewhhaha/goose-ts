@@ -1291,6 +1291,8 @@ fn check_primitive_member(checker: Checker&, source: const u8[:], path: const u8
         checker.diagnostics.text.append(name);
         checker.diagnostics.text.append("' does not exist on type '");
         if literal > 0 { checker.diagnostics.text.append(display.text[..literal]); }
+        // A widened boolean contributes false, then true, to an inferred union.
+        else if missing == TYPE_BOOLEAN && first == last { checker.diagnostics.text.append("false"); }
         else { append_type(checker.diagnostics, missing); }
         checker.diagnostics.text.append("'.\n");
     }

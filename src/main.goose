@@ -25140,7 +25140,30 @@ fn immediate_call_context(checker: Checker&, source: const u8[:], path: const u8
     parameter = first;
     for slot in start..end {
         let formal .= expressions[parameter];
-        if formal.left == formal.alternate && !formal.rest {
+        if formal.rest && formal.left == formal.alternate && formal.binding < 0 && !call.spread_arguments {
+            // A rest binding collects the remaining arguments into an array.
+            // With no arguments the element type is never.
+            var element = TYPE_NEVER;
+            var next = argument;
+            while next >= 0 {
+                let input = expressions[next].left;
+                let types = check_expression(checker, source, "", checker.declarations, expressions, owner, input, false);
+                element = union_types(element, types);
+                next = expressions[next].right;
+            }
+            if element != TYPE_UNKNOWN {
+                if !checker.strict_null_checks && (element & TYPE_NULLISH) != 0 {
+                    if report && checker.no_implicit_any {
+                        seek_diagnostic(checker, source, formal.parameter_start);
+                        report_implicit_any_parameter(checker.diagnostics, path, checker.position,
+                                                      source[formal.token.start..formal.token.end], true);
+                        checker.failed = true;
+                    }
+                    element = TYPE_UNKNOWN;
+                }
+                checker.imported_context_types[slot] = CallbackParameter { rest: true, array: true, array_element: element };
+            }
+        } else if formal.left == formal.alternate && !formal.rest {
             if argument < 0 && !call.spread_arguments && formal.default_value < 0 && checker.strict_null_checks {
                 if formal.binding < 0 { checker.imported_context_types[slot].types = TYPE_UNDEFINED; }
                 else if report { check_undefined_pattern(checker, source, path, formal.binding); }

@@ -12799,6 +12799,34 @@ batch(new Sized(), new Sized());
         },
     ),
     **{
+        f"immediate_rest_array_{name}": (
+            ["-p", "tsconfig.json", "--noEmit"],
+            "dist",
+            {
+                "tsconfig.json": json.dumps({"compilerOptions": {"target": "ES2015", "strict": True, "strictNullChecks": nulls}, "files": ["index.ts"]}),
+                "index.ts": code,
+            },
+        )
+        for name, nulls, code in (
+            ("numbers", True, "((...xs)=>xs.every(n=>n>0))(1,2,3);"),
+            ("mixed", True, "((...xs)=>xs.every(n=>!!n))(1,'y');"),
+            ("empty", True, "((...xs)=>xs.some(n=>n>0))();"),
+            ("after_fixed", True, "((a,...xs)=>xs.map(n=>n.toFixed()))('x',1,2);"),
+            ("after_fixed_empty", True, "((a,...xs)=>xs.every(n=>n>0))(1);"),
+            ("missing", True, "((...xs)=>xs.map(n=>n.foo))(1,2);"),
+            ("function", True, "(function(...xs){return xs.map(n=>n.foo)})(1,2);"),
+            ("boolean", True, "((...xs)=>xs.map(n=>n.toFixed()))(true,false);"),
+            ("boolean_union", True, "((...xs)=>xs.map(n=>n.toFixed()))(true,42);"),
+            ("string_union", True, "((...xs)=>xs.map(n=>n.toUpperCase()))('a',true);"),
+            ("empty_missing", True, "((...xs)=>xs.map(n=>n.foo))();"),
+            ("index", True, "((...xs)=>xs.map((x,i,a)=>i.foo))(1);"),
+            ("typed", True, "((...xs:number[])=>xs.map(n=>n.foo))(1,2);"),
+            ("any", True, "((...xs:any[])=>xs.map(n=>n.foo))(1,2);"),
+            ("nullable", True, "((...xs)=>xs.map(n=>n.toFixed()))(null,1);"),
+            ("loose", False, "((...xs)=>xs.map(n=>n.toFixed()))(null,1);"),
+        )
+    },
+    **{
         f"field_reference_cycle_{name}": (
             ["-p", "tsconfig.json", "--noEmit"],
             "dist",
